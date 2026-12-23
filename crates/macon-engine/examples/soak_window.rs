@@ -13,10 +13,12 @@
 //!   nguyên, lỗi GPU) không được tính.
 //! - Trượt NGAY (in `FAIL t=..s: lý do`, thoát vòng lặp, không đợi hết giờ) khi: cửa sổ bị thu nhỏ (`Resized` cỡ 0),
 //!   hoặc quá `--max-stall` giây (mặc định 10) không present khung nào (ẩn, che mà hệ điều hành ngừng cấp khung, treo
-//!   vẽ, máy ngủ). Cửa sổ bị che mà vẫn present được (vd. Windows) thì KHÔNG phát hiện được.
+//!   vẽ, máy ngủ). Giá trị đang dùng bị kẹp về nửa `--seconds` và hai lần `--report`, và in ở dòng đầu; lúc kết thúc
+//!   khoảng trống cuối còn không được dài hơn `--report`. Cửa sổ bị che mà vẫn present được (vd. Windows) thì KHÔNG
+//!   phát hiện được.
 //! - Thoát mã 1 còn khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
-//!   không present khung nào; cửa sổ bị đóng trước hạn; hoặc vòng lặp không trả về sau `--seconds` + 120 s (treo, do
-//!   luồng canh).
+//!   không present khung nào; cửa sổ bị đóng trước hạn; hoặc vòng lặp không trả về sau
+//!   `--seconds` + 120 s (treo, do luồng canh).
 //! - RSS không đo được (ngoài Windows/Linux): in `n/a` và không kết luận về rò rỉ.
 //! - Không có adapter: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
 
@@ -33,6 +35,22 @@ use soak_common::{SIZE, arg_value, rss_mib, scene};
 const HANG_GRACE: Duration = Duration::from_secs(120);
 /// `--max-stall` mặc định: số giây không present khung nào thì trượt.
 const DEFAULT_MAX_STALL_SECS: u64 = 10;
+
+/// `--max-stall` đang dùng: số đã yêu cầu (ít nhất 1 s), kẹp về nửa `--seconds` và hai chu kỳ báo cáo, để lượt ngắn
+/// hay ngưỡng quá lớn không làm phép kiểm lỏng đi.
+fn effective_max_stall(requested: u64, run: Duration, report: Duration) -> Duration {
+    Duration::from_secs(requested.max(1))
+        .min(run / 2)
+        .min(report.saturating_mul(2))
+}
+
+/// Dòng đầu log: ghi các ngưỡng đang dùng để log làm bằng chứng được.
+fn config_line(seconds: u64, report: u64, requested: u64, max_stall: Duration) -> String {
+    format!(
+        "soak cửa sổ: {seconds} s, báo cáo mỗi {report} s, max-stall {:.1} s (yêu cầu {requested} s)",
+        max_stall.as_secs_f64()
+    )
+}
 
 /// Số liệu của cả lượt chạy.
 #[derive(Debug, Default)]
@@ -65,9 +83,9 @@ fn minimized_fault(width: f32, height: f32) -> Option<String> {
 fn stall_fault(gap: Duration, max_stall: Duration) -> Option<String> {
     (gap > max_stall).then(|| {
         format!(
-            "không present khung nào trong {:.1} s, quá --max-stall {} s (cửa sổ bị ẩn/che hoặc ngừng vẽ)",
+            "không present khung nào trong {:.1} s, quá giới hạn {:.1} s (cửa sổ bị ẩn/che hoặc ngừng vẽ)",
             gap.as_secs_f64(),
-            max_stall.as_secs()
+            max_stall.as_secs_f64()
         )
     })
 }
@@ -196,6 +214,15 @@ impl SoakWindow<'_> {
     /// Kết thúc đủ thời lượng.
     fn finish(&mut self, now: Instant) {
         self.check_stall(now);
+        // Đuôi không được lỏng hơn một chu kỳ báo cáo không khung.
+        if let Some(since) = self.last_presented.or(self.start)
+            && let Some(reason) = stall_fault(
+                now.saturating_duration_since(since),
+                self.max_stall.min(self.report),
+            )
+        {
+            self.fail(now, reason);
+        }
         self.out.completed = self.out.fault.is_none();
     }
 
@@ -316,7 +343,13 @@ fn main() -> Result<(), Error> {
     let report: u64 = arg_value(&args, "--report", 10).max(1);
     let max_growth: f64 = arg_value(&args, "--max-growth-mib", 32.0);
     let max_stall: u64 = arg_value(&args, "--max-stall", DEFAULT_MAX_STALL_SECS).max(1);
-    println!("soak cửa sổ: {seconds} s, báo cáo mỗi {report} s");
+    let requested = max_stall;
+    let max_stall = effective_max_stall(
+        max_stall,
+        Duration::from_secs(seconds),
+        Duration::from_secs(report),
+    );
+    println!("{}", config_line(seconds, report, requested, max_stall));
 
     // Vòng lặp treo thì hẹn giờ trong app không chạy: canh từ luồng riêng.
     let limit = Duration::from_secs(seconds).saturating_add(HANG_GRACE);
@@ -338,7 +371,7 @@ fn main() -> Result<(), Error> {
         next_report: now,
         last_report: now,
         window_frames: 0,
-        max_stall: Duration::from_secs(max_stall),
+        max_stall,
         pending: None,
         last_presented: None,
         out: &mut out,
@@ -555,5 +588,59 @@ mod tests {
         assert!(wake > at(15) && wake < at(16));
         assert_eq!(next_wake(at(12), at(90), at(5), secs(10)), at(12));
         assert_eq!(next_wake(at(60), at(14), at(5), secs(10)), at(14));
+    }
+
+    /// Cửa sổ giả với `--seconds`, `--report`, `--max-stall` như `main` tính.
+    fn configured(
+        start: Instant,
+        (seconds, report, max_stall): (u64, u64, u64),
+        out: &mut Summary,
+    ) -> SoakWindow<'_> {
+        let mut app = window(start, out);
+        app.seconds = secs(seconds);
+        app.report = secs(report);
+        app.next_report = start + secs(report);
+        app.max_stall = effective_max_stall(max_stall, secs(seconds), secs(report));
+        app
+    }
+
+    #[test]
+    fn max_stall_is_capped_by_the_run_and_the_report_period() {
+        let used = |m, s, r| effective_max_stall(m, secs(s), secs(r));
+        assert_eq!(used(7, 90, 60), secs(7));
+        assert_eq!(used(10, 10, 10), secs(5));
+        assert_eq!(used(3600, 28800, 60), secs(120));
+        assert_eq!(used(10, 90, 2), secs(4));
+        assert_eq!(used(0, 90, 10), secs(1));
+    }
+
+    #[test]
+    fn a_short_run_that_stops_early_fails() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = configured(start, (10, 10, 10), &mut out);
+        for t in 0..=3 {
+            app.drawn(start + secs(t));
+        }
+        app.finish(start + secs(10));
+        assert!(out.fault.is_some());
+    }
+
+    #[test]
+    fn the_tail_is_never_looser_than_one_report_period() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = configured(start, (90, 2, 10), &mut out);
+        for t in 0..=87 {
+            app.drawn(start + secs(t));
+        }
+        app.finish(start + secs(90));
+        assert!(out.fault.is_some());
+    }
+
+    #[test]
+    fn the_first_line_shows_the_values_in_use() {
+        let line = config_line(10, 10, 10, secs(5));
+        assert!(line.contains("max-stall 5.0 s (yêu cầu 10 s)"), "{line}");
     }
 }
