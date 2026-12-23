@@ -12,7 +12,7 @@ use crate::geometry::{Color, Size};
 use crate::gpu::frame_fault;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
-use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa};
+use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa, wgpu_instance};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
@@ -304,7 +304,7 @@ impl OffscreenRenderer {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
         }
         let _creating = lock_gpu();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu_instance()?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,
             ..Default::default()

@@ -69,7 +69,7 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = super::backend::wgpu_instance()?;
         let surfaces = instance.clone();
         let create_surface = Box::new(move || {
             surfaces

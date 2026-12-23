@@ -786,6 +786,14 @@ impl Probe {
 
 Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thiếu adapter thành lỗi thay vì `SKIPPED`), `MACON_TEST_TIMEOUT_SECS` (watchdog test), `MACON_UPDATE_GOLDEN` (ghi đè ảnh golden; chỉ dùng có chủ đích).
 
+Biến môi trường `WGPU_BACKEND` chọn backend đồ hoạ cho cửa sổ, headless và `OffscreenRenderer`. Engine đọc nó mỗi lần tạo bộ vẽ:
+
+- Giá trị là một hoặc nhiều tên cách nhau bằng dấu phẩy, không phân biệt hoa thường: `vulkan` (`vk`), `dx12` (`d3d12`), `metal` (`mtl`), `gl` (`gles`, `opengl`). Thứ tự trong danh sách không có tác dụng: wgpu xét Vulkan, Metal, DX12 rồi GL.
+- Không đặt biến: engine để wgpu chọn trong mọi backend.
+- Đặt biến thì engine chỉ dùng các backend đã nêu, không tự lùi về backend khác. Tên lạ bị bỏ qua nếu còn tên đúng; chuỗi rỗng hoặc không có tên nào đúng là `Error::NoAdapter` có nêu `WGPU_BACKEND`.
+- Backend đúng tên mà máy không có adapter là `Error::NoAdapter`. Riêng cửa sổ, backend không khởi động được trên máy (vd. `metal` trên Windows) là `Error::Surface`, vì bề mặt được tạo trước khi tìm adapter.
+- Engine không đọc các biến `WGPU_*` khác của wgpu.
+
 ## 9. Giới hạn đã biết
 
 - Ảnh: chỉ vẽ được texture của chính bộ vẽ đó (mục 5). Vẽ ảnh bằng texture tạo từ `Context` (cửa sổ, headless) đi cùng đường vẽ với `OffscreenRenderer` nhưng chưa có test riêng và chưa kiểm trên cửa sổ thật. `graphics::image` chỉ giải mã PNG. `FrameStats::damage_rects` và `damage_px` chưa tính việc nội dung texture đổi (cập nhật, huỷ) khi danh sách giữ nguyên. Gradient tô được nền hình chữ nhật (mục 4, "Gradient") và path (mục 4, "Path"), chưa tô được chữ hay viền. Path tô gradient chưa kiểm ở 4 mẫu (`Msaa::X4`, `Msaa::Auto`; mục 4, "Path").
