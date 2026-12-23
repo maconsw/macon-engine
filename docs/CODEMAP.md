@@ -605,21 +605,22 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L224](../crates/macon-engine/src/platform/mod.rs#L224)
-  - `pub use`: `App` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `Context` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `PlatformEvent` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `RedrawMode` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowCommand` [L33](../crates/macon-engine/src/platform/mod.rs#L33), `WindowConfig` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowFrame` [L33](../crates/macon-engine/src/platform/mod.rs#L33)
+  - fn: `run` [L226](../crates/macon-engine/src/platform/mod.rs#L226)
+  - `pub use`: `App` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `Context` [L25](../crates/macon-engine/src/platform/mod.rs#L25), `PlatformEvent` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `RedrawMode` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `WindowCommand` [L34](../crates/macon-engine/src/platform/mod.rs#L34), `WindowConfig` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `WindowFrame` [L34](../crates/macon-engine/src/platform/mod.rs#L34)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:275`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:613`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:278`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:618`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 134
+- Test đơn vị trong module (`#[test]`): 140
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)

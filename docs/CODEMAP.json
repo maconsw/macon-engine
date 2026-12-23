@@ -8110,7 +8110,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 224,
+          "line": 226,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8118,7 +8118,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 27,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8126,7 +8126,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 24,
+          "line": 25,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8134,7 +8134,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 27,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8142,7 +8142,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 27,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8150,7 +8150,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 33,
+          "line": 34,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8158,7 +8158,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 27,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8166,7 +8166,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 33,
+          "line": 34,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8214,6 +8214,13 @@
           "doc": "Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.",
           "doc_items": [],
           "path": "src/platform/mod.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.",
+          "doc_items": [],
+          "path": "src/platform/touch.rs"
         },
         {
           "class": "production",
@@ -8294,11 +8301,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 275,
+          "line": 278,
           "methods": [
             {
               "class": "production",
-              "line": 276,
+              "line": 279,
               "name": "wake",
               "vis": ""
             }
@@ -8310,35 +8317,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 613,
+          "line": 618,
           "methods": [
             {
               "class": "production",
-              "line": 614,
+              "line": 619,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 639,
+              "line": 644,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 650,
+              "line": 655,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 658,
+              "line": 663,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 681,
+              "line": 686,
               "name": "window_event",
               "vis": ""
             }
@@ -8442,7 +8449,7 @@
             "tests": 4
           }
         ],
-        "unit": 134
+        "unit": 140
       },
       "used_by": [],
       "visibility": "pub"
@@ -12352,7 +12359,7 @@
       ]
     }
   ],
-  "src_tests": 1494,
+  "src_tests": 1500,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

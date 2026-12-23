@@ -11,6 +11,7 @@ use winit::window::{Window, WindowId};
 mod alarm;
 mod clipboard;
 mod input;
+mod touch;
 mod window_frame;
 
 use self::alarm::Alarm;
@@ -33,6 +34,7 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
+use touch::{TOUCH_IS_POINTER, TouchPointer};
 use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
@@ -241,6 +243,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
         frame: FrameState::new(config.frame),
+        touch: TouchPointer::default(),
         config,
         app,
         text,
@@ -305,6 +308,8 @@ struct Runner<A: App> {
     loop_state: LoopState,
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
+    /// Ngón đang đóng vai con trỏ (chỉ di động, xem `TOUCH_IS_POINTER`).
+    touch: TouchPointer,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
@@ -761,6 +766,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     };
                     self.dispatch(event_loop, event);
                 }
+            }
+            WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
+                let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                let events = self.touch.event(touch.phase, touch.id, position);
+                if !events.is_empty() {
+                    self.pointer = position;
+                }
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
