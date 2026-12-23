@@ -39,6 +39,7 @@ pub(crate) fn push_effect_passes(
                 load: Load::Clear([0.0; 4]),
                 store: Store::Store,
                 resolve_to: None,
+                depth: None,
                 region: PixelRect::full((size.0 / scale, size.1 / scale)),
                 reads,
                 work: PassWork::Effect(EffectPass {

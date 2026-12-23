@@ -22,7 +22,7 @@ use std::sync::Arc;
 use super::{ClipDepths, DisplayList, SegmentKey};
 use crate::error::Error;
 use crate::geometry::Rect;
-use crate::graphics::effect::{Effect, EffectKind, MAX_EFFECTS_PER_LAYER, check_chain};
+use crate::graphics::effect::{Effect, collect_chain};
 
 #[cfg(test)]
 mod effect_tests;
@@ -161,14 +161,8 @@ impl LayerPrimitive {
         mut self,
         effects: impl IntoIterator<Item = Effect>,
     ) -> Result<Self, Error> {
-        // Mọi `Effect` là bộ lọc nội dung: phần tử thứ `MAX_EFFECTS_PER_LAYER + 1` đã đủ để từ chối, không đọc tiếp.
-        let effects: Vec<Effect> = effects
-            .into_iter()
-            .take(MAX_EFFECTS_PER_LAYER + 1)
-            .map(Effect::effective)
-            .collect();
-        let kinds: Vec<EffectKind> = effects.iter().map(Effect::kind).collect();
-        check_chain(&kinds, self.shape.is_some())
+        let effects = effects.into_iter().map(Effect::effective);
+        let effects = collect_chain(effects, Effect::kind, self.shape.is_some())
             .map_err(|reason| Error::InvalidEffect(format!("layer effects: {reason}")))?;
         if let Some(bad) = effects.iter().find(|e| !e.has_finite_color()) {
             return Err(Error::InvalidEffect(format!(

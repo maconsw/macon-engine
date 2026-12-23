@@ -40,6 +40,7 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 - Trần 2²² đỉnh và tam giác chưa đo.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Dung sai so với GPU ghi ở bước 7, trước khi chạy.
+- Bước kế: 6 (kho lưới bền trên GPU), rồi 7 (pass 3D, encode depth). Bước 8 (mở API) chờ chủ dự án duyệt chữ ký.
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -55,3 +56,20 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 - Tệp mẫu của test được dựng bằng mã, không có tệp mô hình nào trong repo.
 - `serde_json` (đi theo `gltf`) thêm `impl PartialEq<Value>` cho số, làm một `assert_eq!` với `[]` ở test texture không suy được kiểu; đã ghi kiểu rõ.
 - Chưa chạy `cargo deny` ở máy kiểm (chưa cài); CI chạy.
+
+## 6. Depth trong pool và kế hoạch khung (bước 5)
+
+Chỉ `pub(crate)`, không có API công khai mới. Chưa khung nào cấp depth: `encode_plan` có `debug_assert!` chặn pass có depth tới bước 7.
+
+- `targets/book.rs`: `TargetFormat::Depth32Float` (4 byte mỗi mẫu), `TargetKind::Depth`, `TargetDesc::depth(cỡ, số mẫu)`, usage chỉ `ATTACHMENT`.
+  Byte depth đi qua đúng đường của mọi target tạm trong sổ pool, tức vào `ResourceBudget`.
+- `targets.rs`: pool tạo texture theo định dạng của mô tả, không còn luôn theo định dạng đích.
+- `plan.rs`: trường `PassDesc::depth`, `None` ở mọi pass 2D. Pass 3D luôn xoá depth về 0 và bỏ nó sau pass, nên không có thao tác nạp/lưu riêng.
+- Luật **K14** (`DepthMismatch`), kiểm sau K13 (thao tác), trước K8: chỉ pass `Draw` có depth; target phải là `Depth32Float`, cùng cỡ và số mẫu với
+  đích vẽ, usage đúng `ATTACHMENT`. Depth cũng chịu K1, K3, K11; K10 đòi có ít nhất một pass gắn nó.
+
+Kiểm bằng: ca sai đúng một điều kiện cho từng vế của K14; byte tính tay theo bảng ADR 0020 QĐ-6; mô hình kế hoạch tuỳ ý so với bộ kiểm tham chiếu,
+30 % kịch bản có depth; mô hình sổ pool thêm bốn khoá depth; tạo và gắn texture depth thật ở 1 và 4 mẫu trên adapter phần mềm.
+Sáu test đỏ trên bản chỉ có kiểu dữ liệu, chưa có luật. Chưa chạy kit đột biến cho K14.
+
+Để bước 7 quyết: có thêm cờ `TRANSIENT` cho depth 4 mẫu khi adapter tiết kiệm bộ nhớ thật hay không (attachment màu đã làm); hiện K14 từ chối cờ này.

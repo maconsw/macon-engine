@@ -21,9 +21,9 @@ dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1
 |---|---|---|
 | Clipboard là stub `Unavailable` trên Android, iOS | `platform/clipboard.rs` | biên dịch |
 | Treo: không xin khung, không vẽ liên tục, giữ lời xin tới lúc chạy lại, tính là ẩn (`MemoryPressure::Hidden` sau 30 giây); chịu được sự kiện báo lặp | `LoopState::set_suspended` | test host |
-| Android: thả bề mặt ngay trong `suspended`, giữ device, atlas, texture | `Runner::suspended`, `Renderer::release_surface` | test host cho hàm thuần; điểm nối bằng quét nguồn |
-| Chạy lại: tạo bề mặt mới từ cùng cửa sổ, kiểm nó còn nhận định dạng và alpha mode đang dùng, cấu hình, phát `Resized` với cỡ và hệ số tỉ lệ mới, xin một khung | `Runner::resume_window`, `Renderer::restore_surface` | như trên |
-| Treo và tự phục hồi GPU (#310): đang treo thì không thay bộ vẽ và không đặt mốc thức nào; chạy lại thì lịch thử đi tiếp, thời gian treo không tính; đã thôi thử thì thử thêm một lần. GPU mất trong lúc treo được phục hồi khi chạy lại | `GpuRecovery::suspend`, `GpuRecovery::resume`, `serve_gpu` (`platform/gpu_slot.rs`) | test host với bộ vẽ giả và đồng hồ ảo; điểm nối bằng quét nguồn |
+| Android: thả bề mặt ngay trong `suspended`, giữ device, atlas, texture | `suspend::suspend` (`platform/suspend.rs`), `Renderer::release_surface` | test host với vòng lặp giả (thứ tự các bước); điểm nối với winit bằng quét nguồn |
+| Chạy lại: tạo bề mặt mới từ cùng cửa sổ, kiểm nó còn nhận định dạng và alpha mode đang dùng, cấu hình, phát `Resized` với cỡ và hệ số tỉ lệ mới, xin một khung | `suspend::resume` (`platform/suspend.rs`), `Renderer::restore_surface` | như trên |
+| Treo và tự phục hồi GPU (#310): đang treo thì không thay bộ vẽ và không đặt mốc thức nào; chạy lại thì lịch thử đi tiếp, thời gian treo không tính; đã thôi thử thì thử thêm đúng một lần, kể cả khi focus tới sau. GPU mất trong lúc treo được phục hồi khi chạy lại, và không tính vào giới hạn ba lần trong 5 phút (issue #316) | `GpuRecovery::suspend`, `GpuRecovery::resume`, `serve_gpu` (`platform/gpu_slot.rs`) | test host với bộ vẽ giả và đồng hồ ảo; điểm nối bằng quét nguồn |
 | Ngón chạm đầu tiên thành con trỏ và nút chính; ngón khác bị bỏ qua | `platform/touch.rs` | test host |
 | Cửa sổ không xin cỡ (iOS mở cửa sổ đúng cỡ được xin, nhỏ hơn màn hình) | `initial_size` | test host |
 | iOS: cỡ vẽ là cả cửa sổ, không phải vùng an toàn, để khớp với `Resized`, bề mặt và toạ độ chạm | `FrameWindow::inner_size` | đọc mã, chưa kiểm |

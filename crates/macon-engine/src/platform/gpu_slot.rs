@@ -4,6 +4,7 @@
 //! Lúc nào thử là việc của [`GpuRecovery`]; ở đây là thứ tự các bước và sự kiện tới ứng dụng. Bộ vẽ và vòng lặp đi qua hai
 //! trait, nên thứ tự đó được test với bộ vẽ giả và đồng hồ ảo.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
 
 use crate::error::Error;
@@ -16,13 +17,19 @@ use crate::runtime::resources::{LostGpu, ResourceService, TextureTurns, texture_
 use crate::time::Instant;
 
 /// Phần của bộ vẽ mà việc thay nó cần.
-pub(super) trait WindowRenderer {
+pub(super) trait WindowRenderer: Sized {
     /// Lý do bộ vẽ này không vẽ được nữa và phải được thay.
     fn broken(&self) -> Option<Error>;
     /// Kết quả mất device mà ứng dụng chưa được báo; chỉ trả `Some` một lần.
     fn take_loss_report(&mut self) -> Option<FrameOutcome>;
     fn handover(&self) -> Handover;
     fn take_over(&mut self, handover: &Handover);
+    /// Thả bộ vẽ, giữ khoá GPU. Có thể panic nếu driver báo lỗi lạ.
+    fn close(self);
+    /// Thả bề mặt; từ đây tới `restore_surface` không được vẽ.
+    fn release_surface(&mut self);
+    /// Tạo lại bề mặt đã thả, cỡ vật lý `size`. `Some`: không được, kết quả này phải tới ứng dụng.
+    fn restore_surface(&mut self, size: (u32, u32)) -> Option<FrameOutcome>;
     fn set_budget(&mut self, budget: ResourceBudget);
     fn stats(&self) -> ResourceStats;
     fn card(&self) -> &Card;
@@ -45,6 +52,18 @@ impl WindowRenderer for Renderer {
 
     fn take_over(&mut self, handover: &Handover) {
         self.take_over(handover);
+    }
+
+    fn close(self) {
+        self.close();
+    }
+
+    fn release_surface(&mut self) {
+        self.release_surface();
+    }
+
+    fn restore_surface(&mut self, (width, height): (u32, u32)) -> Option<FrameOutcome> {
+        self.restore_surface(width, height)
     }
 
     fn set_budget(&mut self, budget: ResourceBudget) {
@@ -150,13 +169,27 @@ impl<R: WindowRenderer> GpuSlot<R> {
         self.recovery.resume(now);
     }
 
-    /// Thả bộ vẽ đã hỏng vì `reason`. `false`: không thử tạo lại.
-    fn discard(&mut self, reason: String, now: Instant) -> bool {
+    /// Thả bộ vẽ đã hỏng vì `reason`. `Err`: không thử tạo lại, vì lỗi này.
+    ///
+    /// wgpu panic khi driver trả một lỗi khác "mất device" lúc thả (issue #311). Panic đó không được làm sập ứng dụng, nhưng device
+    /// cũ có thể còn sống nên không tạo device nào nữa (ADR 0014 9.11.1). Không đỡ được: driver treo trong lúc thả, panic thứ hai
+    /// trong cùng lần thả, và bản dựng `panic = "abort"`.
+    fn discard(&mut self, reason: Error, now: Instant) -> Result<(), Error> {
+        self.lost.reason = lost_text(&reason);
         if let Some(renderer) = self.renderer.take() {
             self.handover = renderer.handover();
+            if catch_unwind(AssertUnwindSafe(|| renderer.close())).is_err() {
+                self.recovery.abandon();
+                return Err(Error::Device(format!(
+                    "the lost GPU could not be released, restart the application ({reason})"
+                )));
+            }
         }
-        self.lost.reason = reason;
-        self.recovery.lost(now)
+        if self.recovery.lost(now) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
     }
 }
 
@@ -226,11 +259,9 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         let Some(slot) = host.slot() else {
             return;
         };
-        if !slot.discard(lost_text(&reason), now) {
-            host.log(&format!(
-                "macon-engine: GPU lost too often, giving up: {reason}"
-            ));
-            host.dispatch(PlatformEvent::GpuUnavailable(reason));
+        if let Err(error) = slot.discard(reason, now) {
+            host.log(&format!("macon-engine: giving up on the lost GPU: {error}"));
+            host.dispatch(PlatformEvent::GpuUnavailable(error));
             return;
         }
     }
@@ -287,34 +318,44 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
 
+    use super::super::suspend::SuspendHost;
     use super::*;
+    use crate::geometry::Size;
     use crate::graphics::texture::TextureStatus;
     use crate::runtime::resources::tests::{CpuTextures, pixel};
     use crate::time::{Clock, ManualClock};
 
     type Log = Rc<RefCell<Vec<String>>>;
 
-    struct FakeRenderer {
+    pub(in crate::platform) struct FakeRenderer {
         id: u32,
         lost: bool,
         /// Bề mặt hỏng hẳn mà device còn sống.
         surface_broken: bool,
+        /// `restore_surface` hỏng.
+        pub(in crate::platform) restore_fails: bool,
         reported: bool,
         card: Card,
         budget: ResourceBudget,
         earlier: ResourceStats,
         textures: CpuTextures,
+        /// Driver làm wgpu panic lúc thả.
+        drop_panics: bool,
+        /// Được thả qua `close`, tức là giữ khoá GPU.
+        closed: bool,
         log: Log,
     }
 
     impl Drop for FakeRenderer {
         fn drop(&mut self) {
-            self.log.borrow_mut().push(format!("drop {}", self.id));
+            let how = if self.closed { "drop" } else { "unlocked drop" };
+            self.log.borrow_mut().push(format!("{how} {}", self.id));
+            assert!(!self.drop_panics, "injected by a test");
         }
     }
 
@@ -339,6 +380,23 @@ mod tests {
         fn take_over(&mut self, handover: &Handover) {
             self.budget = handover.budget;
             self.earlier = handover.counters;
+        }
+
+        fn close(mut self) {
+            self.closed = true;
+        }
+
+        fn release_surface(&mut self) {
+            self.log.borrow_mut().push("release".into());
+        }
+
+        fn restore_surface(&mut self, (width, height): (u32, u32)) -> Option<FrameOutcome> {
+            self.log
+                .borrow_mut()
+                .push(format!("restore {width}x{height}"));
+            self.surface_broken = self.restore_fails;
+            self.restore_fails
+                .then(|| FrameOutcome::GpuError(Error::Surface("gone".into())))
         }
 
         fn set_budget(&mut self, budget: ResourceBudget) {
@@ -370,7 +428,7 @@ mod tests {
 
     /// Điều mà lần tạo kế tiếp gặp.
     #[derive(Clone)]
-    enum Next {
+    pub(in crate::platform) enum Next {
         /// Card thật lúc mở cửa sổ.
         Real,
         /// Chỉ thấy card phần mềm.
@@ -391,27 +449,33 @@ mod tests {
         }
     }
 
-    struct Host {
-        slot: GpuSlot<FakeRenderer>,
-        clock: ManualClock,
-        next: Next,
+    pub(in crate::platform) struct Host {
+        pub(in crate::platform) slot: GpuSlot<FakeRenderer>,
+        pub(in crate::platform) clock: ManualClock,
+        pub(in crate::platform) next: Next,
         log: Log,
         created: u32,
-        exit_on: &'static str,
+        pub(in crate::platform) exit_on: &'static str,
         /// GPU mới mất ngay trong lúc ứng dụng nhận `GpuRestored`.
         kills_gpu: bool,
         exited: bool,
         messages: Vec<String>,
+        suspended: bool,
+        /// Có lần chạm đang dở.
+        pub(in crate::platform) touching: bool,
+        /// Các lúc hạn chờ GPU được đếm lại.
+        pub(in crate::platform) wait_restarted: Vec<Instant>,
     }
 
     impl Host {
-        fn new(next: Next) -> Self {
+        pub(in crate::platform) fn new(next: Next) -> Self {
             let log = Log::default();
             let mut host = Self {
                 slot: GpuSlot::new(FakeRenderer {
                     id: 1,
                     lost: false,
                     surface_broken: false,
+                    restore_fails: false,
                     reported: false,
                     card: card(if matches!(next, Next::Software) {
                         "software"
@@ -421,6 +485,8 @@ mod tests {
                     budget: ResourceBudget::default(),
                     earlier: ResourceStats::default(),
                     textures: CpuTextures::new(),
+                    drop_panics: false,
+                    closed: false,
                     log: Rc::clone(&log),
                 }),
                 clock: ManualClock::new(),
@@ -431,22 +497,25 @@ mod tests {
                 kills_gpu: false,
                 exited: false,
                 messages: Vec::new(),
+                suspended: false,
+                touching: false,
+                wait_restarted: Vec::new(),
             };
             serve_gpu(&mut host);
             assert_eq!(host.take(), [""; 0], "GPU còn sống thì không làm gì");
             host
         }
 
-        fn lose(&mut self) {
+        pub(in crate::platform) fn lose(&mut self) {
             self.slot.renderer_mut().expect("có GPU").lost = true;
         }
 
-        fn take(&self) -> Vec<String> {
+        pub(in crate::platform) fn take(&self) -> Vec<String> {
             self.log.take()
         }
 
         /// Chạy vòng lặp `seconds` giây, thức mỗi 10 ms; trả nhật ký kèm mốc ms.
-        fn run(&mut self, seconds: u64) -> Vec<String> {
+        pub(in crate::platform) fn run(&mut self, seconds: u64) -> Vec<String> {
             let mut seen = Vec::new();
             for step in 0..seconds * 100 {
                 serve_gpu(self);
@@ -493,11 +562,14 @@ mod tests {
                 id: self.created,
                 lost: false,
                 surface_broken: false,
+                restore_fails: false,
                 reported: false,
                 card,
                 budget: ResourceBudget::default(),
                 earlier: ResourceStats::default(),
                 textures: CpuTextures::new(),
+                drop_panics: false,
+                closed: false,
                 log: Rc::clone(&self.log),
             }))
         }
@@ -505,6 +577,9 @@ mod tests {
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
             let name = match event {
                 PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Frame",
+                PlatformEvent::Frame(FrameOutcome::GpuError(Error::Surface(_))) => "Frame(surface)",
+                PlatformEvent::Resized { .. } => "Resized",
+                PlatformEvent::PointerLeft => "Touch",
                 PlatformEvent::GpuRestored => "GpuRestored",
                 PlatformEvent::TextureStatus { status, .. } => {
                     assert_ne!(status, TextureStatus::Pending);
@@ -533,7 +608,43 @@ mod tests {
         }
     }
 
-    fn device_error() -> Next {
+    impl SuspendHost for Host {
+        fn mark_suspended(&mut self, suspended: bool, _now: Instant) -> bool {
+            std::mem::replace(&mut self.suspended, suspended) != suspended
+        }
+
+        /// Hai sự kiện, như `TouchPointer::cancel`.
+        fn cancel_touch(&mut self) -> Vec<PlatformEvent> {
+            let count = if std::mem::take(&mut self.touching) {
+                2
+            } else {
+                0
+            };
+            vec![PlatformEvent::PointerLeft; count]
+        }
+
+        /// `create` ghi nhật ký; ở đây `create` chưa được gọi thì mới đúng thứ tự.
+        fn restart_opening(&mut self, now: Instant) {
+            assert!(!self.log.borrow().contains(&"create".into()));
+            self.wait_restarted.push(now);
+        }
+
+        fn measure(&mut self, _now: Instant) -> Option<((u32, u32), PlatformEvent)> {
+            let size = Size::new(8.0, 6.0);
+            let scale_factor = 1.0;
+            Some(((8, 6), PlatformEvent::Resized { size, scale_factor }))
+        }
+
+        fn update_pressure(&mut self, _now: Instant) {
+            self.log.borrow_mut().push("pressure".into());
+        }
+
+        fn arm_alarm(&mut self) {
+            self.log.borrow_mut().push("alarm".into());
+        }
+    }
+
+    pub(in crate::platform) fn device_error() -> Next {
         Next::Fails(Error::Device("not ready".into()))
     }
 
@@ -865,6 +976,31 @@ mod tests {
         host.slot.suspend(host.clock.now());
         host.slot.resume(host.clock.now());
         assert_eq!(host.run(60), ["0 create", "0 GpuRestored", "0 frame"]);
+    }
+
+    /// wgpu có thể panic lúc thả bộ vẽ của một GPU đã mất (issue #311): cửa sổ và ứng dụng sống tiếp, được báo một lần, và không
+    /// device nào được tạo nữa vì device cũ có thể còn sống.
+    #[test]
+    fn a_panic_while_dropping_the_old_renderer_gives_up_for_good() {
+        let mut host = Host::new(Next::Real);
+        host.slot.renderer_mut().expect("có GPU").drop_panics = true;
+        host.lose();
+        assert_eq!(
+            host.run(60),
+            ["0 Frame", "0 drop 1", "0 Unavailable(device)"]
+        );
+        // Qua `GpuHost::log`, để web cũng thấy.
+        assert_eq!(host.messages.len(), 1, "{:?}", host.messages);
+        assert!(host.messages[0].contains("giving up on the lost GPU"));
+        assert!(matches!(
+            host.slot.resources().create_texture(&pixel()),
+            Err(Error::DeviceLost(_))
+        ));
+        host.slot.nudge(host.clock.now());
+        assert_eq!(host.run(60), [""; 0], "focus không thử lại");
+        host.slot.suspend(host.clock.now());
+        host.slot.resume(host.clock.now());
+        assert_eq!(host.run(60), [""; 0], "chạy lại cũng không");
     }
 
     #[test]

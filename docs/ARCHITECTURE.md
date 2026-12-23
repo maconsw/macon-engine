@@ -36,7 +36,7 @@ flowchart TD
     Rend -->|"Gpu::draw: luôn đường D"| DF["gpu/draw.rs: Gpu::draw_frame"]
     Off -->|"output = R nếu bật"| DF
     DF --> Build["build_layer / add_list: instance, BatchPlan, damage"]
-    Build --> Plan["gpu/plan.rs: FramePlan dựng, validate (K1-K13)"]
+    Build --> Plan["gpu/plan.rs: FramePlan dựng, validate (K1-K14)"]
     Plan --> Enc["encode_plan / encode_pass: pipeline + shader WGSL"]
     Enc --> Sub["gpu/context.rs: Gpu::submit_frame (một submit)"]
     Sub --> Pres["surface: queue.present"]
@@ -86,7 +86,7 @@ flowchart TD
      vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
    - `DamageTracker::finish` cho `FrameDamage`; chỉ khi có `R`: `choose_path` (`admit`, `Retained::select`);
    - kế hoạch khung: `sealed_plan` → `frame_plan` dựng `FramePlan` (`gpu/plan.rs`: `new`, `tree`, `declare`,
-     `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K13); lỗi thì dựng lại một lần (`Rejected` →
+     `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K14); lỗi thì dựng lại một lần (`Rejected` →
      `Revalidate`);
    - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
      pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
@@ -168,12 +168,14 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Mất device: đường cửa sổ trả lỗi GPU ở khung đó (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
-- Tự phục hồi (chỉ cửa sổ): `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `resume_window`, phát nốt `TextureStatus`,
+- Tự phục hồi (chỉ cửa sổ): `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `suspend::resume`, phát nốt `TextureStatus`,
   thả cả `Renderer`, rồi tạo `Renderer` mới từ cùng cửa sổ. Lịch thử và giới hạn: `GpuRecovery` (`runtime/gpu_recovery.rs`). Bộ vẽ
   mới chỉ nhận ngân sách và bộ đếm cộng dồn (`Handover`); lúc chưa có nó, `LostGpu` trả lời các lời gọi texture. Bề mặt không
   cứu được (`rebuild_reason`, `restore_surface`, `gpu/surface.rs`) đi cùng đường. Ứng dụng bị treo (di động) thì lịch thử dừng tới
-  lúc chạy lại. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU được xin (`Runner::poll_renderer`), lần
-  thử đó được hỏi lại khi `Waker` đánh thức vòng lặp. Trình duyệt không trả lời trong `ANSWER_LIMIT` (30 s,
+  lúc chạy lại (`platform/suspend.rs`: thứ tự các bước lúc treo và chạy lại). Tạo bộ vẽ (native), và thả bộ vẽ đã mất
+  GPU, giữ khoá GPU; wgpu panic lúc thả thì `GpuSlot::discard` bắt lại và thôi hẳn. Headless chỉ giả lập:
+  `InputScript::with_gpu_loss` → `Driver::lose_gpu`. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU
+  được xin (`Runner::poll_renderer`), lần thử đó được hỏi lại khi `Waker` đánh thức vòng lặp. Trình duyệt không trả lời trong `ANSWER_LIMIT` (30 s,
   `platform/opening.rs`; không tính thời gian trang bị treo) thì lần đó hỏng với `Error::Device`.
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
@@ -221,7 +223,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
 | Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
 | Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; cùng các lời gọi đó trên `Context` (cửa sổ, headless), trừ `flush_resources`, kèm sự kiện `TextureStatus`; vẽ bằng `Primitive::Image`; cửa sổ thật chưa kiểm | `src/offscreen/texture_tests.rs`, `src/offscreen/texture_status_tests.rs`, `src/gpu/service_tests.rs`, `src/headless/resource_tests.rs`, `tests/texture_context.rs`, `tests/image.rs`; SDK mục 5, hai phần "Texture của ứng dụng"; `changes/WP-T1.md`, `changes/WP-T2.md`, `changes/WP-T3.md`, `changes/WP-IMG.md` |
-| Cảnh 3D (ADR 0020, chấp nhận hướng) | Chưa có | Chỉ có phần CPU `pub(crate)`: lưới, camera, tia chọn (`graphics/scene3d.rs`) và bộ đọc `.glb` (`graphics/scene3d/gltf_load.rs`), bộ vẽ chuẩn (`graphics/scene3d_ref.rs`), đều chỉ biên dịch trong test. Chưa vẽ trên GPU, chưa có API | `src/graphics/scene3d/tests.rs`, `src/graphics/scene3d/gltf_load/tests.rs`, `src/graphics/scene3d_ref/tests.rs` |
+| Cảnh 3D (ADR 0020, chấp nhận hướng) | Chưa có | Chỉ có phần CPU `pub(crate)`: lưới, camera, tia chọn (`graphics/scene3d.rs`) và bộ đọc `.glb` (`graphics/scene3d/gltf_load.rs`), bộ vẽ chuẩn (`graphics/scene3d_ref.rs`), đều chỉ biên dịch trong test. Pool và kế hoạch khung đã nhận target depth (`gpu/targets`, `gpu/plan.rs` K14), chưa khung nào dùng. Chưa vẽ trên GPU, chưa có API | `src/graphics/scene3d/tests.rs`, `src/graphics/scene3d/gltf_load/tests.rs`, `src/graphics/scene3d_ref/tests.rs` |
 | Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
 | Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |
 | Profiler khung, thời gian GPU | Hoạt động | `FrameStats`, `ProfileLevel::GpuTimings`, `FrameReport`; profiler cửa sổ mới kiểm tay | `tests/headless.rs`, `src/offscreen/stats_tests.rs`; SDK "Profiler khung", "Cần kiểm tay" |

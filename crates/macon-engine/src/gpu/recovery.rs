@@ -43,7 +43,7 @@ pub(crate) struct Recovery {
 }
 
 /// Phản ứng với kết quả `get_current_texture` không có khung; `failures_before` là số lần thất bại
-/// liên tiếp trước lần này.
+/// liên tiếp cùng loại trước lần này (`FrameFailures::before`).
 pub(crate) fn recovery_after(
     result: &wgpu::CurrentSurfaceTexture,
     failures_before: u32,
@@ -70,6 +70,37 @@ pub(crate) fn recovery_after(
             reconfigure: false,
             redraw: false,
         },
+    }
+}
+
+/// Các lần liên tiếp không lấy được khung, từ khung lấy được gần nhất. `Lost` đếm riêng: hết lượt của nó thì cả bộ vẽ bị thay và
+/// ứng dụng mất texture (`rebuild_reason`), nên lần bị che hay hết giờ không được dùng hộ lượt đó.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct FrameFailures {
+    lost: u32,
+    other: u32,
+}
+
+impl FrameFailures {
+    /// Số lần thất bại trước lần `result` này, để so với `MAX_FRAME_RETRIES`.
+    pub(super) fn before(self, result: &wgpu::CurrentSurfaceTexture) -> u32 {
+        match frame_status(result) {
+            FrameStatus::Recreate => self.lost,
+            _ => self.other,
+        }
+    }
+
+    /// Ghi thêm lần thất bại `result`.
+    pub(super) fn note(&mut self, result: &wgpu::CurrentSurfaceTexture) {
+        match frame_status(result) {
+            FrameStatus::Recreate => self.lost += 1,
+            _ => self.other += 1,
+        }
+    }
+
+    /// Một loại đã hết lượt thử: vòng liên tục thôi tự vẽ.
+    pub(super) fn exhausted(self) -> bool {
+        self.lost.max(self.other) >= MAX_FRAME_RETRIES
     }
 }
 
@@ -145,6 +176,38 @@ mod tests {
         assert!(!recovery_after(&T::Lost, MAX_FRAME_RETRIES).redraw);
         // Vẫn cấu hình lại để lần sau (do sự kiện khác) có thể thành công.
         assert!(recovery_after(&T::Lost, MAX_FRAME_RETRIES).reconfigure);
+    }
+
+    /// Hết lượt vì `Lost` thì cả bộ vẽ bị thay và texture của ứng dụng mất: lần bị che hay hết giờ trước đó không được tính vào.
+    #[test]
+    fn a_lost_surface_has_its_own_retries() {
+        use wgpu::CurrentSurfaceTexture as T;
+        for other in [T::Occluded, T::Timeout, T::Outdated, T::Validation] {
+            let mut failures = FrameFailures::default();
+            for _ in 0..MAX_FRAME_RETRIES {
+                failures.note(&other);
+            }
+            assert!(failures.exhausted(), "{other:?}");
+            assert_eq!(failures.before(&T::Lost), 0, "{other:?}");
+            assert_eq!(failures.before(&T::Timeout), MAX_FRAME_RETRIES);
+        }
+    }
+
+    /// Bề mặt lúc `Lost` lúc hết giờ vẫn dừng: mỗi loại có trần riêng, loại kia không đặt lại nó.
+    #[test]
+    fn alternating_failures_still_stop() {
+        use wgpu::CurrentSurfaceTexture as T;
+        let mut failures = FrameFailures::default();
+        let mut redraws = 0;
+        for _ in 0..50 {
+            for result in [T::Lost, T::Timeout] {
+                let redraw = recovery_after(&result, failures.before(&result)).redraw;
+                redraws += u32::from(redraw);
+                failures.note(&result);
+            }
+        }
+        assert_eq!(redraws, 2 * MAX_FRAME_RETRIES);
+        assert!(failures.exhausted());
     }
 
     #[test]
