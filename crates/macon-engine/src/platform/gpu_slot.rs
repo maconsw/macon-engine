@@ -215,6 +215,13 @@ pub(super) trait GpuHost {
     /// Phát một sự kiện; `true` nếu ứng dụng đã thoát.
     fn dispatch(&mut self, event: PlatformEvent) -> bool;
     fn request_frame(&mut self);
+    /// Một dòng nhật ký phục hồi GPU: ra console trên web (`stderr` không đi đâu cả), ra `stderr` nơi khác.
+    fn log(&mut self, message: &str) {
+        #[cfg(target_arch = "wasm32")]
+        super::web::warn(message);
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("{message}");
+    }
 }
 
 /// Thay bộ vẽ đã hỏng, và chạy lần thử tạo lại đã đến hẹn. Vòng lặp gọi nó giữa hai sự kiện, không trong `App::event`: nhờ
@@ -253,7 +260,7 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
             return;
         };
         if let Err(error) = slot.discard(reason, now) {
-            eprintln!("macon-engine: giving up on the lost GPU: {error}");
+            host.log(&format!("macon-engine: giving up on the lost GPU: {error}"));
             host.dispatch(PlatformEvent::GpuUnavailable(error));
             return;
         }
@@ -280,7 +287,7 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     let (reason, before) = (&slot.lost.reason, &slot.card);
     match created {
         Ok(mut renderer) => {
-            eprintln!(
+            let message = format!(
                 "macon-engine: GPU restored on {} at attempt {number}, was {before}, after: {reason}",
                 renderer.card()
             );
@@ -288,19 +295,22 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
             slot.card = renderer.card().clone();
             slot.renderer = Some(renderer);
             slot.recovery.restored(now);
+            host.log(&message);
             if !host.dispatch(PlatformEvent::GpuRestored) {
                 host.request_frame();
             }
         }
         Err(CreateError { error, card }) => {
             let tried = card.as_ref().map_or("no card".into(), Card::to_string);
-            eprintln!(
+            let message = format!(
                 "macon-engine: GPU recovery attempt {number} failed on {tried} ({error}), was {before}, after: {reason}"
             );
             // Đúng card cũ mà không còn chạy được cấu hình này thì thử lại cũng vậy. Card khác thì card cũ có thể chỉ tạm vắng
             // mặt: thử tiếp. Không trường hợp nào âm thầm hạ chất lượng.
             let permanent = matches!(error, Error::Unsupported(_)) && card.as_ref() == Some(before);
-            if slot.recovery.failed(permanent) {
+            let give_up = slot.recovery.failed(permanent);
+            host.log(&message);
+            if give_up {
                 host.dispatch(PlatformEvent::GpuUnavailable(error));
             }
         }
@@ -442,16 +452,19 @@ pub(super) mod tests {
     pub(in crate::platform) struct Host {
         pub(in crate::platform) slot: GpuSlot<FakeRenderer>,
         pub(in crate::platform) clock: ManualClock,
-        next: Next,
+        pub(in crate::platform) next: Next,
         log: Log,
         created: u32,
         pub(in crate::platform) exit_on: &'static str,
         /// GPU mới mất ngay trong lúc ứng dụng nhận `GpuRestored`.
         kills_gpu: bool,
         exited: bool,
+        messages: Vec<String>,
         suspended: bool,
         /// Có lần chạm đang dở.
         pub(in crate::platform) touching: bool,
+        /// Các lúc hạn chờ GPU được đếm lại.
+        pub(in crate::platform) wait_restarted: Vec<Instant>,
     }
 
     impl Host {
@@ -483,8 +496,10 @@ pub(super) mod tests {
                 exit_on: "",
                 kills_gpu: false,
                 exited: false,
+                messages: Vec::new(),
                 suspended: false,
                 touching: false,
+                wait_restarted: Vec::new(),
             };
             serve_gpu(&mut host);
             assert_eq!(host.take(), [""; 0], "GPU còn sống thì không làm gì");
@@ -587,6 +602,10 @@ pub(super) mod tests {
         fn request_frame(&mut self) {
             self.log.borrow_mut().push("frame".into());
         }
+
+        fn log(&mut self, message: &str) {
+            self.messages.push(message.to_owned());
+        }
     }
 
     impl SuspendHost for Host {
@@ -602,6 +621,12 @@ pub(super) mod tests {
                 0
             };
             vec![PlatformEvent::PointerLeft; count]
+        }
+
+        /// `create` ghi nhật ký; ở đây `create` chưa được gọi thì mới đúng thứ tự.
+        fn restart_opening(&mut self, now: Instant) {
+            assert!(!self.log.borrow().contains(&"create".into()));
+            self.wait_restarted.push(now);
         }
 
         fn measure(&mut self, _now: Instant) -> Option<((u32, u32), PlatformEvent)> {
@@ -748,6 +773,25 @@ pub(super) mod tests {
                 assert_eq!(host.slot.next_attempt(), Some(second), "lần thứ hai");
             }
         }
+    }
+
+    /// Trên web `stderr` không đi đâu: mọi dòng nhật ký phục hồi phải qua `GpuHost::log`.
+    #[test]
+    fn recovery_is_logged_through_the_host() {
+        let mut host = Host::new(device_error());
+        host.lose();
+        serve_gpu(&mut host);
+        host.next = Next::Real;
+        host.run(1);
+        let messages = host.messages.join("\n");
+        assert_eq!(host.messages.len(), 2, "{messages}");
+        assert!(
+            host.messages[0].contains("GPU recovery attempt 1 failed"),
+            "{messages}"
+        );
+        let restored = &host.messages[1];
+        assert!(restored.contains("GPU restored on real ("), "{messages}");
+        assert!(restored.contains(" at attempt 2,"), "{messages}");
     }
 
     #[test]
@@ -945,6 +989,9 @@ pub(super) mod tests {
             host.run(60),
             ["0 Frame", "0 drop 1", "0 Unavailable(device)"]
         );
+        // Qua `GpuHost::log`, để web cũng thấy.
+        assert_eq!(host.messages.len(), 1, "{:?}", host.messages);
+        assert!(host.messages[0].contains("giving up on the lost GPU"));
         assert!(matches!(
             host.slot.resources().create_texture(&pixel()),
             Err(Error::DeviceLost(_))

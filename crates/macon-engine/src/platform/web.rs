@@ -24,19 +24,21 @@ const ERROR: &str = "data-macon-error";
 /// CSS của canvas, `config.title` thành thuộc tính `alt`, `config.frame` không có tác dụng.
 ///
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
-/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Chữ trong `data-macon-error` chỉ để người đọc, mã của
+/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Trình duyệt không trả lời yêu cầu GPU trong 30 giây
+/// thì là `failed`. Lỗi mà hàm trả ngay cũng ghi `failed`, trừ khi canvas đã mang trạng thái của lần chạy khác. Chữ trong `data-macon-error` chỉ để người đọc, mã của
 /// trang không nên phân tích nó. Trang phải bỏ qua giá trị `data-macon-state` lạ.
 ///
 /// Mất GPU: engine tự xin lại, cũng bất đồng bộ, và báo như trên native (`GpuRestored`, `GpuUnavailable`); thuộc tính
-/// `data-macon-state` giữ `ready`. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
+/// `data-macon-state` giữ `ready`, nhật ký phục hồi ra console. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
 /// tiếp.
 ///
-/// Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước khi vẽ chữ), IME, clipboard, chạm, gỡ khỏi trang. Lỗi
+/// Chạm: ngón đầu tiên đóng vai nút chính của chuột. Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước
+/// khi vẽ chữ), IME, clipboard, nhiều ngón, gỡ khỏi trang. Lỗi
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
 /// # Errors
 /// `Error::Window` nếu trang không có canvas nào mang id đó; `Error::EventLoop` nếu trang đã có một vòng lặp. Lỗi khởi
-/// tạo GPU tới sau khi hàm đã trả về nên chỉ có ở trang và console.
+/// tạo GPU (kể cả không được trả lời) tới sau khi hàm đã trả về nên chỉ có ở trang và console.
 pub fn run_on_canvas(
     canvas_id: &str,
     config: WindowConfig,
@@ -44,7 +46,11 @@ pub fn run_on_canvas(
 ) -> Result<(), Error> {
     let started = start(canvas_id, config, app);
     if let Err(error) = &started {
-        log_error(error);
+        // Canvas đã mang trạng thái là của một lần chạy khác trên trang: không đè lên nó.
+        let canvas = find_canvas(canvas_id)
+            .ok()
+            .filter(|canvas| !canvas.has_attribute(STATE));
+        failed(canvas.as_ref(), error);
     }
     started
 }
@@ -53,10 +59,11 @@ fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Resu
     let canvas = find_canvas(canvas_id)?;
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let attributes = Window::default_attributes().with_canvas(Some(canvas));
+    let attributes = Window::default_attributes().with_canvas(Some(canvas.clone()));
     // Trình duyệt không cho đọc font hệ thống (ADR 0018 QĐ-6).
     let text = TextSystem::deterministic();
-    let runner = Runner::new(&event_loop, attributes, config, app, text)?;
+    let mut runner = Runner::new(&event_loop, attributes, config, app, text)?;
+    runner.canvas = Some(canvas);
     event_loop.spawn_app(runner);
     Ok(())
 }
@@ -69,32 +76,37 @@ fn find_canvas(id: &str) -> Result<HtmlCanvasElement, Error> {
         .ok_or_else(|| Error::Window(format!("the page has no <canvas id=\"{id}\">")))
 }
 
-/// Ghi trạng thái khởi tạo lên canvas của `window`.
-fn set_state(window: &Window, state: &str) {
-    if let Some(canvas) = window.canvas() {
-        // Tên thuộc tính là hằng hợp lệ nên lời gọi không lỗi.
-        let _ = canvas.set_attribute(STATE, state);
-    }
+/// Ghi trạng thái khởi tạo lên canvas.
+fn set_state(canvas: &HtmlCanvasElement, state: &str) {
+    // Tên thuộc tính là hằng hợp lệ nên lời gọi không lỗi.
+    let _ = canvas.set_attribute(STATE, state);
 }
 
 /// Canvas đã có, GPU đang được xin.
 pub(super) fn opening(window: &Window) {
-    set_state(window, "starting");
+    if let Some(canvas) = window.canvas() {
+        set_state(&canvas, "starting");
+    }
 }
 
 /// Bộ vẽ đã sẵn sàng.
 pub(super) fn opened(window: &Window) {
-    set_state(window, "ready");
+    if let Some(canvas) = window.canvas() {
+        set_state(&canvas, "ready");
+    }
 }
 
-/// Khởi tạo thất bại; `window` là `None` khi chưa gắn được vào canvas.
-pub(super) fn failed(window: Option<&Window>, error: &Error) {
+/// Khởi tạo thất bại; `canvas` là `None` khi trang không có canvas để ghi.
+pub(super) fn failed(canvas: Option<&HtmlCanvasElement>, error: &Error) {
     log_error(error);
-    let Some(window) = window else { return };
-    if let Some(canvas) = window.canvas() {
-        let _ = canvas.set_attribute(ERROR, &error.to_string());
-    }
-    set_state(window, "failed");
+    let Some(canvas) = canvas else { return };
+    let _ = canvas.set_attribute(ERROR, &error.to_string());
+    set_state(canvas, "failed");
+}
+
+/// Cảnh báo ra console của trình duyệt (nhật ký phục hồi GPU).
+pub(super) fn warn(message: &str) {
+    web_sys::console::warn_1(&message.into());
 }
 
 /// `stderr` không đi đâu trên `wasm32-unknown-unknown`: lỗi phải ra console.
