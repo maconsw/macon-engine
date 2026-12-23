@@ -1,6 +1,6 @@
 //! Soak cửa sổ thật: vẽ liên tục trong N giây, in số khung, RSS, bộ nhớ GPU engine giữ và lỗi khung theo chu kỳ.
 //!
-//! `cargo run --release --example soak_window -- [--seconds 60] [--report 10] [--max-growth-mib 32]`
+//! `cargo run --release --example soak_window -- [--seconds 60] [--report 10] [--max-growth-mib 32] [--max-stall 10]`
 //!
 //! - Cần màn hình (Linux không màn hình: Xvfb). Cảnh mỗi khung giống `soak`; chế độ vẽ `RedrawMode::Continuous`.
 //! - **Đổi cỡ và thu nhỏ/khôi phục KHÔNG tự động được**: API công khai (`Context`, `App`, `WindowConfig`) không có lệnh
@@ -11,10 +11,12 @@
 //! - Kết thúc đo RSS MỚI ngay trong vòng lặp, khi cửa sổ và bộ vẽ còn sống, rồi so với RSS sau 20% thời gian đầu.
 //! - "Khung" để xét đạt/trượt là khung ĐÃ PRESENT: lượt vẽ mà engine báo `Frame` (không present, thử lại, hết tài
 //!   nguyên, lỗi GPU) không được tính.
-//! - Thoát mã 1 khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
-//!   không present khung nào; hai chu kỳ báo cáo liền nhau không có khung (treo vẽ; vì vậy mỗi lần thu nhỏ/che phải
-//!   ngắn hơn một chu kỳ); lúc kết thúc đã quá một chu kỳ báo cáo (tối đa nửa `--seconds`) không có khung; cửa sổ bị
-//!   đóng trước hạn; hoặc vòng lặp không trả về sau `--seconds` + 120 s (treo, do luồng canh).
+//! - Trượt NGAY (in `FAIL t=..s: lý do`, thoát vòng lặp, không đợi hết giờ) khi: cửa sổ bị thu nhỏ (`Resized` cỡ 0),
+//!   hoặc quá `--max-stall` giây (mặc định 10) không present khung nào (ẩn, che mà hệ điều hành ngừng cấp khung, treo
+//!   vẽ, máy ngủ). Cửa sổ bị che mà vẫn present được (vd. Windows) thì KHÔNG phát hiện được.
+//! - Thoát mã 1 còn khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
+//!   không present khung nào; cửa sổ bị đóng trước hạn; hoặc vòng lặp không trả về sau `--seconds` + 120 s (treo, do
+//!   luồng canh).
 //! - RSS không đo được (ngoài Windows/Linux): in `n/a` và không kết luận về rò rỉ.
 //! - Không có adapter: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
 
@@ -29,8 +31,8 @@ use soak_common::{SIZE, arg_value, rss_mib, scene};
 
 /// Thời gian dư sau `--seconds` trước khi luồng canh coi là treo (gồm cả lúc tạo GPU).
 const HANG_GRACE: Duration = Duration::from_secs(120);
-/// Số chu kỳ báo cáo liền nhau không có khung nào thì coi là treo vẽ.
-const MAX_IDLE_INTERVALS: u32 = 2;
+/// `--max-stall` mặc định: số giây không present khung nào thì trượt.
+const DEFAULT_MAX_STALL_SECS: u64 = 10;
 
 /// Số liệu của cả lượt chạy.
 #[derive(Debug, Default)]
@@ -46,21 +48,43 @@ struct Summary {
     retries: u64,
     exhausted: u64,
     gpu_errors: u64,
-    /// Chuỗi dài nhất các chu kỳ báo cáo liền nhau không có khung nào.
-    longest_idle: u32,
     baseline_mib: Option<f64>,
     peak_mib: f64,
     final_mib: Option<f64>,
-    /// Thời gian từ khung present cuối tới lúc kết thúc.
-    tail_gap: Duration,
-    /// Đuôi không khung dài hơn mức này là trượt.
-    tail_limit: Duration,
+    /// Lý do cửa sổ làm hỏng lượt chạy (kèm thời điểm); có thì dừng ngay.
+    fault: Option<String>,
+}
+
+/// Cỡ cửa sổ (dp) vừa báo có làm trượt không: thu nhỏ thì báo cỡ 0.
+fn minimized_fault(width: f32, height: f32) -> Option<String> {
+    (width <= 0.0 || height <= 0.0)
+        .then(|| format!("cửa sổ bị thu nhỏ (Resized {width}x{height} dp)"))
+}
+
+/// Khoảng `gap` không present khung nào có làm trượt không.
+fn stall_fault(gap: Duration, max_stall: Duration) -> Option<String> {
+    (gap > max_stall).then(|| {
+        format!(
+            "không present khung nào trong {:.1} s, quá --max-stall {} s (cửa sổ bị ẩn/che hoặc ngừng vẽ)",
+            gap.as_secs_f64(),
+            max_stall.as_secs()
+        )
+    })
+}
+
+/// Lúc hẹn thức kế tiếp: mốc báo cáo, mốc kết thúc, hoặc lúc khung present cuối (`seen`) vừa quá cũ.
+fn next_wake(next_report: Instant, end: Instant, seen: Instant, max_stall: Duration) -> Instant {
+    // Dư 1 ms: thức đúng mốc thì khoảng cách mới bằng giới hạn, chưa quá.
+    let stale = seen + max_stall + Duration::from_millis(1);
+    next_report.min(end).min(stale)
 }
 
 /// Mọi lý do làm lượt chạy trượt; rỗng là đạt.
 fn failures(s: &Summary, max_growth: f64) -> Vec<String> {
     let mut out = Vec::new();
-    if !s.completed {
+    if let Some(fault) = &s.fault {
+        out.push(fault.clone());
+    } else if !s.completed {
         out.push("dừng trước khi đủ thời lượng".to_string());
     }
     if s.presented == 0 {
@@ -68,20 +92,9 @@ fn failures(s: &Summary, max_growth: f64) -> Vec<String> {
             "không present được khung nào ({} lượt vẽ)",
             s.frames
         ));
-    } else if s.tail_gap > s.tail_limit {
-        out.push(format!(
-            "không present khung nào trong {} s cuối",
-            s.tail_gap.as_secs()
-        ));
     }
     if s.gpu_errors > 0 {
         out.push(format!("{} khung lỗi GPU", s.gpu_errors));
-    }
-    if s.longest_idle >= MAX_IDLE_INTERVALS {
-        out.push(format!(
-            "{} chu kỳ báo cáo liền nhau không có khung",
-            s.longest_idle
-        ));
     }
     match (s.baseline_mib, s.final_mib) {
         (Some(base), Some(end)) if end - base > max_growth => {
@@ -102,7 +115,7 @@ struct SoakWindow<'a> {
     next_report: Instant,
     last_report: Instant,
     window_frames: u64,
-    idle: u32,
+    max_stall: Duration,
     /// Lượt vẽ đang chờ: `Frame` (nếu có) tới ngay sau `RedrawRequested`; không có nghĩa là đã present.
     pending: Option<Instant>,
     last_presented: Option<Instant>,
@@ -120,9 +133,45 @@ impl SoakWindow<'_> {
     /// Tính lượt vẽ đang chờ (nếu còn) là một khung đã present.
     fn settle(&mut self) {
         if let Some(at) = self.pending.take() {
+            self.check_gap(at);
             self.out.presented += 1;
             self.window_frames += 1;
             self.last_presented = Some(at);
+        }
+    }
+
+    /// Trượt nếu từ khung present cuối (chưa có thì từ lúc bắt đầu) tới `now` đã quá `--max-stall`.
+    fn check_gap(&mut self, now: Instant) {
+        if let Some(since) = self.last_presented.or(self.start)
+            && let Some(reason) = stall_fault(now.saturating_duration_since(since), self.max_stall)
+        {
+            self.fail(now, reason);
+        }
+    }
+
+    /// Kiểm định kỳ, kể cả khi không còn lượt vẽ nào.
+    fn check_stall(&mut self, now: Instant) {
+        self.settle();
+        self.check_gap(now);
+    }
+
+    /// Ghi nhận cỡ cửa sổ vừa báo.
+    fn resized(&mut self, now: Instant, width: f32, height: f32) {
+        self.out.resizes += 1;
+        if let Some(reason) = minimized_fault(width, height) {
+            self.fail(now, reason);
+        }
+    }
+
+    /// In ngay lý do trượt đầu tiên kèm thời điểm; vòng lặp thoát sau sự kiện này.
+    fn fail(&mut self, now: Instant, reason: String) {
+        if self.out.fault.is_none() {
+            let at = self
+                .start
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+            let message = format!("t={:.1}s: {reason}", at.as_secs_f64());
+            eprintln!("FAIL {message}");
+            self.out.fault = Some(message);
         }
     }
 
@@ -146,16 +195,11 @@ impl SoakWindow<'_> {
 
     /// Kết thúc đủ thời lượng.
     fn finish(&mut self, now: Instant) {
-        self.settle();
-        if let Some(since) = self.last_presented.or(self.start) {
-            self.out.tail_gap = now.saturating_duration_since(since);
-        }
-        // Một lần ẩn hợp lệ ngắn hơn một chu kỳ báo cáo; chu kỳ dài hơn nửa lượt chạy thì lấy nửa lượt chạy.
-        self.out.tail_limit = self.report.min(self.seconds / 2);
-        self.out.completed = true;
+        self.check_stall(now);
+        self.out.completed = self.out.fault.is_none();
     }
 
-    /// In một dòng báo cáo và cập nhật chuỗi chu kỳ không có khung.
+    /// In một dòng báo cáo.
     fn print_report(&mut self, now: Instant, elapsed: Duration, ctx: &Context) {
         self.settle();
         let rss = rss_mib();
@@ -179,19 +223,18 @@ impl SoakWindow<'_> {
             stats.gpu_bytes_held,
             stats.glyph_cache_entries,
         );
-        self.idle = if self.window_frames == 0 {
-            self.idle + 1
-        } else {
-            0
-        };
-        self.out.longest_idle = self.out.longest_idle.max(self.idle);
         self.window_frames = 0;
         self.last_report = now;
     }
 
-    /// Hẹn lần thức kế tiếp: mốc báo cáo hoặc mốc kết thúc, cái nào tới trước.
+    /// Hẹn lần thức kế tiếp (xem `next_wake`).
     fn schedule(&self, start: Instant, ctx: &mut Context) {
-        let next = self.next_report.min(start + self.seconds);
+        let next = next_wake(
+            self.next_report,
+            start + self.seconds,
+            self.last_presented.unwrap_or(start),
+            self.max_stall,
+        );
         if let Err(e) = ctx.set_timer_after(next.saturating_duration_since(Instant::now())) {
             eprintln!("không hẹn giờ được: {e}");
             ctx.exit();
@@ -210,6 +253,10 @@ impl SoakWindow<'_> {
                 self.next_report += self.report;
             }
         }
+        self.check_stall(now);
+        if self.out.fault.is_some() {
+            return;
+        }
         if elapsed >= self.seconds {
             // Đo ở đây, khi cửa sổ và bộ vẽ còn sống: sau `platform::run` chúng đã bị huỷ.
             self.out.final_mib = rss_mib();
@@ -227,7 +274,6 @@ impl App for SoakWindow<'_> {
         match event {
             PlatformEvent::CloseRequested => ctx.exit(),
             PlatformEvent::Resized { size, scale_factor } => {
-                self.out.resizes += 1;
                 if self.start.is_none() {
                     println!(
                         "cửa sổ {}x{} dp, scale {scale_factor}",
@@ -240,6 +286,7 @@ impl App for SoakWindow<'_> {
                     ctx.set_redraw_mode(RedrawMode::Continuous);
                     self.schedule(now, ctx);
                 }
+                self.resized(Instant::now(), size.width, size.height);
                 ctx.request_redraw();
             }
             PlatformEvent::RedrawRequested => {
@@ -257,6 +304,9 @@ impl App for SoakWindow<'_> {
             PlatformEvent::Timer(_) => self.tick(ctx),
             _ => {}
         }
+        if self.out.fault.is_some() {
+            ctx.exit();
+        }
     }
 }
 
@@ -265,6 +315,7 @@ fn main() -> Result<(), Error> {
     let seconds: u64 = arg_value(&args, "--seconds", 60);
     let report: u64 = arg_value(&args, "--report", 10).max(1);
     let max_growth: f64 = arg_value(&args, "--max-growth-mib", 32.0);
+    let max_stall: u64 = arg_value(&args, "--max-stall", DEFAULT_MAX_STALL_SECS).max(1);
     println!("soak cửa sổ: {seconds} s, báo cáo mỗi {report} s");
 
     // Vòng lặp treo thì hẹn giờ trong app không chạy: canh từ luồng riêng.
@@ -287,7 +338,7 @@ fn main() -> Result<(), Error> {
         next_report: now,
         last_report: now,
         window_frames: 0,
-        idle: 0,
+        max_stall: Duration::from_secs(max_stall),
         pending: None,
         last_presented: None,
         out: &mut out,
@@ -348,22 +399,27 @@ mod tests {
         Duration::from_secs(n)
     }
 
-    /// Chạy giả `--seconds 90 --report 60`: mỗi giây một lượt vẽ, `outcome(giây)` là `Frame` engine báo (nếu có).
-    fn simulate(draw_until: u64, outcome: impl Fn(u64) -> Option<FrameOutcome>) -> Summary {
-        let start = Instant::now();
-        let mut out = Summary::default();
-        let mut app = SoakWindow {
+    /// Cửa sổ giả `--seconds 90 --report 60 --max-stall 10`.
+    fn window(start: Instant, out: &mut Summary) -> SoakWindow<'_> {
+        SoakWindow {
             seconds: secs(90),
             report: secs(60),
             start: Some(start),
             next_report: start + secs(60),
             last_report: start,
             window_frames: 0,
-            idle: 0,
+            max_stall: secs(10),
             pending: None,
             last_presented: None,
-            out: &mut out,
-        };
+            out,
+        }
+    }
+
+    /// Chạy giả: mỗi giây một lượt vẽ, `outcome(giây)` là `Frame` engine báo (nếu có).
+    fn simulate(draw_until: u64, outcome: impl Fn(u64) -> Option<FrameOutcome>) -> Summary {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = window(start, &mut out);
         for t in 0..draw_until {
             app.drawn(start + secs(t));
             if let Some(o) = outcome(t) {
@@ -426,7 +482,7 @@ mod tests {
             |s| s.completed = false,
             |s| s.presented = 0,
             |s| s.gpu_errors = 1,
-            |s| s.longest_idle = MAX_IDLE_INTERVALS,
+            |s| s.fault = Some("t=1.0s: x".to_string()),
             |s| s.final_mib = Some(132.5),
         ];
         for (i, broken) in cases.into_iter().enumerate() {
@@ -437,10 +493,67 @@ mod tests {
     }
 
     #[test]
-    fn one_idle_interval_and_unmeasured_rss_are_not_failures() {
+    fn unmeasured_rss_is_not_a_failure() {
         let mut s = healthy();
-        s.longest_idle = MAX_IDLE_INTERVALS - 1;
         s.final_mib = None;
         assert!(failures(&s, 32.0).is_empty());
+    }
+
+    #[test]
+    fn a_zero_sized_window_is_minimized() {
+        assert!(minimized_fault(0.0, 0.0).is_some());
+        assert!(minimized_fault(800.0, 0.0).is_some());
+        assert!(minimized_fault(0.0, 600.0).is_some());
+        assert!(minimized_fault(800.0, 600.0).is_none());
+    }
+
+    #[test]
+    fn only_a_gap_past_the_limit_is_a_stall() {
+        assert!(stall_fault(secs(10), secs(10)).is_none());
+        assert!(stall_fault(secs(10) + Duration::from_millis(1), secs(10)).is_some());
+    }
+
+    #[test]
+    fn minimizing_fails_at_once_with_the_time() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        window(start, &mut out).resized(start + secs(25), 0.0, 0.0);
+        let fault = out.fault.clone().unwrap_or_default();
+        assert!(fault.starts_with("t=25.0s: "), "{fault}");
+        assert_eq!(failures(&out, 32.0)[0], fault);
+    }
+
+    #[test]
+    fn a_stall_is_reported_without_any_further_frame() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = window(start, &mut out);
+        app.drawn(start + secs(5));
+        app.check_stall(start + secs(15));
+        assert_eq!(app.out.fault, None);
+        app.check_stall(start + secs(16));
+        let fault = out.fault.unwrap_or_default();
+        assert!(fault.starts_with("t=16.0s: "), "{fault}");
+    }
+
+    #[test]
+    fn a_stall_that_recovers_still_fails() {
+        let s = simulate(90, |t| {
+            (20..40)
+                .contains(&t)
+                .then_some(FrameOutcome::Success { presented: false })
+        });
+        assert!(s.fault.is_some());
+        assert!(!failures(&s, 32.0).is_empty());
+    }
+
+    #[test]
+    fn the_timer_wakes_when_the_last_frame_gets_too_old() {
+        let start = Instant::now();
+        let at = |n| start + secs(n);
+        let wake = next_wake(at(60), at(90), at(5), secs(10));
+        assert!(wake > at(15) && wake < at(16));
+        assert_eq!(next_wake(at(12), at(90), at(5), secs(10)), at(12));
+        assert_eq!(next_wake(at(60), at(14), at(5), secs(10)), at(14));
     }
 }
