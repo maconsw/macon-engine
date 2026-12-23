@@ -367,7 +367,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `InstanceBuffers` (`src/gpu/batch.rs:199`): `create` L202, `draw` L227
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
   - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
-  - `PixelRect` (`src/gpu/clip.rs:56`): `new` L58 (test-only), `full` L63, `from_clip` L74, `pixel_box` L92, `intersect` L102, `scissor` L111
+  - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `pixel_box` L132, `intersect` L142, `scissor` L151
   - `ClipPipelines` (`src/gpu/clip/pipelines.rs:69`): `new` L71, `ensure` L81, `get` L129, `bind_group` L139, `created` L161 (test-only)
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L145, `enter_rect` L156
@@ -448,7 +448,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 510
+- Test đơn vị trong module (`#[test]`): 512
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

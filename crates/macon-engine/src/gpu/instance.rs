@@ -30,7 +30,20 @@ const FAR_PX: f32 = 32_768.0;
 /// `f32`: hình dài từ 2^23 px làm mất phần lẻ của tâm pixel và mép bị mờ (#238), nên mép xa hơn `margin` ngoài đích
 /// được kéo về `margin`. `margin` lớn hơn bán kính cộng viền thì không pixel nào của đích đổi màu. Hình có hai mép
 /// trong khoảng đó, và gốc không hữu hạn, giữ nguyên.
+///
+/// Đường nhanh (issue #318): hai mép trong [`FAR_PX`] quanh đích thì cũng trong `margin`, vì `margin >= FAR_PX`.
+#[inline]
 fn axis_px(start: f32, length: f32, scale: f32, extent: u32, margin: f32) -> (f32, f32) {
+    let (x, w) = (start * scale, length.max(0.0) * scale);
+    if x >= -FAR_PX && x + w <= extent as f32 + FAR_PX {
+        return (x, w);
+    }
+    far_axis_px(start, length, scale, extent, margin)
+}
+
+/// Phần chậm của [`axis_px`], đúng cho mọi hình.
+#[inline(never)]
+fn far_axis_px(start: f32, length: f32, scale: f32, extent: u32, margin: f32) -> (f32, f32) {
     let (x, w) = (start * scale, length.max(0.0) * scale);
     let (low, high) = (-margin, extent as f32 + margin);
     if (x >= low && x + w <= high) || !start.is_finite() || !margin.is_finite() {
@@ -160,6 +173,61 @@ mod tests {
         // Hẳn ngoài đích: vẫn ngoài đích.
         assert_eq!(axis_px(1e10, 5.0, 1.0, 300, far), (300.0 + far, 0.0));
         assert!(axis_px(f32::NAN, 5.0, 1.0, 300, far).0.is_nan());
+    }
+
+    /// Đường nhanh của [`axis_px`] trả đúng từng bit như phần chậm, kể cả ở hai biên của nó.
+    #[test]
+    fn the_near_path_matches_the_far_path() {
+        let edge = FAR_PX;
+        let starts = [
+            0.0,
+            -0.0,
+            0.1,
+            299.9,
+            -7.3,
+            edge,
+            -edge,
+            -edge - 0.01,
+            edge + 300.0,
+            1e10,
+            -1e10,
+            f32::MAX,
+            f32::MIN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+        ];
+        let lengths = [
+            0.0,
+            -5.0,
+            0.3,
+            64.0,
+            300.0,
+            edge,
+            2.0 * edge + 300.0,
+            1e10,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for start in starts {
+            for length in lengths {
+                for scale in [0.5_f32, 1.0, 1.25, 3.0] {
+                    for extra in [0.0, 12.5, 1e6, f32::INFINITY, f32::NAN] {
+                        let margin = FAR_PX + extra;
+                        let got = axis_px(start, length, scale, 300, margin);
+                        let want = far_axis_px(start, length, scale, 300, margin);
+                        let same = |a: f32, b: f32| {
+                            a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+                        };
+                        assert!(
+                            same(got.0, want.0) && same(got.1, want.1),
+                            "{start} {length} {scale} {margin}: {got:?} {want:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
