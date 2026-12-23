@@ -76,14 +76,8 @@ fn font_by_name_finds_loaded_fonts_only() {
 fn covered_text_has_no_missing_or_fallback_glyphs() {
     let mut f = fonts();
     let p = f.primary;
-    assert_eq!(
-        report(&mut f, "abc", p),
-        GlyphReport {
-            glyphs: 3,
-            missing: 0,
-            fallback: 0
-        }
-    );
+    let r = report(&mut f, "abc", p);
+    assert_eq!((r.glyphs, r.missing, r.fallback), (3, 0, 0));
 }
 
 #[test]
