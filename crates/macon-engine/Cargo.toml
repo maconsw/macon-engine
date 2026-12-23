@@ -45,6 +45,11 @@ glam = { version = "0.34.4", default-features = false, features = ["std", "f64"]
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
 
+# Chỉ Android (WP-MOBILE M1): winit bắt chọn một loại Activity, thiếu thì `android-activity` dừng bằng `compile_error!`.
+# NativeActivity không cần Java hay Kotlin. Cargo gộp feature này với khai báo `winit` ở trên.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
+
 # Chỉ wasm32 (ADR 0018 QĐ-2): `crate::time::Instant` là `web_time::Instant` (std `Instant::now()` panic trên
 # wasm32-unknown-unknown; `winit` nền web nhận kiểu này). Cùng bản 1.x mà `winit` đã kéo trên web (MIT OR Apache-2.0).
 [target.'cfg(target_arch = "wasm32")'.dependencies]

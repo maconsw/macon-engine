@@ -8493,15 +8493,23 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 241,
+          "line": 257,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
         },
         {
           "class": "production",
+          "kind": "mod",
+          "line": 13,
+          "name": "android",
+          "path": "src/platform/mod.rs",
+          "vis": "pub"
+        },
+        {
+          "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8509,7 +8517,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 27,
+          "line": 29,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8517,7 +8525,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8525,7 +8533,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8533,7 +8541,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 38,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8541,7 +8549,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 29,
+          "line": 31,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8549,7 +8557,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 38,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8576,6 +8584,13 @@
           "doc": "Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.",
           "doc_items": [],
           "path": "src/platform/alarm.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.",
+          "doc_items": [],
+          "path": "src/platform/android.rs"
         },
         {
           "class": "production",
@@ -8755,11 +8770,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 293,
+          "line": 315,
           "methods": [
             {
               "class": "production",
-              "line": 294,
+              "line": 316,
               "name": "wake",
               "vis": ""
             }
@@ -8771,41 +8786,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 717,
+          "line": 739,
           "methods": [
             {
               "class": "production",
-              "line": 720,
+              "line": 742,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 724,
+              "line": 746,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 728,
+              "line": 750,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 732,
+              "line": 754,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 741,
+              "line": 763,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 745,
+              "line": 767,
               "name": "request_frame",
               "vis": ""
             }
@@ -8817,41 +8832,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 760,
+          "line": 782,
           "methods": [
             {
               "class": "production",
-              "line": 761,
+              "line": 783,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 788,
+              "line": 810,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 807,
+              "line": 829,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 819,
+              "line": 841,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 827,
+              "line": 849,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 853,
+              "line": 875,
               "name": "window_event",
               "vis": ""
             }
@@ -8960,7 +8975,7 @@
             "tests": 4
           }
         ],
-        "unit": 160
+        "unit": 161
       },
       "used_by": [],
       "visibility": "pub"
@@ -13100,7 +13115,7 @@
       ]
     }
   ],
-  "src_tests": 1639,
+  "src_tests": 1640,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

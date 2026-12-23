@@ -9,6 +9,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowId};
 
 mod alarm;
+#[cfg(target_os = "android")]
+pub mod android;
 mod clipboard;
 mod gpu_slot;
 mod input;
@@ -232,18 +234,38 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     )
 }
 
+/// Thông điệp của `run` trên Android.
+const ANDROID_NEEDS_APP: &str =
+    "platform::run cannot start on Android: call platform::android::run with the AndroidApp";
+
+/// Vì sao `run` không mở được cửa sổ trên đích này, nếu không mở được. Nhận `bool` để test được trên máy host.
+fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
+    if web {
+        Some(crate::error::WEB_UNSUPPORTED)
+    } else {
+        android.then_some(ANDROID_NEEDS_APP)
+    }
+}
+
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
 ///
 /// Trên `wasm32` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): vòng lặp này chặn luồng và
-/// khởi tạo GPU đồng bộ. Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở
+/// khởi tạo GPU đồng bộ. Trên Android cũng trả `Error::EventLoop` ngay: vòng lặp ở đó cần `AndroidApp`, dùng
+/// `platform::android::run`. Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở
 /// định dạng của bề mặt cửa sổ (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ
 /// GPU, `Error::DeviceLost` nếu mất thiết bị, còn lại `Error::Device`.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
-    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
-    if cfg!(target_arch = "wasm32") {
-        return Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()));
+    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
+    // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
+    if let Some(why) = run_refusal(cfg!(target_arch = "wasm32"), cfg!(target_os = "android")) {
+        return Err(Error::EventLoop(why.into()));
     }
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
+    run_on(event_loop, config, app)
+}
+
+/// Phần chung của `run` và `android::run`: chạy `app` trên vòng lặp winit đã tạo.
+fn run_on(event_loop: EventLoop<()>, config: WindowConfig, app: impl App) -> Result<(), Error> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut text = TextSystem::new()?;
     // Sổ cái bộ nhớ của vòng lặp (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
@@ -1075,6 +1097,17 @@ mod tests {
             initial_size(size, false),
             Some(LogicalSize::new(800.0, 600.0))
         );
+    }
+
+    /// `run` từ chối web (chưa hỗ trợ) và Android (vòng lặp cần `AndroidApp`, đi qua `platform::android::run`).
+    #[test]
+    fn run_refuses_the_targets_it_cannot_start_on() {
+        assert_eq!(run_refusal(false, false), None);
+        assert_eq!(
+            run_refusal(true, false),
+            Some(crate::error::WEB_UNSUPPORTED)
+        );
+        assert_eq!(run_refusal(false, true), Some(ANDROID_NEEDS_APP));
     }
 
     /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.

@@ -624,6 +624,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 - Tệp:
   - `src/platform/alarm.rs`: Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.
+  - `src/platform/android.rs`: Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
@@ -632,20 +633,21 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L241](../crates/macon-engine/src/platform/mod.rs#L241)
-  - `pub use`: `App` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `Context` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `PlatformEvent` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `RedrawMode` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `WindowCommand` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowConfig` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `WindowFrame` [L36](../crates/macon-engine/src/platform/mod.rs#L36)
+  - fn: `run` [L257](../crates/macon-engine/src/platform/mod.rs#L257)
+  - mod: `android` [L13](../crates/macon-engine/src/platform/mod.rs#L13)
+  - `pub use`: `App` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `Context` [L29](../crates/macon-engine/src/platform/mod.rs#L29), `PlatformEvent` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `RedrawMode` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `WindowCommand` [L38](../crates/macon-engine/src/platform/mod.rs#L38), `WindowConfig` [L31](../crates/macon-engine/src/platform/mod.rs#L31), `WindowFrame` [L38](../crates/macon-engine/src/platform/mod.rs#L38)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
   - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:31`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:293`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:717`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:760`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:315`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:739`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:782`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 160
+- Test đơn vị trong module (`#[test]`): 161
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
