@@ -4,7 +4,7 @@
 mép mượt, không tốn target.
 
 Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
-Đã làm c0, c1 (còn nợ P2) và c2; c3, c4 chưa. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c2 (gộp `main` ở `d1686f5b`);
+Đã làm c0, c1 (còn nợ P2) và c2; c3, c4 chưa. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c2 (gộp `main` ở `e62036d4`);
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
@@ -23,8 +23,8 @@ Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 001
 | `docs/RELEASE_ALPHA_BETA.md:14` | "**E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất" | Chỉ ghi "clip", không nói loại nào |
 | SCOPE v2, mục 1 (chủ dự án duyệt có điều kiện 2026-12-12) | "E5 Graphics 2D (ảnh, path, gradient trên GPU, MSAA, clip bo góc)" | Nêu đích danh |
 | SCOPE v2, mục 3, hàng 12 | "E5-CLIP-R … P1 … quyết định API (Q2)" | Trong phạm vi, ưu tiên sau ảnh; API chưa duyệt |
-| `docs/RELEASE_NOTES.md:157`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
-| `docs/RELEASE_NOTES.md:175` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Lúc lập kế hoạch danh sách còn thiếu cho Beta **không** có clip; c2 đã thêm |
+| `docs/RELEASE_NOTES.md:158`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
+| `docs/RELEASE_NOTES.md:176` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Lúc lập kế hoạch danh sách còn thiếu cho Beta **không** có clip; c2 đã thêm |
 
 Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Q1 (mục 9) đã chốt: clip bo góc là
 điều kiện Beta. Clip theo path không nằm trong điều kiện Beta: SCOPE v2 không nêu.
@@ -36,7 +36,7 @@ Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặ
 | Câu hỏi | Trả lời | Bằng chứng |
 |---|---|---|
 | Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs:33`), `LayerPrimitive` (`display_list/layer.rs:89`); hàm dựng `pub(crate)` |
-| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1590`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:166`) |
+| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1628`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:166`) |
 | Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
 | Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
 | Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |
@@ -175,9 +175,9 @@ Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy h�
 trả phí shader.
 
 - `Batch` (`gpu/batch.rs:38`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:68`) chỉ gộp khi cả scissor và `clip` bằng nhau.
-- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:215`) và `BuiltLayer::used` (`gpu/draw.rs:470`), ngân sách
+- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:230`) và `BuiltLayer::used` (`gpu/draw.rs:485`), ngân sách
   instance và `FrameStats::instance_bytes`. Không vừa thì hình của nhóm đó chỉ cắt theo hộp ngoài, tập clip bo góc
-  bên ngoài vẫn giữ (nó đã có bản ghi), `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:1010`). Nhờ đó khung thiếu **và** khung ngay sau nó
+  bên ngoài vẫn giữ (nó đã có bản ghi), `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:1021`). Nhờ đó khung thiếu **và** khung ngay sau nó
   đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
 - `content_bounds` (`gpu/layer_bounds.rs:45`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
@@ -186,7 +186,7 @@ trả phí shader.
 
 - `gpu/clip.wgsl` mới: `@group(2) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>` (`x, y, w, h`), `radii: vec4<f32>`,
   `count: vec4<u32>` (96 B, bước 256 B, dynamic offset), hàm `rounded_clip_mask(p)` và entry `fs_clipped`.
-- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1297`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
+- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1315`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
   Pipeline và WGSL hiện có **không đổi một byte**: đó là lý do V7 đúng theo cách dựng.
 - Nguồn của biến thể sinh lúc tạo pipeline: `clipped_source(wgsl, entry)` biến entry fragment cũ thành hàm thường (WGSL không cho
   gọi entry point) rồi nối `clip.wgsl`. Hàm chịu được cả `\n` lẫn `\r\n`, và test đòi thay đúng một chỗ ở mỗi shader.
@@ -195,7 +195,7 @@ trả phí shader.
   cho sampler. Pipeline dùng ít nhóm hơn để trống ô giữa: `create_rect_pipeline` (`gpu/pipeline.rs:140`) khai
   `[None, None, Some(clip)]`. wgpu 31 nhận trên Vulkan (llvmpipe, home1); DX12 và trình duyệt chưa chạy.
 
-**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2401`)), không thêm cơ chế tái sử dụng:
+**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2444`)), không thêm cơ chế tái sử dụng:
 
 | Tài nguyên | Tạo | Sống tới | Tính vào |
 |---|---|---|---|
@@ -215,11 +215,11 @@ trả phí shader.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 
-Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của scissor: `Clip` (`damage.rs:339`), so bằng `same_clip`
-(`damage.rs:366`). Đổi bán kính mà giữ nguyên hộp thì segment được coi là không đổi, damage thiếu và ảnh cũ còn lại.
+Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của scissor: `Clip` (`damage.rs:350`), so bằng `same_clip`
+(`damage.rs:377`). Đổi bán kính mà giữ nguyên hộp thì segment được coi là không đổi, damage thiếu và ảnh cũ còn lại.
 
-- `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs:508`),
-  `DamageTracker::reuse_in_place` (`damage.rs:588`), `Diff::pair` (`damage.rs:1133`)) đều đi qua phép so này.
+- `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs:524`),
+  `DamageTracker::reuse_in_place` (`damage.rs:604`), `Diff::pair` (`damage.rs:1177`)) đều đi qua phép so này.
 - `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit của các số `f32` ở
   3.3 (không kết luận theo hash). 0 là không clip.
 - Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ.
@@ -230,7 +230,7 @@ Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của 
   bảng. Cỡ bảng không tới được mức này trên máy thật; quy định để mã không tràn hay quay vòng.
 - `ngưỡng = min(max(1.024, 2 × số mục sau khung gần nhất dựng bảng từ rỗng), u32::MAX)`, phép nhân bão hoà (1.024 là đề xuất). Nếu cố định 1.024, một cảnh tĩnh có
   hơn 1.024 tập sẽ vẽ toàn khung ở mọi khung.
-- Lệnh rời không cần sửa: `loose_eq` (`damage.rs:923`) đã so `ClipShape`.
+- Lệnh rời không cần sửa: `loose_eq` (`damage.rs:967`) đã so `ClipShape`.
 
 ### 3.6 KHÔNG làm
 
@@ -290,7 +290,8 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   **Đã làm** (2026-12-23). T06, T07, T09, T10, T11, T13, T14, T17 đỏ trước khi nối (T09 lệch tới 228/255) rồi xanh; T08, T12 và P6 là test canh, xanh từ
   đầu. Golden c0 giữ nguyên, ảnh GPU nằm trong 3/255. Khác kế hoạch: nhóm bind 2 (3.4); thiếu ngân sách vẫn giữ clip bo góc bên ngoài
   (3.3); T09 và T12 trên adapter lọt scissor (7.4). `Stage::Clip` thêm vào test tiêm lỗi GPU.
-  A/B `rt1_ab` với `main` ở `d1686f5b` trên home1 (2026-12-23): 164/164 tệp (ảnh và bộ đếm) giống từng byte, và bằng gốc c0.
+  A/B `rt1_ab` với `main` ở `e62036d4` trên home1 (2026-12-23): 164/164 tệp (ảnh và bộ đếm) giống từng byte. Ảnh cũng bằng gốc c0;
+  tệp `.stats` khác gốc c0 vì WP-IMG i3 thêm trường vào `FrameStats`.
   Ô này để trống tới khi merge. **Điều kiện merge** (Opus, 2026-12-23): #269 và #306 đã vào `main`, P2 và P7 đã đo, một lượt Opus soát riêng.
 - [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
   đột biến ở 7.2 bị bắt.
@@ -409,7 +410,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 ### 7.4 Adapter lọt scissor ở 4 mẫu
 
 llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của scissor ở 4 mẫu; WARP và llvmpipe LLVM 22.1.2 của CI đúng
-(`docs/RELEASE_NOTES.md:81`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
+(`docs/RELEASE_NOTES.md:82`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
 
 - Mỗi test GPU chạy phần 1 mẫu và đòi đúng **trước**, trên mọi adapter.
 - Phần 4 mẫu hỏi phép dò `tests/common/scissor_probe.rs`, không hỏi tên adapter. `Clean`: chạy thật. `KnownLeak`: chỉ ca mà **scissor**

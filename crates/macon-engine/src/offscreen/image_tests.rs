@@ -1,15 +1,21 @@
 //! Ảnh (`Primitive::Image`, WP-IMG) trên adapter thật: bảng vẽ hay bỏ của `changes/WP-IMG.md` 2.1, pixel so với tham chiếu
-//! CPU `f64`, ngân sách, vẽ lại vì atlas glyph đầy, MSAA và số lượt vẽ.
+//! CPU `f64`, ngân sách, vẽ lại vì atlas glyph đầy, MSAA và số lượt vẽ; damage khi texture đổi (bảng 2.2) và đường vẽ của
+//! `R` khi đó.
 
 use super::*;
+use crate::damage::PixelBox;
+use crate::damage::model::Rng;
 use crate::display_list::{
     ClipGroup, ClipShape, ImagePrimitive, ImageSampling, SegmentKey, SegmentPrimitive,
     TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
-use crate::gpu::damage_tests::FONT;
-use crate::gpu::{Fault, FaultPoint, arm_fault};
-use crate::graphics::texture::{PixelRegion, linear_to_srgb, srgb_to_linear, upload_pixels};
+use crate::gpu::damage_tests::{FONT, damage_mask};
+use crate::gpu::{Fault, FaultPoint, PathCaps, arm_fault};
+use crate::graphics::texture::{
+    PixelRegion, TextureStatus, linear_to_srgb, srgb_to_linear, upload_pixels,
+};
+use crate::profile::RenderPath;
 use crate::text::TextStyle;
 
 const TRANSPARENT: Color = Color::new(0.0, 0.0, 0.0, 0.0);
@@ -824,4 +830,585 @@ fn image_batch_count_follows_texture_runs() {
         images.push(output);
     }
     assert!(images[0] != images[1]);
+}
+
+// --- Damage theo texture (i3) -----------------------------------------------------------------------------------------
+
+/// Màu của texture trước khi đổi.
+const OLD: [u8; 4] = [20, 40, 220, 255];
+const AREA: Size = Size::new(SIDE as f32, SIDE as f32);
+
+/// Vẽ `list` lên đích [`SIDE`]² nền đen, phải thành công.
+fn draw(r: &mut OffscreenRenderer, list: &DisplayList, case: &str) -> Image {
+    r.render(list, AREA, 1.0, Color::BLACK, None)
+        .unwrap_or_else(|e| panic!("{case}: {e}"))
+}
+
+/// Damage của khung vừa vẽ là đúng `want` (trước gộp), không toàn khung, và mọi hộp là do texture đổi.
+fn assert_damage(r: &OffscreenRenderer, want: &[PixelBox], case: &str) {
+    let damage = r.last_damage();
+    assert_eq!((damage.full, &damage.raw[..]), (None, want), "{case}");
+    let stats = r.last_frame_stats();
+    let texture_rects = stats.resource_damage_rects as usize;
+    assert_eq!(texture_rects, want.len(), "{case}");
+    assert!(!stats.full_redraw, "{case}");
+    assert_eq!(stats.damage_px, damage.px, "{case}");
+}
+
+/// Hộp phải hỏng khi texture của ảnh ở `place` đổi: hộp của ảnh, hoặc hộp ghép của viewport (nới 1 px).
+fn dirty_box(place: Place) -> PixelBox {
+    let (from, to) = if place.in_viewport() {
+        (1, 15)
+    } else {
+        (4, 12)
+    };
+    PixelBox::new(from, from, to, to).expect("box")
+}
+
+const PLACES: [Place; 5] = [
+    Place::Root,
+    Place::Segment,
+    Place::Clip,
+    Place::Viewport,
+    Place::Nested,
+];
+
+/// Danh sách có một ảnh `texture` ở `place`.
+fn placed(place: Place, texture: TextureHandle) -> DisplayList {
+    place.list(
+        ImagePrimitive::new(texture, DEST),
+        rect(3.0, 3.0, 10.0, 10.0),
+    )
+}
+
+/// Việc xảy ra giữa hai khung (hàng của bảng 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    Ready,
+    Update,
+    Failed,
+    Destroy,
+    UpdateThenEarlyError,
+}
+
+/// I20, D1, D2: mọi ô của bảng 2.2 (`model.change`), thêm chỗ đặt trong clip và lồng, `R` tắt và bật: damage đúng bằng hộp
+/// phải hỏng, ảnh ra đúng, và khung sau đó lại rỗng.
+#[test]
+fn texture_damage_matches_the_contract() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        for place in PLACES {
+            for between in [
+                Between::Nothing,
+                Between::Ready,
+                Between::Update,
+                Between::Failed,
+                Between::Destroy,
+                Between::UpdateThenEarlyError,
+            ] {
+                let case = format!("{between:?} {place:?} R={retained}");
+                let late = matches!(between, Between::Ready | Between::Failed);
+                if between == Between::Failed {
+                    // Hỏng muộn: vẽ được khi còn `Pending` (texture thật vẫn hợp lệ), kết quả tới sau khung.
+                    arm_fault(FaultPoint::Make, Fault::OutOfMemory);
+                }
+                let first = if between == Between::Ready || between == Between::Nothing {
+                    TEXEL
+                } else {
+                    OLD
+                };
+                let texture = r.create_texture(&solid(first)).expect("create");
+                let list = placed(place, texture);
+                r.gpu.textures.withhold_results(late);
+                let before = draw(&mut r, &list, &case);
+                r.gpu.textures.withhold_results(false);
+                let middle = before.pixel(8, 8);
+                let near = middle.iter().zip(first).all(|(a, b)| a.abs_diff(b) <= 1);
+                assert!(near, "{case}: khung đầu phải vẽ ảnh, có {middle:?}");
+
+                let update = |r: &mut OffscreenRenderer| {
+                    r.update_texture(texture, (0, 0), &solid(TEXEL))
+                        .expect("update");
+                };
+                match between {
+                    Between::Nothing | Between::Ready | Between::Failed => {}
+                    Between::Update => update(&mut r),
+                    Between::Destroy => r.destroy_texture(texture).expect("destroy"),
+                    Between::UpdateThenEarlyError => {
+                        update(&mut r);
+                        let none = Size::new(0.0, 0.0);
+                        let early = r.render(&list, none, 1.0, Color::BLACK, None);
+                        assert!(matches!(early, Err(Error::InvalidSize(_))), "{case}");
+                    }
+                }
+                let reused = r.gpu.damage_reused();
+                let after = draw(&mut r, &list, &case);
+                let changed = !matches!(between, Between::Nothing | Between::Ready);
+                let want = [dirty_box(place)];
+                assert_damage(&r, if changed { &want } else { &[] }, &case);
+                let gone = matches!(between, Between::Failed | Between::Destroy);
+                check_solid(&after, !gone, &case);
+                if place == Place::Segment {
+                    assert_eq!(r.gpu.damage_reused() - reused, 1, "{case}: nhánh dùng lại");
+                }
+
+                let again = draw(&mut r, &list, &case);
+                assert_damage(&r, &[], &case);
+                assert!(after == again, "{case}");
+                if between != Between::Destroy {
+                    r.destroy_texture(texture).expect("destroy");
+                }
+            }
+        }
+    }
+}
+
+/// I21, V16, D1: ảnh đang hiện mà texture sang `Failed` (OOM hay validation, khi tạo hay khi cập nhật): khung sau là nền ở
+/// chỗ của nó, đúng hộp của nó hỏng, và ảnh được đếm là bỏ ở mọi khung sau đó mà không làm hỏng gì thêm.
+#[test]
+fn failed_texture_returns_to_the_background() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        for place in PLACES {
+            for (point, fault) in [
+                (FaultPoint::Make, Fault::OutOfMemory),
+                (FaultPoint::Make, Fault::Validation),
+                (FaultPoint::ApplyAfterWrite, Fault::OutOfMemory),
+                (FaultPoint::ApplyAfterWrite, Fault::Validation),
+            ] {
+                let case = format!("{point:?} {fault:?} {place:?} R={retained}");
+                r.gpu.textures.withhold_results(true);
+                if point == FaultPoint::Make {
+                    arm_fault(point, fault);
+                }
+                let texture = r.create_texture(&solid(TEXEL)).expect("accepted");
+                let list = placed(place, texture);
+                if point == FaultPoint::ApplyAfterWrite {
+                    draw(&mut r, &list, &case);
+                    arm_fault(point, fault);
+                    r.update_texture(texture, (0, 0), &solid(TEXEL))
+                        .expect("accepted");
+                }
+                let shown = draw(&mut r, &list, &case);
+                check_solid(&shown, true, &case);
+
+                r.gpu.textures.withhold_results(false);
+                for damage in [&[dirty_box(place)][..], &[]] {
+                    let before = skipped(&r);
+                    let output = draw(&mut r, &list, &case);
+                    assert_damage(&r, damage, &case);
+                    check_solid(&output, false, &case);
+                    assert_eq!(skipped(&r), (before.0 + 1, before.1), "{case}");
+                }
+                r.destroy_texture(texture).expect("destroy");
+            }
+        }
+    }
+}
+
+/// I23, D3: mọi cách một lần thử lỗi trước khi vẽ, một hay nhiều lần, xen giữa các lần đổi: khung thành công kế tiếp vẫn
+/// thấy mọi thay đổi. Lần thử ở mức `Off` thì bỏ bản ghi, nên khung ghi kế tiếp là toàn khung.
+#[test]
+fn texture_change_survives_a_failed_attempt() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let size = |r: &mut OffscreenRenderer, list: &DisplayList| {
+        r.render(list, Size::new(0.0, 4.0), 1.0, Color::BLACK, None)
+    };
+    let font = |r: &mut OffscreenRenderer, list: &DisplayList| {
+        let mut list = list.clone();
+        list.push_text(TextPrimitive::new(
+            Point::new(1.0, 1.0),
+            "a",
+            Color::WHITE,
+            TextStyle::new(8.0),
+        ));
+        r.render(&list, AREA, 1.0, Color::BLACK, None)
+    };
+    let budget = |r: &mut OffscreenRenderer, list: &DisplayList| {
+        r.set_budget(ResourceBudget::new(1 << 30, 16));
+        let result = r.render(list, AREA, 1.0, Color::BLACK, None);
+        r.set_budget(ResourceBudget::default());
+        result
+    };
+    type Attempt<'a> = &'a dyn Fn(&mut OffscreenRenderer, &DisplayList) -> Result<Image, Error>;
+    let attempts: [(&str, Attempt<'_>); 3] =
+        [("cỡ", &size), ("thiếu font", &font), ("ngân sách", &budget)];
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        for place in PLACES {
+            for (name, attempt) in attempts {
+                let case = format!("{name} {place:?} R={retained}");
+                let texture = r.create_texture(&solid(OLD)).expect("create");
+                let list = placed(place, texture);
+                draw(&mut r, &list, &case);
+                r.update_texture(texture, (0, 0), &solid([9, 9, 9, 255]))
+                    .expect("update");
+                assert!(attempt(&mut r, &list).is_err(), "{case}");
+                assert!(attempt(&mut r, &list).is_err(), "{case}");
+                r.update_texture(texture, (0, 0), &solid(TEXEL))
+                    .expect("update");
+                assert!(attempt(&mut r, &list).is_err(), "{case}");
+                let output = draw(&mut r, &list, &case);
+                assert_damage(&r, &[dirty_box(place)], &case);
+                check_solid(&output, true, &case);
+
+                r.update_texture(texture, (0, 0), &solid(OLD))
+                    .expect("update");
+                r.set_profile_level(ProfileLevel::Off);
+                draw(&mut r, &list, &case);
+                r.set_profile_level(ProfileLevel::Counters);
+                draw(&mut r, &list, &case);
+                assert!(r.last_damage().full.is_some(), "{case}: sau mức Off");
+                assert_eq!(r.last_frame_stats().resource_damage_rects, 0, "{case}");
+                r.destroy_texture(texture).expect("destroy");
+            }
+        }
+    }
+}
+
+/// Lần thử lỗi SAU khi damage đã tính: nó đã dùng hết dấu của texture, nên khung kế tiếp có damage rỗng. Khung đó vẫn phải đi
+/// đường F, dù đường C được phép: `R` Cũ vì lỗi scope. Đối chứng: bỏ việc đánh dấu Cũ thì chính khung đó chép `R` (C).
+#[test]
+fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
+    use crate::gpu::{MUTATION, Mutation};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    for place in [Place::Root, Place::Segment, Place::Clip] {
+        for (mutation, want) in [
+            (Mutation::None, RenderPath::RetainedFull),
+            (Mutation::NoStaleOnScopeError, RenderPath::RetainedCopyOnly),
+        ] {
+            let case = format!("{place:?} {mutation:?}");
+            let Some(mut r) = renderer_with(true, Msaa::Off) else {
+                return;
+            };
+            r.gpu.path_caps = PathCaps {
+                partial: false,
+                copy_only: true,
+            };
+            let texture = r.create_texture(&solid(OLD)).expect("create");
+            let list = placed(place, texture);
+            draw(&mut r, &list, &case);
+            draw(&mut r, &list, &case);
+            let path = r.last_frame_stats().render_path;
+            assert_eq!(path, Some(RenderPath::RetainedCopyOnly), "{case}: tiền đề");
+
+            r.update_texture(texture, (0, 0), &solid(TEXEL))
+                .expect("update");
+            MUTATION.with(|c| c.set(mutation));
+            OffscreenRenderer::force_scope_error();
+            let _ = r.render(&list, AREA, 1.0, Color::BLACK, None);
+            MUTATION.with(|c| c.set(Mutation::None));
+            assert_damage(&r, &[dirty_box(place)], &case);
+
+            let output = draw(&mut r, &list, &case);
+            assert_damage(&r, &[], &case);
+            let path = r.last_frame_stats().render_path;
+            assert_eq!(path, Some(want), "{case}");
+            check_solid(&output, true, &case);
+        }
+    }
+}
+
+/// Đường P và C chỉ đúng khi mọi pixel đổi nằm trong damage. Bật chúng cho sản phẩm (E-D3b) là một quyết định phải đi cùng
+/// bằng chứng. Đổi mặc định của `PathCaps` mà chưa đủ các việc sau thì đỏ ở đây:
+/// - đường P vẽ đúng vùng hỏng và xoá nền trong vùng đó (P của E-D3a vẽ lại cả danh sách lên nội dung cũ);
+/// - đường C nhận khung có viewport (kế hoạch của E-D3a từ chối nó: `UnusedTransient`, texture viewport không ai đọc);
+/// - lần thử lỗi SAU khi tính damage đã dùng hết dấu của texture: khung kế tiếp có damage rỗng dù `R` có thể còn ảnh cũ, nên
+///   [`a_failure_after_the_damage_is_followed_by_a_full_redraw`] phải giữ xanh khi P cũng bật;
+/// - [`texture_change_never_selects_the_copy_path`] và [`random_image_frames_match_a_full_redraw`] chạy với năng lực thật, ở
+///   cả ảnh trong viewport.
+#[test]
+fn partial_and_copy_paths_stay_off_until_they_are_proven() {
+    let off = PathCaps {
+        partial: false,
+        copy_only: false,
+    };
+    assert_eq!(PathCaps::default(), off, "xem điều kiện ở đầu test này");
+}
+
+/// I25, V14, D1: `R` Hợp lệ và danh sách không đổi thì đường C được chọn (đối chứng: năng lực ép có hiệu lực); texture đổi,
+/// hỏng hay bị huỷ thì không bao giờ C, và ảnh ra đúng. Đường P ép cũng được chọn khi cập nhật, với damage phủ ảnh. Không có
+/// ca viewport: C chưa nhận khung có viewport; damage khác rỗng ở đó là việc của [`texture_damage_matches_the_contract`].
+#[test]
+fn texture_change_never_selects_the_copy_path() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let area = Size::new(64.0, 64.0);
+    for place in [Place::Root, Place::Segment, Place::Clip] {
+        for partial in [false, true] {
+            for between in [Between::Update, Between::Failed, Between::Destroy] {
+                // P giả của E-D3a vẽ lại cả danh sách lên `R` mà không xoá nền: chỉ đúng khi ảnh đục vẫn còn.
+                if partial && between != Between::Update {
+                    continue;
+                }
+                let case = format!("{between:?} {place:?} P={partial}");
+                let Some(mut r) = renderer_with(true, Msaa::Off) else {
+                    return;
+                };
+                r.gpu.path_caps = PathCaps {
+                    partial,
+                    copy_only: true,
+                };
+                let texture = r.create_texture(&solid(OLD)).expect("create");
+                let list = placed(place, texture);
+                let frame = |r: &mut OffscreenRenderer| {
+                    let image = r
+                        .render(&list, area, 1.0, Color::BLACK, None)
+                        .unwrap_or_else(|e| panic!("{case}: {e}"));
+                    (image, r.last_frame_stats().render_path)
+                };
+                let (shown, path) = frame(&mut r);
+                assert_eq!(path, Some(RenderPath::RetainedFull), "{case}");
+                let (copied, path) = frame(&mut r);
+                assert_eq!(path, Some(RenderPath::RetainedCopyOnly), "{case}");
+                assert!(shown == copied, "{case}");
+
+                match between {
+                    Between::Update => r
+                        .update_texture(texture, (0, 0), &solid(TEXEL))
+                        .expect("update"),
+                    Between::Destroy => r.destroy_texture(texture).expect("destroy"),
+                    _ => {
+                        arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+                        r.update_texture(texture, (0, 0), &solid(TEXEL))
+                            .expect("accepted");
+                    }
+                }
+                let (after, path) = frame(&mut r);
+                let want = if partial {
+                    RenderPath::RetainedPartial
+                } else {
+                    RenderPath::RetainedFull
+                };
+                assert_eq!(path, Some(want), "{case}");
+                assert_eq!(r.last_damage().raw, [dirty_box(place)], "{case}");
+                let color = if between == Between::Update {
+                    TEXEL
+                } else {
+                    [0, 0, 0, 255]
+                };
+                for (x, y) in [(4, 4), (8, 8), (11, 11)] {
+                    let got = after.pixel(x, y);
+                    let near = got.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1);
+                    assert!(near, "{case}: ({x}, {y}) = {got:?}");
+                }
+                assert_eq!(after.pixel(20, 20), [0, 0, 0, 255], "{case}");
+                let (copied, path) = frame(&mut r);
+                assert_eq!(path, Some(RenderPath::RetainedCopyOnly), "{case}");
+                assert!(after == copied, "{case}");
+            }
+        }
+    }
+}
+
+// --- I26: chuỗi ngẫu nhiên --------------------------------------------------------------------------------------------
+
+/// Một trong hai bộ vẽ chạy cùng chuỗi việc: bộ được thử có `R`, ghi damage và ép đường C ở danh sách không có viewport; bộ
+/// đối chiếu không có `R`, không ghi gì, luôn vẽ thẳng toàn bộ. Tay cầm khác nhau, nên mỗi bên có danh sách riêng.
+struct Twin {
+    r: OffscreenRenderer,
+    textures: [TextureHandle; 2],
+    lists: Vec<DisplayList>,
+}
+
+impl Twin {
+    fn new(mut r: OffscreenRenderer) -> Self {
+        let textures = [OLD, TEXEL].map(|c| r.create_texture(&solid(c)).expect("create"));
+        let mut twin = Self {
+            r,
+            textures,
+            lists: Vec::new(),
+        };
+        twin.rebuild();
+        twin
+    }
+
+    /// Ba danh sách: ảnh ở gốc, trong segment, trong viewport (hai texture); đổi từ danh sách này sang danh sách kia thì
+    /// phép so theo segment cũng làm việc. Segment của hai danh sách đầu là cùng một `Arc`.
+    fn rebuild(&mut self) {
+        let [a, b] = self.textures;
+        let shared = std::sync::Arc::new(list_of(&[
+            ImagePrimitive::new(b, rect(12.0, 1.0, 6.5, 5.0)).with_opacity(0.5),
+            ImagePrimitive::new(a, rect(15.0, 3.0, 6.0, 6.0)),
+        ]));
+        let block = |images: &[ImagePrimitive]| {
+            ViewportPrimitive::new(rect(2.0, 12.0, 14.0, 9.0), Color::BLACK, list_of(images))
+        };
+        let segment = || SegmentPrimitive::new(SegmentKey(1), std::sync::Arc::clone(&shared));
+        let mut first = list_of(&[ImagePrimitive::new(a, rect(1.0, 1.0, 8.0, 8.0))]);
+        first.push_segment(segment());
+        let mut second = list_of(&[ImagePrimitive::new(b, rect(3.0, 2.0, 7.0, 7.0))]);
+        second.push_segment(segment());
+        second.push_viewport(block(&[ImagePrimitive::new(a, rect(1.0, 1.0, 5.0, 5.0))]));
+        let mut third = DisplayList::new();
+        third.push_viewport(block(&[
+            ImagePrimitive::new(b, rect(6.0, 2.0, 6.0, 6.0)),
+            ImagePrimitive::new(a, rect(0.0, 0.0, 4.0, 4.0)).with_opacity(0.0),
+        ]));
+        self.lists = vec![first, second, third];
+    }
+}
+
+/// Pixel đầu tiên khác nhau giữa hai ảnh mà `mask` không phủ.
+fn changed_outside(before: &Image, now: &Image, mask: &[bool]) -> Option<usize> {
+    let (old, new) = (before.rgba.as_chunks::<4>().0, now.rgba.as_chunks::<4>().0);
+    (0..mask.len()).find(|&i| old[i] != new[i] && !mask[i])
+}
+
+/// D1, D2, D3 trên mã thật, seed cố định: 40 chuỗi 60 việc (cập nhật, cập nhật hỏng, huỷ rồi tạo lại, giữ hay thả kết quả GPU,
+/// lần thử lỗi, vẽ ở mức `Off`, vẽ). Mỗi khung bằng từng byte ảnh vẽ thẳng, và mọi pixel khác khung đã ghi trước đó nằm trong
+/// damage. Không có gì có thể đổi thì damage rỗng.
+#[test]
+fn random_image_frames_match_a_full_redraw() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let area = Size::new(24.0, 24.0);
+    let (mut copies, mut texture_only, mut destroyed, mut quiet) = (0, 0, 0, 0);
+    let (Some(r), Some(d)) = (renderer_with(true, Msaa::Off), renderer()) else {
+        return;
+    };
+    let mut twins = [Twin::new(r), Twin::new(d)];
+    twins[1].r.set_profile_level(ProfileLevel::Off);
+    for seed in 0..40_u64 {
+        let mut rng = Rng::new(seed ^ 0x1A6E);
+        // Khung trước đã ghi: danh sách và ảnh. Texture có thể đổi từ đó; kết quả hỏng còn bị giữ.
+        let mut last: Option<(usize, Image)> = None;
+        let (mut touched, mut withheld, mut failing) = (true, false, false);
+        let mut shown = 0;
+        for step in 0..60 {
+            let case = format!("hạt {seed} bước {step}");
+            let slot = rng.below(2);
+            let color = [rng.below(256) as u8, rng.below(256) as u8, 90, 255];
+            let op = rng.below(12);
+            match op {
+                0 | 1 => {
+                    let accepted = twins.each_mut().map(|t| {
+                        let texture = t.textures[slot];
+                        t.r.update_texture(texture, (0, 0), &solid(color)).is_ok()
+                    });
+                    assert_eq!(accepted[0], accepted[1], "{case}");
+                    touched |= accepted[0];
+                }
+                2 => {
+                    // Texture đã hỏng thì lời gọi bị từ chối và lỗi tiêm còn nguyên: chỉ tiêm khi nó còn nhận.
+                    let status = twins[0].r.texture_info(twins[0].textures[slot]);
+                    if matches!(status.expect("live").status, TextureStatus::Failed(_)) {
+                        continue;
+                    }
+                    for t in &mut twins {
+                        arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+                        t.r.update_texture(t.textures[slot], (0, 0), &solid(color))
+                            .expect("accepted");
+                    }
+                    (touched, failing) = (true, true);
+                }
+                3 => {
+                    for t in &mut twins {
+                        t.r.destroy_texture(t.textures[slot]).expect("destroy");
+                    }
+                    if step % 2 == 0 {
+                        // Một khung vẽ danh sách cũ với tay cầm chết, trước khi có danh sách mới.
+                        twins[0].r.gpu.path_caps.copy_only = shown == 0;
+                        let [now, direct] = twins.each_mut().map(|t| {
+                            t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
+                                .unwrap_or_else(|e| panic!("{case}: {e}"))
+                        });
+                        assert!(now == direct, "{case}: tay cầm chết khác ảnh vẽ thẳng");
+                        if let Some((list, before)) = &last {
+                            let damage = twins[0].r.last_damage();
+                            let mask = damage_mask(&damage, (24, 24))
+                                .unwrap_or_else(|e| panic!("{case}: {e}"));
+                            let outside = changed_outside(before, &now, &mask);
+                            assert_eq!(outside, None, "{case}: ngoài {:?}", damage.raw);
+                            if *list == shown {
+                                assert_eq!(damage.full, None, "{case}");
+                                destroyed += u32::from(*before != now);
+                            }
+                        }
+                    }
+                    for t in &mut twins {
+                        t.textures[slot] = t.r.create_texture(&solid(color)).expect("create");
+                        t.rebuild();
+                    }
+                    (touched, last) = (true, None);
+                }
+                4 => {
+                    withheld = !withheld;
+                    for t in &mut twins {
+                        t.r.gpu.textures.withhold_results(withheld);
+                    }
+                }
+                5 => {
+                    for t in &mut twins {
+                        let none = Size::new(0.0, 0.0);
+                        let early = t.r.render(&t.lists[shown], none, 1.0, Color::BLACK, None);
+                        assert!(early.is_err(), "{case}");
+                    }
+                }
+                6 => {
+                    twins[0].r.set_profile_level(ProfileLevel::Off);
+                    let [a, b] = twins.each_mut().map(|t| {
+                        t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
+                            .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    });
+                    twins[0].r.set_profile_level(ProfileLevel::Counters);
+                    assert!(a == b, "{case}: mức Off");
+                    last = None;
+                }
+                _ => {
+                    if rng.chance(1, 3) {
+                        shown = rng.below(3);
+                    }
+                    twins[0].r.gpu.path_caps.copy_only = shown == 0;
+                    let [now, direct] = twins.each_mut().map(|t| {
+                        t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
+                            .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    });
+                    let r = &twins[0].r;
+                    let stats = r.last_frame_stats();
+                    assert!(
+                        now == direct,
+                        "{case}: {:?} khác ảnh vẽ thẳng",
+                        stats.render_path
+                    );
+                    copies += u32::from(stats.render_path == Some(RenderPath::RetainedCopyOnly));
+                    let damage = r.last_damage();
+                    let mask =
+                        damage_mask(&damage, (24, 24)).unwrap_or_else(|e| panic!("{case}: {e}"));
+                    if let Some((list, before)) = &last {
+                        let outside = changed_outside(before, &now, &mask);
+                        assert_eq!(outside, None, "{case}: pixel đổi ngoài {:?}", damage.raw);
+                        if *list == shown {
+                            assert_eq!(damage.full, None, "{case}");
+                            texture_only += u32::from(*before != now);
+                            if !touched {
+                                assert_eq!(damage.raw, [], "{case}");
+                                quiet += 1;
+                            }
+                        }
+                    }
+                    last = Some((shown, now));
+                    failing &= withheld;
+                    touched = failing;
+                }
+            }
+        }
+        for t in &mut twins {
+            t.r.gpu.textures.withhold_results(false);
+        }
+    }
+    let counts = [copies, texture_only, destroyed, quiet];
+    eprintln!("đường C, chỉ texture đổi, chỉ texture huỷ, không gì đổi: {counts:?}");
+    assert!(
+        copies > 50 && texture_only > 50 && destroyed > 20 && quiet > 50,
+        "{counts:?}"
+    );
 }

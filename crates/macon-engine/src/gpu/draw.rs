@@ -4,7 +4,8 @@
 //!
 //! Damage (ADR 0017 QĐ-8, E-D1): ở lớp chính, mỗi lệnh vừa dựng instance báo biên các quad nó phát ra
 //! cho `DamageTracker` (qua `damage::quad_box`); sau khi dựng, `Gpu::draw_frame` tính damage so với khung
-//! trước và ghi vào `FrameStats`.
+//! trước và ghi vào `FrameStats`. Ảnh còn báo texture của nó (`Gpu::record_image`), kể cả trong nhánh dùng lại và trong
+//! viewport, để texture đổi nội dung cũng thành damage.
 //!
 //! Hình tô gradient (WP-GRAD) đi pipeline riêng (`BatchKind::PaintRect`) với buffer paint của lớp
 //! (`gpu/paint.rs`); không vẽ được thì tô `fill` như hình màu đặc và đếm `effects_skipped`
@@ -52,6 +53,7 @@ use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path::offset_pixels;
+use crate::graphics::texture::TextureHandle;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
@@ -131,6 +133,16 @@ pub(crate) struct DrawnPass {
     pub(crate) slot: Option<(u64, TargetDesc)>,
 }
 
+/// Vùng pixel của khung phụ thuộc texture của một ảnh trong lớp đang dựng (WP-IMG 4.4).
+#[derive(Debug, Clone, Copy)]
+enum ImageArea {
+    /// Lớp chính: hộp của chính ảnh.
+    Own,
+    /// Nội dung viewport: hộp của cả viewport trên khung (ADR 0015 QĐ-13), từ quad ghép và clip của nó. Chỉ tính khi có
+    /// ảnh để ghi.
+    Viewport { quad: [f32; 4], clip: PixelBox },
+}
+
 /// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
 struct LayerBuild<'a> {
     rect_bytes: Vec<u8>,
@@ -159,6 +171,8 @@ struct LayerBuild<'a> {
     scale: f32,
     physical: (u32, u32),
     allow_viewports: bool,
+    /// Vùng ghi cho mỗi ảnh của lớp.
+    image_area: ImageArea,
     /// Lớp chính ở mức đo có bộ đếm: báo biên quad cho `Gpu::damage`. Nội dung viewport không ghi
     /// (viewport là khối nguyên, ADR 0017 QĐ-10).
     records_damage: bool,
@@ -196,6 +210,7 @@ impl<'a> LayerBuild<'a> {
             scale,
             physical,
             allow_viewports,
+            image_area: ImageArea::Own,
             records_damage,
             scene_live,
         }
@@ -579,7 +594,7 @@ impl Gpu {
             self.frame_pins == FramePins::EMPTY && self.frame.is_none(),
             "khung trước chưa submit hay bỏ (E-1)"
         );
-        self.settle_textures();
+        self.take_texture_damage();
         self.begin_plan();
         self.targets.begin_frame();
         #[cfg(test)]
@@ -622,8 +637,15 @@ impl Gpu {
             "R còn giữ khi không có output"
         );
         let scene_live = retained && self.holds_scene();
-        let (built, children) =
-            self.build_layer(list, text_system, scale, physical, true, scene_live);
+        let (built, children) = self.build_layer(
+            list,
+            text_system,
+            scale,
+            physical,
+            true,
+            ImageArea::Own,
+            scene_live,
+        );
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
@@ -637,13 +659,7 @@ impl Gpu {
         let mut frame_damage = FrameDamage::full(total);
         if tracking {
             let damage = self.damage.finish(list, events);
-            self.work.add_damage(
-                damage.full.is_some(),
-                damage.rects.len(),
-                damage.px,
-                damage.px_merged,
-                damage.duplicate_keys,
-            );
+            self.work.add_damage(&damage);
             if damage.full.is_none() {
                 frame_damage = FrameDamage {
                     full: false,
@@ -1239,6 +1255,7 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
         allow_viewports: bool,
+        image_area: ImageArea,
         scene_live: bool,
     ) -> (BuiltLayer, Vec<ChildLayer>) {
         let mut build = LayerBuild::new(
@@ -1249,6 +1266,7 @@ impl Gpu {
             allow_viewports && self.attempt_level.counts(),
             scene_live,
         );
+        build.image_area = image_area;
         self.add_list(
             &mut build,
             list,
@@ -1583,6 +1601,26 @@ impl Gpu {
         }
     }
 
+    /// Báo ảnh vừa vẽ với biên `ink` (`None`: không vẽ) cho damage theo texture. Khác [`Self::record_leaf`], chạy cả trong
+    /// nhánh dùng lại và nội dung viewport, nơi phép so theo danh sách không thấy texture đổi.
+    fn record_image(
+        &mut self,
+        build: &LayerBuild<'_>,
+        texture: TextureHandle,
+        ink: Option<PixelBox>,
+    ) {
+        if ink.is_none() || !self.attempt_level.counts() {
+            return;
+        }
+        let area = match build.image_area {
+            ImageArea::Own => ink,
+            ImageArea::Viewport { quad, clip } => quad_box(quad, clip),
+        };
+        if let Some(area) = area {
+            self.damage.image(texture, area);
+        }
+    }
+
     /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
     /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn), viewport dựng lớp con
     /// qua `build_layer`: độ sâu đệ quy không quá độ sâu của list, mà list luôn có độ sâu `<=`
@@ -1728,6 +1766,7 @@ impl Gpu {
                         self.record_leaf(build, || None);
                         continue;
                     };
+                    let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     // Trong lúc dựng lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
                     let reserved_here = build.used() + blit;
                     self.acct.pending_instance += reserved_here;
@@ -1737,6 +1776,10 @@ impl Gpu {
                         build.scale,
                         size,
                         false,
+                        ImageArea::Viewport {
+                            quad,
+                            clip: clip.scissor.pixel_box(),
+                        },
                         build.scene_live,
                     );
                     debug_assert!(nested.is_empty(), "viewport lồng đã bị bỏ khi dựng");
@@ -1753,7 +1796,6 @@ impl Gpu {
                         kind: NodeKind::Viewport,
                         children: 0,
                     });
-                    let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     #[cfg(not(test))]
                     let [tr, tg, tb, ta] = BLIT_TINT;
                     #[cfg(test)]
@@ -1811,6 +1853,7 @@ impl Gpu {
                 Primitive::Path(path) => self.add_path(build, path, clip),
                 Primitive::Image(image) => {
                     let ink = self.add_image(build, image, clip);
+                    self.record_image(build, image.texture, ink);
                     self.record_leaf(build, || ink);
                 }
                 // WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 dựng lớp theo bảng D-L). Tối thiểu cho `match` đầy đủ, không có

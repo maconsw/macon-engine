@@ -11,6 +11,10 @@
 //! màu nó vẽ (chính primitive, `scale`, và với chữ/viewport cả `(mã hệ thống chữ, thế hệ chữ)`). Hai khung
 //! khác mã ở một pixel thì ảnh vẽ toàn bộ CÓ THỂ khác ở đó; khác cỡ đích thì mọi pixel coi là khác. Damage
 //! phải phủ mọi pixel như vậy (`check`).
+//!
+//! Ảnh (WP-IMG i3): mã của lệnh gồm cả số lần texture đã đổi, nên texture đổi dưới danh sách không đổi cũng là pixel đổi.
+//! Mã của viewport gồm texture của mọi ảnh nhìn thấy trong nó. Bộ vẽ mô hình chỉ báo cho tracker đúng những gì `Gpu` báo:
+//! tay cầm đã đổi và ảnh đã vẽ.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -26,13 +30,15 @@ use crate::damage::{
     PixelBox, add_glyph_ink, quad_box, rect_raster_quad,
 };
 use crate::display_list::{
-    ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
-    TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, DisplayList, ImagePrimitive, Primitive, RectPrimitive, SegmentKey,
+    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::texture::TextureHandle;
 use crate::text::{Raster, TextStyle, TextSystem};
 
 use super::clip::PixelRect;
+use super::image::{ImageQuad, clamp_source};
 use super::instance::rect_instance;
 use super::target::viewport_placement;
 use super::text_render::{glyph_quad, text_origin};
@@ -82,6 +88,18 @@ fn raster_pixels(quad: [f32; 4], scissor: PixelBox) -> Option<PixelBox> {
     PixelBox::new(edge(x), edge(y), edge(x + w), edge(y + h))?.intersect(scissor)
 }
 
+/// Texture của mô hình.
+#[derive(Debug, Clone, Copy)]
+struct Texture {
+    /// Số lần nội dung đã đổi.
+    revision: u64,
+    /// Chưa huỷ, chưa `Failed`.
+    alive: bool,
+}
+
+/// Cỡ (texel) của mọi texture trong mô hình.
+const TEXTURE_SIZE: (u32, u32) = (8, 8);
+
 /// Bộ vẽ CPU tham chiếu: bản ghi damage riêng và cache ảnh glyph.
 #[derive(Default)]
 pub(crate) struct Model {
@@ -89,6 +107,7 @@ pub(crate) struct Model {
     glyphs: HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
     /// Nhánh được dùng lại, theo loại nội dung.
     pub(crate) reused: Reused,
+    textures: HashMap<TextureHandle, Texture>,
 }
 
 /// Đếm nhánh segment được dùng lại nguyên (không ghi bên trong), theo thứ nhánh chứa (ở bất kỳ tầng nào
@@ -102,6 +121,7 @@ pub(crate) struct Reused {
     /// Viewport có viewport lồng trong nội dung.
     pub(crate) nested_viewport: u64,
     pub(crate) nested_segment: u64,
+    pub(crate) image: u64,
 }
 
 impl Reused {
@@ -113,11 +133,13 @@ impl Reused {
             viewport: bool,
             nested_viewport: bool,
             segment: bool,
+            image: bool,
         }
         fn scan(list: &DisplayList, has: &mut Has) {
             for primitive in list.iter() {
                 match primitive {
                     Primitive::Text(_) => has.text = true,
+                    Primitive::Image(_) => has.image = true,
                     Primitive::Clip(group) => {
                         has.clip = true;
                         scan(group.content(), has);
@@ -147,6 +169,7 @@ impl Reused {
         self.viewport += u64::from(has.viewport);
         self.nested_viewport += u64::from(has.nested_viewport);
         self.nested_segment += u64::from(has.segment);
+        self.image += u64::from(has.image);
     }
 }
 
@@ -169,6 +192,28 @@ pub(crate) fn fresh_arcs(list: &DisplayList) -> DisplayList {
 }
 
 impl Model {
+    /// Tạo texture `texture`.
+    fn create(&mut self, texture: TextureHandle) {
+        self.textures.insert(
+            texture,
+            Texture {
+                revision: 0,
+                alive: true,
+            },
+        );
+    }
+
+    /// `texture` đổi nội dung; `alive = false`: hỏng hoặc bị huỷ, vĩnh viễn. Như kho thật: texture đã chết không đổi nữa.
+    fn change(&mut self, texture: TextureHandle, alive: bool) {
+        if let Some(known) = self.textures.get_mut(&texture)
+            && known.alive
+        {
+            known.revision += 1;
+            known.alive = alive;
+            self.tracker.texture_changed(texture);
+        }
+    }
+
     /// "Vẽ" `list` lên `target`: damage so với khung trước của mô hình, và lưới ô của khung.
     pub(crate) fn frame(
         &mut self,
@@ -194,6 +239,7 @@ impl Model {
             glyphs: &mut self.glyphs,
             target,
             covers: Some(&mut covers),
+            textures: &self.textures,
         }
         .list(list, PixelRect::full(target.physical));
         let damage = self.tracker.finish(list, events);
@@ -213,6 +259,7 @@ struct Walk<'a> {
     glyphs: &'a mut HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
     target: Target,
     covers: Option<&'a mut Vec<Cover>>,
+    textures: &'a HashMap<TextureHandle, Texture>,
 }
 
 impl Walk<'_> {
@@ -234,6 +281,42 @@ impl Walk<'_> {
             && let Some(area) = raster_pixels(quad, scissor)
         {
             covers.push((area, id()));
+        }
+    }
+
+    /// Ảnh được vẽ dưới `clip`: biên và số lần đổi của texture; `None` nếu `Gpu::add_image` bỏ nó (không xét ngân sách).
+    fn image(&self, image: &ImagePrimitive, clip: PixelRect) -> Option<(PixelBox, u64)> {
+        let texture = self.textures.get(&image.texture).filter(|t| t.alive)?;
+        clamp_source(image.source, TEXTURE_SIZE)?;
+        let quad = ImageQuad::place(&image.rect, self.target.scale, clip)?;
+        (image.effective_opacity() > 0.0).then(|| (quad.visible(), texture.revision))
+    }
+
+    /// Texture và số lần đổi của mọi ảnh nhìn thấy trong nội dung viewport `list`; viewport lồng không được vẽ.
+    fn block_images(
+        &self,
+        list: &DisplayList,
+        clip: PixelRect,
+        out: &mut Vec<(TextureHandle, u64)>,
+    ) {
+        for primitive in list.iter() {
+            match primitive {
+                Primitive::Image(image) => {
+                    let drawn = self.image(image, clip);
+                    out.extend(drawn.map(|(_, revision)| (image.texture, revision)));
+                }
+                Primitive::Clip(group) => {
+                    let ClipShape::Rect(rect) = group.shape() else {
+                        panic!("cảnh ngẫu nhiên chỉ có clip chữ nhật");
+                    };
+                    let inner = clip.intersect(PixelRect::from_clip(rect, self.target.scale));
+                    if let Some(inner) = inner {
+                        self.block_images(group.content(), inner, out);
+                    }
+                }
+                Primitive::Segment(segment) => self.block_images(segment.content(), clip, out),
+                _ => {}
+            }
         }
     }
 
@@ -266,8 +349,18 @@ impl Walk<'_> {
                     };
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     let identity = self.identity;
+                    let mut images = Vec::new();
+                    self.block_images(&viewport.content, PixelRect::full(size), &mut images);
+                    if let Some(tracker) = self.tracker.as_deref_mut()
+                        && let Some(block) = quad_box(quad, scissor)
+                    {
+                        for &(texture, _) in &images {
+                            tracker.image(texture, block);
+                        }
+                    }
                     self.cover(quad, scissor, || {
-                        hash_of((2_u8, scale.to_bits(), identity, format!("{viewport:?}")))
+                        let content = format!("{viewport:?}");
+                        hash_of((2_u8, scale.to_bits(), identity, content, images))
                     });
                     self.leaf(|| quad_box(quad, scissor));
                 }
@@ -310,9 +403,21 @@ impl Walk<'_> {
                         None => self.list(segment.content(), clip),
                     }
                 }
-                Primitive::Path(_) | Primitive::Image(_) => {
-                    panic!("mô hình damage chưa có path và ảnh")
+                Primitive::Image(image) => {
+                    let drawn = self.image(image, clip);
+                    if let Some((area, revision)) = drawn {
+                        if let Some(tracker) = self.tracker.as_deref_mut() {
+                            tracker.image(image.texture, area);
+                        }
+                        if let Some(covers) = self.covers.as_deref_mut() {
+                            let id =
+                                hash_of((4_u8, scale.to_bits(), format!("{image:?}"), revision));
+                            covers.push((area, id));
+                        }
+                    }
+                    self.leaf(|| drawn.map(|(area, _)| area));
                 }
+                Primitive::Path(_) => panic!("mô hình damage chưa có path"),
                 // Như `Gpu::add_list` ở WP-LAYER b2: lớp chưa vẽ, lá damage rỗng.
                 Primitive::Layer(_) => self.leaf(|| None),
             }
@@ -1039,6 +1144,9 @@ struct Tally {
     raw_rects: u64,
     merged_rects: u64,
     merged_px: u64,
+    /// Khung diff có texture đổi đang hiện, và số khung trong đó có pixel đổi mà danh sách bằng khung trước.
+    texture_frames: u64,
+    texture_only: u64,
     /// Nhánh dùng lại (cộng mọi hạt).
     reused: Reused,
 }
@@ -1052,6 +1160,7 @@ impl Reused {
             viewport: self.viewport + o.viewport,
             nested_viewport: self.nested_viewport + o.nested_viewport,
             nested_segment: self.nested_segment + o.nested_segment,
+            image: self.image + o.image,
         }
     }
 }
@@ -1060,11 +1169,20 @@ impl Reused {
 /// Mỗi khung kiểm oracle; `check_reasons`: kiểm cả lý do toàn khung đúng bảng QĐ-8 (và không toàn khung
 /// khi môi trường giữ nguyên), và damage bằng ĐÚNG damage của một mô hình thứ hai chạy song song trên
 /// bản sao `fresh_arcs` của cùng list (không nhánh nào dùng lại được): dùng lại nhánh không đổi kết quả.
+///
+/// `images`: cảnh có ảnh, và giữa hai khung texture có thể đổi, hỏng hay bị huỷ. Từ khi một texture chết, biên của nhánh dùng
+/// lại có thể thừa hộp của ảnh không còn vẽ, nên phép so với mô hình thứ hai dừng ở hạt đó; oracle vẫn kiểm mọi khung.
 fn run_model(
     seeds: std::ops::Range<u64>,
     steps: usize,
     check_reasons: bool,
+    images: bool,
 ) -> Result<Tally, String> {
+    let textures: Vec<TextureHandle> = if images {
+        (0..4).map(TextureHandle::fake).collect()
+    } else {
+        Vec::new()
+    };
     let mut systems = [
         TextSystem::with_font_data(FONT.to_vec()).expect("font"),
         TextSystem::with_font_data(OTHER_FONT.to_vec()).expect("font"),
@@ -1074,9 +1192,16 @@ fn run_model(
     for seed in seeds {
         let mut rng = Rng::new(seed.wrapping_mul(0x5851_F42D_4C95_7F2D) ^ 0xD1B5);
         let text = seed % 2 == 0;
-        let mut scene = Scene::random(&mut rng, Size::new(150.0, 110.0), text);
+        let mut scene =
+            Scene::with_images(&mut rng, Size::new(150.0, 110.0), text, textures.clone());
         let mut model = Model::default();
         let mut fresh = Model::default();
+        for &texture in &textures {
+            model.create(texture);
+            fresh.create(texture);
+        }
+        let mut died = false;
+        let mut last_list = scene.list();
         let mut target = Target {
             physical: (200, 150),
             scale: 1.0,
@@ -1129,8 +1254,16 @@ fn run_model(
             } else {
                 None
             };
+            if images && rng.chance(1, 2) {
+                let texture = textures[rng.below(textures.len())];
+                // Hạt chia hết cho 3: không texture nào chết, mọi khung so được với mô hình thứ hai.
+                let alive = seed % 3 == 0 || !rng.chance(1, 12);
+                died |= !alive;
+                model.change(texture, alive);
+                fresh.change(texture, alive);
+            }
             let list = scene.list();
-            let reference = check_reasons.then(|| {
+            let reference = (check_reasons && !died).then(|| {
                 let system = pick(&mut systems, text, next_which);
                 fresh.frame(&fresh_arcs(&list), system, next, none).0
             });
@@ -1172,8 +1305,11 @@ fn run_model(
                 if changed > 0 {
                     tally.partial_changed += 1;
                 }
+                tally.texture_frames += u64::from(damage.resource_rects > 0);
+                tally.texture_only += u64::from(changed > 0 && list == last_list);
             }
             before = now;
+            last_list = list;
             target = next;
             which = next_which;
         }
@@ -1198,7 +1334,7 @@ fn pick(systems: &mut [TextSystem; 2], text: bool, which: usize) -> Option<&mut 
 /// bảng và chỉ khi bảng đòi.
 #[test]
 fn random_scenes_damage_covers_every_changed_cell() {
-    let tally = run_model(0..48, 30, true).unwrap_or_else(|e| panic!("{e}"));
+    let tally = run_model(0..48, 30, true, false).unwrap_or_else(|e| panic!("{e}"));
     eprintln!("mô hình damage: {tally:?}");
     // Không rỗng: phần lớn khung đi đường diff, và hơn một phần mười số khung là khung diff có pixel
     // đổi thật (phần còn lại: đột biến "same"/"touch"/ngoài khung/bị che, không đổi pixel nào).
@@ -1219,6 +1355,20 @@ fn random_scenes_damage_covers_every_changed_cell() {
     );
 }
 
+/// WP-IMG D1: cảnh ngẫu nhiên có ảnh mà texture đổi, hỏng hay bị huỷ giữa hai khung: damage vẫn phủ mọi ô đổi, cả khi danh
+/// sách không đổi và khi ảnh nằm trong nhánh dùng lại.
+#[test]
+fn random_image_scenes_damage_covers_every_changed_cell() {
+    let tally = run_model(0..48, 30, true, true).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("mô hình damage có ảnh: {tally:?}");
+    assert!(tally.partial * 2 > tally.frames, "{tally:?}");
+    assert!(
+        tally.texture_frames * 20 > tally.frames && tally.texture_only * 50 > tally.frames,
+        "{tally:?}"
+    );
+    assert!(tally.reused.image > 0, "{tally:?}");
+}
+
 /// Đột biến trên mô hình ngẫu nhiên: mỗi đột biến làm oracle đỏ (không kiểm lý do, chỉ kiểm pixel).
 #[test]
 fn random_scenes_catch_every_mutation() {
@@ -1231,10 +1381,11 @@ fn random_scenes_catch_every_mutation() {
         Mutation::IgnoreFull(FullReason::TextGeneration),
         Mutation::ReuseUnconditionally,
         Mutation::MergeDropsEdge,
+        Mutation::NoTextureDamage,
     ];
     for mutation in mutations {
         let _m = Mutated::set(mutation);
-        match run_model(0..48, 30, false) {
+        match run_model(0..48, 30, false, mutation == Mutation::NoTextureDamage) {
             Ok(tally) => panic!("đột biến {mutation:?} không làm mô hình đỏ: {tally:?}"),
             Err(e) => eprintln!("{mutation:?} -> {e}"),
         }
@@ -1276,7 +1427,7 @@ const BENCH_TARGET: Target = Target {
 /// Duyệt `list` như lớp chính của bộ vẽ (không chữ, không ô lưới); `tracker = None`: không ghi damage
 /// (như mức `Off`).
 fn bench_walk(tracker: Option<&mut DamageTracker>, list: &DisplayList) {
-    let mut glyphs = HashMap::new();
+    let (mut glyphs, textures) = (HashMap::new(), HashMap::new());
     Walk {
         tracker,
         paused: false,
@@ -1286,6 +1437,7 @@ fn bench_walk(tracker: Option<&mut DamageTracker>, list: &DisplayList) {
         glyphs: &mut glyphs,
         target: BENCH_TARGET,
         covers: None,
+        textures: &textures,
     }
     .list(list, PixelRect::full(BENCH_TARGET.physical));
 }

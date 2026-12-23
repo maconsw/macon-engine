@@ -31,6 +31,12 @@
 //! thể thiếu biên của phần bị bỏ). Nhánh dùng lại là CÙNG node ở hai bản ghi, nên phép so coi nó không
 //! đổi (trừ khi dời vị trí hoặc đổi thứ tự: vẫn tính biên cũ ∪ mới).
 //!
+//! # Texture đổi nội dung
+//! Phép so ở trên chỉ nhìn danh sách, nên không thấy texture đổi dưới cùng một `Arc` ([`images`], WP-IMG 4.4). Bộ vẽ báo
+//! mọi ảnh đã vẽ ([`DamageTracker::image`]) và mọi texture đã đổi ([`DamageTracker::texture_changed`]); `finish` cộng các
+//! hộp cũ của texture đổi vào damage. Hộp của khung trước là đủ: texture không đổi cỡ, và texture đã huỷ hay `Failed` không
+//! vẽ lại được. Vì lý do đó biên của một nhánh dùng lại cũng chỉ có thể thừa, không thiếu.
+//!
 //! # Khoá trùng
 //! Khoá trùng trong một mức ([`duplicate_keys`], ĐIỂM DUY NHẤT định nghĩa) được đếm lúc ghi, mỗi mức một
 //! lần khi đóng mức; mức giữ nguyên dãy khoá dùng lại số của khung trước, nhánh dùng lại mang số của cả
@@ -49,10 +55,12 @@ use std::sync::Arc;
 
 use clips::ClipInterner;
 pub(crate) use clips::{ClipKey, ClipShapeId};
+use images::ImageRecord;
 use merge::MergeConfig;
 
 use crate::display_list::{DisplayList, Primitive, SegmentKey, SegmentPrimitive};
 use crate::geometry::Color;
+use crate::graphics::texture::TextureHandle;
 
 /// Hình chữ nhật pixel vật lý nửa mở `[x0, x1) x [y0, y1)`, không rỗng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -271,6 +279,8 @@ pub(crate) struct Damage {
     /// Số khoá segment trùng của cả khung ([`duplicate_keys`] cộng mọi mức), ở mọi khung (kể cả khung
     /// toàn khung vì lý do khác).
     pub(crate) duplicate_keys: u32,
+    /// Số hộp khác nhau cộng vào damage vì texture đổi, trước khi gộp; 0 khi toàn khung.
+    pub(crate) resource_rects: u32,
 }
 
 impl Damage {
@@ -286,6 +296,7 @@ impl Damage {
             px,
             px_merged: px,
             duplicate_keys,
+            resource_rects: 0,
         }
     }
 }
@@ -459,6 +470,10 @@ pub(crate) struct DamageTracker {
     displaced: Vec<usize>,
     /// Bảng số của các tập clip bo góc.
     clips: ClipInterner,
+    /// Ảnh đã vẽ ở khung trước, cùng dấu của các texture đổi từ đó; rỗng khi `prev` là `None`.
+    shown: ImageRecord,
+    /// Ảnh của khung đang ghi.
+    drawn: ImageRecord,
     /// Tham số gộp vùng của damage từng phần.
     pub(crate) merge: MergeConfig,
     /// Số nhánh được dùng lại từ khi tạo (chỉ test).
@@ -489,6 +504,7 @@ impl DamageTracker {
         self.root_len = 0;
         self.root_lazy = reuse;
         self.displaced.clear();
+        self.drawn.clear();
         self.stack.clear();
         self.stack.push(Open {
             old: reuse.then_some(OldLevel::Root),
@@ -748,6 +764,23 @@ impl DamageTracker {
         }
     }
 
+    /// Một ảnh đã vẽ, và vùng pixel của đích phụ thuộc texture của nó: hộp của chính ảnh, hoặc hộp của viewport chứa nó.
+    /// Gọi cho MỌI ảnh đã vẽ, kể cả trong nhánh dùng lại và trong viewport; độc lập với [`Self::leaf`].
+    pub(crate) fn image(&mut self, texture: TextureHandle, area: PixelBox) {
+        debug_assert!(self.env.is_some(), "image ngoài begin/finish");
+        self.drawn.insert(texture, area);
+    }
+
+    /// `texture` đổi nội dung, hỏng hoặc bị huỷ từ khung trước. Dấu giữ tới lần `finish` kế tiếp, dù lần thử này có lỗi
+    /// trước khi vẽ (WP-IMG D3).
+    pub(crate) fn texture_changed(&mut self, texture: TextureHandle) {
+        #[cfg(test)]
+        if mutated(Mutation::NoTextureDamage) {
+            return;
+        }
+        self.shown.mark(texture);
+    }
+
     /// Bỏ bản ghi (lần thử ở mức đo `Off` không ghi) và bảng số clip: khung ghi kế tiếp là toàn khung.
     pub(crate) fn forget(&mut self) {
         self.prev = None;
@@ -759,6 +792,8 @@ impl DamageTracker {
         self.root_len = 0;
         self.root_lazy = false;
         self.displaced.clear();
+        self.shown.clear();
+        self.drawn.clear();
         self.stack.clear();
         self.clips.clear();
     }
@@ -846,8 +881,17 @@ impl DamageTracker {
                 drop(diff);
                 Damage::full(reason, physical, duplicates)
             }
-            None => diff.into_damage(physical, duplicates),
+            None => {
+                let changed = self.shown.changed_areas();
+                diff.rects.extend_from_slice(&changed);
+                Damage {
+                    resource_rects: u32::try_from(changed.len()).unwrap_or(u32::MAX),
+                    ..diff.into_damage(physical, duplicates)
+                }
+            }
         };
+        // Bản ghi cũ được dọn ở `begin` kế tiếp.
+        std::mem::swap(&mut self.shown, &mut self.drawn);
         self.pending = pending;
         let (root_skeleton, root, mut spare) = match prev {
             Some(p) => {
@@ -1182,6 +1226,7 @@ impl Diff<'_> {
             px,
             px_merged,
             duplicate_keys,
+            resource_rects: 0,
         }
     }
 }
@@ -1313,6 +1358,8 @@ pub(crate) enum Mutation {
     ReuseUnconditionally,
     /// Dùng lại nhánh cùng nội dung dù clip tại chỗ đặt đã đổi.
     ReuseIgnoresClip,
+    /// Không nhận texture đổi nội dung.
+    NoTextureDamage,
     /// Gộp vùng: bỏ cột pixel cuối của hình đầu ra đầu tiên (mất pixel biên).
     MergeDropsEdge,
     /// Gộp vùng: bỏ pha K (có thể ra hơn K hình).
@@ -1344,6 +1391,7 @@ fn mutated(m: Mutation) -> bool {
 }
 
 mod clips;
+mod images;
 pub(crate) mod merge;
 #[cfg(test)]
 pub(crate) mod model;
