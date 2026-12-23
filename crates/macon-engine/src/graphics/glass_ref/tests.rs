@@ -533,6 +533,41 @@ fn glass_noise_moves_with_the_panel_only() {
 }
 
 #[test]
+fn glass_noise_coordinates_hand_case() {
+    // Gốc neo (3, 2) nên pixel (12, 10) có toạ độ hạt (9, 8). Số tuyệt đối: đảo dấu toạ độ, hay đuôi dùng toạ độ
+    // khung, đều đổi kết quả.
+    let g = Glass {
+        noise: 0.2,
+        ..PLAIN
+    };
+    let panel = bare(boxed(3.5, 2.0, 16.0, 12.0, 4.0));
+    let grey = [0.4, 0.4, 0.4, 1.0];
+    let grained = 0.315_058_970_451_355;
+    near(
+        glass_pixel(grey, grey, &g, &panel, [12, 10]),
+        [grained, grained, grained, 1.0],
+        TOL,
+        "hạt của kính",
+    );
+    let tail = [Filter::Noise {
+        amount: 0.2,
+        seed: 1,
+    }];
+    let layer = LayerPx {
+        content: grey,
+        tail: &tail,
+        ..panel
+    };
+    let tailed = 0.495_438_802_242_279;
+    near(
+        glass_pixel(grey, grey, &g, &layer, [12, 10]),
+        [tailed, tailed, tailed, 1.0],
+        TOL,
+        "hạt của đuôi",
+    );
+}
+
+#[test]
 fn glass_rim_is_confined_and_symmetric() {
     // I-G4: 20 × 12 px, bán kính 5, scale 2 (W = 2 px), không hạt.
     let g = Glass {
