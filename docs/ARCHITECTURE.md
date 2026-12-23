@@ -154,7 +154,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Áp lực bộ nhớ: cửa sổ ẩn liên tục `HIDDEN_LONG` (30 s, `runtime/loop_state.rs`) thì `MemoryPressure::Hidden`, hạn
   mức lớp GPU về 0. Headless chỉ có áp lực khi kịch bản tiêm vào (`InputScript`).
 - Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
-  khi cửa sổ hiện ra.
+  khi cửa sổ hiện ra. Lời xin đã giao cho winit mà chưa lần thử khung nào phục vụ (`LoopState::frame_attempted`) cũng được giữ khi
+  cửa sổ ẩn.
 - Hẹn giờ khi Windows chạy vòng lặp riêng (giữ thanh tiêu đề, kéo mép): `platform/alarm.rs` đánh thức vòng lặp từ một luồng, vì
   winit không phát `new_events` lúc đó; `Runner::user_event` xử lý hẹn đến hạn.
 - Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); chưa khung nào báo thì callback đánh
