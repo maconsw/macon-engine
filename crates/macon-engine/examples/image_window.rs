@@ -9,7 +9,7 @@
 //! | Phím hay thao tác | Phải thấy |
 //! |---|---|
 //! | mở cửa sổ | bốn ảnh; console in `Ready` |
-//! | `U` | một ô trắng 16 × 16 texel hiện ở góc trên trái của ba ảnh đầu và ảnh mờ |
+//! | `U` | ô trắng 16 × 16 texel ở góc trên trái của ảnh 1, 2 và 4; ảnh 3 (phóng to góc 8 × 8) trắng toàn bộ |
 //! | `D` | cả bốn ảnh biến mất, không lỗi (ảnh dùng tay cầm đã huỷ bị bỏ) |
 //! | `C` | bốn ảnh trở lại, không còn ô trắng |
 //! | thu nhỏ rồi mở lại | bốn ảnh như trước |
@@ -103,7 +103,11 @@ impl ImageWindow {
     fn create(&mut self, ctx: &mut Context) {
         match checker().and_then(|image| ctx.create_texture(&image)) {
             Ok(texture) => self.texture = Some(texture),
-            Err(e) => println!("lỗi: {e}"),
+            Err(e) => {
+                println!("lỗi: {e}");
+                // Bỏ tay cầm đã chết để khung sau thử tạo lại.
+                self.texture = None;
+            }
         }
     }
 }
