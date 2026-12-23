@@ -2,9 +2,10 @@
 //! lưới hạ mẫu.
 
 use super::*;
-use crate::display_list::ClipGroup;
+use crate::display_list::{ClipGroup, ImagePrimitive};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::{Blur, DropShadow, Effect};
+use crate::graphics::texture::TextureHandle;
 
 fn px(x0: i64, y0: i64, x1: i64, y1: i64) -> PixelBox {
     PixelBox::new(x0, y0, x1, y1).expect("hộp khác rỗng")
@@ -104,4 +105,29 @@ fn effect_anchor_follows_the_layer() {
     assert_eq!(effect_anchor(&shaped, 1.0, None), (3, -5));
     let empty = layer(DisplayList::new(), &[blur]);
     assert_eq!(effect_anchor(&empty, 1.0, None), (0, 0));
+}
+
+/// Ảnh trong lớp có hiệu ứng nở và neo như hình chữ nhật cùng chỗ, kể cả khi nằm ngoài clip mà bóng rơi vào trong; ảnh
+/// trong suốt không góp.
+#[test]
+fn effect_layer_bounds_include_images() {
+    let far = px(-1000, -1000, 1000, 1000);
+    let content = |opacity: f32| {
+        let area = rect(100.0, 100.0, 50.0, 20.0);
+        let mut list = DisplayList::new();
+        list.push_image(ImagePrimitive::new(TextureHandle::fake(0), area).with_opacity(opacity));
+        list
+    };
+    let blur: Effect = Blur::new(10.0).into();
+    let blurred = layer(content(1.0), &[blur]);
+    assert_eq!(effect_anchor(&blurred, 1.0, None), (100, 100));
+    assert_eq!(
+        proven(&holding(blurred), 1.0, far),
+        Some(px(49, 49, 201, 171))
+    );
+    let cast = holding(layer(content(1.0), &[shadow(100.0, 0.0, 1.0)]));
+    let clip = px(180, 0, 400, 400);
+    assert_eq!(proven(&cast, 1.0, clip), Some(px(180, 100, 250, 120)));
+    let hidden = holding(layer(content(0.0), &[blur]));
+    assert_eq!(proven(&hidden, 1.0, far), None);
 }
