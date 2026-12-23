@@ -10,7 +10,7 @@ Nhánh `docs/wp-glass-plan` từ `origin/main` `2518887`; `tệp:dòng` dưới 
 **Phạm vi (chủ dự án 2026-12-20, "xem lên plan cho glass").** V1 = backdrop blur (WP-BACKDROP) + **glass material** (phần A
 của tệp này, WP-GLASS). **Liquid Glass** (`Refraction`) là **phần B, WP riêng WP-REFRACT**, sau WP-GLASS (lý do ở B.0).
 
-**Trạng thái: kế hoạch, chưa có mã, chưa duyệt.** Câu hỏi Q-G1..Q-G11 (A.8, B.4) chờ chủ dự án/PM; Q-G12 chủ dự án đã
+**Trạng thái: kế hoạch, chưa duyệt; mới có tham chiếu CPU một pixel (`graphics/glass_ref.rs`, chỉ test).** Câu hỏi Q-G1..Q-G11 (A.8, B.4) chờ chủ dự án/PM; Q-G12 chủ dự án đã
 duyệt (2026-12-21, A.8). Bước: `gl0`..`gl7`
 (phần A), `rf0`..`rf6` (phần B); bước của WP-BACKDROP `bk0`..`bk14`, WP-BLUR `bl*`, WP-LAYER `L-b*`.
 
@@ -626,6 +626,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | 2026-12-21 | glassplan-fix8 | Sửa theo review Codex r8: `gl7` cần `bk14` (bộ đo; A.5, đồ thị phụ thuộc), tham chiếu tới bước khác tự trích từ hàng bước (WP-BACKDROP 5.1); `⌈Δmax × scale⌉ > PARAM_CLAMP_PX` ⇒ khúc xạ lùi thay kẹp lề rồi chạy, bảng `table:refraction_margin` thêm σ > 0 (ca r8), vét cạn hằng nhỏ có oracle độc lập (B.2, `rf3` thêm `refraction_capture_domain_exhaustive`, PR-13..PR-16, Chưa kiểm). Không đổi quyết định nào của chủ dự án. Chưa chạy cargo |
 | 2026-12-22 | glassplan-fix9 | Sửa theo review Codex r9: test nội bộ của `gl2`, `rf2` dựng bằng `with_effect_entries` và đọc bằng `effect_entries()` (A.3.4 bỏ quy ước "`effects()` nghĩa là `effect_entries()`"; đổi tên `with_effect_entries_normalizes_direct_fields`, `refraction_with_effect_entries_renormalizes`, `with_effect_entries_refraction_errors`; PG-17, PR-10, PR-11; luật `check_test_api` của WP-BACKDROP 5.1); oracle của vét cạn khúc xạ theo thang, không thoát sớm (B.2, `rf3`); `gl0` là tổ tiên của `gl1` (A.5, nhãn D-G1..D-G3, D-R1, D-R2); `refraction_ctor_clamps` một lần ở `rf2`. Không đổi quyết định nào của chủ dự án. Chưa chạy cargo |
 | 2026-12-22 | glassplan-fix10 | Sửa theo review Codex r10 (không còn chặn; chỉ bộ kiểm của mô hình): oracle khúc xạ so từng trường của panel đã chọn và chạy cả ở ca lề vượt miền, "đường" của bảng `table:refraction_margin` lấy từ quyết định thật (B.2; số của bảng không đổi); luật tên API trong cột test thấy cả lời gọi có đối số, tên lạ là lỗi, giới hạn ghi rõ (A.3.4, WP-BACKDROP 5.1). Không đổi quyết định nào của chủ dự án, không đổi hành vi thiết kế. Chưa chạy cargo |
+| 2026-12-23 | glass-ref | Phần của `gl1` không chờ quyết định: `graphics/glass_ref.rs` (chỉ test) tính một pixel kính từ nền **đã mờ**: băm và hạt, `ColorMatrix` năm bước, chuẩn hoá hệ số, đuôi bộ lọc, viền, ghép, lùi. Viền theo khuyến nghị Q-G1 (a), seed theo Q-G2, lùi theo Q-G5: đổi quyết định thì sửa tham chiếu. **Còn lại của `gl1`:** nối vào `backdrop_ref` và mô hình khoảng 8 bit (chờ `bk1`), xác nhận băm trên GPU (D-G1 của `gl0`). Ghi nhận cho Q-G2: `lowbias32(0) = 0` nên với seed 0 pixel đúng gốc neo luôn có hạt −0,5 (thấp nhất); mọi pixel khác bình thường. Ghi nhận cho Q-G1: `w` lấy tại tâm pixel nên ở scale 1, mép trùng lưới, viền chỉ đạt 0,5 × `highlight` trên một hàng pixel; ở scale 2 là 0,75 rồi 0,25 |
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
