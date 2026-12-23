@@ -290,6 +290,21 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   của `begin` + `enter` + `finish`. P7 đạt khi trung vị A/B ≤ +5 %, cùng điều kiện phân giải như P2 (≥ 8 vòng sạch ở A/B và
   A/A', IQR của A/A' trong ±2 %). Đủ phân giải mà vượt ngưỡng là **trượt**: c2 không merge, đo thêm c1 riêng. Không đủ phân
   giải là **không kết luận**: được merge, #307 để mở, c4 đo lại.
+  **Đã đo** (2026-12-23, `clip-p2-measure`, một lượt, 12 vòng): **P2 không kết luận, P7 không kết luận**. Số thô:
+  `changes/WP-CLIP-perf.md`. Không vòng nào bị loại vì tải (`tải_ngoài` ≤ 0,106 lõi); vòng bị loại đều vì hai lần cùng loại
+  chênh > 3 %.
+
+  | Số đo | Ngưỡng | Vòng sạch A/B, A/A' (cần ≥ 8) | Trung vị A/B, vòng sạch | Trung vị A/B, chưa lọc (chỉ báo) | Kết luận |
+  |---|---:|---:|---:|---:|---|
+  | P2 `viewports` M = 0 `encode_ns` | +2 % | 3, 4 | −2,20 % | +0,56 % | không kết luận |
+  | P2 `overhead` `Timings` pha `encode` | +2 % | 1, 0 | −0,50 % | −0,72 % | không kết luận |
+  | P7 so damage 10.000 segment | +5 % | 1, 2 | +3,46 % | **+7,43 %** | không kết luận |
+
+  P7 cần để ý ở c4: chưa lọc, A chậm hơn B 7,43 % (dải −11,40..+22,83), trên ngưỡng, còn A/A' là +0,63 % (dải
+  −13,28..+12,82). Trung vị các lần chạy: A 0,102 ms, A' 0,099 ms, B 0,093 ms. Số của một tiến trình rơi vào vài mức cách nhau
+  tới khoảng 25 % (0,090 đến 0,116 ms) ở cả ba cây, nên phép dò một tiến trình mỗi lần chạy không đủ phân giải. Đây không
+  phải bằng chứng đạt, cũng không phải bằng chứng trượt. c4 đo lại cả P2 và P7, #307 để mở; thiết kế phép đo phải sửa và đăng
+  ký trước (P7: nhiều tiến trình mỗi lần chạy).
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1. Điều kiện xem golden c0: Opus xem theo ủy quyền ngày 2026-12-23 và chấp nhận.
   Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
