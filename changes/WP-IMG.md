@@ -437,7 +437,7 @@ công khai: Q2 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
   của nó liệt kê những gì E-D3b phải có trước.
 
 **P3 sau khi sửa (issue #318): ĐẠT**, đo ngày 2026-12-24, một lượt, cùng kit và cùng ngưỡng với lần trượt ghi ngay dưới.
-a = `596ff9e`, b = `0fc980f5`; 24 vòng ABBA, cổng độc quyền trên home1, không vòng nào bị tiến trình ngoài làm nhiễu.
+a = `596ff9e`, b = `0fc980f5`; 24 vòng ABBA, cổng độc quyền trên home1; kit không thấy cargo/rustc ở đầu hoặc cuối vòng.
 
 | Cảnh | a: p50 / p95 (µs) | b: p50 / p95 (µs) | b/a p50 | b/a p95 |
 |---|---|---|---|---|
