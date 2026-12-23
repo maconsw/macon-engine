@@ -8,6 +8,9 @@ pub(crate) mod conformance;
 pub mod context;
 pub mod event;
 pub mod frame;
+// Vòng lặp cửa sổ dùng nó từ bước nối kế tiếp.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) mod gpu_recovery;
 pub mod input;
 pub mod loop_state;
 pub(crate) mod resources;
