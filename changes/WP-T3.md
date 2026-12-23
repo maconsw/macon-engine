@@ -1015,6 +1015,24 @@ Test có tên trong bảng mục 7 kiểm đường cửa sổ của L1, L3; ph�
 
 ## 15. Đã chạy
 
+### 15.0b t3g
+
+Cổng đầy đủ (có `.rs`) ở commit `79c0a28`, chia phần chạy song song, mỗi phần `REMOTE_EXIT=0`; mỗi máy chỉ một tiến trình test GPU:
+
+| Phần | Kết quả |
+|---|---|
+| `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings` | đạt |
+| doctest | 69 và 19 qua |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --lib --bins --examples` | thư viện 1.472 qua, 0 hỏng, 22 bỏ qua (`#[ignore]`) |
+| `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --test "*"` | 36 binary, 321 qua, 0 hỏng |
+| `cargo check --target wasm32-unknown-unknown`, có và không `--tests`, `-D warnings` | đạt |
+| `check_plan.py` đầy đủ, `check_boundaries.py`, `generate_codemap.py --check`, `check_user_docs.py` | đạt |
+| Test của `tools/` (máy dev) | 306 trên 307 qua. Test `--help` của `tools/test_generate_codemap.py` hỏng vì console cp1252; đặt `PYTHONUTF8=1` thì tệp test đó qua cả 102 |
+
+Đỏ trước khi sửa: test của #276 dừng ở `refused forever` với 16.384 byte chờ; T52–T55 không biên dịch được vì thiếu phương thức.
+
+Chưa đo: P2 (cả hai phép so), P1 và P6 từ t3f. Chưa chạy ví dụ trên cửa sổ thật. Chưa chạy trên DX12.
+
 ### 15.0 t3f
 
 Cổng đầy đủ (có `.rs`) ở commit mã `bb957e4`, các phần chạy song song, mỗi phần `REMOTE_EXIT=0`:
