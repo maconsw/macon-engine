@@ -435,7 +435,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/msaa.rs`: Khử răng cưa nhiều mẫu (MSAA) của bộ vẽ: lựa chọn công khai [`Msaa`]. Chỉ là dữ liệu; cấp attachment và vẽ ở `gpu/`.
   - `src/graphics/path.rs`: Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).
   - `src/graphics/path_ref.rs` (test-only): Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).
-  - `src/graphics/scene3d.rs` (test-only): Dữ liệu 3D ở CPU (ADR 0020, đề xuất): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
+  - `src/graphics/scene3d.rs` (test-only): Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
   - `src/graphics/scene3d/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/scene3d_ref.rs` (test-only): Bộ vẽ 3D chuẩn ở CPU (chỉ cho test, ADR 0020 QĐ-9): ảnh mà pass 3D trên GPU phải khớp.
   - `src/graphics/scene3d_ref/tests.rs` (test-only): (test đơn vị)

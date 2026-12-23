@@ -1,4 +1,4 @@
-//! Dữ liệu 3D ở CPU (ADR 0020, đề xuất): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
+//! Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
 //!
 //! Chỉ có dữ liệu và toán, chưa vẽ gì: pass GPU là bước sau, bộ vẽ chuẩn ở CPU là `scene3d_ref` (chỉ cho test).
 //!
@@ -25,7 +25,7 @@ pub(crate) const VERTEX_BYTES: u64 = 24;
 /// Byte GPU của một chỉ số `u32`.
 pub(crate) const INDEX_BYTES: u64 = 4;
 
-/// Lý do một lưới bị từ chối. Bản công khai sẽ là `Error::InvalidMesh` (ADR 0020 QĐ-7).
+/// Lý do một lưới bị từ chối. Bản công khai sẽ là `Error::InvalidScene` (ADR 0020 QĐ-7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MeshError {
     /// Không có đỉnh hoặc không có tam giác nào.

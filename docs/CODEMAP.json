@@ -6151,7 +6151,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Dữ liệu 3D ở CPU (ADR 0020, đề xuất): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
+          "doc": "Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
           "doc_items": [],
           "path": "src/graphics/scene3d.rs"
         },
