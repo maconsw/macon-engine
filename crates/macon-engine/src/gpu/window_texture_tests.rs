@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::context::Gpu;
-use super::surface::window_gpu;
+use super::surface::{WindowGpu, hard_failures_stalled, next_hard_failures, window_gpu};
 use super::textures::{Fault, FaultPoint, SubmitMarks, arm_fault};
-use super::unpremultiply::{FORMAT, surface_stand_in};
+use super::unpremultiply::{FORMAT, frame as post_frame, rgba_bytes, surface_stand_in};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
@@ -21,6 +21,8 @@ use crate::graphics::texture::{
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::runtime::event::RedrawMode;
+use crate::runtime::loop_state::{Commands, LoopState};
 use crate::runtime::resources::TextureTurns;
 use crate::time::Instant;
 
@@ -28,6 +30,11 @@ const SIZE: (u32, u32) = (16, 16);
 
 /// Bộ vẽ của cửa sổ trên adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
 pub(super) fn window() -> Option<Gpu> {
+    window_for(wgpu::CompositeAlphaMode::Opaque).map(|window| window.gpu)
+}
+
+/// Như [`window`], cho bề mặt có đúng một alpha mode.
+fn window_for(alpha: wgpu::CompositeAlphaMode) -> Option<WindowGpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -41,9 +48,8 @@ pub(super) fn window() -> Option<Gpu> {
         return None;
     };
     let health = Arc::new(GpuHealth::default());
-    let opaque = [wgpu::CompositeAlphaMode::Opaque];
-    let window = window_gpu(&adapter, &[FORMAT], &opaque, Msaa::Off, &health);
-    Some(window.expect("window renderer").gpu)
+    let window = window_gpu(&adapter, &[FORMAT], &[alpha], Msaa::Off, &health);
+    Some(window.expect("window renderer"))
 }
 
 pub(super) fn image(side: u32, texel: [u8; 4]) -> DecodedImage {
@@ -355,6 +361,114 @@ fn window_gpu_returns_texture_bytes_without_waiting() {
     frame(&mut gpu);
     assert_eq!(gpu.textures.status(here), Ok(TextureStatus::Ready));
     assert_eq!(gpu.textures.bytes(), 16);
+}
+
+/// Issue #276: bề mặt `PostMultiplied` lớn lên, đích trung gian không vừa trần vì texture của ứng dụng nên khung bị bỏ
+/// trước submit. Ứng dụng huỷ texture để lấy chỗ: byte phải về dù chưa khung nào vẽ được, không chờ GPU, rồi khung vẽ lại
+/// được. Không ai `poll` ngoài engine.
+#[test]
+fn refused_post_multiplied_frames_still_return_destroyed_bytes() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+        return;
+    };
+    let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+    let device = gpu.core.device.clone();
+    let (small, large) = ((16, 16), (128, 128));
+    let mut attempt = |gpu: &mut Gpu, size| {
+        let _ = gpu.open_texture_attempt();
+        post.resized(size, &mut gpu.acct);
+        let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+        assert_eq!(errors, Default::default());
+        drawn.is_some()
+    };
+    let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
+    let texture = texture.expect("accepted");
+    assert!(attempt(&mut gpu, small), "the small surface fits");
+    // Trần đủ cho đích trung gian lớn và cảnh của khung, nhưng không đủ khi còn cả texture (16 KiB).
+    let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
+    let cap = without_texture + rgba_bytes(large) + 8192;
+    gpu.acct.budget = ResourceBudget::new(cap, u64::MAX);
+    assert!(!attempt(&mut gpu, large), "the texture takes the room");
+    gpu.destroy_texture(texture).expect("destroy");
+    assert!(!attempt(&mut gpu, large), "the bytes are still pending");
+    let start = Instant::now();
+    while !attempt(&mut gpu, large) {
+        assert!(
+            start.elapsed().as_secs() < 10,
+            "refused forever: {:?}",
+            store_state(&gpu)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let (bytes, pending, _, waits) = store_state(&gpu);
+    assert_eq!(
+        (bytes, pending, waits),
+        (0, 0, 0),
+        "returned without waiting"
+    );
+}
+
+/// Issue #281: vẽ `Continuous` trên bề mặt `PostMultiplied` vừa lớn lên, khung đầu bị từ chối vì texture của ứng dụng. Ứng
+/// dụng huỷ texture sau khung đó thì chuỗi khung phải vẽ lại được TRƯỚC khi vòng lặp dừng vì lỗi cứng liên tiếp. Không huỷ
+/// thì vẫn dừng đúng ở giới hạn: không vẽ lặp mãi. Vòng lặp chạy đúng `LoopState` và bộ đếm lỗi của `Renderer::render`.
+#[test]
+fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
+    const FRAMES: u32 = 10;
+    let _gpu = crate::gpu::test_gpu();
+    for destroys in [true, false] {
+        let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+            return;
+        };
+        let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+        let device = gpu.core.device.clone();
+        let mut attempt = |gpu: &mut Gpu, size| {
+            let _ = gpu.open_texture_attempt();
+            post.resized(size, &mut gpu.acct);
+            let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+            assert_eq!(errors, Default::default());
+            drawn.is_some()
+        };
+        let (small, large) = ((16, 16), (128, 128));
+        let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
+        let texture = texture.expect("accepted");
+        assert!(attempt(&mut gpu, small), "the small surface fits");
+        // Như `refused_post_multiplied_frames_still_return_destroyed_bytes`: chỉ thiếu chỗ khi còn texture.
+        let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
+        let cap = without_texture + rgba_bytes(large) + 8192;
+        gpu.acct.budget = ResourceBudget::new(cap, u64::MAX);
+
+        let mut state = LoopState::default();
+        let start = Commands {
+            mode: Some(RedrawMode::Continuous),
+            ..Commands::default()
+        };
+        let mut pending = state.apply(&start, true, false).request_redraw;
+        let (mut hard, mut drawn) = (0, Vec::new());
+        while pending && drawn.len() < FRAMES as usize {
+            let fits = attempt(&mut gpu, large);
+            hard = next_hard_failures(hard, !fits);
+            state.set_surface_stalled(hard_failures_stalled(hard));
+            pending = state
+                .apply(&Commands::default(), true, false)
+                .request_redraw;
+            if drawn.is_empty() && destroys {
+                gpu.destroy_texture(texture).expect("destroy");
+            }
+            drawn.push(fits);
+            // Nhịp vsync của cửa sổ thật; GPU kịp xong submit rỗng, không ai `poll`.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!drawn[0], "the texture takes the room");
+        let limit = super::MAX_FRAME_RETRIES as usize;
+        if destroys {
+            assert_eq!(drawn.len(), FRAMES as usize, "the loop stopped: {drawn:?}");
+            assert!(drawn[limit - 1..].iter().all(|fits| *fits), "{drawn:?}");
+        } else {
+            assert_eq!(drawn, vec![false; limit], "refused for good");
+        }
+        assert_eq!(gpu.textures.idle_count(), 0, "never waits for the GPU");
+    }
 }
 
 /// T15 (V14, B2), bốn hàng `create` BD, BG, BS, BSG: rút tiến độ trước; chỉ chờ GPU khi vẫn thiếu **và** byte chờ đủ bù.

@@ -94,6 +94,7 @@ jobs:
         resource_snapshot
         offscreen
         limits
+        texture_context
         lifecycle
         headless
         headless_script
@@ -111,6 +112,7 @@ jobs:
         clip
         text_color
         alpha_pixels
+        image
     steps:
       - uses: actions/checkout@v4
       - run: rustup show

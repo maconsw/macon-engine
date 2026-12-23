@@ -18,6 +18,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
+use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
 use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
@@ -70,6 +71,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
+    pub(super) image: ImageState,
     /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
@@ -191,8 +194,11 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
-        let textures =
-            TextureStore::new(super::target::scene_texture_limit(&device.limits()), health);
+        let textures = TextureStore::new(
+            &device,
+            super::target::scene_texture_limit(&device.limits()),
+            health,
+        );
         Ok(Self {
             core: GpuCore {
                 device,
@@ -206,6 +212,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            image: ImageState::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
@@ -388,7 +395,8 @@ impl Gpu {
     /// của vòng profiler và của timer cũ, đều trong MỘT encoder và MỘT `queue.submit`, đếm
     /// `FrameWork::submits`. Sau submit: `map_async` của vòng profiler (không chờ), rồi `TargetPool::end_frame`
     /// nhả pin của khung (E-1). `now`: nguồn thời gian của host cho pool (3.2). Ngoài lệnh của khung chỉ còn
-    /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`), không đếm (RA-17). Test
+    /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`) và của khung bị từ chối trước khi mở
+    /// (`submit_release`, issue #276), không đếm (RA-17). Test
     /// `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
     pub(crate) fn submit_frame(&mut self, now: &dyn Fn() -> Instant) {
         let Some(FrameEncoder { mut encoder, .. }) = self.frame.take() else {
@@ -854,6 +862,7 @@ impl Gpu {
     }
 
     /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
+    /// `draw_frame` cũng gọi ở đầu (WP-IMG S1): kết quả tới sau khi lần thử mở không được để texture hỏng tới lệnh vẽ.
     pub(crate) fn settle_textures(&mut self) {
         self.textures.settle();
     }
@@ -989,7 +998,8 @@ impl Gpu {
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
-    /// viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
+    /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
+    /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
@@ -1156,8 +1166,9 @@ fn image_bytes(image: &DecodedImage) -> u64 {
 mod tests {
     use super::*;
 
-    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở hai chỗ: `Gpu::submit_frame` (lệnh vẽ của
-    /// khung, đếm `FrameWork::submits`) và `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi).
+    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở ba chỗ: `Gpu::submit_frame` (lệnh vẽ của
+    /// khung, đếm `FrameWork::submits`), `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi) và
+    /// `submit_release` (submit rỗng của khung bị từ chối, issue #276).
     /// Quét MỌI tệp `.rs` dưới `src/` (tệp mới cũng bị quét), bỏ tệp chỉ có test (`tests.rs`, `*_tests.rs`) và
     /// module test cuối tệp.
     #[test]
@@ -1214,8 +1225,12 @@ mod tests {
         found.sort();
         assert_eq!(
             found,
-            ["gpu/context.rs::submit_frame", "gpu/textures.rs::wait_idle"],
-            "queue.submit ngoài Gpu::submit_frame và wait_idle"
+            [
+                "gpu/context.rs::submit_frame",
+                "gpu/textures.rs::submit_release",
+                "gpu/textures.rs::wait_idle"
+            ],
+            "queue.submit ngoài Gpu::submit_frame, submit_release và wait_idle"
         );
     }
 
