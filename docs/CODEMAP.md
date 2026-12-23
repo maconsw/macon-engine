@@ -259,6 +259,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool target, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
     - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
     - `src/gpu/scope.rs`: Error scope đồng bộ quanh MỘT khung: gom lỗi hết bộ nhớ và lỗi validation của mọi lệnh GPU chạy trong closure (cấu hình lại bề mặt, lấy texture, cấp phát, vẽ), để báo đúng khung thay vì chỉ in ra stderr.
+    - `tests/common/probe_backend.rs` (test-only): Adapter cho phép dò của test tích hợp: chọn backend theo đúng luật của engine (`src/gpu/backend.rs`, không công khai), để phép dò chạy trên cùng backend với bộ vẽ. Chỉ dùng `wgpu` và `pollster`, vì `src/gpu/backend.rs` cũng nạp tệp này để đối chiếu hai bản luật (`the_test_probe_picks_adapters_like_the_engine`).
   - Bề mặt cửa sổ và kết quả khung:
     - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
     - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
@@ -413,7 +414,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 441
+- Test đơn vị trong module (`#[test]`): 442
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

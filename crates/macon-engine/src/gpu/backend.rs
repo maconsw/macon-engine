@@ -3,6 +3,13 @@
 
 use crate::error::Error;
 
+/// Luật chọn adapter của phép dò scissor trong test tích hợp (chúng không gọi được hàm nội bộ ở đây); đối chiếu với engine
+/// ở `tests::the_test_probe_picks_adapters_like_the_engine`.
+#[cfg(test)]
+#[path = "../../tests/common/probe_backend.rs"]
+#[allow(dead_code)]
+mod probe_backend;
+
 /// Mở adapter cho mã sản phẩm: chạy `request` trên instance của từng lượt thử (`attempts`) cho tới khi có adapter dùng được
 /// (`first_usable`). `software`: người gọi xin adapter phần mềm.
 pub(crate) fn open_adapter<T>(
@@ -234,6 +241,64 @@ mod tests {
                 if m.contains("no dx12") && m.contains("no surface") && m.contains("no gl")),
             "{got:?}"
         );
+    }
+
+    /// Phép dò của test tích hợp (`tests/common/probe_backend.rs`) mở đúng các lượt và chọn đúng adapter như engine, với mọi
+    /// tổ hợp biến `WGPU_BACKEND`, hệ điều hành, yêu cầu phần mềm và adapter của từng backend.
+    #[test]
+    fn the_test_probe_picks_adapters_like_the_engine() {
+        let kinds = [
+            None,
+            Some(DeviceType::Cpu),
+            Some(DeviceType::IntegratedGpu),
+            Some(DeviceType::Other),
+        ];
+        let choices = [
+            None,
+            Some(Backends::empty()),
+            Some(Backends::VULKAN),
+            Some(Backends::DX12),
+            Some(Backends::GL),
+            Some(Backends::DX12 | Backends::VULKAN),
+        ];
+        let flags = [(false, false), (false, true), (true, false), (true, true)];
+        // 4 loại cho mỗi backend: mọi bộ ba.
+        for case in 0..64 {
+            let (vulkan, dx12, gl) = (kinds[case / 16], kinds[case / 4 % 4], kinds[case % 4]);
+            // Như wgpu: trong một tập backend, adapter đầu tiên theo thứ tự Vulkan, DX12, GL.
+            let answer = |set: Backends| {
+                [
+                    (Backends::VULKAN, vulkan),
+                    (Backends::DX12, dx12),
+                    (Backends::GL, gl),
+                ]
+                .into_iter()
+                .filter(|&(backend, _)| set.contains(backend))
+                .find_map(|(backend, kind)| Some((backend, kind?)))
+            };
+            for chosen in choices {
+                for (windows, software) in flags {
+                    let mut engine_opened = Vec::new();
+                    let engine = attempts(chosen, windows).ok().and_then(|list| {
+                        first_usable(&list, software, |set| {
+                            engine_opened.push(set);
+                            answer(set).ok_or_else(|| Error::NoAdapter("không có".into()))
+                        })
+                        .ok()
+                    });
+                    let mut probe_opened = Vec::new();
+                    let probe = probe_backend::pick(chosen, windows, software, |set| {
+                        probe_opened.push(set);
+                        answer(set)
+                    });
+                    assert_eq!(
+                        (probe, probe_opened),
+                        (engine, engine_opened),
+                        "{chosen:?}, windows={windows}, software={software}, {vulkan:?}/{dx12:?}/{gl:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Một lượt duy nhất (ngoài Windows, hoặc có `WGPU_BACKEND`): lỗi giữ nguyên loại và chuỗi.

@@ -1887,7 +1887,8 @@
             "src/gpu/backend.rs",
             "src/gpu/context.rs",
             "src/gpu/lock.rs",
-            "src/gpu/scope.rs"
+            "src/gpu/scope.rs",
+            "tests/common/probe_backend.rs"
           ],
           "title": "Ngữ cảnh thiết bị, khoá vòng đời, error scope"
         },
@@ -2018,6 +2019,13 @@
         }
       ],
       "files": [
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Adapter cho phép dò của test tích hợp: chọn backend theo đúng luật của engine (`src/gpu/backend.rs`, không công khai), để phép dò chạy trên cùng backend với bộ vẽ. Chỉ dùng `wgpu` và `pollster`, vì `src/gpu/backend.rs` cũng nạp tệp này để đối chiếu hai bản luật (`the_test_probe_picks_adapters_like_the_engine`).",
+          "doc_items": [],
+          "path": "tests/common/probe_backend.rs"
+        },
         {
           "class": "test-only",
           "declared": true,
@@ -5984,7 +5992,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 441
+        "unit": 442
       },
       "used_by": [
         "offscreen",
@@ -12286,7 +12294,7 @@
       ]
     }
   ],
-  "src_tests": 1507,
+  "src_tests": 1508,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

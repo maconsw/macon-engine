@@ -9,10 +9,12 @@
 //!   thay vì chờ tới timeout của job. Chạy với `--nocapture` để thấy bản dump. Đổi hạn bằng `MACON_TEST_TIMEOUT_SECS`.
 //! - `scissor_probe`: phép dò scissor 4 mẫu bằng wgpu thuần (WP-MSAA 3.9), dùng chung với
 //!   `src/gpu/msaa_probe_tests.rs`; `tests/clip.rs` gọi qua [`probe_scissor_of`].
+//! - `probe_backend`: chọn adapter cho phép dò theo cùng luật backend với engine.
 //! - `golden`: so với ảnh golden ở cả `Msaa::Off` và `Msaa::X4`.
 #![allow(dead_code)]
 
 pub mod golden;
+pub mod probe_backend;
 pub mod scissor_probe;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -196,18 +198,14 @@ impl<T: Clone> ProbeCache<T> {
 }
 
 /// Dò scissor 4 mẫu ở định dạng của ảnh offscreen trên một device riêng của CÙNG adapter với `renderer`; trả kèm định danh
-/// adapter đã dò. Mỗi lần gọi đều xin lại adapter đúng cách `OffscreenRenderer::new` xin và đòi tên trùng với bộ vẽ ĐANG
-/// dùng (API công khai chỉ cho biết tên), rồi mới tra kết quả theo định danh: kết quả của adapter khác không bao giờ được
+/// adapter đã dò. Mỗi lần gọi đều xin lại adapter đúng cách `OffscreenRenderer::new` xin (cùng luật backend, xem
+/// `probe_backend`) và đòi tên trùng với bộ vẽ ĐANG dùng (API công khai chỉ cho biết tên), rồi mới tra kết quả theo định danh: kết quả của adapter khác không bao giờ được
 /// dùng. Không qua khoá GPU của engine: bên gọi phải bảo đảm không test nào khác trong tiến trình đang dùng GPU.
 pub fn probe_scissor_of(renderer: &MsaaRenderer) -> (AdapterId, Arc<scissor_probe::ScissorReport>) {
     static REPORTS: Mutex<ProbeCache<Arc<scissor_probe::ScissorReport>>> =
         Mutex::new(ProbeCache::new());
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        force_fallback_adapter: renderer.prefer_software,
-        ..Default::default()
-    }))
-    .expect("adapter của phép dò");
+    let adapter =
+        probe_backend::request_adapter(renderer.prefer_software).expect("adapter của phép dò");
     let id = AdapterId::of(adapter.get_info());
     assert_eq!(
         id.name,
