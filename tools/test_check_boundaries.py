@@ -363,6 +363,30 @@ class PublicApiLeaks(unittest.TestCase):
         self.assertEqual(len(errs), 1, errs)
         self.assertIn("queue", errs[0])
 
+    ANDROID_USE = "pub use winit::platform::android::activity::AndroidApp;\n"
+    ANDROID_LIB = {"lib.rs": "pub mod platform;\n", "platform/mod.rs": "pub mod android;\n"}
+
+    def android(self, text, name="platform/android.rs"):
+        return self.check({**self.ANDROID_LIB, name: text})
+
+    def test_android_app_reexport_and_its_use_in_a_signature_are_allowed(self):
+        self.assertEqual(self.android(self.ANDROID_USE + "pub fn run(app: AndroidApp) {}"), [])
+
+    def test_android_exception_is_only_for_that_file(self):
+        errs = self.android(self.ANDROID_USE, "platform/other.rs")
+        self.assertEqual(len(errs), 1, errs)
+        errs = self.check({"api.rs": self.ANDROID_USE})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_android_exception_does_not_cover_other_types(self):
+        errs = self.android(self.ANDROID_USE + "pub fn run(app: AndroidApp, w: &winit::window::Window) {}")
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("`fn run`", errs[0])
+        errs = self.android(self.ANDROID_USE + "pub use winit::event_loop::EventLoop;")
+        self.assertEqual(len(errs), 1, errs)
+        errs = self.android("pub use winit::platform::android::activity::{AndroidApp, MainEvent};")
+        self.assertEqual(len(errs), 1, errs)
+
     def test_pub_use_of_wgpu_in_lib_is_an_error(self):
         with tempfile.TemporaryDirectory() as d:
             errs = cb.check_public_api(write_tree(d, {"lib.rs": "pub use wgpu::Device;"}))

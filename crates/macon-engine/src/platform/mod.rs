@@ -6,13 +6,18 @@ use std::task::Poll;
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{Ime, StartCause, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{
+    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
+};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 mod alarm;
+#[cfg(target_os = "android")]
+pub mod android;
 mod clipboard;
 mod gpu_slot;
 mod input;
+mod menu;
 mod opening;
 mod touch;
 #[cfg(target_arch = "wasm32")]
@@ -21,6 +26,7 @@ mod window_frame;
 
 use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
+use self::menu::MenuQueue;
 use self::opening::Opening;
 #[cfg(target_arch = "wasm32")]
 pub use self::web::run_on_canvas;
@@ -239,23 +245,58 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     )
 }
 
+/// Thông điệp của `run` trên Android.
+const ANDROID_NEEDS_APP: &str =
+    "platform::run cannot start on Android: call platform::android::run with the AndroidApp";
+
+/// Vì sao `run` không mở được cửa sổ trên đích này, nếu không mở được. Nhận `bool` để test được trên máy host.
+fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
+    if web {
+        Some(crate::error::WEB_UNSUPPORTED)
+    } else {
+        android.then_some(ANDROID_NEEDS_APP)
+    }
+}
+
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
 ///
 /// Trên `wasm32` trả `Error::EventLoop` ngay: trình duyệt không cho chặn luồng (ADR 0018 QĐ-12). Trang web dùng
-/// `run_on_canvas` (chỉ có trên `wasm32`).
+/// `run_on_canvas` (chỉ có trên `wasm32`). Trên Android cũng trả `Error::EventLoop` ngay: vòng lặp ở đó cần
+/// `AndroidApp`, dùng `platform::android::run`.
 ///
 /// Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở định dạng của bề mặt cửa sổ
 /// (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ GPU, `Error::DeviceLost` nếu
 /// mất thiết bị, còn lại `Error::Device`.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
-    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
-    if cfg!(target_arch = "wasm32") {
-        return Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()));
+    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
+    // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
+    if let Some(why) = run_refusal(cfg!(target_arch = "wasm32"), cfg!(target_os = "android")) {
+        return Err(Error::EventLoop(why.into()));
     }
-    let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
+    run_on(EventLoop::builder(), config, app)
+}
+
+/// Phần chung của `run` và `android::run`: dựng vòng lặp winit từ `builder` rồi chạy `app` trên đó.
+fn run_on(
+    #[cfg_attr(not(windows), allow(unused_mut))] mut builder: EventLoopBuilder<()>,
+    config: WindowConfig,
+    app: impl App,
+) -> Result<(), Error> {
+    let menu = MenuQueue::default();
+    // Menu hệ thống của Windows phải mở ngoài handler sự kiện, nếu không hẹn giờ đứng (issue #297).
+    #[cfg(windows)]
+    menu.hook(&mut builder);
+    let event_loop = builder
+        .build()
+        .map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let text = TextSystem::new()?;
     let mut runner = Runner::new(&event_loop, Window::default_attributes(), config, app, text)?;
+    // Hàng chờ đã gắn móc ở trên thay cho hàng chờ chưa nối của `Runner::new`.
+    if cfg!(windows) {
+        menu.connect(Box::new(WinitWaker(Mutex::new(event_loop.create_proxy()))));
+    }
+    runner.menu = menu;
     let result = event_loop
         .run_app(&mut runner)
         .map_err(|e| Error::EventLoop(e.to_string()));
@@ -318,6 +359,8 @@ struct Runner<A: App> {
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
+    /// Menu hệ thống đang chờ mở; chưa nối waker (web) thì mở ngay.
+    menu: MenuQueue<Window>,
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
     last_title: Option<String>,
@@ -368,6 +411,7 @@ impl<A: App> Runner<A> {
             timers: Timers::default(),
             // Chỉ Windows có vòng lặp riêng làm `ControlFlow::WaitUntil` đứng (issue #230).
             alarm: Alarm::new(cfg!(windows).then(|| Box::new(waker()) as _)),
+            menu: MenuQueue::default(),
             proxy: Proxy::new(waker()),
             profiler: FrameProfiler::default(),
             state: None,
@@ -707,13 +751,19 @@ impl<A: App> Runner<A> {
             gfx.window.request_redraw();
         }
         if outcome.exit {
+            // Menu chưa kịp mở thì thôi: đang thoát mà bật menu là giữ ứng dụng lại.
+            self.menu.cancel();
             event_loop.exit();
             return true;
         }
         let release = self
             .frame
-            .command(&*gfx.window, window_command, self.shown)
+            .command(&self.menu.window(&gfx.window), window_command, self.shown)
             .then(|| drag_release(self.pointer));
+        // Menu sắp mở: hẹn ứng dụng vừa đặt ở lần này phải có chuông.
+        if self.menu.is_pending() {
+            self.arm_alarm();
+        }
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
         dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)
@@ -1219,6 +1269,17 @@ mod tests {
             initial_size(size, false),
             Some(LogicalSize::new(800.0, 600.0))
         );
+    }
+
+    /// `run` từ chối web (chưa hỗ trợ) và Android (vòng lặp cần `AndroidApp`, đi qua `platform::android::run`).
+    #[test]
+    fn run_refuses_the_targets_it_cannot_start_on() {
+        assert_eq!(run_refusal(false, false), None);
+        assert_eq!(
+            run_refusal(true, false),
+            Some(crate::error::WEB_UNSUPPORTED)
+        );
+        assert_eq!(run_refusal(false, true), Some(ANDROID_NEEDS_APP));
     }
 
     /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.

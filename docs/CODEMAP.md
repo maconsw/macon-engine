@@ -134,7 +134,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `clip.rs` (theo import; 12 test)
   - `hardening_repro.rs` (theo import; 16 test)
@@ -208,7 +208,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `clip.rs` (theo import; 12 test)
   - `font_resolution.rs` (theo import; 24 test)
@@ -365,9 +365,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
   - `BatchPlan` (`src/gpu/batch.rs:62`): `has_path` L64, `push` L68
   - `InstanceBuffers` (`src/gpu/batch.rs:175`): `create` L178, `draw` L203
-  - `ClipSetId` (`src/gpu/clip.rs:12`): `offset` L22
-  - `ClipState` (`src/gpu/clip.rs:36`): `scissor_only` L38
-  - `PixelRect` (`src/gpu/clip.rs:55`): `new` L57 (test-only), `full` L62, `from_clip` L73, `pixel_box` L91, `intersect` L101, `scissor` L110
+  - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
+  - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
+  - `PixelRect` (`src/gpu/clip.rs:56`): `new` L58 (test-only), `full` L63, `from_clip` L74, `pixel_box` L92, `intersect` L102, `scissor` L111
   - `ClipPipelines` (`src/gpu/clip/pipelines.rs:69`): `new` L71, `ensure` L81, `get` L129, `bind_group` L139, `created` L161 (test-only)
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L145, `enter_rect` L156
@@ -447,7 +447,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 499
+- Test đơn vị trong module (`#[test]`): 503
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -651,9 +651,11 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 - Tệp:
   - `src/platform/alarm.rs`: Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.
+  - `src/platform/android.rs`: Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
+  - `src/platform/menu.rs`: Mở menu hệ thống NGOÀI handler sự kiện của winit (issue #297).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
   - `src/platform/opening.rs`: Việc bất đồng bộ do vòng lặp winit hỏi vòng (ADR 0018 QĐ-3): trên web, bộ vẽ được tạo mà không chặn luồng và không cần bộ chạy tác vụ riêng. Future gọi `Waker` khi có tiến triển; `Waker` gửi một sự kiện vào vòng lặp, và vòng lặp hỏi lại.
   - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Android, iOS): ngón chạm đầu tiên đóng vai nút chính của chuột.
@@ -661,21 +663,25 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L250](../crates/macon-engine/src/platform/mod.rs#L250)
-  - `pub use`: `App` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `Context` [L34](../crates/macon-engine/src/platform/mod.rs#L34), `PlatformEvent` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `RedrawMode` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowCommand` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `WindowConfig` [L36](../crates/macon-engine/src/platform/mod.rs#L36), `WindowFrame` [L43](../crates/macon-engine/src/platform/mod.rs#L43), `run_on_canvas` [L26](../crates/macon-engine/src/platform/mod.rs#L26)
+  - fn: `run` [L270](../crates/macon-engine/src/platform/mod.rs#L270)
+  - mod: `android` [L16](../crates/macon-engine/src/platform/mod.rs#L16)
+  - `pub use`: `App` [L42](../crates/macon-engine/src/platform/mod.rs#L42), `Context` [L40](../crates/macon-engine/src/platform/mod.rs#L40), `PlatformEvent` [L42](../crates/macon-engine/src/platform/mod.rs#L42), `RedrawMode` [L42](../crates/macon-engine/src/platform/mod.rs#L42), `WindowCommand` [L49](../crates/macon-engine/src/platform/mod.rs#L49), `WindowConfig` [L42](../crates/macon-engine/src/platform/mod.rs#L42), `WindowFrame` [L49](../crates/macon-engine/src/platform/mod.rs#L49), `run_on_canvas` [L32](../crates/macon-engine/src/platform/mod.rs#L32)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
   - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:33`): `broken`, `take_loss_report`, `handover`, `take_over`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:270`): `wake`
-  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:280`): `wake`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:865`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:911`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Clone for MenuQueue` (`src/platform/menu.rs:33`): `clone`
+  - `Default for MenuQueue` (`src/platform/menu.rs:41`): `default`
+  - `FrameWindow for MenuWindow` (`src/platform/menu.rs:129`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:311`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:321`): `wake`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:915`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:961`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 162
+- Test đơn vị trong module (`#[test]`): 168
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -762,7 +768,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `image.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 5 test)

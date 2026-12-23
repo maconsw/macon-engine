@@ -1128,7 +1128,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",
@@ -1550,7 +1550,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",
@@ -2915,11 +2915,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 12,
+          "line": 13,
           "methods": [
             {
               "class": "production",
-              "line": 22,
+              "line": 23,
               "name": "offset",
               "vis": "pub(crate)"
             }
@@ -2931,11 +2931,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 36,
+          "line": 37,
           "methods": [
             {
               "class": "production",
-              "line": 38,
+              "line": 39,
               "name": "scissor_only",
               "vis": "pub(crate)"
             }
@@ -2947,41 +2947,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 55,
+          "line": 56,
           "methods": [
             {
               "class": "test-only",
-              "line": 57,
+              "line": 58,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 62,
+              "line": 63,
               "name": "full",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 73,
+              "line": 74,
               "name": "from_clip",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 91,
+              "line": 92,
               "name": "pixel_box",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 101,
+              "line": 102,
               "name": "intersect",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 110,
+              "line": 111,
               "name": "scissor",
               "vis": "pub(crate)"
             }
@@ -6708,7 +6708,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 499
+        "unit": 503
       },
       "used_by": [
         "offscreen",
@@ -8954,15 +8954,23 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 250,
+          "line": 270,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
         },
         {
           "class": "production",
+          "kind": "mod",
+          "line": 16,
+          "name": "android",
+          "path": "src/platform/mod.rs",
+          "vis": "pub"
+        },
+        {
+          "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 42,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8970,7 +8978,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 34,
+          "line": 40,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8978,7 +8986,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 42,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8986,7 +8994,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 42,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8994,7 +9002,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 43,
+          "line": 49,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9002,7 +9010,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 36,
+          "line": 42,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9010,7 +9018,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 43,
+          "line": 49,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9018,7 +9026,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 32,
           "name": "run_on_canvas",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9049,6 +9057,13 @@
         {
           "class": "production",
           "declared": true,
+          "doc": "Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.",
+          "doc_items": [],
+          "path": "src/platform/android.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
           "doc": "Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.",
           "doc_items": [],
           "path": "src/platform/clipboard.rs"
@@ -9066,6 +9081,13 @@
           "doc": "Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).",
           "doc_items": [],
           "path": "src/platform/input.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Mở menu hệ thống NGOÀI handler sự kiện của winit (issue #297).",
+          "doc_items": [],
+          "path": "src/platform/menu.rs"
         },
         {
           "class": "production",
@@ -9238,11 +9260,101 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 270,
+          "line": 33,
           "methods": [
             {
               "class": "production",
-              "line": 271,
+              "line": 34,
+              "name": "clone",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "Clone",
+          "type": "MenuQueue"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 41,
+          "methods": [
+            {
+              "class": "production",
+              "line": 42,
+              "name": "default",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "Default",
+          "type": "MenuQueue"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 129,
+          "methods": [
+            {
+              "class": "production",
+              "line": 130,
+              "name": "drag",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 134,
+              "name": "drag_resize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 138,
+              "name": "minimize",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 142,
+              "name": "set_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 146,
+              "name": "is_maximized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 150,
+              "name": "is_minimized",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 154,
+              "name": "inner_size",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 158,
+              "name": "show_menu",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/menu.rs",
+          "trait": "FrameWindow",
+          "type": "MenuWindow"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 311,
+          "methods": [
+            {
+              "class": "production",
+              "line": 312,
               "name": "wake",
               "vis": ""
             }
@@ -9254,11 +9366,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 280,
+          "line": 321,
           "methods": [
             {
               "class": "production",
-              "line": 281,
+              "line": 322,
               "name": "wake",
               "vis": ""
             }
@@ -9270,41 +9382,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 865,
+          "line": 915,
           "methods": [
             {
               "class": "production",
-              "line": 868,
+              "line": 918,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 872,
+              "line": 922,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 876,
+              "line": 926,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 880,
+              "line": 930,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 892,
+              "line": 942,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 896,
+              "line": 946,
               "name": "request_frame",
               "vis": ""
             }
@@ -9316,41 +9428,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 911,
+          "line": 961,
           "methods": [
             {
               "class": "production",
-              "line": 912,
+              "line": 962,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 930,
+              "line": 980,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 949,
+              "line": 999,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 962,
+              "line": 1012,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 970,
+              "line": 1020,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 997,
+              "line": 1047,
               "name": "window_event",
               "vis": ""
             }
@@ -9459,7 +9571,7 @@
             "tests": 4
           }
         ],
-        "unit": 162
+        "unit": 168
       },
       "used_by": [],
       "visibility": "pub"
@@ -10711,7 +10823,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 1
+            "tests": 4
           },
           {
             "file": "tests/budget_total.rs",
@@ -13731,7 +13843,7 @@
       ]
     }
   ],
-  "src_tests": 1749,
+  "src_tests": 1759,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

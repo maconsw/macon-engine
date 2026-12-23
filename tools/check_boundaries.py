@@ -28,7 +28,8 @@ module trong câu `use` mà parser không đọc trọn (`rust_scan.malformed_re
 mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
 tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được `pub use` ở `lib.rs`;
-không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export.
+không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export. Ngoại lệ
+duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
 
 Dùng:  python tools/check_boundaries.py [--root .]
 Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
@@ -238,6 +239,13 @@ def _pub_fields(body):
     return fields
 
 
+
+# Ngoại lệ HẸP của kiểm tra 4 (issue #296, changes/WP-MOBILE.md M1): vòng lặp sự kiện trên Android bắt buộc có
+# `AndroidApp`, nên API công khai phải nêu kiểu đó. Mỗi mục: tệp (tương đối `src/`) -> đúng MỘT câu `pub use`, so nguyên
+# văn. Câu đó bị bỏ qua, và vì vậy tên nó nhập dùng được trong chữ ký của CHÍNH tệp đó; mọi thứ khác vẫn bị bắt.
+PUBLIC_REEXPORT_ALLOW = {"platform/android.rs": "pub use winit::platform::android::activity::AndroidApp;"}
+
+
 def check_public_api(src, allow=None):
     """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::` (hoặc tên đã nhập từ chúng).
 
@@ -261,6 +269,9 @@ def check_public_api(src, allow=None):
         if mod == "lib":
             continue
         text = _source(path)
+        stmt = PUBLIC_REEXPORT_ALLOW.get(path.relative_to(src).as_posix())
+        if stmt:
+            text = text.replace(stmt, " " * len(stmt))  # giữ độ dài để số dòng không lệch
         external = _external_names(text)
         name_pat = re.compile(r"\b(" + "|".join(map(re.escape, sorted(external))) + r")\b") if external else None
         for m in _PUB_DECL.finditer(text):
