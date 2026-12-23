@@ -380,7 +380,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ScopeErrors` (`src/gpu/scope.rs:13`): `then` L15
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:59`): `new` L63, `resize` L126, `attach_memory` L152, `fit_memory` L160, `set_budget` L166, `resources` L171, `texture_turns` L176, `stats` L181, `begin_attempt` L186, `end_attempt` L192, `wants_path_frame` L198, `has_deferred_paths` L204, `on_device_lost` L210, `take_loss_report` L215, `surface_stalled` L220, `render` L232
+  - `Renderer` (`src/gpu/surface.rs:63`): `new` L69, `open` L82, `resize` L153, `attach_memory` L179, `fit_memory` L187, `set_budget` L193, `resources` L198, `texture_turns` L203, `stats` L208, `begin_attempt` L213, `end_attempt` L219, `wants_path_frame` L225, `has_deferred_paths` L231, `on_device_lost` L237, `take_loss_report` L242, `surface_stalled` L247, `render` L259
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L152, `attach` L163, `detach` L180, `begin_frame` L186, `acquire` L196, `ensure_scene` L219, `drop_scene` L252, `scene_bytes` L261, `scene_view` L273, `copy_scene_to` L279, `release_idle` L390, `release_next_idle` L399, `idle_reclaimable` L407, `release_idle_msaa` L412, `unreserve_msaa` L422, `end_frame` L430, `fit_to_quota` L442, `idle_deadline` L448, `over_quota` L454, `format` L459, `set_transient_attachments` L466 (test-only), `slot_of` L472 (test-only), `output` L482, `bytes` L487, `bytes_transient` L492, `viewport_count` L497, `created` L502, `viewport_created` L507, `book` L512, `view` L524, `bind_group` L529
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -413,7 +413,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 427
+- Test đơn vị trong module (`#[test]`): 429
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -605,21 +605,24 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/platform/opening.rs`: Việc bất đồng bộ do vòng lặp winit hỏi vòng (ADR 0018 QĐ-3): trên web, bộ vẽ được tạo mà không chặn luồng và không cần bộ chạy tác vụ riêng. Future gọi `Waker` khi có tiến triển; `Waker` gửi một sự kiện vào vòng lặp, và vòng lặp hỏi lại.
+  - `src/platform/web.rs`: Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L224](../crates/macon-engine/src/platform/mod.rs#L224)
-  - `pub use`: `App` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `Context` [L24](../crates/macon-engine/src/platform/mod.rs#L24), `PlatformEvent` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `RedrawMode` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowCommand` [L33](../crates/macon-engine/src/platform/mod.rs#L33), `WindowConfig` [L26](../crates/macon-engine/src/platform/mod.rs#L26), `WindowFrame` [L33](../crates/macon-engine/src/platform/mod.rs#L33)
+  - fn: `run` [L232](../crates/macon-engine/src/platform/mod.rs#L232)
+  - `pub use`: `App` [L32](../crates/macon-engine/src/platform/mod.rs#L32), `Context` [L30](../crates/macon-engine/src/platform/mod.rs#L30), `PlatformEvent` [L32](../crates/macon-engine/src/platform/mod.rs#L32), `RedrawMode` [L32](../crates/macon-engine/src/platform/mod.rs#L32), `WindowCommand` [L39](../crates/macon-engine/src/platform/mod.rs#L39), `WindowConfig` [L32](../crates/macon-engine/src/platform/mod.rs#L32), `WindowFrame` [L39](../crates/macon-engine/src/platform/mod.rs#L39), `run_on_canvas` [L22](../crates/macon-engine/src/platform/mod.rs#L22)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:275`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:613`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:252`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:262`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:718`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 134
+- Test đơn vị trong module (`#[test]`): 135
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)

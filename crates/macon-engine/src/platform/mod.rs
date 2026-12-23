@@ -6,14 +6,20 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 mod alarm;
 mod clipboard;
 mod input;
+mod opening;
+#[cfg(target_arch = "wasm32")]
+mod web;
 mod window_frame;
 
 use self::alarm::Alarm;
+use self::opening::Opening;
+#[cfg(target_arch = "wasm32")]
+pub use self::web::run_on_canvas;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
@@ -217,10 +223,12 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
 ///
-/// Trên `wasm32` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): vòng lặp này chặn luồng và
-/// khởi tạo GPU đồng bộ. Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở
-/// định dạng của bề mặt cửa sổ (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ
-/// GPU, `Error::DeviceLost` nếu mất thiết bị, còn lại `Error::Device`.
+/// Trên `wasm32` trả `Error::EventLoop` ngay: trình duyệt không cho chặn luồng (ADR 0018 QĐ-12). Trang web dùng
+/// `run_on_canvas` (chỉ có trên `wasm32`).
+///
+/// Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở định dạng của bề mặt cửa sổ
+/// (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ GPU, `Error::DeviceLost` nếu
+/// mất thiết bị, còn lại `Error::Device`.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
     if cfg!(target_arch = "wasm32") {
@@ -228,39 +236,8 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     }
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut text = TextSystem::new()?;
-    // Sổ cái bộ nhớ của vòng lặp (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
-    let memory = MemoryLedger::new();
-    text.attach_memory(&memory)
-        .map_err(|e| Error::Budget(e.to_string()))?;
-    let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
-    // Chỉ Windows có vòng lặp riêng làm `ControlFlow::WaitUntil` đứng (issue #230).
-    let alarm = Alarm::new(
-        cfg!(windows).then(|| Box::new(WinitWaker(Mutex::new(event_loop.create_proxy()))) as _),
-    );
-    let mut runner = Runner {
-        last_title: Some(config.title.clone()),
-        frame: FrameState::new(config.frame),
-        config,
-        app,
-        text,
-        memory,
-        pointer: Point::default(),
-        modifiers: Modifiers::default(),
-        text_dedup: TextDedup::default(),
-        held_keys: input::HeldKeys::for_platform(),
-        ime_allowed: DEFAULT_IME_ALLOWED,
-        focused: DEFAULT_FOCUSED,
-        clipboard: clipboard::SystemClipboard::default(),
-        loop_state: LoopState::default(),
-        timers: Timers::default(),
-        alarm,
-        proxy,
-        profiler: FrameProfiler::default(),
-        state: None,
-        shown: false,
-        error: None,
-    };
+    let text = TextSystem::new()?;
+    let mut runner = Runner::new(&event_loop, Window::default_attributes(), config, app, text)?;
     let result = event_loop
         .run_app(&mut runner)
         .map_err(|e| Error::EventLoop(e.to_string()));
@@ -281,6 +258,16 @@ impl Waker for WinitWaker {
     }
 }
 
+/// Cho `Opening`: việc bất đồng bộ có tiến triển thì vòng lặp nhận một `user_event`. Vòng lặp đã đóng thì bỏ qua.
+impl std::task::Wake for WinitWaker {
+    fn wake(self: Arc<Self>) {
+        Waker::wake(&*self);
+    }
+}
+
+/// Bộ vẽ đang được tạo bất đồng bộ.
+type OpeningRenderer = Opening<Result<Renderer, Error>>;
+
 struct Gfx {
     window: Arc<Window>,
     renderer: Renderer,
@@ -288,6 +275,8 @@ struct Gfx {
 
 struct Runner<A: App> {
     config: WindowConfig,
+    /// Thuộc tính gốc của cửa sổ, trước khi áp `config` (web: canvas của trang).
+    attributes: WindowAttributes,
     app: A,
     text: TextSystem,
     /// Sổ cái bộ nhớ của vòng lặp; `Context` mượn nó, cache của engine đăng ký vào nó.
@@ -314,16 +303,64 @@ struct Runner<A: App> {
     /// Id khung và `FrameStats` của cửa sổ (ADR 0017 QĐ-14.1).
     profiler: FrameProfiler,
     state: Option<Gfx>,
+    /// Cửa sổ đang chờ bộ vẽ được tạo bất đồng bộ (chỉ web; native tạo xong ngay trong `resumed`).
+    opening: Option<(Arc<Window>, OpeningRenderer)>,
+    /// Đánh thức vòng lặp để hỏi lại `opening`.
+    task_waker: std::task::Waker,
     /// Cửa sổ đã được hiện chưa (tạo ẩn; xem `reveal_after`).
     shown: bool,
     error: Option<Error>,
 }
 
 impl<A: App> Runner<A> {
-    fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
+    /// Trạng thái ban đầu của vòng lặp, chưa có cửa sổ (nó được tạo ở `resumed`).
+    fn new(
+        event_loop: &EventLoop<()>,
+        attributes: WindowAttributes,
+        config: WindowConfig,
+        app: A,
+        mut text: TextSystem,
+    ) -> Result<Self, Error> {
+        // Sổ cái bộ nhớ của vòng lặp (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
+        let memory = MemoryLedger::new();
+        text.attach_memory(&memory)
+            .map_err(|e| Error::Budget(e.to_string()))?;
+        let waker = || WinitWaker(Mutex::new(event_loop.create_proxy()));
+        Ok(Self {
+            last_title: Some(config.title.clone()),
+            frame: FrameState::new(config.frame),
+            config,
+            attributes,
+            app,
+            text,
+            memory,
+            pointer: Point::default(),
+            modifiers: Modifiers::default(),
+            text_dedup: TextDedup::default(),
+            held_keys: input::HeldKeys::for_platform(),
+            ime_allowed: DEFAULT_IME_ALLOWED,
+            focused: DEFAULT_FOCUSED,
+            clipboard: clipboard::SystemClipboard::default(),
+            loop_state: LoopState::default(),
+            timers: Timers::default(),
+            // Chỉ Windows có vòng lặp riêng làm `ControlFlow::WaitUntil` đứng (issue #230).
+            alarm: Alarm::new(cfg!(windows).then(|| Box::new(waker()) as _)),
+            proxy: Proxy::new(waker()),
+            profiler: FrameProfiler::default(),
+            state: None,
+            opening: None,
+            task_waker: Arc::new(waker()).into(),
+            shown: false,
+            error: None,
+        })
+    }
+
+    fn create_window(&self, event_loop: &ActiveEventLoop) -> Result<Arc<Window>, Error> {
         // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
         // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
-        let attributes = Window::default_attributes()
+        let attributes = self
+            .attributes
+            .clone()
             .with_visible(false)
             .with_title(self.config.title.clone())
             .with_inner_size(LogicalSize::new(
@@ -337,9 +374,19 @@ impl<A: App> Runner<A> {
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
+        Ok(window)
+    }
+
+    /// Cửa sổ và bộ vẽ, chặn luồng tới khi GPU sẵn sàng (native).
+    fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
+        let window = self.create_window(event_loop)?;
         let size = self.frame.physical_size(&*window);
-        let mut renderer =
-            Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
+        let renderer = Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
+        self.attach(window, renderer)
+    }
+
+    /// Nối bộ vẽ vừa tạo vào sổ bộ nhớ và vòng lặp.
+    fn attach(&self, window: Arc<Window>, mut renderer: Renderer) -> Result<Gfx, Error> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
@@ -347,6 +394,64 @@ impl<A: App> Runner<A> {
         let proxy = self.proxy.clone();
         renderer.on_device_lost(move || proxy.device_lost());
         Ok(Gfx { window, renderer })
+    }
+
+    /// Gắn vào canvas rồi xin GPU mà không chặn luồng (web, ADR 0018 QĐ-3). `App` chưa nhận gì tới khi có bộ vẽ.
+    fn open(&mut self, event_loop: &ActiveEventLoop) {
+        let window = match self.create_window(event_loop) {
+            Ok(window) => window,
+            Err(e) => {
+                #[cfg(target_arch = "wasm32")]
+                web::failed(None, &e);
+                return self.start(event_loop, Err(e));
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        web::opening(&window);
+        let size = self.frame.physical_size(&*window);
+        let renderer = Renderer::open(window.clone(), (size.width, size.height), self.config.msaa);
+        self.opening = Some((window, Opening::new(renderer, self.task_waker.clone())));
+        self.poll_opening(event_loop);
+    }
+
+    /// Hỏi lại việc tạo bộ vẽ đang chờ (nếu có); xong thì chạy `App`.
+    fn poll_opening(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(renderer) = self.opening.as_mut().and_then(|(_, o)| o.poll()) else {
+            return;
+        };
+        let Some((window, _)) = self.opening.take() else {
+            return;
+        };
+        let created = renderer.and_then(|renderer| self.attach(window.clone(), renderer));
+        #[cfg(target_arch = "wasm32")]
+        match &created {
+            Ok(_) => web::opened(&window),
+            Err(e) => web::failed(Some(&window), e),
+        }
+        self.start(event_loop, created);
+    }
+
+    /// Có cửa sổ và bộ vẽ: phát chuỗi sự kiện đầu tiên cho `App`. Không có: ghi lỗi và dừng vòng lặp.
+    fn start(&mut self, event_loop: &ActiveEventLoop, created: Result<Gfx, Error>) {
+        match created {
+            Ok(gfx) => {
+                let physical = self.frame.physical_size(&*gfx.window);
+                let size = physical_to_logical(physical, gfx.window.scale_factor());
+                let scale_factor = gfx.window.scale_factor() as f32;
+                self.state = Some(gfx);
+                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
+                dispatch_start(
+                    self,
+                    PlatformEvent::Resized { size, scale_factor },
+                    |runner, event| runner.dispatch_event(event_loop, event),
+                    |runner| runner.drain_proxy(event_loop),
+                );
+            }
+            Err(e) => {
+                self.error = Some(e);
+                event_loop.exit();
+            }
+        }
     }
 
     /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
@@ -612,31 +717,19 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.state.is_some() {
+        if self.state.is_some() || self.opening.is_some() {
             return;
         }
-        match self.create(event_loop) {
-            Ok(gfx) => {
-                let physical = self.frame.physical_size(&*gfx.window);
-                let size = physical_to_logical(physical, gfx.window.scale_factor());
-                let scale_factor = gfx.window.scale_factor() as f32;
-                self.state = Some(gfx);
-                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
-                dispatch_start(
-                    self,
-                    PlatformEvent::Resized { size, scale_factor },
-                    |runner, event| runner.dispatch_event(event_loop, event),
-                    |runner| runner.drain_proxy(event_loop),
-                );
-            }
-            Err(e) => {
-                self.error = Some(e);
-                event_loop.exit();
-            }
+        if cfg!(target_arch = "wasm32") {
+            self.open(event_loop);
+        } else {
+            let created = self.create(event_loop);
+            self.start(event_loop, created);
         }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
+        self.poll_opening(event_loop);
         self.drain_proxy(event_loop);
         // Trong vòng lặp riêng của Windows không có `new_events`: lời đánh thức của chuông xử lý hẹn đến hạn ở đây. Lúc
         // khác thì `new_events` vừa chạy, thường không còn gì đến hạn.

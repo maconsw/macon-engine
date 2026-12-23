@@ -1,0 +1,98 @@
+//! Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của
+//! trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
+
+use wgpu::web_sys::wasm_bindgen::JsCast;
+use wgpu::web_sys::{self, HtmlCanvasElement};
+use winit::event_loop::{ControlFlow, EventLoop};
+use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys};
+use winit::window::Window;
+
+use super::{App, Runner, WindowConfig};
+use crate::error::Error;
+use crate::text::TextSystem;
+
+/// Thuộc tính của canvas mà trang đọc được trạng thái khởi tạo.
+const STATE: &str = "data-macon-state";
+/// Thuộc tính của canvas mang thông điệp lỗi khi trạng thái là `failed`.
+const ERROR: &str = "data-macon-error";
+
+/// Chạy `app` trên `<canvas id="canvas_id">` của trang, vẽ bằng WebGPU. Chỉ có trên `wasm32`.
+/// **Experimental**: có thể đổi ở bản sau.
+///
+/// Hàm trả về ngay; vòng lặp chạy tiếp theo sự kiện của trình duyệt tới khi `App` gọi `exit`. GPU được xin bất đồng bộ:
+/// `App` nhận sự kiện đầu tiên (`Resized`) khi GPU đã sẵn sàng, sự kiện của trang trước lúc đó bị bỏ. `config.size` đặt cỡ
+/// CSS của canvas, `config.title` thành thuộc tính `alt`, `config.frame` không có tác dụng.
+///
+/// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
+/// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt.
+///
+/// Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước khi vẽ chữ), IME, clipboard, gỡ khỏi trang. Lỗi
+/// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
+///
+/// # Errors
+/// `Error::Window` nếu trang không có canvas nào mang id đó; `Error::EventLoop` nếu trang đã có một vòng lặp. Lỗi khởi
+/// tạo GPU tới sau khi hàm đã trả về nên chỉ có ở trang và console.
+pub fn run_on_canvas(
+    canvas_id: &str,
+    config: WindowConfig,
+    app: impl App + 'static,
+) -> Result<(), Error> {
+    let started = start(canvas_id, config, app);
+    if let Err(error) = &started {
+        log_error(error);
+    }
+    started
+}
+
+fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
+    let canvas = find_canvas(canvas_id)?;
+    let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let attributes = Window::default_attributes().with_canvas(Some(canvas));
+    // Trình duyệt không cho đọc font hệ thống (ADR 0018 QĐ-6).
+    let text = TextSystem::deterministic();
+    let runner = Runner::new(&event_loop, attributes, config, app, text)?;
+    event_loop.spawn_app(runner);
+    Ok(())
+}
+
+fn find_canvas(id: &str) -> Result<HtmlCanvasElement, Error> {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id(id))
+        .and_then(|element| element.dyn_into().ok())
+        .ok_or_else(|| Error::Window(format!("the page has no <canvas id=\"{id}\">")))
+}
+
+/// Ghi trạng thái khởi tạo lên canvas của `window`.
+fn set_state(window: &Window, state: &str) {
+    if let Some(canvas) = window.canvas() {
+        // Tên thuộc tính là hằng hợp lệ nên lời gọi không lỗi.
+        let _ = canvas.set_attribute(STATE, state);
+    }
+}
+
+/// Canvas đã có, GPU đang được xin.
+pub(super) fn opening(window: &Window) {
+    set_state(window, "starting");
+}
+
+/// Bộ vẽ đã sẵn sàng.
+pub(super) fn opened(window: &Window) {
+    set_state(window, "ready");
+}
+
+/// Khởi tạo thất bại; `window` là `None` khi chưa gắn được vào canvas.
+pub(super) fn failed(window: Option<&Window>, error: &Error) {
+    log_error(error);
+    let Some(window) = window else { return };
+    if let Some(canvas) = window.canvas() {
+        let _ = canvas.set_attribute(ERROR, &error.to_string());
+    }
+    set_state(window, "failed");
+}
+
+/// `stderr` không đi đâu trên `wasm32-unknown-unknown`: lỗi phải ra console.
+fn log_error(error: &Error) {
+    web_sys::console::error_1(&format!("macon-engine: {error}").into());
+}
