@@ -398,11 +398,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RedrawValve` (`src/gpu/path.rs:860`): `frame` L863, `wants` L896
   - `PathState` (`src/gpu/path.rs:926`): `new` L928, `attach` L943, `detach` L949, `fit_memory` L956, `begin_frame` L981, `end_frame` L990, `submitted` L1002, `discarded` L1009
   - `PerSamples` (`src/gpu/pipeline.rs:37`): `ensure` L50, `get` L62
-  - `PassGroup` (`src/gpu/plan.rs:112`): `index` L117
-  - `NodeKind` (`src/gpu/plan.rs:182`): `target` L184, `group` L192
-  - `Lifetimes` (`src/gpu/plan.rs:330`): `span` L334, `peak_bytes` L339
-  - `FramePlan` (`src/gpu/plan.rs:354`): `new` L356, `limited` L362 (test-only), `declare` L372, `push` L393, `passes` L398, `passes_mut` L404 (test-only), `transients` L409, `viewport` L417 (test-only), `node` L437, `tree` L468, `draw_last_through` L537, `root_samples` L545, `root` L562, `validate` L615
-  - `PlanPhase` (`src/gpu/plan.rs:933`): `step` L935
+  - `PassGroup` (`src/gpu/plan.rs:113`): `index` L118
+  - `NodeKind` (`src/gpu/plan.rs:187`): `target` L189, `group` L197
+  - `Lifetimes` (`src/gpu/plan.rs:338`): `span` L342, `peak_bytes` L347
+  - `FramePlan` (`src/gpu/plan.rs:362`): `new` L364, `limited` L370 (test-only), `declare` L380, `push` L401, `passes` L406, `passes_mut` L412 (test-only), `transients` L417, `viewport` L425 (test-only), `node` L445, `tree` L477, `draw_last_through` L546, `root_samples` L554, `root` L571, `validate` L626
+  - `PlanPhase` (`src/gpu/plan.rs:962`): `step` L964
   - `Retained` (`src/gpu/retained.rs:93`): `new` L95, `set_enabled` L107, `enabled` L131, `state` L136, `bytes` L142, `counters` L146, `attach` L152, `detach` L161, `held_and_quota` L169, `over_quota` L175, `leave_ledger` L185, `event` L191, `fit_to_quota` L200, `frame_events` L217, `begin_frame` L246, `select` L259, `record` L295, `settle_pending` L305, `end_attempt` L320, `ledger_held` L356 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:152`): `direct` L154, `writes_scene` L171
@@ -413,14 +413,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
   - `Renderer` (`src/gpu/surface.rs:115`): `new` L121, `open` L135, `release_surface` L218, `restore_surface` L226, `resize` L242, `attach_memory` L271, `fit_memory` L279, `set_budget` L285, `handover` L290, `take_over` L295, `card` L300, `broken` L305, `resources` L311, `texture_turns` L316, `stats` L321, `begin_attempt` L326, `end_attempt` L332, `wants_path_frame` L338, `has_deferred_paths` L344, `on_device_lost` L350, `take_loss_report` L355, `surface_stalled` L360, `refused` L367, `render` L377
-  - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L392, `release_next_idle` L401, `idle_reclaimable` L409, `release_idle_msaa` L414, `unreserve_msaa` L424, `end_frame` L432, `fit_to_quota` L444, `idle_deadline` L450, `over_quota` L456, `format` L461, `set_transient_attachments` L468 (test-only), `slot_of` L474 (test-only), `output` L484, `bytes` L489, `bytes_transient` L494, `viewport_count` L499, `created` L504, `viewport_created` L509, `book` L514, `view` L526, `bind_group` L531
-  - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
-  - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
-  - `TargetDesc` (`src/gpu/targets/book.rs:107`): `viewport` L109, `scene` L119, `msaa` L134, `checked_bytes` L147, `bytes` L155
-  - `TargetOwner` (`src/gpu/targets/book.rs:166`): `kind` L168
-  - `FramePins` (`src/gpu/targets/book.rs:222`): `insert` L230, `contains` L239, `pin_scene` L244, `scene` L249
-  - `Slot` (`src/gpu/targets/book.rs:318`): `serial` L329, `lifetime` L334
-  - `PoolBook` (`src/gpu/targets/book.rs:488`): `new` L490, `detach` L510, `attach` L526, `begin_frame` L542, `acquire` L550, `ensure_persistent` L605, `drop_persistent` L636, `persistent` L648, `release_idle` L654, `release_idle_msaa` L660, `unreserve_msaa` L669, `idle_reclaimable` L686, `end_frame` L719, `fit_to_quota` L748, `idle_deadline` L776, `over_quota` L781, `quota` L789 (test-only), `held` L794, `bytes` L804, `bytes_of` L809, `bytes_transient` L817, `transient_bytes` L823, `has_idle` L840, `transient_count` L848, `created` L857, `viewport_created` L862, `slot` L867, `slot_count` L872, `msaa_slots` L878 (test-only), `slots_scanned` L884 (test-only)
+  - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L396, `release_next_idle` L405, `idle_reclaimable` L413, `release_idle_msaa` L418, `unreserve_msaa` L428, `end_frame` L436, `fit_to_quota` L448, `idle_deadline` L454, `over_quota` L460, `format` L465, `set_transient_attachments` L472 (test-only), `slot_of` L478 (test-only), `output` L488, `bytes` L493, `bytes_transient` L498, `viewport_count` L503, `created` L508, `viewport_created` L513, `book` L518, `view` L530, `bind_group` L535
+  - `TargetFormat` (`src/gpu/targets/book.rs:57`): `bytes_per_pixel` L59
+  - `TargetUsage` (`src/gpu/targets/book.rs:74`): `union` L92, `contains` L97
+  - `TargetDesc` (`src/gpu/targets/book.rs:111`): `viewport` L113, `scene` L123, `msaa` L138, `depth` L151, `checked_bytes` L164, `bytes` L172
+  - `TargetOwner` (`src/gpu/targets/book.rs:183`): `kind` L185
+  - `FramePins` (`src/gpu/targets/book.rs:243`): `insert` L251, `contains` L260, `pin_scene` L265, `scene` L270
+  - `Slot` (`src/gpu/targets/book.rs:339`): `serial` L350, `lifetime` L355
+  - `PoolBook` (`src/gpu/targets/book.rs:509`): `new` L511, `detach` L531, `attach` L547, `begin_frame` L563, `acquire` L571, `ensure_persistent` L626, `drop_persistent` L657, `persistent` L669, `release_idle` L675, `release_idle_msaa` L681, `unreserve_msaa` L690, `idle_reclaimable` L707, `end_frame` L740, `fit_to_quota` L769, `idle_deadline` L797, `over_quota` L802, `quota` L810 (test-only), `held` L815, `bytes` L825, `bytes_of` L830, `bytes_transient` L838, `transient_bytes` L844, `has_idle` L861, `transient_count` L869, `created` L878, `viewport_created` L883, `slot` L888, `slot_count` L893, `msaa_slots` L899 (test-only), `slots_scanned` L905 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L263, `color_bind_group` L271, `glyphs_dropped` L275, `glyphs_unsupported` L279, `texts_skipped` L283, `uploaded_bytes` L288, `set_counters` L292, `cache_entries` L298, `reset_if_overflowed` L303, `distrust` L326, `overflowed` L333, `fill_atlas` L340 (test-only), `queue_text` L352
   - `SubmitMarks` (`src/gpu/textures.rs:113`): `next` L115, `issue` L120, `cell` L126, `add_upload` L131, `waiting` L158, `drain` L163, `device_lost` L176, `upload_total` L184 (test-only)
@@ -443,11 +443,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextureTurns for Gpu` (`src/gpu/service.rs:57`): `open_turn`, `next_event`, `has_work`
   - `std::fmt::Display for Card` (`src/gpu/surface.rs:54`): `fmt`
   - `From<Error> for CreateError` (`src/gpu/surface.rs:68`): `from`
-  - `Quota for CacheLink` (`src/gpu/targets/book.rs:266`): `quota`, `try_reserve`, `release`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1087`): `lent`, `persistent_desc`
+  - `Quota for CacheLink` (`src/gpu/targets/book.rs:287`): `quota`, `try_reserve`, `release`, `report`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 498
+- Test đơn vị trong module (`#[test]`): 506
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
