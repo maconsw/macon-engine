@@ -134,7 +134,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `clip.rs` (theo import; 12 test)
   - `hardening_repro.rs` (theo import; 16 test)
@@ -208,7 +208,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `clip.rs` (theo import; 12 test)
   - `font_resolution.rs` (theo import; 24 test)
@@ -365,9 +365,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
   - `BatchPlan` (`src/gpu/batch.rs:62`): `has_path` L64, `push` L68
   - `InstanceBuffers` (`src/gpu/batch.rs:175`): `create` L178, `draw` L203
-  - `ClipSetId` (`src/gpu/clip.rs:12`): `offset` L22
-  - `ClipState` (`src/gpu/clip.rs:36`): `scissor_only` L38
-  - `PixelRect` (`src/gpu/clip.rs:55`): `new` L57 (test-only), `full` L62, `from_clip` L73, `pixel_box` L91, `intersect` L101, `scissor` L110
+  - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
+  - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
+  - `PixelRect` (`src/gpu/clip.rs:56`): `new` L58 (test-only), `full` L63, `from_clip` L74, `pixel_box` L92, `intersect` L102, `scissor` L111
   - `ClipPipelines` (`src/gpu/clip/pipelines.rs:69`): `new` L71, `ensure` L81, `get` L129, `bind_group` L139, `created` L161 (test-only)
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L145, `enter_rect` L156
@@ -447,7 +447,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1087`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 493
+- Test đơn vị trong module (`#[test]`): 497
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -768,7 +768,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 1 test)
+  - `budget_slots.rs` (theo import; 4 test)
   - `budget_total.rs` (theo import; 3 test)
   - `image.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 5 test)
