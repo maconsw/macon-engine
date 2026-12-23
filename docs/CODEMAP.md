@@ -363,11 +363,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `pub use`: `AdmitItem` [L114](../crates/macon-engine/src/gpu/mod.rs#L114), `Card` [L152](../crates/macon-engine/src/gpu/mod.rs#L152), `CreateError` [L152](../crates/macon-engine/src/gpu/mod.rs#L152), `FRAME_TESSELLATION_UNITS` [L134](../crates/macon-engine/src/gpu/mod.rs#L134), `Fault` [L176](../crates/macon-engine/src/gpu/mod.rs#L176) (test-only), `FaultPoint` [L176](../crates/macon-engine/src/gpu/mod.rs#L176) (test-only), `Gpu` [L120](../crates/macon-engine/src/gpu/mod.rs#L120), `MAX_CHAIN_RESTARTS` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `MAX_FRAME_RETRIES` [L139](../crates/macon-engine/src/gpu/mod.rs#L139) (test-only), `MAX_PENDING_UPLOAD_BYTES` [L176](../crates/macon-engine/src/gpu/mod.rs#L176) (test-only), `MSAA_SAMPLES` [L155](../crates/macon-engine/src/gpu/mod.rs#L155) (test-only), `MUTATION` [L142](../crates/macon-engine/src/gpu/mod.rs#L142) (test-only), `Mutation` [L142](../crates/macon-engine/src/gpu/mod.rs#L142) (test-only), `Observed` [L158](../crates/macon-engine/src/gpu/mod.rs#L158), `PaintFallback` [L133](../crates/macon-engine/src/gpu/mod.rs#L133) (test-only), `PathCaps` [L142](../crates/macon-engine/src/gpu/mod.rs#L142) (test-only), `PathCounters` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `PlanFault` [L122](../crates/macon-engine/src/gpu/mod.rs#L122) (test-only), `RETRY_AFTER_FRAMES` [L142](../crates/macon-engine/src/gpu/mod.rs#L142) (test-only), `Renderer` [L152](../crates/macon-engine/src/gpu/mod.rs#L152), `SCENE_TARGET_NAME` [L146](../crates/macon-engine/src/gpu/mod.rs#L146) (test-only), `TargetDesc` [L155](../crates/macon-engine/src/gpu/mod.rs#L155) (test-only), `TargetUsage` [L155](../crates/macon-engine/src/gpu/mod.rs#L155) (test-only), `admit_log` [L116](../crates/macon-engine/src/gpu/mod.rs#L116) (test-only), `admit_probe` [L118](../crates/macon-engine/src/gpu/mod.rs#L118) (test-only), `arm_fault` [L176](../crates/macon-engine/src/gpu/mod.rs#L176) (test-only), `checked_target_size` [L153](../crates/macon-engine/src/gpu/mod.rs#L153), `drawn_outcome` [L123](../crates/macon-engine/src/gpu/mod.rs#L123), `effective_tolerance` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only), `lock_gpu` [L128](../crates/macon-engine/src/gpu/mod.rs#L128), `offscreen_result` [L123](../crates/macon-engine/src/gpu/mod.rs#L123), `presented_attempt_outcome` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `recovery_after` [L139](../crates/macon-engine/src/gpu/mod.rs#L139) (test-only), `require_msaa` [L156](../crates/macon-engine/src/gpu/mod.rs#L156), `retained_mutated` [L142](../crates/macon-engine/src/gpu/mod.rs#L142) (test-only), `scene_drop_log` [L146](../crates/macon-engine/src/gpu/mod.rs#L146) (test-only), `scene_select_log` [L146](../crates/macon-engine/src/gpu/mod.rs#L146) (test-only), `set_destroy_hook` [L131](../crates/macon-engine/src/gpu/mod.rs#L131) (test-only), `set_lock_hook` [L131](../crates/macon-engine/src/gpu/mod.rs#L131) (test-only), `set_reserve_first` [L147](../crates/macon-engine/src/gpu/mod.rs#L147) (test-only), `set_test_blit_tint` [L122](../crates/macon-engine/src/gpu/mod.rs#L122) (test-only), `shadow_model` [L151](../crates/macon-engine/src/gpu/mod.rs#L151) (test-only), `surface_attempt_outcome` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `surface_failure_outcome` [L126](../crates/macon-engine/src/gpu/mod.rs#L126) (test-only), `test_gpu` [L131](../crates/macon-engine/src/gpu/mod.rs#L131) (test-only), `test_watchdog` [L131](../crates/macon-engine/src/gpu/mod.rs#L131) (test-only), `wgpu_instance` [L119](../crates/macon-engine/src/gpu/mod.rs#L119), `write_mesh` [L136](../crates/macon-engine/src/gpu/mod.rs#L136) (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
-  - `BatchPlan` (`src/gpu/batch.rs:62`): `has_path` L64, `push` L68
-  - `InstanceBuffers` (`src/gpu/batch.rs:175`): `create` L178, `draw` L203
+  - `BatchPlan` (`src/gpu/batch.rs:71`): `has_path` L73, `push_image` L79, `image_source` L88, `push` L92
+  - `InstanceBuffers` (`src/gpu/batch.rs:199`): `create` L202, `draw` L227
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
   - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
-  - `PixelRect` (`src/gpu/clip.rs:56`): `new` L58 (test-only), `full` L63, `from_clip` L74, `pixel_box` L92, `intersect` L102, `scissor` L111
+  - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `pixel_box` L132, `intersect` L142, `scissor` L151
   - `ClipPipelines` (`src/gpu/clip/pipelines.rs:69`): `new` L71, `ensure` L81, `get` L129, `bind_group` L139, `created` L161 (test-only)
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L145, `enter_rect` L156
@@ -448,7 +448,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 509
+- Test đơn vị trong module (`#[test]`): 512
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -686,7 +686,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 187
+- Test đơn vị trong module (`#[test]`): 188
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -808,7 +808,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Context` (`src/runtime/context.rs:50`): `new` L52, `service` L74, `into_commands` L84
   - `Context` (`src/runtime/context.rs:93`): `request_redraw` L95, `proxy` L100, `request_redraw_after` L106, `request_redraw_at` L111, `set_timer_after` L116, `set_timer_at` L121, `cancel_timer` L126, `set_redraw_mode` L131, `resource_stats` L138, `set_budget` L145, `create_texture` L180, `update_texture` L206, `destroy_texture` L235, `texture_info` L252, `texture_status` L270, `max_texture_dimension` L286, `create_texture_blocking` L309, `update_texture_blocking` L344, `frame_stats` L360, `frame_attempt_id` L368, `set_profile_level` L374, `exit` L379, `draw` L387, `clear` L392, `set_cursor` L397, `set_title` L413, `window_command` L422, `set_ime_cursor_area` L432, `set_ime_allowed` L462, `set_clipboard_text` L482, `request_clipboard_text` L548, `measure_text` L553, `load_font` L567, `font_by_name` L574, `system_font` L609, `is_monospace` L615, `set_generic` L621, `set_font_config` L627, `text_generation` L656, `register_cache` L755, `unregister_cache` L761, `set_cache_weight` L767, `try_reserve` L772, `release` L777, `report_cache` L782, `cache_quota` L787, `memory_profile` L792, `set_memory_profile` L800, `memory_pressure` L805, `memory_stats` L810
   - `WindowConfig` (`src/runtime/event.rs:60`): `new` L73, `with_title` L84, `with_size` L91, `with_msaa` L111, `with_frame` L127
-  - `PlatformEvent` (`src/runtime/event.rs:464`): `key` L508, `key_with_physical` L542, `with_text` L582
+  - `PlatformEvent` (`src/runtime/event.rs:465`): `key` L509, `key_with_physical` L543, `with_text` L583
   - `FrameOutcome` (`src/runtime/frame.rs:51`): `wants_redraw` L53, `into_failure` L58, `should_report` L63
   - `GpuRecovery` (`src/runtime/gpu_recovery.rs:63`): `lost` L65, `next_attempt` L83, `due` L95, `restored` L110, `failed` L120, `abandon` L136, `nudge` L148, `suspend` L155, `is_suspended` L160, `resume` L166
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
