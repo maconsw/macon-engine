@@ -226,6 +226,11 @@ impl TextureStore {
         self.ledger.pending_release()
     }
 
+    /// Phần của [`bytes`](Self::bytes) thuộc texture chưa huỷ (kể cả `Pending` và `Failed`).
+    pub(super) fn live_bytes(&self) -> u64 {
+        self.bytes().saturating_sub(self.pending_release())
+    }
+
     /// Cạnh tối đa của texture.
     pub(crate) fn max_dimension(&self) -> u32 {
         self.textures.max_dimension()
@@ -775,8 +780,7 @@ impl TextureStore {
         self.textures.revision(texture)
     }
 
-    /// Số texture sống (chỉ test).
-    #[cfg(test)]
+    /// Số texture sống.
     pub(crate) fn len(&self) -> usize {
         self.textures.len()
     }

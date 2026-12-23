@@ -145,7 +145,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 3 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
@@ -182,9 +182,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 3 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## geometry
@@ -222,7 +222,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 3 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
@@ -232,7 +232,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 2 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## gpu
@@ -425,8 +425,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L263, `color_bind_group` L271, `glyphs_dropped` L275, `glyphs_unsupported` L279, `texts_skipped` L283, `uploaded_bytes` L288, `set_counters` L292, `cache_entries` L298, `reset_if_overflowed` L303, `distrust` L326, `overflowed` L333, `fill_atlas` L340 (test-only), `queue_text` L352
   - `SubmitMarks` (`src/gpu/textures.rs:113`): `next` L115, `issue` L120, `cell` L126, `add_upload` L131, `waiting` L158, `drain` L163, `device_lost` L176, `upload_total` L184 (test-only)
-  - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `pending_release` L225, `max_dimension` L230, `device_lost` L235, `lost_message` L240, `simulate_device_lost` L245, `health` L251 (test-only), `create` L314, `create_blocking` L344, `note_submit` L394, `submit_release` L409, `poll_progress` L420, `drain_progress` L431, `reclaim` L442, `update` L503, `update_blocking` L565, `destroy` L599, `info` L623, `status` L631, `wait_submitted` L640, `settle` L647, `drawable` L684, `bind_layout` L693, `bind` L698, `withhold_results` L704 (test-only), `flush` L710, `take_damage` L724, `report_mark` L729, `has_turn_work` L734, `next_report` L739, `gpu_idle` L745, `upload_pending` L756 (test-only), `idle_count` L762 (test-only), `gpu_texture` L768 (test-only), `revision` L774 (test-only), `len` L780 (test-only), `ledger` L786 (test-only), `observe` L792, `metadata_len` L808 (test-only)
-  - `Observed` (`src/gpu/textures.rs:833`): `before_create` L835, `since` L842
+  - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `pending_release` L225, `live_bytes` L230, `max_dimension` L235, `device_lost` L240, `lost_message` L245, `simulate_device_lost` L250, `health` L256 (test-only), `create` L319, `create_blocking` L349, `note_submit` L399, `submit_release` L414, `poll_progress` L425, `drain_progress` L436, `reclaim` L447, `update` L508, `update_blocking` L570, `destroy` L604, `info` L628, `status` L636, `wait_submitted` L645, `settle` L652, `drawable` L689, `bind_layout` L698, `bind` L703, `withhold_results` L709 (test-only), `flush` L715, `take_damage` L729, `report_mark` L734, `has_turn_work` L739, `next_report` L744, `gpu_idle` L750, `upload_pending` L761 (test-only), `idle_count` L767 (test-only), `gpu_texture` L773 (test-only), `revision` L779 (test-only), `len` L784, `ledger` L790 (test-only), `observe` L796, `metadata_len` L812 (test-only)
+  - `Observed` (`src/gpu/textures.rs:837`): `before_create` L839, `since` L846
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L235, `draw` L252, `resolve` L284
 - `impl Trait for Type`:
@@ -448,7 +448,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1087`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 498
+- Test đơn vị trong module (`#[test]`): 500
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -518,7 +518,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 12 test)
   - `image.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
 
 ## headless
 
@@ -554,7 +555,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
   - `image.rs` (theo import; 6 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
 
 ## memory
 
@@ -642,6 +643,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `lifecycle.rs` (theo import; 5 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_spans_render.rs` (theo import; 2 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -692,7 +694,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
   - `image.rs` (theo import; 6 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
 
 ## profile
 
@@ -728,9 +730,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` [L381](../crates/macon-engine/src/resource/mod.rs#L381), `Demand` [L400](../crates/macon-engine/src/resource/mod.rs#L400), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L313](../crates/macon-engine/src/resource/mod.rs#L313), `Handover` [L275](../crates/macon-engine/src/resource/mod.rs#L275), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L179](../crates/macon-engine/src/resource/mod.rs#L179)
-  - enum: `Admission` [L419](../crates/macon-engine/src/resource/mod.rs#L419)
-  - fn: `admission_calls` [L554](../crates/macon-engine/src/resource/mod.rs#L554) (test-only), `surface_bytes_estimate` [L284](../crates/macon-engine/src/resource/mod.rs#L284)
+  - struct: `Accounting` [L393](../crates/macon-engine/src/resource/mod.rs#L393), `Demand` [L412](../crates/macon-engine/src/resource/mod.rs#L412), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L325](../crates/macon-engine/src/resource/mod.rs#L325), `Handover` [L287](../crates/macon-engine/src/resource/mod.rs#L287), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L179](../crates/macon-engine/src/resource/mod.rs#L179)
+  - enum: `Admission` [L431](../crates/macon-engine/src/resource/mod.rs#L431)
+  - fn: `admission_calls` [L566](../crates/macon-engine/src/resource/mod.rs#L566) (test-only), `surface_bytes_estimate` [L296](../crates/macon-engine/src/resource/mod.rs#L296)
   - const: `BYTES_PER_QUAD` [L19](../crates/macon-engine/src/resource/mod.rs#L19), `FLOATS_PER_QUAD` [L17](../crates/macon-engine/src/resource/mod.rs#L17)
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -746,10 +748,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1308`): `gpu_bytes` L1324, `cpu_scratch_bytes` L1329, `soft_quota_bytes` L1334, `release_scratch` L1339, `object_created` L1351, `abort_before_object` L1359
   - `HeldGrant` (`src/resource/ledger.rs:1390`): `gpu_bytes` L1392, `cpu_scratch_bytes` L1397, `soft_quota_bytes` L1402, `release_scratch` L1407, `commit` L1414, `begin_release` L1421
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
-  - `ResourceStats` (`src/resource/mod.rs:208`): `continuing` L211
-  - `GpuHealth` (`src/resource/mod.rs:319`): `record_lost` L327, `on_lost` L342, `is_lost` L353, `lost_message` L358, `record_uncaptured` L366, `uncaptured_count` L373
-  - `Demand` (`src/resource/mod.rs:407`): `instance` L409
-  - `Accounting` (`src/resource/mod.rs:432`): `admission` L442, `checked_admission` L463, `gpu_short` L484, `fits` L491, `headroom` L515, `headroom_split` L523, `gpu_over_budget` L535, `clear_reservations` L540
+  - `ResourceStats` (`src/resource/mod.rs:217`): `continuing` L220
+  - `GpuHealth` (`src/resource/mod.rs:331`): `record_lost` L339, `on_lost` L354, `is_lost` L365, `lost_message` L370, `record_uncaptured` L378, `uncaptured_count` L385
+  - `Demand` (`src/resource/mod.rs:419`): `instance` L421
+  - `Accounting` (`src/resource/mod.rs:444`): `admission` L454, `checked_admission` L475, `gpu_short` L496, `fits` L503, `headroom` L527, `headroom_split` L535, `gpu_over_budget` L547, `clear_reservations` L552
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:
@@ -766,7 +768,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 59
 - Test tích hợp (`tests/`):
-  - `resource_snapshot.rs` (theo tên; 3 test)
+  - `resource_snapshot.rs` (theo tên; 4 test)
   - `api_hygiene.rs` (theo import; 18 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
@@ -777,7 +779,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `lifecycle.rs` (theo import; 5 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
-  - `texture_context.rs` (theo import; 4 test)
+  - `texture_context.rs` (theo import; 5 test)
 
 ## runtime
 
@@ -905,7 +907,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 3 test)
+  - `resource_snapshot.rs` (theo import; 4 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## text_index

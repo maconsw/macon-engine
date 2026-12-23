@@ -1182,6 +1182,9 @@ impl Gpu {
                 ..self.acct.diagnostics
             },
             gpu_bytes_held: self.gpu_bytes_held(),
+            textures: self.textures.len() as u64,
+            texture_bytes: self.textures.live_bytes(),
+            pending_release_bytes: self.textures.pending_release(),
             scene_target_bytes: self.targets.scene_bytes(),
             scene_targets_created: counters.created,
             scene_seeds: counters.seeds,
