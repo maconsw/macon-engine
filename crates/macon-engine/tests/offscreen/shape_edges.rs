@@ -140,6 +140,33 @@ fn outer_shadow_with_spread_survives_an_empty_rect() {
     assert_eq!(wrong, None);
 }
 
+/// #262: hình rỗng nằm trên tâm pixel (gốc 20,5 px) không khoét khe vào bóng ngoài của nó. `spread` 4,5 px đưa mép hình
+/// bóng về đúng ranh pixel: từ 16 tới 25 px cộng cạnh của hình; bốn góc bo không xét.
+#[test]
+fn an_empty_rect_leaves_no_seam_in_its_outer_shadow() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut failures = Vec::new();
+    for (w, h) in [(0.0, 20.0), (20.0, 0.0), (0.0, 0.0), (-5.0, 20.0)] {
+        let shadow = BoxShadow::new(Point::new(0.0, 0.0), 0.0, Color::BLACK).with_spread(4.5);
+        let shape = RectPrimitive::new(rect(20.5, 20.5, w, h), RED).with_shadow(shadow);
+        let image = draw(&mut r, &one(shape), 1.0);
+        let (w, h) = (w.max(0.0) as u32, h.max(0.0) as u32);
+        let wrong = wrong_pixels(&image, |x, y, p| {
+            let inside = (16..25 + w).contains(&x) && (16..25 + h).contains(&y);
+            let straight = (21..20 + w).contains(&x) || (21..20 + h).contains(&y);
+            if inside && !straight && (x, y) != (20, 20) {
+                return true;
+            }
+            p == if inside { BLACK } else { WHITE }
+        });
+        if let Some((n, first)) = wrong {
+            failures.push(format!("{w} x {h}: {n} pixel sai, đầu tiên {first:?}"));
+        }
+    }
+    assert_no_failures(&failures);
+}
+
 /// #238: hình phủ kín đích thì mọi pixel đục, dù hình dài bao nhiêu và về phía nào.
 #[test]
 fn huge_rects_cover_the_whole_target() {
