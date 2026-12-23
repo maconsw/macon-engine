@@ -21,7 +21,8 @@
 //! - **Byte.** `bytes` = `used` của sổ: texture sống, texture chờ kết quả tạo, texture đã huỷ mà GPU có
 //!   thể chưa xong. Huỷ nộp phiếu với mốc của submit **kế tiếp** (`SubmitMarks`): việc ghi còn treo của
 //!   texture có thể chỉ được submit lúc đó. Byte về ở lần kho **xử lý** tiến độ sau khi GPU xong mốc ấy:
-//!   `drain_progress` (không chặn: đầu lần thử vẽ, và trong `create`/`update` khi thiếu chỗ) hoặc `gpu_idle`
+//!   `drain_progress` (chỉ đọc ô tiến độ: đầu lần thử vẽ, lượt phát), `poll_progress` (thêm một `poll` không chặn: trong
+//!   `create`/`update` khi thiếu chỗ) hoặc `gpu_idle`
 //!   (bộ vẽ vừa chờ GPU xong). Tạo vẫn thiếu ngân sách mà byte chờ trả đủ bù thì kho chờ GPU một lần rồi thử lại.
 //! - **Upload chờ submit bị chặn (Codex wpt2-r2 #2).** Byte đã đưa cho `write_texture` (staging của
 //!   wgpu, giữ tới khi GPU chép xong) được đếm theo mốc submit (`upload_pending`); khi còn byte chờ mà
@@ -289,7 +290,7 @@ impl TextureStore {
     /// mất device) trả `Err`; lỗi GPU thành `Failed` ở lần công bố kế tiếp.
     ///
     /// Thiếu ngân sách GPU, hoặc lần ghi sẽ đưa byte upload chờ vượt trần, thì trước hết kho rút tiến độ GPU
-    /// (`drain_progress`, không chờ): byte mà GPU đã xong về sổ, kể cả khi lời gọi sau đó vẫn bị từ chối.
+    /// (`poll_progress`, không chờ): byte mà GPU đã xong về sổ, kể cả khi lời gọi sau đó vẫn bị từ chối.
     ///
     /// Ngoài việc đó, lỗi trả về không đổi gì, trừ một ngoại lệ (Codex wpt2-r2 #1): bị từ chối vì ngân sách mà
     /// [`reclaim_would_fit`](Self::reclaim_would_fit) (chỉ thiếu GPU, byte của texture đã huỷ đang
@@ -308,7 +309,7 @@ impl TextureStore {
         self.fit_budget(budget);
         let incoming = upload_bytes((image.width(), image.height()));
         if self.marks.over_cap(incoming) || self.gpu_shortage(image).is_some() {
-            self.drain_progress(device);
+            self.poll_progress(device);
             // Chính lần rút có thể là chỗ thấy mất device: báo nó, không báo `Budget`.
             self.check_health()?;
         }
@@ -388,16 +389,20 @@ impl TextureStore {
         });
     }
 
-    /// Xử lý tiến độ GPU mà không chờ: byte (của texture đã huỷ, của upload) có submit đã xong rời sổ. Không còn byte chờ
-    /// ⇒ không `poll`. Mất device ⇒ ghi nhận, mọi byte chờ về 0. Người gọi giữ khoá GPU (offscreen).
-    pub(crate) fn drain_progress(&mut self, device: &wgpu::Device) {
-        if !self.device_lost() {
-            if !self.marks.waiting(&self.ledger) {
-                return;
-            }
-            // Lỗi duy nhất đáng kể là mất device, đọc ngay dưới đây.
+    /// Hỏi GPU mà không chờ, rồi [`drain_progress`](Self::drain_progress). Chỉ cho lời gọi tạo hay cập nhật đang thiếu chỗ:
+    /// đầu khung và lượt phát không được `poll` (W-7, issue #266). Không còn byte chờ ⇒ không `poll`.
+    pub(super) fn poll_progress(&mut self, device: &wgpu::Device) {
+        if !self.device_lost() && self.marks.waiting(&self.ledger) {
+            // Lỗi duy nhất đáng kể là mất device; `drain_progress` đọc nó ngay sau đây.
             let _ = poll_checked(device, &self.health, wgpu::PollType::Poll);
         }
+        self.drain_progress();
+    }
+
+    /// Xử lý tiến độ GPU đã được báo: byte (của texture đã huỷ, của upload) có submit đã xong rời sổ. Không gọi wgpu:
+    /// callback ghi ô tiến độ chạy trong lần submit sau đó của khung, hoặc trong một lần `poll` của kho. Mất device đã được
+    /// báo ⇒ ghi nhận, mọi byte chờ về 0. Người gọi giữ khoá GPU (offscreen).
+    pub(crate) fn drain_progress(&mut self) {
         if self.device_lost() {
             self.note_lost();
         } else {
@@ -480,7 +485,7 @@ impl TextureStore {
         self.fit_budget(budget);
         let incoming = upload_bytes((image.width(), image.height()));
         if self.marks.over_cap(incoming) {
-            self.drain_progress(device);
+            self.poll_progress(device);
             self.check_health()?;
         }
         let mut scope = None;
@@ -665,6 +670,11 @@ impl TextureStore {
     /// Mốc của hàng báo cáo lúc này (xem `Textures::report_mark`).
     pub(crate) fn report_mark(&self) -> u64 {
         self.textures.report_mark()
+    }
+
+    /// Còn việc cho một lượt phát sau mốc `after`: kết quả chưa phân giải, hoặc báo cáo ghi sau mốc đó.
+    pub(crate) fn has_turn_work(&self, after: u64) -> bool {
+        !self.results.is_empty() || self.textures.has_report_after(after)
     }
 
     /// Báo cáo trạng thái kế tiếp tới mốc `until` (xem `Textures::next_report`).

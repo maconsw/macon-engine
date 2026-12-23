@@ -306,6 +306,11 @@ impl<T> ByTexture<T> {
         taken
     }
 
+    /// Không còn phần tử sống nào.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.len() == self.dead_items
+    }
+
     /// Số phần tử sống.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -356,6 +361,12 @@ impl Reports {
             let dead = std::mem::take(&mut self.dead);
             self.items.retain(|(_, texture)| !dead.contains(texture));
         }
+    }
+
+    /// Có báo cáo sống nào có số thứ tự > `after` không.
+    fn any_after(&self, after: u64) -> bool {
+        let newer = self.items.iter().rev().take_while(|(n, _)| *n > after);
+        newer.into_iter().any(|(_, t)| !self.dead.contains(t))
     }
 
     /// Báo cáo sống đầu tiên có số thứ tự ≤ `until`.
@@ -914,6 +925,11 @@ impl<G> Textures<G> {
     /// có, không lấy báo cáo sinh sau (E4).
     pub(crate) fn report_mark(&self) -> u64 {
         self.reports.last
+    }
+
+    /// Có báo cáo nào ghi sau mốc `after` không.
+    pub(crate) fn has_report_after(&self, after: u64) -> bool {
+        self.reports.any_after(after)
     }
 
     /// Lấy báo cáo kế tiếp tới mốc `until`, với trạng thái và revision **lúc này**. Texture lại `Pending`

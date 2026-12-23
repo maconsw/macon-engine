@@ -4,6 +4,7 @@
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
+use crate::runtime::event::PlatformEvent;
 
 /// `Send + Sync` trên native, để `Context` giữ hai auto trait nó vẫn có. Trên web tài nguyên wgpu gắn với một luồng nên
 /// không đòi gì.
@@ -17,9 +18,41 @@ pub(crate) trait Shareable {}
 #[cfg(target_arch = "wasm32")]
 impl<T: ?Sized> Shareable for T {}
 
+/// Phía bộ vẽ của **lượt phát** `PlatformEvent::TextureStatus` (`changes/WP-T3.md` mục 4.2). Vòng lặp mở một lượt sau khi
+/// `App::event` đã trả về và mọi lệnh hoãn đã áp, rồi phát từng sự kiện tới mốc của lượt.
+pub(crate) trait TextureTurns {
+    /// Rút tiến độ GPU đã được báo (không `poll`), phân giải mọi thao tác chờ, trả mốc của lượt.
+    fn open_turn(&mut self) -> u64;
+
+    /// Sự kiện kế tiếp của lượt có mốc `until`, mang trạng thái lúc này. Báo cáo sinh sau mốc để lượt sau (E4).
+    fn next_event(&mut self, until: u64) -> Option<PlatformEvent>;
+
+    /// Cần một lượt nữa không: còn thao tác chưa phân giải, hoặc báo cáo sinh sau mốc `after`.
+    fn has_work(&self, after: u64) -> bool;
+}
+
+/// Một lượt phát trọn vẹn của vòng lặp cửa sổ: mở lượt ở `turns(target)`, rồi `dispatch` từng sự kiện; `dispatch` trả `true`
+/// khi ứng dụng đã thoát, và không phát gì sau đó. `turns` trả `None` khi chưa có bộ vẽ. Trả `true` nếu cần một lượt nữa:
+/// người gọi quay lại vòng lặp rồi mới mở nó, không gọi lặp ở đây (E4). Headless phát từng sự kiện ở một bước nên không dùng hàm này.
+pub(crate) fn texture_turn<T>(
+    target: &mut T,
+    turns: impl Fn(&mut T) -> Option<&mut dyn TextureTurns>,
+    mut dispatch: impl FnMut(&mut T, PlatformEvent) -> bool,
+) -> bool {
+    let Some(until) = turns(target).map(|t| t.open_turn()) else {
+        return false;
+    };
+    while let Some(event) = turns(target).and_then(|t| t.next_event(until)) {
+        if dispatch(target, event) {
+            return false;
+        }
+    }
+    turns(target).is_some_and(|t| t.has_work(until))
+}
+
 /// Tám lời gọi texture của `Context`. Hợp đồng từng lời gọi: `changes/WP-T3.md` mục 3.3.
 #[cfg_attr(
-    any(not(test), target_arch = "wasm32"),
+    not(test),
     expect(dead_code, reason = "`Context` công khai các lời gọi này ở bước t3g")
 )]
 pub(crate) trait ResourceService: Shareable {
@@ -53,5 +86,5 @@ pub(crate) trait ResourceService: Shareable {
     ) -> Result<(), Error>;
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 pub(crate) mod tests;

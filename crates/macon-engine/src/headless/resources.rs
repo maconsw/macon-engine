@@ -8,7 +8,8 @@ use crate::memory::MemoryLedger;
 use crate::offscreen::{OffscreenConfig, OffscreenRenderer};
 use crate::profile::ProfileLevel;
 use crate::resource::ResourceBudget;
-use crate::runtime::resources::ResourceService;
+use crate::runtime::event::PlatformEvent;
+use crate::runtime::resources::{ResourceService, TextureTurns};
 
 #[cfg(test)]
 thread_local! {
@@ -155,5 +156,23 @@ impl ResourceService for HeadlessResources {
         self.renderer
             .as_ref()
             .map(OffscreenRenderer::max_texture_dimension)
+    }
+}
+
+/// Chưa có bộ vẽ thì không có việc gì, và lượt phát không tạo nó (H1).
+impl TextureTurns for HeadlessResources {
+    fn open_turn(&mut self) -> u64 {
+        self.renderer
+            .as_mut()
+            .map_or(0, OffscreenRenderer::open_texture_turn)
+    }
+
+    fn next_event(&mut self, until: u64) -> Option<PlatformEvent> {
+        self.renderer.as_mut()?.next_texture_event(until)
+    }
+
+    fn has_work(&self, after: u64) -> bool {
+        let renderer = self.renderer.as_ref();
+        renderer.is_some_and(|r| r.has_texture_work(after))
     }
 }

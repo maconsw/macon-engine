@@ -843,12 +843,12 @@ impl Gpu {
     }
 
     /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): rút tiến độ GPU
-    /// (byte chờ mà GPU đã xong về sổ, không chờ GPU), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
+    /// (byte chờ mà GPU đã báo xong về sổ; không `poll`, W-7), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
     /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó.
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
     #[must_use = "the damage is taken from the store: the frame must account for it"]
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
-        self.textures.drain_progress(&self.core.device);
+        self.textures.drain_progress();
         self.settle_textures();
         self.textures.take_damage()
     }
@@ -859,7 +859,6 @@ impl Gpu {
     }
 
     /// Báo cáo trạng thái texture kế tiếp tới mốc `until` của `TextureStore::report_mark` (xem `Textures::next_report`).
-    #[cfg_attr(not(test), allow(dead_code))] // Người gọi: lượt phát (WP-T3 t3f).
     pub(crate) fn next_texture_report(&mut self, until: u64) -> Option<StatusChange> {
         self.textures.next_report(until)
     }

@@ -30,6 +30,7 @@ use crate::runtime::input::{
     ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup, key_text_allowed,
 };
 use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
+use crate::runtime::resources::TextureTurns;
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, ManualClock, SystemClock};
@@ -72,7 +73,7 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`/`TextureStatus`
     /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
@@ -414,6 +415,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         PlatformEvent::Timer(_) => Some("Timer"),
         PlatformEvent::Frame(_) => Some("Frame"),
         PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
+        PlatformEvent::TextureStatus { .. } => Some("TextureStatus"),
     }
 }
 
@@ -473,7 +475,7 @@ impl InputScript {
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer`, `Frame` và `ClipboardText`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// `Timer`, `Frame`, `ClipboardText` và `TextureStatus`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
@@ -839,7 +841,7 @@ impl InputScript {
 ///
 /// # Thứ tự phát
 ///
-/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, khung `RedrawRequested`) có một **mốc**
+/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, lượt phát texture, khung `RedrawRequested`) có một **mốc**
 /// và một **dấu tạo**. Mỗi bước, driver đọc lại đồng hồ và mọi nguồn rồi phát đúng MỘT việc: việc
 /// có cặp `(mốc, dấu tạo)` nhỏ nhất trong các việc có mốc `<= bây giờ` và `<= duration`. Thứ tự này
 /// giữ cả khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn
@@ -873,6 +875,11 @@ impl InputScript {
 ///   việc đang chờ: nó được phát ngay sau callback đã xin, trong cùng bước, trừ khi callback đó gọi
 ///   `exit`. Clipboard là bộ nhớ của lần chạy (bắt đầu rỗng), không chạm clipboard của hệ thống; luôn
 ///   coi là có focus, cổng cử chỉ vẫn áp (chỉ `Key`/`PointerButton` của kịch bản được đọc).
+///
+/// - Texture: callback để lại thao tác texture chưa báo thì hẹn một **lượt phát** `PlatformEvent::TextureStatus`, có mốc
+///   là lúc callback đó bắt đầu và dấu tạo là lúc nó trả về (trước khung mà chính nó xin). Mỗi sự kiện của lượt là một bước.
+///   Thao tác mà callback gửi trong lúc nhận sự kiện của lượt thuộc lượt sau, nên ứng dụng cập nhật texture ở mỗi sự kiện
+///   không chặn các việc cùng mốc khác. Không cần vẽ khung nào.
 ///
 /// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
 /// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
@@ -1072,6 +1079,8 @@ fn drive_with_clipboard(
         timers: Timers::default(),
         frame: None,
         woken: None,
+        turn: None,
+        next_turn: None,
         created: 0,
         events: 0,
     };
@@ -1122,6 +1131,8 @@ enum Source {
     Script,
     Timer,
     Woken,
+    /// Một sự kiện của lượt phát texture.
+    Texture,
     Frame,
 }
 
@@ -1151,7 +1162,11 @@ struct Driver<'p, A, F, P, C> {
     frame: Option<Pending>,
     /// `Woken` đang chờ (nhiều `Proxy::wake` gộp thành một).
     woken: Option<Pending>,
-    /// Số khung và `Woken` đã tạo: phần `local` của [`Stamp`].
+    /// Lượt phát texture đang chạy và mốc báo cáo của nó.
+    turn: Option<(Pending, u64)>,
+    /// Lượt phát kế tiếp: callback đầu tiên để lại việc sau lượt đang chạy tạo nó.
+    next_turn: Option<Pending>,
+    /// Số khung, `Woken` và lượt phát đã tạo: phần `local` của [`Stamp`].
     created: u64,
     /// Số sự kiện đã phát (so với `config.max_events`).
     events: u64,
@@ -1207,6 +1222,11 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         let mut commands = ctx.into_commands();
         // Bộ vẽ vừa tạo trong callback vào sổ của runner trước mọi việc khác (H2).
         self.resources.attach_memory(&self.memory)?;
+        // Thao tác texture chưa báo: hẹn lượt phát, trừ phần mà lượt đang chạy sẽ phát.
+        let covered = self.turn.map_or(0, |(_, until)| until);
+        if self.next_turn.is_none() && self.resources.has_work(covered) {
+            self.next_turn = Some(self.pending(now));
+        }
         // Headless luôn coi là có focus (ADR 0016 QĐ-8); cổng cử chỉ vẫn áp theo loại sự kiện. App đã gọi
         // `exit` thì vẫn ghi nhưng không đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích.
         let clipboard_reply = apply_clipboard(
@@ -1381,7 +1401,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         }
     }
 
-    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả bốn nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
+    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả năm nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
     /// nguồn mỗi lần gọi, nên thấy cả việc callback trước vừa tạo.
     fn next(&mut self) -> Option<(Instant, Source)> {
         let script = self
@@ -1393,8 +1413,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             .peek()
             .map(|(at, seq)| (at, Stamp::timer(seq), Source::Timer));
         let woken = self.woken.map(|w| (w.mark, w.stamp, Source::Woken));
+        let turn = self.turn.map(|(turn, _)| turn).or(self.next_turn);
+        let texture = turn.map(|t| (t.mark, t.stamp, Source::Texture));
         let frame = self.frame.map(|f| (f.mark, f.stamp, Source::Frame));
-        [script, timer, woken, frame]
+        [script, timer, woken, texture, frame]
             .into_iter()
             .flatten()
             .min_by_key(|(mark, stamp, _)| (*mark, *stamp))
@@ -1450,6 +1472,23 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             Source::Woken => {
                 self.woken = None;
                 self.deliver(PlatformEvent::Woken)
+            }
+            Source::Texture => {
+                let until = match (self.turn, self.next_turn) {
+                    (Some((_, until)), _) => until,
+                    (None, Some(pending)) => {
+                        self.next_turn = None;
+                        let until = self.resources.open_turn();
+                        self.turn = Some((pending, until));
+                        until
+                    }
+                    (None, None) => return Ok(false),
+                };
+                if let Some(event) = self.resources.next_event(until) {
+                    return self.deliver(event);
+                }
+                self.turn = None;
+                Ok(false)
             }
             Source::Frame => {
                 // Gỡ trước khi phát: khung xin trong chính `RedrawRequested` là một khung mới.
@@ -2705,6 +2744,22 @@ mod tests {
             script.push(Duration::ZERO, event).unwrap();
         }
         assert_eq!(script.len(), 4);
+    }
+
+    /// T51 của `changes/WP-T3.md`.
+    #[test]
+    fn script_rejects_texture_status_events() {
+        let event = PlatformEvent::TextureStatus {
+            texture: crate::graphics::texture::TextureHandle::fake(0),
+            status: crate::graphics::texture::TextureStatus::Ready,
+        };
+        let mut script = InputScript::new();
+        let refused = script.push(Duration::ZERO, event);
+        assert!(
+            matches!(&refused, Err(Error::InvalidEvent(m)) if m.starts_with("TextureStatus")),
+            "{refused:?}"
+        );
+        assert!(script.is_empty());
     }
 
     #[test]
