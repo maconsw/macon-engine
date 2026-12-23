@@ -4,6 +4,7 @@
 
 use super::footprint::extents;
 use super::*;
+use crate::graphics::blur_ref;
 
 /// `K = ⌈4σ'⌉`, σ' = σ_px / d (Q-B2), bậc gốc `d_σ` (QĐ-8) và bậc sau khi hạ, ca tay. Cắt ở `3σ'` (PB-1) cho số
 /// khác ở mọi ca có `σ' >= 1/3` (vd. σ 8 px `d = 1`: 24 thay 32).
@@ -167,6 +168,28 @@ fn blur_kernel_weights_sum_symmetric() {
         }
     }
     assert!(checked >= 20, "{checked}");
+}
+
+/// Nhân `f32` của bộ vẽ so với nhân `f64` tính lại trong mô hình tham chiếu (6.2 (b)): cùng `K`, từng trọng số lệch
+/// không quá 1e-7. Mọi σ px bội 1/16 từ ngưỡng đồng nhất tới trần, ở mọi bậc.
+#[test]
+fn blur_ref_kernel_independent_matches_plan() {
+    for n in 4_u16..=4096 {
+        let sigma = f32::from(n) / 16.0;
+        for d in DIVISORS {
+            let got = kernel_weights(sigma, d);
+            let want = blur_ref::kernel(f64::from(sigma) / f64::from(d), blur_ref::CUT_SIGMAS);
+            // Mô hình giữ cả hai phía (chỉ số `j + K`), bộ vẽ giữ `0..=K`.
+            let k = got.len() - 1;
+            assert_eq!(want.len(), 2 * k + 1, "σ {sigma} d {d}");
+            for (j, w) in got.iter().enumerate() {
+                for side in [want[k + j], want[k - j]] {
+                    let error = (f64::from(*w) - side).abs();
+                    assert!(error <= 1e-7, "σ {sigma} d {d} j {j}: {w} so {side}");
+                }
+            }
+        }
+    }
 }
 
 /// Bảng `reach` của 3.3 và tầm theo bậc (A.1 (2), đầu ra nguyên văn): `(σ_px, ⌈3σ⌉, d1, d2, d4, reach = d8)`. Dưới
