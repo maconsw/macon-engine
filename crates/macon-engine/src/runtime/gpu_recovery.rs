@@ -18,6 +18,10 @@ const ATTEMPT_DELAYS: [Duration; 5] = [
 const MAX_RESTORES: usize = 3;
 const STORM_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+/// Trong chừng này sau khi ứng dụng chạy lại, việc xảy ra được coi là do lần treo: GPU mất không tính vào `MAX_RESTORES`, và
+/// focus là của cùng lần quay lại đó. CHƯA ĐO trên máy di động.
+const RETURN_GRACE: Duration = Duration::from_secs(5);
+
 /// Một lần thử tạo lại bộ vẽ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Attempt {
@@ -48,6 +52,10 @@ pub(crate) struct GpuRecovery {
     restored: Vec<Instant>,
     /// Hệ điều hành treo ứng dụng từ lúc này: không lần thử nào đến hạn.
     suspended: Option<Instant>,
+    /// Lúc ứng dụng chạy lại gần nhất; xoá khi lần mất kế tiếp đã dùng nó.
+    returned: Option<Instant>,
+    /// Lần mất hiện tại do lần treo: phục hồi được cũng không vào `restored`.
+    excused: bool,
 }
 
 impl GpuRecovery {
@@ -55,7 +63,9 @@ impl GpuRecovery {
     pub(crate) fn lost(&mut self, now: Instant) -> bool {
         self.restored
             .retain(|at| now.saturating_duration_since(*at) < STORM_WINDOW);
-        let retry = self.restored.len() < MAX_RESTORES;
+        self.excused = self.just_returned(now);
+        self.returned = None;
+        let retry = self.excused || self.restored.len() < MAX_RESTORES;
         self.phase = if retry {
             Phase::Recovering {
                 lost_at: now,
@@ -96,7 +106,10 @@ impl GpuRecovery {
 
     /// Lần thử vừa chạy đã tạo được bộ vẽ.
     pub(crate) fn restored(&mut self, now: Instant) {
-        self.restored.push(now);
+        if !self.excused {
+            self.restored.push(now);
+        }
+        self.returned = None;
         self.phase = Phase::Ready;
     }
 
@@ -117,9 +130,16 @@ impl GpuRecovery {
         }
     }
 
-    /// Người dùng vừa quay lại cửa sổ (focus, hiện lại): đã thôi thì thử thêm đúng một lần.
+    /// Ứng dụng vừa chạy lại sau lúc bị treo.
+    fn just_returned(&self, now: Instant) -> bool {
+        self.returned
+            .is_some_and(|at| now.saturating_duration_since(at) < RETURN_GRACE)
+    }
+
+    /// Người dùng vừa quay lại cửa sổ (focus, hiện lại): đã thôi thì thử thêm đúng một lần. Ngay sau `resume` thì đó là cùng một
+    /// lần quay lại, và lần thử của nó đã chạy.
     pub(crate) fn nudge(&mut self, now: Instant) {
-        if self.phase == Phase::Stopped {
+        if self.phase == Phase::Stopped && !self.just_returned(now) {
             self.phase = Phase::Nudged { at: now };
         }
     }
@@ -140,6 +160,7 @@ impl GpuRecovery {
         let Some(since) = self.suspended.take() else {
             return;
         };
+        self.returned = Some(now);
         match &mut self.phase {
             Phase::Ready => {}
             Phase::Recovering { lost_at, .. } => {
@@ -311,6 +332,63 @@ mod tests {
         assert_eq!(recovery.next_attempt(), Some(back + ms(150)), "báo lặp");
         let attempt = recovery.due(back + ms(150)).expect("đến hạn");
         assert_eq!((attempt.number, attempt.last), (2, false));
+    }
+
+    /// Chuyển ứng dụng qua lại làm mất GPU mỗi lần: không phải lỗi của cảnh, nên không bao giờ hết lượt.
+    #[test]
+    fn a_gpu_lost_to_each_app_switch_never_stops() {
+        let mut now = ManualClock::new().now();
+        let mut recovery = GpuRecovery::default();
+        for switch in 0..10 {
+            recovery.suspend(now);
+            now += ms(1000);
+            recovery.resume(now);
+            assert!(recovery.lost(now), "lần chuyển {switch}");
+            recovery.restored(now);
+            now += ms(1000);
+        }
+    }
+
+    /// Mỗi lần quay lại chỉ miễn cho MỘT lần mất, và chỉ trong chốc lát: cảnh tự giết GPU vẫn bị chặn.
+    #[test]
+    fn a_return_excuses_one_loss_and_only_for_a_moment() {
+        let start = ManualClock::new().now();
+        let back = |recovery: &mut GpuRecovery| {
+            recovery.suspend(start);
+            recovery.resume(start);
+        };
+        let mut recovery = GpuRecovery::default();
+        back(&mut recovery);
+        let fifth = storm(&mut recovery, start, 4, ms(100));
+        assert!(!recovery.lost(fifth), "một lần được miễn, ba lần được đếm");
+
+        let mut recovery = GpuRecovery::default();
+        back(&mut recovery);
+        let fourth = storm(&mut recovery, start + ms(60_000), 3, ms(100));
+        assert!(!recovery.lost(fourth), "quay lại đã lâu: không miễn");
+    }
+
+    /// Một lần quay lại sinh cả `resume` lẫn focus: chỉ thử một lần. Focus về sau là một lần quay lại khác.
+    #[test]
+    fn one_return_tries_once_even_when_focus_follows() {
+        let start = ManualClock::new().now();
+        let mut recovery = GpuRecovery::default();
+        assert!(recovery.lost(start));
+        assert!(recovery.failed(true));
+        recovery.suspend(start + ms(10));
+        let back = start + ms(1000);
+        recovery.resume(back);
+        assert!(recovery.due(back).is_some());
+        assert!(!recovery.failed(false));
+        recovery.nudge(back + ms(200));
+        assert_eq!(
+            recovery.next_attempt(),
+            None,
+            "focus của chính lần quay lại đó"
+        );
+        let later = back + ms(60_000);
+        recovery.nudge(later);
+        assert_eq!(recovery.next_attempt(), Some(later));
     }
 
     #[test]
