@@ -45,6 +45,8 @@ use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
 use touch::{TOUCH_IS_POINTER, TouchPointer};
 use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
+#[cfg(target_arch = "wasm32")]
+use winit::platform::web::WindowExtWebSys;
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
@@ -332,6 +334,9 @@ struct Runner<A: App> {
     /// Cửa sổ đã được hiện chưa (tạo ẩn; xem `reveal_after`).
     shown: bool,
     error: Option<Error>,
+    /// Canvas của trang: còn để báo lỗi khi winit không tạo được cửa sổ trên nó.
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<wgpu::web_sys::HtmlCanvasElement>,
 }
 
 impl<A: App> Runner<A> {
@@ -375,6 +380,8 @@ impl<A: App> Runner<A> {
             task_waker: Arc::new(waker()).into(),
             shown: false,
             error: None,
+            #[cfg(target_arch = "wasm32")]
+            canvas: None,
         })
     }
 
@@ -487,7 +494,7 @@ impl<A: App> Runner<A> {
             Ok(window) => window,
             Err(e) => {
                 #[cfg(target_arch = "wasm32")]
-                web::failed(None, &e);
+                web::failed(self.canvas.as_ref(), &e);
                 return self.start(event_loop, Err(e));
             }
         };
@@ -515,7 +522,7 @@ impl<A: App> Runner<A> {
         #[cfg(target_arch = "wasm32")]
         match &renderer {
             Ok(_) => web::opened(&window),
-            Err(e) => web::failed(Some(&window), e),
+            Err(e) => web::failed(window.canvas().as_ref(), e),
         }
         let created = renderer.map(|renderer| Gfx {
             window,
