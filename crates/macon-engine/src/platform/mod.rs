@@ -950,6 +950,17 @@ mod tests {
         );
     }
 
+    /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn the_desktop_keeps_the_mobile_switches_off() {
+        // So cả mảng để thông báo lỗi chỉ ra công tắc nào bật (và tránh lint `assertions_on_constants`).
+        assert_eq!(
+            [TOUCH_IS_POINTER, MOBILE, SUSPEND_DROPS_SURFACE],
+            [false, false, false]
+        );
+    }
+
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
         map_ime(Ime::Preedit(text.into(), cursor))
     }
