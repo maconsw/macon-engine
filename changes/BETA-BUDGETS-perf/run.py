@@ -1,7 +1,8 @@
 """Đo và kết luận P1, P2, P6 (WP-T3) hoặc P2, P7 (WP-CLIP) theo đăng ký ở `docs/research/beta-budgets.md`.
 
-Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <texture|clip> [--smoke]
+Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <texture|clip|clip-p2> [--smoke]
      python3 run.py --self-test        kiểm các quy tắc kết luận bằng số giả
+`clip-p2`: như `clip` trên cùng cây đo, nhưng không dựng và không chạy P7.
 `--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo; chỉ để biết cây dựng và chạy được.
 """
 
@@ -223,27 +224,28 @@ def judge_clip(s, limit):
     return OPEN if not parse.resolved(s) else OK if s.med_ab <= limit else FAIL
 
 
-def clip():
+def clip(with_p7=True):
     trees = ("A", "B", "A2")
-    built = build_all(["example", "lib"])
-    exe, lib = built["example"], built["lib"]
+    built = build_all(["example", "lib"] if with_p7 else ["example"])
+    exe, lib = built["example"], built.get("lib")
     lock = smoke_lock()  # noqa: F841 (giữ tới hết hàm)
     wait_idle()
     say("loadavg", os.getloadavg())
     rounds, k2, k7 = (1, 2, 2) if SMOKE else (12, 31, 75)
+    specs = CLIP if with_p7 else [c for c in CLIP if c[1] != "p7"]
     runs, loads = {}, {}
     for r in range(rounds):
         seen = {t: 0 for t in trees}
         with Load() as load:
             for t in parse.schedule(r):
                 seen[t] += 1
-                v = {"grid": [], "m0": [], "p7": []}
+                v = {key: [] for _, key, _ in specs}
                 for _ in range(k2):
                     g, m = run([exe[t], "clip-p2", "--software"],
                                r"P2_GRID_NS=(\d+) n=30\nP2_M0_NS=(\d+) n=60 adapter=.*llvmpipe")
                     v["grid"].append(int(g))
                     v["m0"].append(int(m))
-                for _ in range(k7):
+                for _ in range(k7 if with_p7 else 0):
                     v["p7"].append(int(run([lib[t], "--exact", "damage::tests::p7_probe_damage_unchanged_segments",
                                             "--nocapture"], r"P7_NS=(\d+)")[0]))
                 runs[(r, t, seen[t])] = {k: trimmed_mean(x) for k, x in v.items()}
@@ -252,14 +254,15 @@ def clip():
     if SMOKE:
         return
     say("\n### Số của từng lần chạy (µs)\n")
-    say("| vòng | lần | tải_ngoài | lưới | M = 0 | P7 |\n|---:|---|---:|---:|---:|---:|")
+    say("| vòng | lần | tải_ngoài | lưới | M = 0 |" + (" P7 |" if with_p7 else "") + "\n|---:|---|---:|---:|---:|"
+        + ("---:|" if with_p7 else ""))
     for (r, t, n), v in runs.items():
         say(f"| {r} | {t}.{n} | {loads[r].external:.3f} | " + " | ".join(f"{v[k] / 1e3:.2f}" for k in v) + " |")
     say("\n### Kết luận theo quy tắc đăng ký\n")
     say("| số đo | ngưỡng % | vòng sạch A/B | trung vị A/B % | vòng sạch A/A' | IQR A/A' % | trung vị A/B chưa lọc % | "
         "kết luận |\n|---|---:|---:|---:|---:|---:|---:|---|")
     out = {}
-    for name, key, limit in CLIP:
+    for name, key, limit in specs:
         full = parse.compare(runs, loads, range(rounds), "A", "B", key)
         ab = [d for _, d, bad, _, _ in full if not bad]
         aa = [d for _, d, bad, _, _ in parse.compare(runs, loads, range(rounds), "A", "A2", key) if not bad]
@@ -269,7 +272,8 @@ def clip():
         say(f"| {name} | +{limit:.0f} | {s.n_ab} | {parse.fmt(s.med_ab)} | {s.n_aa} | {iqr} | "
             f"{statistics.median(d for _, d, _, _, _ in full):+.2f} | {out[key]} |")
     say(f"\nVERDICT_CLIP_P2={next(v for v in (FAIL, OPEN, OK) if v in (out['grid'], out['m0']))}")
-    say(f"VERDICT_CLIP_P7={out['p7']}")
+    if with_p7:
+        say(f"VERDICT_CLIP_P7={out['p7']}")
 
 
 def self_test():
@@ -292,7 +296,7 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if "--self-test" in sys.argv:
         return self_test()
-    mode = {"texture": texture, "clip": clip}[sys.argv[1]]
+    mode = {"texture": texture, "clip": clip, "clip-p2": lambda: clip(with_p7=False)}[sys.argv[1]]
     say((pathlib.Path(__file__).parent / "commits").read_text())
     say(f"nproc {os.cpu_count()}, ghim lõi {CORES}, smoke {SMOKE}")
     mode()

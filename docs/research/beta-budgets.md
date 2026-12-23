@@ -52,6 +52,18 @@ sửa thiết kế và đăng ký trước khi đo lại. Đăng ký mới:
 - Sửa trước khi đo: số khung mỗi tiến trình giảm một nửa so với bản đăng ký đầu (`65a01293`) để rút ngắn thời gian giữ máy. Lúc sửa
   mới có lượt chạy thử, và lượt đó không in số đo.
 
+### 1.5 Đo lại clip P2 (đăng ký 2026-12-24, trước khi có số)
+
+Lượt ở phần 3 không kết luận được P2 vì cảnh lưới chữ chỉ có 7 và 5 vòng sạch. Đo lại **một lượt đầy đủ** trên home1 lúc vắng, giữ
+nguyên A, B, A', 12 vòng, lịch, 31 tiến trình mỗi lần chạy, cách gộp, quy tắc vòng sạch và phân giải, ngưỡng +2 % ở 1.4.
+
+- Thu phạm vi: chỉ P2, bằng `python3 kit/run.py clip-p2` trên cây do `prepare.py clip` dựng. P7 là tiến trình riêng và đã kết luận ở
+  phần 3 nên không chạy. Tiến trình P2 không đổi: mỗi tiến trình vẫn dựng cả hai cảnh theo thứ tự cũ.
+- Khác biệt kéo theo: không còn 75 tiến trình P7 xen giữa, nên các lần chạy của một vòng gần nhau hơn về thời gian.
+- P2 của lượt này xét bằng cả hai cảnh của chính lượt này; không ghép vòng hay cảnh với lượt trước.
+- Báo số của lượt này dù đạt, chưa đạt hay không kết luận được. Không đo thêm lượt để chọn; chỉ chạy lại nếu lượt hỏng vì công cụ
+  hay cổng bị dừng, và ghi rõ.
+
 ## 2. Kết quả Texture API (2026-12-23, #288)
 
 Lượt `beta-measure-texture` trên home1, một lượt duy nhất, `REMOTE_EXIT=0`, công cụ ở `0e7aea0c`. Lệnh: `python3 kit/run.py texture`.
