@@ -21,7 +21,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 - **RSS tăng khoảng 16 byte mỗi khung trên Windows với Vulkan** (backend mặc định trên máy đo): soak offscreen 8 giờ (RTX 5060) tăng 86 MiB, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên; không tái hiện được trên Linux (bộ vẽ phần mềm). Chương trình chỉ dùng wgpu, không có engine, cũng tăng khoảng 18 byte mỗi lần submit trên Vulkan và không tăng trên DX12, nên nguồn nhiều khả năng nằm dưới engine; chưa biết là wgpu, Vulkan loader hay driver. Mới đo trên một GPU và một driver. Đặt `WGPU_BACKEND=dx12` có thể tránh được, nhưng đường cửa sổ, ảnh golden và tốc độ khung trên DX12 với GPU thật chưa kiểm (issue #283, `changes/SOAK-RSS.md`).
 - Chưa chứng minh chạy cửa sổ dài giờ trên phần cứng thật: chưa lượt nào hoàn tất với cửa sổ luôn hiện (issue #284).
 - Tạo nhiều GPU device đồng thời từng treo hoặc crash, nguyên nhân gốc chưa xác định. Khoá toàn tiến trình chỉ bảo vệ `OffscreenRenderer`, không bảo vệ đường cửa sổ (`docs/research/gpu-concurrency.md`).
-- Bề mặt cửa sổ kiểu `PostMultiplied` ở chế độ `Continuous`: sau vài khung bị từ chối vì ngân sách, cửa sổ có thể ngừng tự vẽ cho tới khi có lời xin vẽ khác (issue #281; suy từ mã, chưa chạy).
+- Bề mặt cửa sổ kiểu `PostMultiplied` ở chế độ `Continuous`: sau ba khung liên tiếp bị từ chối vì ngân sách, cửa sổ ngừng tự vẽ; huỷ texture sau lúc đó thì ứng dụng phải tự xin một khung. Huỷ trước lúc đó thì khung chỉ chờ GPU trả byte, không bị đếm là lỗi và cửa sổ vẽ tiếp (issue #281; kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật).
 
 **Vẽ 2D**
 - Ảnh (`Primitive::Image`) đã vẽ được, nhưng chưa xem trên cửa sổ thật, và chi phí mỗi khung chưa đo theo ngân sách, kể cả cho cảnh không có ảnh (issue #286).

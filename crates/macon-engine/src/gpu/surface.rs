@@ -403,9 +403,11 @@ impl Renderer {
         // `present` lỗi: khung có thể không hiện, và bề mặt được cấu hình lại ở khung sau.
         let frame_failed = scope_failed || present_failed;
         self.configured = configured_after_scope(self.configured, frame_failed);
+        // Khung bị bỏ sớm thì `early_hard` đã quyết: phần giữ có thể vượt trần chỉ vì byte đang chờ GPU (issue #281).
         let hard = frame_failed
             || early_hard
-            || (matches!(outcome, FrameOutcome::ResourceExhausted)
+            || (presented
+                && matches!(outcome, FrameOutcome::ResourceExhausted)
                 && self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()));
         self.hard_failures = next_hard_failures(self.hard_failures, hard);
         // Lỗi lúc resize (ngoài khung) thay thế một khung present bình thường; khung NeedsRetry/ẩn giữ nó lại.
@@ -492,12 +494,12 @@ impl Renderer {
                     physical,
                 );
                 // Đích trung gian không vừa trần cứng: không vẽ, không present (texture bề mặt bị bỏ khi
-                // `frame` bị huỷ), lỗi cứng như phần giữ cố định vượt ngân sách.
+                // `frame` bị huỷ). Lỗi cứng như phần giữ cố định vượt ngân sách, trừ khi chỉ chờ GPU trả byte.
                 let Some(overflowed) = drawn else {
                     return Err((
                         FrameOutcome::ResourceExhausted,
                         FrameAttemptOutcome::Failed,
-                        true,
+                        post.refused_for_good(&self.gpu, size),
                     ));
                 };
                 overflowed
