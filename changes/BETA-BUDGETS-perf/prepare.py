@@ -65,7 +65,7 @@ def archive(commit, out):
     data = subprocess.run(["git", "archive", commit], check=True, stdout=subprocess.PIPE).stdout
     out.mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        tar.extractall(out, filter="data")
+        tar.extractall(out)
 
 
 def replace_once(text, old, new, where):
