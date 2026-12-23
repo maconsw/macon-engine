@@ -389,6 +389,17 @@ impl TextureStore {
         });
     }
 
+    /// Lần thử vẽ bị bỏ trước submit vì ngân sách: còn byte của texture đã huỷ thì gửi một submit rỗng, để các byte đó vẫn
+    /// có mốc và callback của lần trước được chạy. Không chờ, không `poll`. Thiếu nó, byte chờ làm khung bị từ chối, và khung
+    /// bị từ chối làm byte chờ mãi (issue #276).
+    pub(super) fn submit_release(&mut self, queue: &wgpu::Queue) {
+        if self.device_lost() || self.ledger.pending_release() == 0 {
+            return;
+        }
+        queue.submit([]);
+        self.note_submit(queue);
+    }
+
     /// Hỏi GPU mà không chờ, rồi [`drain_progress`](Self::drain_progress). Chỉ cho lời gọi tạo hay cập nhật đang thiếu chỗ:
     /// đầu khung và lượt phát không được `poll` (W-7, issue #266). Không còn byte chờ ⇒ không `poll`.
     pub(super) fn poll_progress(&mut self, device: &wgpu::Device) {

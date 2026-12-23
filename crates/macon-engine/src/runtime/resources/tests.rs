@@ -57,28 +57,20 @@ fn context_without_renderer_refuses_every_texture_call() {
     let (img, texture) = (pixel(), foreign_handle());
     with_context(None, |ctx| {
         let results = [
-            ctx.service().and_then(|s| s.create_texture(&img)).map(drop),
+            ctx.create_texture(&img).map(drop),
             #[cfg(not(target_arch = "wasm32"))]
-            ctx.service()
-                .and_then(|s| s.create_texture_blocking(&img))
-                .map(drop),
-            ctx.service()
-                .and_then(|s| s.update_texture(texture, (0, 0), &img)),
+            ctx.create_texture_blocking(&img).map(drop),
+            ctx.update_texture(texture, (0, 0), &img),
             #[cfg(not(target_arch = "wasm32"))]
-            ctx.service()
-                .and_then(|s| s.update_texture_blocking(texture, (0, 0), &img)),
-            ctx.service().and_then(|s| s.destroy_texture(texture)),
-            ctx.service()
-                .and_then(|s| s.texture_info(texture))
-                .map(drop),
-            ctx.service()
-                .and_then(|s| s.texture_status(texture))
-                .map(drop),
-            ctx.service().map(|s| s.max_texture_dimension()).map(drop),
+            ctx.update_texture_blocking(texture, (0, 0), &img),
+            ctx.destroy_texture(texture),
+            ctx.texture_info(texture).map(drop),
+            ctx.texture_status(texture).map(drop),
         ];
         for (i, result) in results.into_iter().enumerate() {
             assert!(matches!(result, Err(Error::Device(_))), "{i}: {result:?}");
         }
+        assert_eq!(ctx.max_texture_dimension(), None);
     });
 }
 

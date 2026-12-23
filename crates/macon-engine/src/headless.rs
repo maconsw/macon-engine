@@ -971,8 +971,8 @@ impl HeadlessRunner {
 }
 
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
-/// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên) và đưa cho
-/// `on_frame`. App chỉ không bao giờ vẽ thì không cần adapter GPU.
+/// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên hoặc ở lần tạo texture đầu tiên) và đưa cho
+/// `on_frame`. App không bao giờ vẽ và không tạo texture thì không cần adapter GPU.
 ///
 /// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(

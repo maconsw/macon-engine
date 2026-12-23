@@ -167,7 +167,7 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
 # Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
-DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f']
+DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f', 't3g']
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -228,24 +228,24 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
             'A1', 'B1', 'B2', 'D1', 'D2', 'D3', 'E1', 'E2', 'E3', 'E4', 'E5', 'H1', 'H2', 'L1', 'L2', 'L3', 'R1', 'R2', 'S1', 'S2', 'S3', 'S5',
             'U1', 'U2']
 
-# Neo mã trên nhánh t3f: (tệp, dòng, chuỗi phải có trên dòng đó)
+# Neo mã trên nhánh t3g: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
-    ('runtime/context.rs', 26, 'pub struct Context<'), ('runtime/context.rs', 45, 'fn new('),
-    ('runtime/context.rs', 138, 'fn set_budget('), ('runtime/loop_state.rs', 223, 'struct Commands'),
+    ('runtime/context.rs', 33, 'pub struct Context<'), ('runtime/context.rs', 52, 'fn new('),
+    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 223, 'struct Commands'),
     ('platform/mod.rs', 59, 'fn deliver_to_app('), ('platform/mod.rs', 389, 'fn dispatch_event('),
     ('platform/mod.rs', 409, 'Context::new('), ('platform/mod.rs', 658, 'fn about_to_wait('),
     ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1177, 'fn deliver('),
     ('headless.rs', 1206, 'Context::new('), ('headless.rs', 1322, 'fn draw_frame('),
     ('headless.rs', 1428, 'fn step('), ('headless.rs', 955, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
     ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('),
-    ('gpu/context.rs', 393, 'fn submit_frame('), ('gpu/context.rs', 760, 'fn texture_budget('),
-    ('gpu/context.rs', 774, 'fn with_texture_budget<'), ('gpu/context.rs', 836, 'fn reclaim_textures('),
-    ('gpu/context.rs', 850, 'fn open_texture_attempt('), ('gpu/context.rs', 1122, 'fn stats('),
+    ('gpu/context.rs', 394, 'fn submit_frame('), ('gpu/context.rs', 761, 'fn texture_budget('),
+    ('gpu/context.rs', 775, 'fn with_texture_budget<'), ('gpu/context.rs', 837, 'fn reclaim_textures('),
+    ('gpu/context.rs', 851, 'fn open_texture_attempt('), ('gpu/context.rs', 1123, 'fn stats('),
     ('gpu/textures.rs', 192, 'MAX_PENDING_UPLOAD_BYTES'), ('gpu/textures.rs', 301, 'fn create('),
-    ('gpu/textures.rs', 416, 'fn reclaim('), ('gpu/textures.rs', 571, 'fn destroy('),
-    ('gpu/textures.rs', 595, 'fn info('), ('gpu/textures.rs', 635, 'fn resolve_all('),
-    ('gpu/textures.rs', 687, 'fn gpu_idle('), ('gpu/textures.rs', 920, 'fn make_room_for_upload('),
-    ('gpu/textures.rs', 963, 'fn wait_idle('), ('offscreen.rs', 495, 'open_texture_attempt()'),
+    ('gpu/textures.rs', 427, 'fn reclaim('), ('gpu/textures.rs', 582, 'fn destroy('),
+    ('gpu/textures.rs', 606, 'fn info('), ('gpu/textures.rs', 646, 'fn resolve_all('),
+    ('gpu/textures.rs', 698, 'fn gpu_idle('), ('gpu/textures.rs', 931, 'fn make_room_for_upload('),
+    ('gpu/textures.rs', 974, 'fn wait_idle('), ('offscreen.rs', 495, 'open_texture_attempt()'),
     ('offscreen.rs', 574, 'gpu_idle()'), ('offscreen.rs', 956, 'reclaim_textures()'),
     ('graphics/texture.rs', 139, 'pub(crate) struct PixelRegion'),
     ('graphics/texture.rs', 160, 'MAX_OUTSTANDING_OPS'), ('graphics/texture.rs', 224, 'fn push('),
@@ -500,7 +500,8 @@ def sources(texts):
             out += [] if known else ['%s: không có phép đo %s' % (code_name, bench)]
     out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns and TESTS[n][0] not in DONE]
     out += ['thiếu test %s của bước đã làm %s' % (n, TESTS[n][0]) for n in TESTS
-            if TESTS[n][0] in DONE and n not in fns and not n.startswith('doctest ')]
+            if TESTS[n][0] in DONE and n not in fns and not n.startswith('doctest ')
+            and not os.path.isfile(os.path.join(ROOT, 'crates/macon-engine', n))]
     for n in TESTS:
         if TESTS[n][0] in DONE and n.startswith('doctest '):
             out += doctest_problem(n, TESTS[n][0], code)

@@ -51,10 +51,6 @@ pub(crate) fn texture_turn<T>(
 }
 
 /// Tám lời gọi texture của `Context`. Hợp đồng từng lời gọi: `changes/WP-T3.md` mục 3.3.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "`Context` công khai các lời gọi này ở bước t3g")
-)]
 pub(crate) trait ResourceService: Shareable {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 
