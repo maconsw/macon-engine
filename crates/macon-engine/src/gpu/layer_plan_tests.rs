@@ -625,9 +625,11 @@ fn m_inside(inner: Option<B>, outer: Option<B>) -> bool {
 
 const EVERYWHERE: B = (i64::MIN, i64::MIN, i64::MAX, i64::MAX);
 
-/// Cỡ pixel của một cạnh dp (quy tắc `physical_size`: `ceil(max(dp · s, 0))`, `f32`).
+/// Cỡ pixel của một cạnh dp (quy tắc `physical_size`: `ceil(max(dp · s, 0))`, phần dư tới 1/256 px bị bỏ).
 fn m_len(dp: f32, s: f32) -> i64 {
-    (dp * s).max(0.0).ceil() as i64
+    let px = (dp * s).max(0.0);
+    let whole = px.floor();
+    whole as i64 + i64::from(px - whole > if whole > 0.0 { 1.0 / 256.0 } else { 0.0 })
 }
 
 /// Scissor của clip và hộp ghép của viewport: gốc `round(x · s)`, cỡ `ceil`.

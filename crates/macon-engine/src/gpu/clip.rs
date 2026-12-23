@@ -1,5 +1,6 @@
 //! Vùng clip theo pixel vật lý cho scissor (E5.1) và trạng thái clip của một lệnh (WP-CLIP).
 
+use super::target::ceil_size;
 use crate::geometry::Rect;
 
 pub(crate) mod pipelines;
@@ -69,7 +70,7 @@ impl PixelRect {
     }
 
     /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
-    /// `ceil`), để clip và viewport khớp nhau ở 125%/150%. Mép xa tính trong `f64` nên clip rất lớn không bị cụt.
+    /// `ceil_size`), để clip và viewport khớp nhau ở 125%/150%. Mép xa tính trong `f64` nên clip rất lớn không bị cụt.
     pub(crate) fn from_clip(rect: &Rect, scale: f32) -> Self {
         // Tích `f32` như `physical_size`; chỉ khi nó tràn mới lấy tích `f64`.
         let px = |dp: f32| match dp * scale {
@@ -80,7 +81,7 @@ impl PixelRect {
         let edge = |v: f64| v.clamp(-(2f64.powi(61)), 2f64.powi(61)) as i64;
         let span = |start: f32, length: f32| {
             let start = px(start).round();
-            (edge(start), edge(start + px(length).max(0.0).ceil()))
+            (edge(start), edge(start + ceil_size(px(length))))
         };
         let (x0, x1) = span(rect.origin.x, rect.size.width);
         let (y0, y1) = span(rect.origin.y, rect.size.height);
@@ -164,12 +165,23 @@ mod tests {
         assert_eq!(bounds.proven, PixelBox::new(10, 4, 31, 14));
     }
 
+    /// Issue #240: clip bỏ sai số `f32` như viewport.
+    #[test]
+    fn clip_rect_ignores_f32_error_above_an_integer() {
+        use crate::geometry::{Point, Size};
+        let rect = Rect::new(Point::new(0.0, 5.0), Size::new(25.0, 10.0));
+        assert_eq!(
+            PixelRect::from_clip(&rect, 1.2),
+            PixelRect::new(0, 6, 30, 18)
+        );
+    }
+
     #[test]
     fn clip_rect_matches_viewport_placement_rounding() {
         use crate::geometry::{Point, Size};
         use crate::gpu::target::viewport_placement;
-        for scale in [1.0, 1.25, 1.5, 2.0] {
-            let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
+        for scale in [1.0, 1.2, 1.25, 1.5, 2.0] {
+            let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 25.0));
             let ((x, y), (w, h)) = viewport_placement(&rect, scale, 4096).expect("placement");
             let px = PixelRect::from_clip(&rect, scale);
             let want = PixelRect::new(
