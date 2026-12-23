@@ -21,7 +21,7 @@ mod window_frame;
 
 use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
-use self::opening::Opening;
+use self::opening::{ANSWER_LIMIT, Opening};
 #[cfg(target_arch = "wasm32")]
 pub use self::web::run_on_canvas;
 use crate::error::Error;
@@ -423,7 +423,8 @@ impl<A: App> Runner<A> {
     }
 
     /// Như `create_renderer` nhưng không chặn luồng (web, ADR 0018 QĐ-3): lần gọi đầu bắt đầu việc tạo, các lần sau hỏi lại
-    /// chính việc đó. `Pending`: `task_waker` đánh thức vòng lặp khi có tiến triển.
+    /// chính việc đó. `Pending`: `task_waker` đánh thức vòng lặp khi có tiến triển. Quá `ANSWER_LIMIT` mà trình duyệt chưa
+    /// trả lời thì việc tạo hỏng với `Error::Device`.
     fn poll_renderer(
         &mut self,
         window: &Arc<Window>,
@@ -437,11 +438,19 @@ impl<A: App> Runner<A> {
                 self.config.msaa,
                 accept_software,
             );
-            let opening = Opening::new(renderer, self.task_waker.clone());
+            let opening = Opening::new(renderer, self.task_waker.clone(), SystemClock.now());
             (window.clone(), opening)
         });
-        match opening.poll() {
-            Some(created) => Poll::Ready(created.and_then(|renderer| self.attach(renderer))),
+        match opening.poll(SystemClock.now()) {
+            Some(answer) => {
+                let created = answer.unwrap_or_else(|_| {
+                    let seconds = ANSWER_LIMIT.as_secs();
+                    let message =
+                        format!("the browser did not answer the GPU request within {seconds} s");
+                    Err(Error::Device(message).into())
+                });
+                Poll::Ready(created.and_then(|renderer| self.attach(renderer)))
+            }
             None => {
                 self.opening = Some((window, opening));
                 Poll::Pending
@@ -463,6 +472,13 @@ impl<A: App> Runner<A> {
     /// Bộ vẽ của cửa sổ; `None` khi chưa có cửa sổ hoặc GPU đang mất.
     fn renderer_mut(&mut self) -> Option<&mut Renderer> {
         self.state.as_mut()?.gpu.renderer_mut()
+    }
+
+    /// Lúc phải thức để bỏ cuộc với yêu cầu GPU chưa được trả lời. Đang treo thì không có: `serve_gpu` không hỏi lại, hẹn
+    /// đã qua sẽ làm vòng lặp quay bận.
+    fn opening_deadline(&self) -> Option<Instant> {
+        let (_, opening) = self.opening.as_ref()?;
+        (!self.loop_state.is_suspended()).then(|| opening.deadline())
     }
 
     /// Gắn vào canvas rồi xin GPU mà không chặn luồng (web, ADR 0018 QĐ-3). `App` chưa nhận gì tới khi có bộ vẽ.
@@ -910,6 +926,10 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Thời gian trang bị treo không tính vào hạn chờ GPU.
+        if let Some((_, opening)) = &mut self.opening {
+            opening.restart(SystemClock.now());
+        }
         if self.state.is_some() {
             self.resume_window(event_loop);
             return;
@@ -968,6 +988,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Bộ vẽ đầu tiên (web) quá hạn chờ thì không có `user_event` nào: hỏi lại ở lượt thức này.
+        self.poll_opening(event_loop);
         // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
         self.serve_gpu(event_loop);
         // Mốc "ẩn lâu" có thể đã qua GIỮA `new_events` và lúc này (app xử lý lâu): áp `Hidden` ngay
@@ -984,6 +1006,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             );
         let next = earliest(self.timers.next_deadline(), hidden);
         let next = earliest(next, self.next_gpu_attempt());
+        let next = earliest(next, self.opening_deadline());
         let next = earliest(next, self.loop_state.held_until());
         event_loop.set_control_flow(control_flow(if again {
             Some(SystemClock.now())
