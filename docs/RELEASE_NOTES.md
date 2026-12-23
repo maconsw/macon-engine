@@ -24,7 +24,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 - Bề mặt cửa sổ kiểu `PostMultiplied` ở chế độ `Continuous`: sau ba khung liên tiếp bị từ chối vì ngân sách, cửa sổ ngừng tự vẽ; huỷ texture sau lúc đó thì ứng dụng phải tự xin một khung. Huỷ trước lúc đó thì khung chỉ chờ GPU trả byte, không bị đếm là lỗi và cửa sổ vẽ tiếp (issue #281; kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật).
 
 **Vẽ 2D**
-- Ảnh (`Primitive::Image`) đã vẽ được, nhưng chưa xem trên cửa sổ thật, và chi phí mỗi khung chưa đo theo ngân sách, kể cả cho cảnh không có ảnh (issue #286).
+- Ảnh (`Primitive::Image`) đã vẽ được, nhưng chưa xem trên cửa sổ thật (ví dụ `image_window`). Khung **không có ảnh** vượt ngân sách đã đăng ký: p95 CPU (encode và upload, 1.000 hình chữ nhật, lavapipe) tăng 6,0% (một lượt vẽ) và 9,7% (1.000 lượt vẽ) so với bản trước khi có ảnh, ngưỡng 5%; khoảng so gồm cả thay đổi khác nên chưa rõ phần nào do ảnh. Chi phí khung có ảnh chưa đo (issue #286; `changes/WP-IMG.md` mục 13).
 - **Clip chỉ có hình chữ nhật**: chưa clip được theo góc bo (thẻ, avatar) hay path; cạnh clip không khử răng cưa (issue #287).
 - Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
 - Texture API: chi phí chưa đo theo ngân sách đã đăng ký; chưa thử trên cửa sổ thật. Trên DX12 mới chạy với bộ vẽ phần mềm (WARP) trong CI, chưa chạy với GPU thật (issue #288).
@@ -59,6 +59,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 - **Experimental:** điểm vào Android `platform::android::run(AndroidApp, WindowConfig, app)` (`NativeActivity`), `AndroidApp` re-export cùng module; `platform::run` trên Android trả `Error::EventLoop`. `arboard` không còn là phụ thuộc trên Android và iOS (clipboard trả `Unavailable`). Mới biên dịch cho `aarch64-linux-android` và `aarch64-apple-ios` (`cargo check`, chưa link), chưa chạy trên thiết bị hay giả lập, chưa có job CI (issue #296, `changes/WP-MOBILE.md`).
 - **Experimental:** `CursorIcon::ColResize` và `CursorIcon::RowResize` (module `input`): hình con trỏ cho vạch chia cột và hàng, đặt bằng `Context::set_cursor`. Chỉ cộng thêm (`CursorIcon` đã `#[non_exhaustive]`). Windows dùng con trỏ đổi cỡ của hệ thống; Linux và macOS dùng ánh xạ của winit, chưa kiểm. Hướng dẫn: `docs/SDK.md`, mục 2.
 - `Primitive::Image` (`ImagePrimitive`, `ImageSampling`, `DisplayList::push_image`): vẽ texture của ứng dụng, hoặc một vùng của nó, với lấy mẫu `Linear`/`Nearest` và opacity; ảnh không vẽ được đếm ở `Diagnostics::images_skipped`. Texture tạo bằng `OffscreenRenderer` hoặc `Context` (cửa sổ, headless); vẽ ảnh ở cửa sổ thật chưa kiểm. Số liệu damage của `FrameStats` tính cả việc nội dung texture đổi khi danh sách giữ nguyên. Hướng dẫn: `docs/SDK.md`, mục 4 và 5.
+- Clip bo góc: `ClipShape::rounded_rect(rect, radius)` (biến thể mới `ClipShape::RoundedRect`, `#[non_exhaustive]`) và hằng `display_list::MAX_ROUNDED_CLIP_DEPTH` (4). Mép khử răng cưa, cắt mọi loại nội dung, không tốn target; list không có clip bo góc vẽ như cũ. Giới hạn: nhiều hình đục chồng nhau trong clip để lộ màu bên dưới ở mép, dày khoảng 1 pixel. `ClipShape` vốn đã `#[non_exhaustive]` nên mã cũ vẫn biên dịch, nhưng hình mới rơi vào nhánh `_`: macon-ui cần xem lại các nhánh đó khi nâng `rev`. Chi tiết: `docs/SDK.md`, mục 4.
 
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
@@ -204,7 +205,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Soak ngắn (60-322 s) trên cùng máy: RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên phẳng (`docs/research/stress-long-run.md`). Chưa chứng minh gì về chạy hàng giờ hay về GPU khác.
 
 **Vẽ 2D (E5) chưa hoàn tất**
-- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (hiện chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
+- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (sau alpha.1 cả ba đã vẽ được, xem "Chưa phát hành"; lúc alpha.1 chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
 - Clip mới có hình chữ nhật; clip bo góc/path chưa có.
 - **MSAA chưa có** (mọi pipeline dùng `sample_count = 1`); cạnh của clip và hình không khử răng cưa theo cách đó.
 - **Texture API công khai mới là spike**, chưa vào `main` (`docs/research/e4-texture-api-spike.md`: chỉ RGBA8, chỉ đường offscreen, chưa có đường cửa sổ). Chưa có `BufferHandle`, render target, mipmap.
@@ -223,7 +224,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Không có workflow phát hành; tag và pre-release tạo thủ công.
 
 ## Chưa có (dành cho `0.1.0-beta.1`)
-E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai, Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
+E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA, clip bo góc), Texture API công khai, Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
 
 ## Kiểm lại trước khi cắt
 Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Khi cắt bản kế tiếp: viết lại tệp theo trạng thái thật của `main`, chuyển mục "Chưa phát hành" thành nội dung của bản đó, và gỡ mục này.

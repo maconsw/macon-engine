@@ -9,11 +9,12 @@
 
 use std::cell::Cell;
 
+use super::clip::pipelines::record_layout;
 use super::context::Gpu;
 use super::pipeline::{
-    PerSamples, create_paint_rect_pipeline, create_path_pipeline, create_rect_pipeline,
-    create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines, paint_buffer_layout,
-    texture_sampler_layout,
+    PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
+    create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines,
+    image_sampler_layout, image_texture_layout, paint_buffer_layout, texture_sampler_layout,
 };
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
@@ -251,15 +252,19 @@ fn pipelines_in_pass(
     queue: &wgpu::Queue,
     samples: u32,
     pass_samples: u32,
+    clipped: bool,
 ) -> Option<String> {
     let layout = texture_sampler_layout(device);
     let paint_layout = paint_buffer_layout(device);
+    let images = [image_texture_layout(device), image_sampler_layout(device)];
     let ((), errors) = with_frame_scopes(device, || {
+        let clip = clipped.then(|| record_layout(device));
+        let clip = clip.as_ref();
         let pipelines = [
-            create_rect_pipeline(device, FORMAT, samples),
-            create_paint_rect_pipeline(device, FORMAT, samples, &paint_layout),
-            create_path_pipeline(device, FORMAT, samples, &paint_layout),
-            create_shadow_pipeline(device, FORMAT, samples),
+            create_rect_pipeline(device, FORMAT, samples, clip),
+            create_paint_rect_pipeline(device, FORMAT, samples, &paint_layout, clip),
+            create_path_pipeline(device, FORMAT, samples, &paint_layout, clip),
+            create_shadow_pipeline(device, FORMAT, samples, clip),
             create_textured_quad_pipeline(
                 device,
                 FORMAT,
@@ -267,6 +272,7 @@ fn pipelines_in_pass(
                 "text",
                 include_str!("text.wgsl"),
                 samples,
+                clip,
             ),
             create_textured_quad_pipeline(
                 device,
@@ -275,6 +281,7 @@ fn pipelines_in_pass(
                 "text color",
                 include_str!("text_color.wgsl"),
                 samples,
+                clip,
             ),
             create_textured_quad_pipeline(
                 device,
@@ -283,7 +290,9 @@ fn pipelines_in_pass(
                 "viewport blit",
                 include_str!("blit.wgsl"),
                 samples,
+                clip,
             ),
+            create_image_pipeline(device, FORMAT, images.each_ref(), samples, clip),
         ];
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("pipeline samples target"),
@@ -327,7 +336,7 @@ fn pipelines_in_pass(
 }
 
 /// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, path, bóng, chữ, chữ màu,
-/// ghép) đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
+/// ghép, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
 /// lỗi validation, nên phép kiểm thấy được số mẫu sai.
 #[test]
 fn each_pipeline_builds_for_one_and_four_samples() {
@@ -335,14 +344,19 @@ fn each_pipeline_builds_for_one_and_four_samples() {
     let Some((device, queue)) = software_device() else {
         return;
     };
-    for samples in [1, MSAA_SAMPLES] {
-        let error = pipelines_in_pass(&device, &queue, samples, samples);
+    for (samples, clipped) in [
+        (1, false),
+        (MSAA_SAMPLES, false),
+        (1, true),
+        (MSAA_SAMPLES, true),
+    ] {
+        let error = pipelines_in_pass(&device, &queue, samples, samples, clipped);
         assert_eq!(
             error, None,
-            "pipeline {samples} mẫu trong pass {samples} mẫu"
+            "pipeline {samples} mẫu trong pass {samples} mẫu, clip bo góc: {clipped}"
         );
     }
-    let mismatch = pipelines_in_pass(&device, &queue, 1, MSAA_SAMPLES);
+    let mismatch = pipelines_in_pass(&device, &queue, 1, MSAA_SAMPLES, false);
     assert!(
         mismatch.is_some(),
         "đối chứng: pipeline 1 mẫu trong pass 4 mẫu phải là lỗi validation"
