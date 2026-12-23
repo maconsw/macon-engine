@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
 use crate::memory::{MemoryLedger, MemoryPressure, MemoryProfile};
-use crate::profile::ProfileLevel;
+use crate::profile::{FrameAttemptOutcome, ProfileLevel};
 use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
@@ -37,6 +37,9 @@ pub(crate) struct LoopState {
     surface_stalled: bool,
     /// Có lời xin khung đến lúc cửa sổ ẩn (issue #229): xin winit khi cửa sổ hiện lại.
     redraw_deferred: bool,
+    /// Đã xin winit một khung mà chưa lần thử khung nào phục vụ (issue #271). Cửa sổ ẩn lúc này thì lời xin thành
+    /// `redraw_deferred`: winit có thể không giao nó, hoặc giao lúc khung không present được.
+    redraw_in_flight: bool,
     /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
     exited: bool,
 }
@@ -77,7 +80,17 @@ impl LoopState {
         // `drawable` chưa đủ: cửa sổ `Custom` thu nhỏ trên Windows vẫn có cỡ khác 0.
         let visible = drawable && !self.occluded && !self.minimized;
         self.redraw_deferred = wanted && !visible;
+        self.redraw_in_flight |= wanted && visible;
         wanted && visible
+    }
+
+    /// Lần thử khung của một `RedrawRequested` vừa kết thúc với `outcome`. Gọi TRƯỚC `apply` của cùng sự kiện.
+    /// Lần thử bị bỏ vì cửa sổ ẩn không phục vụ lời xin nào. Khi đó chỉ nhớ, KHÔNG xin lại: tin báo ẩn có thể chưa tới, xin
+    /// ngay thì vòng lặp quay bận.
+    pub(crate) fn frame_attempted(&mut self, outcome: FrameAttemptOutcome) {
+        if outcome != FrameAttemptOutcome::SkippedHidden {
+            self.redraw_in_flight = false;
+        }
     }
 
     /// Ứng dụng đã gọi `exit` ở một sự kiện trước: không phát thêm sự kiện nào cho nó.
@@ -106,7 +119,9 @@ impl LoopState {
             return false;
         }
         let deferred = !self.minimized && std::mem::take(&mut self.redraw_deferred);
-        deferred || self.mode == RedrawMode::Continuous
+        let resume = deferred || self.mode == RedrawMode::Continuous;
+        self.redraw_in_flight |= resume;
+        resume
     }
 
     /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không, lúc `now`.
@@ -118,6 +133,7 @@ impl LoopState {
     fn track_hidden(&mut self, now: Instant) {
         if self.occluded || self.minimized {
             self.hidden_since.get_or_insert(now);
+            self.redraw_deferred |= std::mem::take(&mut self.redraw_in_flight);
         } else {
             self.hidden_since = None;
         }

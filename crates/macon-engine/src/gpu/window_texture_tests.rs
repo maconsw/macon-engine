@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::context::Gpu;
-use super::surface::{WindowGpu, window_gpu};
+use super::surface::{WindowGpu, hard_failures_stalled, next_hard_failures, window_gpu};
 use super::textures::{Fault, FaultPoint, SubmitMarks, arm_fault};
 use super::unpremultiply::{FORMAT, frame as post_frame, rgba_bytes, surface_stand_in};
 use crate::display_list::DisplayList;
@@ -21,6 +21,8 @@ use crate::graphics::texture::{
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::runtime::event::RedrawMode;
+use crate::runtime::loop_state::{Commands, LoopState};
 use crate::runtime::resources::TextureTurns;
 use crate::time::Instant;
 
@@ -405,6 +407,68 @@ fn refused_post_multiplied_frames_still_return_destroyed_bytes() {
         (0, 0, 0),
         "returned without waiting"
     );
+}
+
+/// Issue #281: vẽ `Continuous` trên bề mặt `PostMultiplied` vừa lớn lên, khung đầu bị từ chối vì texture của ứng dụng. Ứng
+/// dụng huỷ texture sau khung đó thì chuỗi khung phải vẽ lại được TRƯỚC khi vòng lặp dừng vì lỗi cứng liên tiếp. Không huỷ
+/// thì vẫn dừng đúng ở giới hạn: không vẽ lặp mãi. Vòng lặp chạy đúng `LoopState` và bộ đếm lỗi của `Renderer::render`.
+#[test]
+fn a_continuous_loop_survives_a_refused_post_multiplied_frame() {
+    const FRAMES: u32 = 10;
+    let _gpu = crate::gpu::test_gpu();
+    for destroys in [true, false] {
+        let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+            return;
+        };
+        let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+        let device = gpu.core.device.clone();
+        let mut attempt = |gpu: &mut Gpu, size| {
+            let _ = gpu.open_texture_attempt();
+            post.resized(size, &mut gpu.acct);
+            let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+            assert_eq!(errors, Default::default());
+            drawn.is_some()
+        };
+        let (small, large) = ((16, 16), (128, 128));
+        let texture = gpu.create_texture(&image(64, [1, 2, 3, 255]));
+        let texture = texture.expect("accepted");
+        assert!(attempt(&mut gpu, small), "the small surface fits");
+        // Như `refused_post_multiplied_frames_still_return_destroyed_bytes`: chỉ thiếu chỗ khi còn texture.
+        let without_texture = gpu.gpu_bytes_held() - rgba_bytes(small) - rgba_bytes((64, 64));
+        let cap = without_texture + rgba_bytes(large) + 8192;
+        gpu.acct.budget = ResourceBudget::new(cap, u64::MAX);
+
+        let mut state = LoopState::default();
+        let start = Commands {
+            mode: Some(RedrawMode::Continuous),
+            ..Commands::default()
+        };
+        let mut pending = state.apply(&start, true, false).request_redraw;
+        let (mut hard, mut drawn) = (0, Vec::new());
+        while pending && drawn.len() < FRAMES as usize {
+            let fits = attempt(&mut gpu, large);
+            hard = next_hard_failures(hard, !fits);
+            state.set_surface_stalled(hard_failures_stalled(hard));
+            pending = state
+                .apply(&Commands::default(), true, false)
+                .request_redraw;
+            if drawn.is_empty() && destroys {
+                gpu.destroy_texture(texture).expect("destroy");
+            }
+            drawn.push(fits);
+            // Nhịp vsync của cửa sổ thật; GPU kịp xong submit rỗng, không ai `poll`.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!drawn[0], "the texture takes the room");
+        let limit = super::MAX_FRAME_RETRIES as usize;
+        if destroys {
+            assert_eq!(drawn.len(), FRAMES as usize, "the loop stopped: {drawn:?}");
+            assert!(drawn[limit - 1..].iter().all(|fits| *fits), "{drawn:?}");
+        } else {
+            assert_eq!(drawn, vec![false; limit], "refused for good");
+        }
+        assert_eq!(gpu.textures.idle_count(), 0, "never waits for the GPU");
+    }
 }
 
 /// T15 (V14, B2), bốn hàng `create` BD, BG, BS, BSG: rút tiến độ trước; chỉ chờ GPU khi vẫn thiếu **và** byte chờ đủ bù.
