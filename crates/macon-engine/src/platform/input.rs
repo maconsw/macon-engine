@@ -508,6 +508,8 @@ pub(crate) fn map_cursor(icon: CursorIcon) -> WinitCursor {
         CursorIcon::Default => WinitCursor::Default,
         CursorIcon::Pointer => WinitCursor::Pointer,
         CursorIcon::Text => WinitCursor::Text,
+        CursorIcon::ColResize => WinitCursor::ColResize,
+        CursorIcon::RowResize => WinitCursor::RowResize,
     }
 }
 
@@ -1161,7 +1163,14 @@ mod tests {
 
     #[test]
     fn cursor_maps() {
-        assert_eq!(map_cursor(CursorIcon::Text), WinitCursor::Text);
-        assert_eq!(map_cursor(CursorIcon::Default), WinitCursor::Default);
+        for (icon, expected) in [
+            (CursorIcon::Default, WinitCursor::Default),
+            (CursorIcon::Pointer, WinitCursor::Pointer),
+            (CursorIcon::Text, WinitCursor::Text),
+            (CursorIcon::ColResize, WinitCursor::ColResize),
+            (CursorIcon::RowResize, WinitCursor::RowResize),
+        ] {
+            assert_eq!(map_cursor(icon), expected, "{icon:?}");
+        }
     }
 }
