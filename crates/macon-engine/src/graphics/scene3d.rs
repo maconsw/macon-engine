@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
 
+pub(crate) mod gltf_load;
 #[cfg(test)]
 pub(crate) mod tests;
 
