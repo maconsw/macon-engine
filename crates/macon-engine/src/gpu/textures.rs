@@ -221,6 +221,11 @@ impl TextureStore {
         self.ledger.used()
     }
 
+    /// Phần của [`bytes`](Self::bytes) thuộc texture đã huỷ, còn chờ GPU.
+    pub(super) fn pending_release(&self) -> u64 {
+        self.ledger.pending_release()
+    }
+
     /// Cạnh tối đa của texture.
     pub(crate) fn max_dimension(&self) -> u32 {
         self.textures.max_dimension()

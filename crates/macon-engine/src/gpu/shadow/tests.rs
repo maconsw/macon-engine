@@ -1588,6 +1588,9 @@ struct Truth {
     /// Hình `S`: instance `f32` của hình, đổi sang `f64`.
     shape: [f64; 4],
     shape_radius: f64,
+    /// Hình rỗng (rộng hoặc cao `<= 0`): không phủ pixel nào nên không cắt bóng ngoài. Xét trên `f32`, vì `x + w`
+    /// bằng `f64` có thể làm tròn mất `w`.
+    shape_empty: bool,
     /// Viền px (bóng trong), 0 với bóng ngoài.
     border: f64,
     /// Hình bóng `T` hoặc lỗ `H` (`[0, 0, 0, 0]`: lỗ rỗng).
@@ -1607,6 +1610,7 @@ impl Truth {
             kind: e.kind,
             shape: [x, y, x + w, y + h],
             shape_radius: f64::from(e.shape_radius),
+            shape_empty: w <= 0.0 || h <= 0.0,
             border: f64::from(e.border),
             target: e.edges.map_or([0.0; 4], |b| b.map(|v| v as f64 * unit)),
             target_radius: e.rho2 as f64 * unit * 0.5,
@@ -1690,7 +1694,7 @@ fn expected_at(t: &Truth, p: [f64; 2]) -> Option<([f64; 4], Probe)> {
             .fold(p[0].abs().max(p[1].abs()).max(r), |m, v| m.max(v.abs()))
     };
     let ramp = |v: f64| (0.5 - v).clamp(0.0, 1.0);
-    // Hệ số của hình: ngoài `1 − M_S`, trong `K` (độ phủ bên trong viền).
+    // Hệ số của hình: ngoài `1 − M_S` (`M_S = 0` khi hình rỗng), trong `K` (độ phủ bên trong viền).
     let edge = signed_distance(t.shape, t.shape_radius, p) + t.border;
     let err = scale_of(&t.shape, t.shape_radius.max(t.border)) * 1e-14;
     if err > 1e-7 && (-0.5 - err..=0.5 + err).contains(&edge) {
@@ -1698,6 +1702,7 @@ fn expected_at(t: &Truth, p: [f64; 2]) -> Option<([f64; 4], Probe)> {
     }
     let k = ramp(edge);
     let clip = match t.kind {
+        ShadowKind::Outer if t.shape_empty => 1.0,
         ShadowKind::Outer => 1.0 - k,
         ShadowKind::Inner => k,
     };

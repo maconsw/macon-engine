@@ -16,11 +16,11 @@ Các khối giữa `<!-- gen:… -->` do `changes/WP-IMG-model/check_plan.py --w
 
 | # | Hiện trạng | Bằng chứng | Bước |
 |---|---|---|---|
-| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:880`), `gpu_texture` (`gpu/textures.rs:764`) | i2 |
-| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:311`; chỗ gọi duy nhất ngoài test: `offscreen.rs:495` | i2 |
+| H-1 | Kho texture cố ý không cho phần còn lại của crate cầm `wgpu::Texture`; chỉ test đọc được | `mod sealed` (`gpu/textures.rs:885`), `gpu_texture` (`gpu/textures.rs:769`) | i2 |
+| H-2 | `Renderer::render` không phân giải kết quả texture. Một texture tạo hỏng mà chưa công bố vẫn là `Pending`; vẽ nó gây lỗi validation cho **cả khung** | `gpu/surface.rs:339`; chỗ gọi duy nhất ngoài test: `offscreen.rs:495` | i2 |
 | H-3 | Offscreen lấy danh sách texture đổi nội dung rồi **bỏ** | `open_texture_attempt` (`offscreen.rs:495`) | i3 |
 | H-4 | Damage chỉ nhìn danh sách. Segment cùng `Arc` được dùng lại nguyên, nên ảnh trong đó đổi mà damage rỗng | `enter` (`damage.rs:524`), `finish` (`damage.rs:803`) | i3 |
-| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `take_damage` (`gpu/textures.rs:720`) chạy trước `draw_frame` (`gpu/draw.rs:581`) | i3 |
+| H-5 | Đầu lần thử lấy damage của kho, nhưng lần thử có thể lỗi trước khi vẽ (thiếu font, cỡ sai, vượt ngân sách). Thay đổi khi đó mất | `take_damage` (`gpu/textures.rs:725`) chạy trước `draw_frame` (`gpu/draw.rs:581`) | i3 |
 | H-6 | Shader ghép viewport nội suy UV từ đỉnh. Rasterizer D3D dời đỉnh về lưới 1/256 px nên UV lệch; hình, bóng và gradient đã bỏ cách này (`changes/RECT-LOCAL-131.md`) | `gpu/blit.wgsl`, `create_textured_quad_pipeline` (`gpu/pipeline.rs:410`) | i1, i2 |
 
 Hôm nay đường D và F đều vẽ lại toàn khung, nên H-4 chưa làm sai pixel. Nó làm sai `FrameStats`, sai đầu vào của bộ
@@ -142,7 +142,7 @@ Phép nhận chỗ dùng `instance_fits` (`gpu/draw.rs:1973`) với 64 byte, nh�
 
 ### 4.3 Texture, pipeline, gộp lượt
 
-- `GpuTexture::make` (`gpu/textures.rs:907`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
+- `GpuTexture::make` (`gpu/textures.rs:912`) tạo luôn **một** bind group cho texture, trong error scope của lần tạo: lỗi thuộc
   đúng texture đó. Module kín có thêm một phương thức gắn bind group vào render pass; không trả tay cầm `wgpu` nào, nên
   sổ byte vẫn đúng (H-1).
 - Sampler ở nhóm 1: hai sampler dùng chung của bộ vẽ (ADR 0013 QĐ-4). Cần layout riêng, không dùng `texture_sampler_layout`
