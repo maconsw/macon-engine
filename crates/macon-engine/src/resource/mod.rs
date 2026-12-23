@@ -295,7 +295,7 @@ struct Loss {
     notify: Option<Box<dyn FnOnce() + Send>>,
 }
 
-/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, engine không tạo lại) và số lỗi
+/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, `platform::gpu_slot` thay bộ vẽ) và số lỗi
 /// không bị scope bắt (lưới an toàn bất đồng bộ; không biết thuộc khung nào). Chia sẻ qua `Arc` với các
 /// callback của wgpu (chạy ở luồng khác).
 ///

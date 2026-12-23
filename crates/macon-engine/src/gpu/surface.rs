@@ -843,7 +843,7 @@ fn unready_outcome(
     deferred: &mut Option<FrameOutcome>,
 ) -> Option<FrameOutcome> {
     if let Some(lost) = lost {
-        // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
+        // Mất device: chỉ báo, không quay vòng thử lại (Q3). Vòng lặp cửa sổ thay cả bộ vẽ (`platform::gpu_slot`).
         return Some(lost_outcome(lost));
     }
     if configured.is_some() {

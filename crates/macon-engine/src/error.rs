@@ -50,8 +50,9 @@ pub enum Error {
     /// Không tạo được thiết bị GPU, hoặc GPU báo lỗi lúc chạy (vd. lỗi validation). Thiết bị đã mất là
     /// [`Error::DeviceLost`].
     Device(String),
-    /// Thiết bị GPU đã tạo được rồi mất (driver reset, thiết bị bị huỷ). Chuỗi là lý do, chỉ để đọc. Lỗi này là vĩnh
-    /// viễn với bộ vẽ đó: engine không tạo lại thiết bị, muốn vẽ tiếp thì tạo bộ vẽ mới.
+    /// Thiết bị GPU đã tạo được rồi mất (driver reset, thiết bị bị huỷ). Chuỗi là lý do, chỉ để đọc. Cửa sổ
+    /// tự tạo lại thiết bị (xem [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored)). Với
+    /// `OffscreenRenderer` lỗi này là vĩnh viễn: thả bộ vẽ đó TRƯỚC, rồi tạo bộ vẽ mới.
     DeviceLost(String),
     /// Không nạp được font hệ thống.
     Font(String),
