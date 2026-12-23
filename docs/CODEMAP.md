@@ -380,7 +380,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ScopeErrors` (`src/gpu/scope.rs:13`): `then` L15
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
-  - `Renderer` (`src/gpu/surface.rs:59`): `new` L63, `resize` L126, `attach_memory` L152, `fit_memory` L160, `set_budget` L166, `resources` L171, `texture_turns` L176, `stats` L181, `begin_attempt` L186, `end_attempt` L192, `wants_path_frame` L198, `has_deferred_paths` L204, `on_device_lost` L210, `take_loss_report` L215, `surface_stalled` L220, `render` L232
+  - `Renderer` (`src/gpu/surface.rs:62`): `new` L66, `release_surface` L129, `restore_surface` L136, `resize` L160, `attach_memory` L189, `fit_memory` L197, `set_budget` L203, `resources` L208, `texture_turns` L213, `stats` L218, `begin_attempt` L223, `end_attempt` L229, `wants_path_frame` L235, `has_deferred_paths` L241, `on_device_lost` L247, `take_loss_report` L252, `surface_stalled` L257, `render` L269
   - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L152, `attach` L163, `detach` L180, `begin_frame` L186, `acquire` L196, `ensure_scene` L219, `drop_scene` L252, `scene_bytes` L261, `scene_view` L273, `copy_scene_to` L279, `release_idle` L390, `release_next_idle` L399, `idle_reclaimable` L407, `release_idle_msaa` L412, `unreserve_msaa` L422, `end_frame` L430, `fit_to_quota` L442, `idle_deadline` L448, `over_quota` L454, `format` L459, `set_transient_attachments` L466 (test-only), `slot_of` L472 (test-only), `output` L482, `bytes` L487, `bytes_transient` L492, `viewport_count` L497, `created` L502, `viewport_created` L507, `book` L512, `view` L524, `bind_group` L529
   - `TargetFormat` (`src/gpu/targets/book.rs:54`): `bytes_per_pixel` L56
   - `TargetUsage` (`src/gpu/targets/book.rs:70`): `union` L88, `contains` L93
@@ -413,7 +413,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 427
+- Test đơn vị trong module (`#[test]`): 431
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -609,14 +609,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L235](../crates/macon-engine/src/platform/mod.rs#L235)
+  - fn: `run` [L239](../crates/macon-engine/src/platform/mod.rs#L239)
   - `pub use`: `App` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `Context` [L25](../crates/macon-engine/src/platform/mod.rs#L25), `PlatformEvent` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `RedrawMode` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `WindowCommand` [L34](../crates/macon-engine/src/platform/mod.rs#L34), `WindowConfig` [L27](../crates/macon-engine/src/platform/mod.rs#L27), `WindowFrame` [L34](../crates/macon-engine/src/platform/mod.rs#L34)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:287`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:626`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:291`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:656`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
@@ -742,7 +742,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:738`): `accept_key` L739, `accept_ime` L743, `key_released` L748, `may_drop_key_text` L755
-  - `LoopState` (`src/runtime/loop_state.rs:51`): `apply` L54, `admit_redraw` L75, `has_exited` L84, `is_continuous` L88, `wants_continuous_frame` L92, `set_surface_stalled` L96, `set_occluded` L102, `set_minimized` L113, `memory_pressure` L128, `hidden_wakeup` L141, `alarm_deadline` L151, `sync_hidden` L190
+  - `LoopState` (`src/runtime/loop_state.rs:53`): `apply` L56, `admit_redraw` L77, `has_exited` L86, `is_continuous` L90, `wants_continuous_frame` L94, `set_surface_stalled` L102, `set_occluded` L108, `set_minimized` L119, `set_suspended` L126, `is_suspended` L133, `memory_pressure` L147, `hidden_wakeup` L160, `alarm_deadline` L170, `sync_hidden` L209
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L333, `request_redraw` L338, `device_lost` L343, `take` L348, `close` L358
@@ -757,7 +757,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:239`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 59
+- Test đơn vị trong module (`#[test]`): 63
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)

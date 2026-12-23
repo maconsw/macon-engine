@@ -43,6 +43,10 @@ const DEFAULT_IME_ALLOWED: bool = true;
 /// Hệ điều hành di động: cửa sổ phủ màn hình.
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
+/// Android huỷ cửa sổ gốc ngay sau `suspended`, nên mọi bề mặt phải được thả trước khi callback đó trả về (hợp đồng của
+/// winit). iOS giữ nguyên cửa sổ: chỉ ngừng vẽ.
+const SUSPEND_DROPS_SURFACE: bool = cfg!(target_os = "android");
+
 /// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
 const DEFAULT_FOCUSED: bool = true;
 
@@ -600,6 +604,32 @@ impl<A: App> Runner<A> {
         self.alarm.set(next);
     }
 
+    /// Ứng dụng chạy lại sau `suspended`: tạo lại bề mặt nếu đã thả, báo cỡ và hệ số tỉ lệ hiện tại (có thể đã đổi trong lúc
+    /// treo mà không có sự kiện nào), rồi xin một khung. Không bị treo trước đó thì không làm gì.
+    fn resume_window(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        let Some(gfx) = self.state.as_mut() else {
+            return;
+        };
+        if !self.loop_state.set_suspended(false, now) {
+            return;
+        }
+        let physical = self.frame.physical_size(&*gfx.window);
+        self.loop_state.set_minimized(!has_area(physical), now);
+        gfx.renderer
+            .restore_surface(physical.width, physical.height);
+        let scale = gfx.window.scale_factor();
+        let resized = PlatformEvent::Resized {
+            size: physical_to_logical(physical, scale),
+            scale_factor: scale as f32,
+        };
+        self.update_pressure(event_loop, now);
+        if !event_loop.exiting() && !self.dispatch_event(event_loop, resized) {
+            self.request_frame();
+        }
+        self.arm_alarm();
+    }
+
     /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`); cửa sổ đang ẩn thì giữ lại (`LoopState::admit_redraw`).
     fn request_frame(&mut self) {
         let Some(gfx) = self.state.as_ref() else {
@@ -626,6 +656,7 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
+            self.resume_window(event_loop);
             return;
         }
         match self.create(event_loop) {
@@ -647,6 +678,22 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 event_loop.exit();
             }
         }
+    }
+
+    /// Chỉ di động (và web) phát sự kiện này; desktop thì không bao giờ.
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        let now = SystemClock.now();
+        if self.state.is_none() || !self.loop_state.set_suspended(true, now) {
+            return;
+        }
+        // Lần chạm đang dở có thể không bao giờ có sự kiện nhấc ngón.
+        let cancelled = self.touch.cancel();
+        dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event));
+        // Kể cả khi ứng dụng vừa thoát: bề mặt không được sống qua callback này.
+        if SUSPEND_DROPS_SURFACE && let Some(gfx) = self.state.as_mut() {
+            gfx.renderer.release_surface();
+        }
+        self.arm_alarm();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
@@ -729,6 +776,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     },
                 );
             }
+            // Không có bề mặt để vẽ; `resume_window` luôn xin một khung.
+            WindowEvent::RedrawRequested if self.loop_state.is_suspended() => {}
             WindowEvent::RedrawRequested => {
                 let events = self
                     .frame
