@@ -195,6 +195,8 @@ pub(crate) fn fragment<R: Real>(inst: &[R; SHADOW_FLOATS], p: [R; 2], n: u32) ->
     let inner = inst[22] > half;
     let clip = if inner {
         clamp(half - (d + inst[15]), zero, one)
+    } else if inst[2] <= zero || inst[3] <= zero {
+        one
     } else {
         one - clamp(half - d, zero, one)
     };
