@@ -29,7 +29,9 @@ pub(crate) struct LoopState {
     occluded: bool,
     /// Cửa sổ thu nhỏ (kích thước vật lý 0).
     minimized: bool,
-    /// Lúc cửa sổ bắt đầu ẩn liên tục (bị che hoặc thu nhỏ); `None` khi đang hiện. Hiện lại thì huỷ
+    /// Hệ điều hành đang treo ứng dụng (Android, iOS); xem `set_suspended`.
+    suspended: bool,
+    /// Lúc cửa sổ bắt đầu ẩn liên tục (bị che, thu nhỏ hoặc treo); `None` khi đang hiện. Hiện lại thì huỷ
     /// đếm; chuyển giữa "bị che" và "thu nhỏ" mà không hiện lại thì vẫn tính từ lần ẩn đầu.
     hidden_since: Option<Instant>,
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
@@ -78,7 +80,7 @@ impl LoopState {
     pub(crate) fn admit_redraw(&mut self, wanted: bool, drawable: bool) -> bool {
         let wanted = wanted || self.redraw_deferred;
         // `drawable` chưa đủ: cửa sổ `Custom` thu nhỏ trên Windows vẫn có cỡ khác 0.
-        let visible = drawable && !self.occluded && !self.minimized;
+        let visible = drawable && !self.occluded && !self.minimized && !self.suspended;
         self.redraw_deferred = wanted && !visible;
         self.redraw_in_flight |= wanted && visible;
         wanted && visible
@@ -103,7 +105,11 @@ impl LoopState {
     }
 
     pub(crate) fn wants_continuous_frame(&self, drawable: bool) -> bool {
-        self.mode == RedrawMode::Continuous && !self.occluded && !self.surface_stalled && drawable
+        self.mode == RedrawMode::Continuous
+            && !self.occluded
+            && !self.suspended
+            && !self.surface_stalled
+            && drawable
     }
 
     pub(crate) fn set_surface_stalled(&mut self, stalled: bool) {
@@ -116,11 +122,11 @@ impl LoopState {
     }
 
     /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần xin một khung: đá lại vòng vẽ liên tục, hoặc trả
-    /// lời xin đã giữ lúc ẩn (cửa sổ còn thu nhỏ thì giữ tiếp).
+    /// lời xin đã giữ lúc ẩn (cửa sổ còn thu nhỏ hoặc ứng dụng còn bị treo thì giữ tiếp).
     pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
         self.occluded = occluded;
         self.track_hidden(now);
-        if occluded {
+        if occluded || self.suspended {
             return false;
         }
         let deferred = !self.minimized && std::mem::take(&mut self.redraw_deferred);
@@ -135,8 +141,21 @@ impl LoopState {
         self.track_hidden(now);
     }
 
+    /// Ghi nhận hệ điều hành treo ứng dụng (`true`) hoặc cho chạy lại (`false`) lúc `now`. Trả `true` nếu trạng thái đổi:
+    /// winit có thể báo lặp. Đang treo thì không khung nào được xin, và thời gian treo tính là thời gian ẩn.
+    pub(crate) fn set_suspended(&mut self, suspended: bool, now: Instant) -> bool {
+        let changed = self.suspended != suspended;
+        self.suspended = suspended;
+        self.track_hidden(now);
+        changed
+    }
+
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
     fn track_hidden(&mut self, now: Instant) {
-        if self.occluded || self.minimized {
+        if self.occluded || self.minimized || self.suspended {
             self.hidden_since.get_or_insert(now);
             self.redraw_deferred |= std::mem::take(&mut self.redraw_in_flight);
         } else {
@@ -284,4 +303,66 @@ pub(crate) fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEven
     let due = timers.take_due(now);
     let events = due.notify.into_iter().map(PlatformEvent::Timer).collect();
     (events, due.redraw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Treo chặn mọi lời xin khung, kể cả khi iOS báo hết che (`Occluded(false)`) TRƯỚC khi cho chạy lại; lời xin được giữ
+    /// tới lúc chạy lại.
+    #[test]
+    fn a_suspended_loop_keeps_redraws_until_it_resumes() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        assert!(state.set_suspended(true, now));
+        assert!(state.is_suspended());
+        assert!(!state.admit_redraw(true, true));
+        state.set_occluded(true, now);
+        assert!(!state.set_occluded(false, now));
+        assert!(state.set_suspended(false, now));
+        assert!(!state.is_suspended());
+        assert!(state.admit_redraw(false, true), "lời xin đã giữ bị mất");
+    }
+
+    #[test]
+    fn a_suspended_loop_does_not_draw_continuously() {
+        let now = Instant::now();
+        let mut state = LoopState {
+            mode: RedrawMode::Continuous,
+            ..LoopState::default()
+        };
+        state.set_suspended(true, now);
+        assert!(!state.wants_continuous_frame(true));
+        assert!(!state.set_occluded(false, now));
+        state.set_suspended(false, now);
+        assert!(state.wants_continuous_frame(true));
+    }
+
+    /// winit: "gracefully handle redundant (i.e. back-to-back) Suspended or Resumed events".
+    #[test]
+    fn repeated_suspend_and_resume_change_nothing() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        assert!(!state.set_suspended(false, now));
+        assert!(state.set_suspended(true, now));
+        assert!(!state.set_suspended(true, now + HIDDEN_LONG));
+        // Lần báo lặp không đếm lại thời gian ẩn từ đầu.
+        assert_eq!(
+            state.memory_pressure(now + HIDDEN_LONG),
+            MemoryPressure::Hidden
+        );
+    }
+
+    #[test]
+    fn a_long_suspension_counts_as_hidden() {
+        let now = Instant::now();
+        let mut state = LoopState::default();
+        state.set_suspended(true, now);
+        assert_eq!(state.memory_pressure(now), MemoryPressure::Normal);
+        let late = now + HIDDEN_LONG;
+        assert_eq!(state.memory_pressure(late), MemoryPressure::Hidden);
+        state.set_suspended(false, late);
+        assert_eq!(state.memory_pressure(late), MemoryPressure::Normal);
+    }
 }
