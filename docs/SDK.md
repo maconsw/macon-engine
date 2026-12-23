@@ -786,6 +786,14 @@ impl Probe {
 
 Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thiếu adapter thành lỗi thay vì `SKIPPED`), `MACON_TEST_TIMEOUT_SECS` (watchdog test), `MACON_UPDATE_GOLDEN` (ghi đè ảnh golden; chỉ dùng có chủ đích).
 
+Biến môi trường `WGPU_BACKEND` chọn backend đồ hoạ cho cửa sổ, headless và `OffscreenRenderer`. Engine đọc nó mỗi lần tạo bộ vẽ:
+
+- Giá trị là một hoặc nhiều tên cách nhau bằng dấu phẩy, không phân biệt hoa thường: `vulkan` (`vk`), `dx12` (`d3d12`), `metal` (`mtl`), `gl` (`gles`, `opengl`). Thứ tự trong danh sách không có tác dụng: wgpu xét Vulkan, Metal, DX12 rồi GL.
+- Không đặt biến: engine để wgpu chọn trong mọi backend.
+- Đặt biến thì engine chỉ dùng các backend đã nêu, không tự lùi về backend khác. Tên lạ bị bỏ qua nếu còn tên đúng; chuỗi rỗng hoặc không có tên nào đúng là `Error::NoAdapter` có nêu `WGPU_BACKEND`.
+- Backend đúng tên mà máy không có adapter là `Error::NoAdapter`. Riêng cửa sổ, backend không khởi động được trên máy (vd. `metal` trên Windows) là `Error::Surface`, vì bề mặt được tạo trước khi tìm adapter.
+- Engine không đọc các biến `WGPU_*` khác của wgpu.
+
 ## 9. Giới hạn đã biết
 
 - Ảnh: chỉ vẽ được texture của chính bộ vẽ đó (mục 5). Vẽ ảnh bằng texture tạo từ `Context` (cửa sổ, headless) đi cùng đường vẽ với `OffscreenRenderer` nhưng chưa có test riêng và chưa kiểm trên cửa sổ thật. `graphics::image` chỉ giải mã PNG. `FrameStats::damage_rects` và `damage_px` chưa tính việc nội dung texture đổi (cập nhật, huỷ) khi danh sách giữ nguyên. Gradient tô được nền hình chữ nhật (mục 4, "Gradient") và path (mục 4, "Path"), chưa tô được chữ hay viền. Path tô gradient chưa kiểm ở 4 mẫu (`Msaa::X4`, `Msaa::Auto`; mục 4, "Path").
@@ -845,6 +853,6 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | `texture_window` | `cargo run -p macon-engine --example texture_window` | Kiểm tay texture của ứng dụng: mỗi phím một thao tác (tạo, cập nhật, huỷ, bản blocking, ảnh từ luồng nền); in sự kiện `TextureStatus` và `gpu_bytes_held`. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |
-| `frame_report` | `cargo run --release -p macon-engine --example frame_report -- [overhead\|copy\|window\|gradient\|shadow\|viewports]` | Profiler khung: chi phí từng `ProfileLevel` trên lưới terminal 12.000 ô (offscreen), chi phí chép cả khung (1080p, 4K), `FrameReport` của cửa sổ thật (`window`, cần màn hình; CI chỉ biên dịch), thời gian GPU và CPU của cảnh gradient (`gradient`) và bóng (`shadow`), hoặc thời gian mỗi khung của cảnh UI có 0, 4, 15 viewport (`viewports`). Số đo: `docs/research/r0-profile.md`. |
+| `frame_report` | `cargo run --release -p macon-engine --example frame_report -- [overhead\|copy\|window\|gradient\|shadow\|viewports\|path\|path-gpu] [--msaa off\|x4\|auto]` | Profiler khung: chi phí từng `ProfileLevel` trên lưới terminal 12.000 ô (offscreen), chi phí chép cả khung (1080p, 4K), `FrameReport` của cửa sổ thật (`window`, cần màn hình; CI chỉ biên dịch), thời gian GPU và CPU của cảnh gradient (`gradient`) và bóng (`shadow`), thời gian mỗi khung của cảnh UI có 0, 4, 15 viewport (`viewports`), hoặc số đo path của WP-PATH b9 (`path`: cache trúng, trượt cache, nhiều path mới cùng khung; dòng máy đọc cho kit `changes/WP-PATH-perf`), hoặc thời gian GPU (`GpuTimings`) của các cảnh path trên GPU thật (`path-gpu`: dòng máy đọc cho kit `changes/WP-PATH-perf-rtx`). `--msaa` (chỉ `path`, `path-gpu`; mặc định `off`) chọn số mẫu. Số đo: `docs/research/r0-profile.md`. |
 
 Còn có `window`, `rects`, `input`, `frames` và các ví dụ đo đạc (`benchmark`, `soak`, `startup`, `tail_spikes`, `text_bench`, ...): xem phần `//!` đầu mỗi tệp trong `crates/macon-engine/examples/`.

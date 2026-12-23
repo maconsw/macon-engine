@@ -935,21 +935,21 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Đại lượng | Ngưỡng | Cách đo | Trạng thái |
 |---|---|---|---|
 | Khung không path: ảnh, bộ đếm | 82/82 giống `main`; I-P1 | 6.3 | tất định, mọi bước từ b3 |
-| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9 |
-| Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3 |
+| Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9: **chưa đủ dữ liệu** (3/7 khoá đạt, 4 không phân giải, 0 không đạt; trung vị A/B −0,68..+1,65 %; mục 10, b9). `Auto` một lượt: chưa đủ dữ liệu (3/7 đạt, 0 không đạt). b9 fix1: không đo thêm, 8/9 cặp (lượt, khoá) không phân giải do IQR A/A' vượt ±2 %, không do thiếu vòng (mục 10, b9 fix1). **Đo lại 2026-12-23** (thay kết luận trên): `Off` hai lượt vẫn **chưa đủ dữ liệu** (5/7 đạt, 0 không đạt; trung vị A/B −1,27..+0,81 %); `Auto` một lượt vẫn **chưa đủ dữ liệu** (6/7 đạt, 0 không đạt; −0,69..+0,31 %) |
+| Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3; b9 fix1 (`pfix1`, `pfix2`): khớp ở H1..H3 |
 | Ví dụ: nét polyline 10.000 đoạn (Miter/Butt, rộng 2) | **đo b0**: V = 30.665, I = 63.351 ⇒ 621.416 B ≈ 0,59 MiB mỗi khung (ước cũ theo dải 2 đỉnh mỗi điểm: V ≈ 20.002, I ≈ 60.000, 0,46 MiB) | bench b0 (mục 10) | đã đo |
 | Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, B_dùng)`, byte hạch toán thật (I-P6; đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên, gồm path lỗi và path bị từ chối chỗ | tất định |
-| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 so `tessellate_ns` với `tessellate_units` | nét polyline: chốt; phần còn lại chờ PM |
+| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 (7.1): Δ p50 `encode_ns` (khối `miss` − khối `hit`) / số đoạn của `frame_report path`, và probe kit đo thẳng `Path::tessellate` (ns) so với `tessellate_units`; `tessellate_ns` chưa cài | nét polyline: chốt; b9 fix1 **đạt** (126–146 ns/đoạn ở 1.000 và 10.000 đoạn, hai lượt `pfix1`, `pfix2`; 99.999 đoạn: `U_PATH` từ chối, không áp dụng); `ns ≤ u` (D-4): b9 fix1 **đạt**, 30/30 ca, ns/u trung vị ≤ 0,76 (lượt b9 `p1`, `p2` bỏ vì sai lệch thứ tự) |
 | Một path (trường hợp xấu nhất) | **chốt**: ≤ 16 ms (release, home1), không nới. Đo b0: **không đạt** (236–929 ms ở các trần hôm nay; 2,34–2,37 s ở path không chạm trần nào) ⇒ Q-P12: đề xuất `U_PATH` và trần thô mới (hai hàng dưới) | `stress_*`, bench b0 (mục 10) | đã đo, không đạt; đề xuất chờ PM |
 | Trần công mỗi path `U_PATH` (mới) | **đề xuất** 16.000.000 đơn vị: `u` (mô hình dưới bảng) vượt ⇒ `Err(Budget)` ở mọi chế độ, vào cache như lỗi khác; phần kiểm trước cộng dồn và dừng ngay khi vượt | bench b0: mọi cấu hình đo có `u ≤ U_PATH` tốn ≤ 15,05 ms | chờ PM (thiết kế mới) |
 | Trần thô (chốt chặn cuối, Q-P12) | **đề xuất**: `MAX_CROSSING_PAIRS` 65.536 → 4.096 và chỉ đếm **cặp xa** (hai đoạn không chung đầu mút); `MAX_FLATTEN_STEPS` 2^21 → 2^18; giữ `MAX_OVERLAP_TESTS` = 4.194.304 (đo 7,3–7,9 ms), `MAX_MESH_VERTICES`, `MAX_MESH_INDICES` | bench b0 | chờ PM |
 | Công tessellation cộng dồn mỗi khung | **chốt** `FRAME_TESSELLATION_UNITS` = 4.000.000 đơn vị, 1 đơn vị = 1 ns release home1 (tức 4 ms như đã đăng ký): ngân sách **công**, không phải deadline; trọng số ở khối dưới bảng | bench b0 (mục 10); `tessellate_units` tất định | chốt; hạng mới của mô hình chờ PM |
-| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | phần bench đã đo; `render`, `paths_deferred`: b9 |
-| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | chưa đo: b0 chưa có cache (b2); đo ở b9 |
+| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | b9 fix1: I-P9 **đạt** (công lớn nhất mỗi khung ≤ 3.997.826, 0 khung vượt cận), I-P11 **đạt** (50 / 6 / 100 khung cho 100 path, app tự xin 0); `render`, `paths_deferred`: số ở mục 10, b9 fix1 |
+| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | b9 (7.1): (p50 `encode_ns` cảnh − p50 nền) / V ở mức `Timings` (`frame_report path`, phần `hit`; V, I từ probe `path_counters` của khung trúng); `tessellate_ns` chưa cài, không dùng | b9 fix1 **đạt**: Δ`encode_ns` 7,0–18,1 ns/đỉnh (H1..H3, hai lượt `pfix1`, `pfix2`; lượt b9 `p1`, `p2` bỏ vì sai lệch thứ tự) |
 | Số draw call | = số lượt `Path` sau gộp (vd. 100 path liên tiếp cùng clip ⇒ 1) | `FrameStats::batches` | tất định |
 | Số pass | không đổi vì path | `FrameStats::passes` | tất định |
 | Bộ nhớ MSAA | đúng công thức WP-MSAA 7.1, chỉ cho cỡ của lớp có path (`Auto`) | `ResourceStats`, `transient_peak_bytes` | tất định, b5 |
-| GPU: biểu đồ 10.000 đoạn | ≤ 0,5 ms (1080p, RTX) (`ENGINE-FX-PLAN.md:134`) | `GpuTimings` trên RTX | nợ #116; llvmpipe chỉ cho tỉ số, không suy ms RTX |
+| GPU: biểu đồ 10.000 đoạn | ≤ 0,5 ms (1080p, RTX) (`ENGINE-FX-PLAN.md:134`) | `GpuTimings` trên RTX | nợ #116; llvmpipe chỉ cho tỉ số, không suy ms RTX; b9: chưa đo |
 
 **Chốt ở b0 (2026-12-18; số đo và tên lượt ở mục 10).** "Chốt" là ngưỡng đã có số và không đổi gì đã đăng ký; "đề xuất" là chỗ
 số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, chờ PM duyệt (D-1 đến D-4 ở cuối khối). Không ngưỡng nào bị nới.
@@ -1023,6 +1023,112 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
   trên home1 thì không dùng làm số ngân sách.
 - **ABBA b9**: B = `main` ngay trước b3 (SHA ghi lúc đăng ký), A = cây cuối, cấu hình `Off` (và một lượt `Auto` để kiểm
   I-P1 về thời gian). Quy tắc kết luận và "đủ phân giải" đúng như WP-MSAA 7.3; không áp ngược cho số cũ.
+
+### 7.1 Đăng ký b9 (2026-12-19)
+
+Ghi trước mọi số đo của b9, commit riêng; không sửa sau khi có số. Lỗi của kit lộ ra khi đo chỉ được sửa như sửa lỗi, ghi ở mục
+10 (b9), không đổi quy tắc dưới đây. Không ngưỡng, hằng ngân sách, trọng số mô hình nào đổi; `Msaa` mặc định giữ `Off`.
+Trước commit này chỉ có lượt thử kit trên cây làm việc (biên dịch, clippy, một vòng `path` dừng ở B4; mục 10, b9): số của nó
+không dùng cho kết luận nào; điều duy nhất nó đổi là B4 đo ở offscreen thay vì headless (dưới).
+
+- **Kit.** `changes/WP-PATH-perf/` (`prepare.sh`, `run.sh`, `parse.py`, `test_parse.py`, `probe_tess.rs`, `probe_frame.rs`),
+  chép từ `changes/WP-MSAA-perf/` có chỉnh; phần ABBA, `tải_ngoài`, phép kiểm thước đo giữ nguyên. Chế độ mới `path` của
+  `examples/frame_report.rs` (chỉ thêm; sáu chế độ cũ không đổi) dùng hình chung `examples/frame_report/path_fixtures.rs`.
+  Cây đo dựng bằng `git archive` NGOÀI repo (`prepare.sh`), chép sang home1 bằng `remote-check.sh`.
+- **Cây.** B = `78b0fb4185760d11cb6cd01922e3ea1a68d23440` (merge #159, b2): commit first-parent của `main` ngay trước
+  `4a4ce94` (merge #161, b3). A = `9e3c9eb0fc1b8178fc10ccb88e52196b19bbdb85` (`origin/main` sau b8, merge #170).
+  `git diff 78b0fb4 9e3c9eb` không chạm `crates/macon-engine/examples`, `Cargo.toml`, `crates/macon-engine/Cargo.toml`,
+  `Cargo.lock`: `frame_report.rs` của A và B giống nhau.
+- **Máy.** home1, một mình: không cargo, agent hay bench khác. `run.sh` in tiến trình khác ở đầu và cuối lượt
+  (`OTHERS_START`, `OTHERS_END`); khác 0 ⇒ lượt không dùng, chạy lại. Release, `taskset` bốn lõi cuối (24–27),
+  `LP_NUM_THREADS=4`, llvmpipe (`--software`); loadavg và `tải_ngoài` mỗi vòng. Lượt dài chạy nền, log ra tệp, `REMOTE_EXIT`
+  thật. Số llvmpipe không phải ms GPU thật.
+- **Hàng "Khung không path: CPU `render` p50".** ABBA đúng WP-MSAA 7.3: 24 vòng (chẵn A B B A, lẻ B A A B, hai A' chèn đối
+  xứng, xoay theo `(vòng / 2) mod 3`), mỗi lần `frame_report overhead` rồi `viewports`, `--software --rounds 2`; 7 khoá
+  `render:{Off,Counters,Timings,GpuTimings}`, `vp:render:M{0,4,15}`; `NOISE = 0.03`, `LOAD = 1.0`; ngưỡng +2 %; "đủ phân
+  giải" = ≥ 8 vòng sạch cả A/B lẫn A/A' và IQR A/A' trong ±2 %; ba kết luận; kết luận chung là khoá xấu nhất.
+  - Trước ABBA: một lượt `MODE=gauge` (6 vòng, k = 0 1 2 2 1 0 tiến trình bận) phải in `GAUGE=PASS`. Không đạt ⇒ không chạy
+    ABBA, báo PM.
+  - `Off`: hai lượt đầy đủ (`prepare.sh abba`), kết luận bằng `parse.py --verdict <lượt 1> <lượt 2> --rounds 24`. Hàng ĐẠT
+    khi và chỉ khi `VERDICT=ĐẠT`.
+  - `Auto`: một lượt (`prepare.sh auto`). A và A' là A thêm đúng một dòng `.with_msaa(macon_engine::graphics::msaa::Msaa::Auto)`
+    sau `.with_profile_level(level)` của `frame_report.rs`; B giữ nguyên (ở B chưa có `Msaa::Auto`), tức so `Auto` của cây
+    cuối với `main` trước path. Kết luận một lượt (`parse.py --verdict-one`), mỗi khoá: KHÔNG ĐẠT nếu đủ phân giải và trung vị
+    A/B > +2 %, hoặc ≥ 8 vòng sạch hai phía và trung vị A/B > +2 % và > |A/A'| lớn nhất; ĐẠT nếu đủ phân giải và trung vị
+    ≤ +2 %; còn lại CHƯA ĐỦ DỮ LIỆU. Lượt này là bằng chứng I-P1 về thời gian ở `Auto`, không đổi kết luận của hàng (theo
+    `Off`, hai lượt); KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU ghi đúng như vậy và báo PM.
+- **Chế độ `path`.** `prepare.sh path`: cây = HEAD, mã sản phẩm phải giống A (`git diff --quiet A HEAD --
+  crates/macon-engine/src crates/macon-engine/Cargo.toml Cargo.toml Cargo.lock`), cộng hai probe `cfg(test)` chép vào cây đo
+  (`src/graphics/path/perf_probe.rs`, `src/offscreen/perf_probe.rs`), không vào repo, như mã đo tạm của b0/b2. Lý do:
+  `tessellate_ns` không có trong mã (3.15 định là bộ đếm `pub(crate)`, chưa cài) và `tessellate_units` chỉ đọc được qua
+  `#[cfg(test)] Gpu::path_counters`; ví dụ chỉ dùng API công khai và b9 không đổi mã sản phẩm hay API. `MODE=path`: 5 vòng,
+  mỗi vòng `frame_report path --software --rounds 1 --frames 60` rồi bản test release `perf_probe` (`MACON_REQUIRE_GPU=1`).
+  Hai lượt P1, P2.
+  - Mỗi số của một vòng là trung vị trong vòng; báo trung vị và khoảng qua các vòng sạch (`tải_ngoài < 1,0`). Cần ≥ 3 vòng
+    sạch, không thì mọi hàng thời gian là CHƯA ĐỦ DỮ LIỆU.
+  - Số tất định (V, I, byte, công, số khung, I-P9) phải giống nhau ở mọi vòng; lệch ⇒ `parse.py` trả mã 1 và hàng dựa trên
+    số đó là CHƯA ĐỦ DỮ LIỆU (trừ khi kịch bản khác đã KHÔNG ĐẠT rõ).
+  - Hàng thời gian, một lượt: ĐẠT nếu mọi khoá có trung vị qua vòng sạch ≤ ngưỡng; KHÔNG ĐẠT nếu có khoá mà trung vị VÀ giá
+    trị nhỏ nhất qua vòng sạch đều > ngưỡng; còn lại CHƯA ĐỦ DỮ LIỆU. Hai lượt (`parse.py --path-verdict`): cùng ĐẠT ⇒ ĐẠT,
+    cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
+- **Từng hàng** (khoá `PATH_VERDICT` của `parse.py` trong ngoặc):
+  - *Khung có path, cache trúng: CPU thêm* (`hit_cpu_per_vertex`): offscreen, `Timings`, 60 khung mỗi cảnh mỗi vòng sau khởi
+    động. Nền = cảnh `viewports` M = 0 (400 hình); H1 = nền + 100 đa giác lồi 64 đỉnh (V = 6.400), H2 = nền + một đa giác
+    10.000 đỉnh, H3 = nền + nét biểu đồ 10.000 đoạn Miter/Butt rộng 2. Số = (p50 `encode_ns` của cảnh − p50 của nền) / V; V, I
+    lấy từ probe (`path_counters`, khung cache trúng) và chỉ dùng khi Δ`instance_bytes` của ví dụ = `12V + 4I + 32P` của probe
+    = `instance_bytes` của probe (không khớp ⇒ CHƯA ĐỦ DỮ LIỆU). Khung trúng không tessellate, nên phần CPU thêm nằm trong
+    `encode_ns`. Ngưỡng ≤ 100 ns/đỉnh ở cả ba cảnh. Báo thêm, không kết luận: Δ(`encode_ns` + `upload_ns`)/V, Δ`render`/V.
+  - *Tessellation khi trượt cache, nét Butt/Miter polyline* (`miss_stroke_per_segment`): offscreen (không ngân sách khung),
+    nét biểu đồ 1.000 / 10.000 / 99.999 đoạn vẽ; khối `miss` dựng `Path` mới mỗi khung (dựng ngoài phần đo), khối `hit` dùng
+    lại một `Path`, thứ tự đảo theo vòng. Số = (p50 `encode_ns` miss − p50 hit) / số đoạn vẽ. Ngưỡng ≤ 2.000 ns/đoạn. Số này
+    gồm cả việc ngoài tessellation (chèn cache, thu hồi), nên KHÔNG ĐẠT chỉ khi probe đo thẳng `Path::tessellate` (ca
+    `poly-miter-*-s1`) cũng KHÔNG ĐẠT theo cùng quy tắc; không thì CHƯA ĐỦ DỮ LIỆU. Ca mà mọi khung trả lỗi (99.999 đoạn: dự
+    kiến `U_PATH` từ chối, D-2) ghi "không áp dụng", không vào kết luận và không tính là đạt.
+  - *`ns ≤ u`, D-4* (`ns_le_u`): probe `tess`, 30 ca: biểu đồ tô / nét Miter-Butt / nét Round-Round ở 1.000, 10.000,
+    100.000 đoạn, chuỗi Bézier tô / Miter / Round ở 1.000 và 10.000 cubic, scale 1 và 2; tolerance hiệu lực của bộ vẽ;
+    `WorkMeter::unlimited()` (như offscreen); 3–30 lần tới ≥ 0,2 s, trung vị trong vòng. Số = ns trung vị / `units` (công đã
+    tiêu, chính là `tessellate_units` của path; ca bị từ chối so thời gian tới lúc từ chối với công đã tiêu tới đó; ca có
+    `units` = 0 không có tỉ số). Ngưỡng ns/u ≤ 1 ở mọi ca. Báo thêm ns/u của lần chậm nhất và ns/đoạn (8.3, "công của lyon
+    tuyến tính"), không kết luận. KHÔNG ĐẠT không nới mô hình: báo ca và tỉ số cho PM.
+  - *Chi phí đếm `A`*, điều kiện (c) của PM (`acount`): probe gọi `Prepared::sweep_activity` của mã sản phẩm trên mọi ca tô của
+    `tess` và đa giác đều 1.000 / 10.000 / 99.999 đỉnh, scale 1. Số = ns trung vị / `Prepared::steps`. Ngưỡng ≤
+    `weights::ACTIVITY_COUNT` = 170 ns/bước (công mô hình tính cho việc đếm) ở mọi ca. KHÔNG ĐẠT: không nới `U_PATH`, đề
+    xuất PM cách đếm rẻ hơn.
+  - *Nhiều path trượt cache cùng khung*: B1 = 100 vùng tô biểu đồ × 1.000 đoạn, B2 = 100 nét Miter × 1.000 đoạn, B3 = 100
+    nét chuỗi Bézier × 1.000 cubic ở scale 2, B4 = 10 sao `{363/181}` (W1 của b0, dự kiến trần cặp từ chối trong kiểm trước);
+    mọi path mới mỗi đợt. B4 không chạy ở headless: path bị từ chối làm khung trả `Err(Budget)` (I-P4) và `headless::run`
+    dừng ở lỗi khung đầu (hành vi có sẵn, test `set_budget_is_applied_by_the_headless_driver`; thấy ở lượt thử kit, mục 10
+    b9); B4 đo ở offscreen (phần `reject`: mỗi khung 10 path mới, báo p50 `encode_ns`, p50 `render`, số khung lỗi, số path
+    bị bỏ) và ở probe (I-P9).
+    - I-P9 (`ip9`, tất định): probe, offscreen với `set_path_frame_budget(FRAME_TESSELLATION_UNITS)`, vẽ lại list tới khung
+      đầu không còn path hoãn; mỗi khung `units` ≤ 4.000.000 + tổng hai `min(u, U_PATH)` lớn nhất của list (`u` không tính
+      được ⇒ `U_PATH`). ĐẠT khi không khung nào vượt.
+    - I-P11 (`ip11_frames`, tất định): headless, đồng hồ ảo, ngân sách cửa sổ; 1 đợt khởi động + 1 đợt đo mỗi vòng. Số khung
+      từ khung đầu của đợt tới khung đầu không còn path hoãn ≤ số path, và app không phải tự xin khung nào (khung sau do bộ vẽ
+      tự xin). ĐẠT khi B1, B2, B3 đều thoả.
+    - Báo số, không ngưỡng: `frame_ns`, `encode_ns`, `upload_ns` lớn nhất mỗi khung, Σ`paths_deferred`, Σ`paths_dropped`
+      của đợt đo.
+  - *`create_buffer_init`* (8.3, R-10): buffer đỉnh/chỉ số của path tạo trong `upload_ns` (`Gpu::path_buffer`). Báo Δ`upload_ns`
+    của H1..H3 so nền (µs/khung, µs/MiB) và `upload_ns` lớn nhất của đợt; không ngưỡng.
+  - *Bộ nhớ khung của path*: cột "khớp" của phần `hit` (tất định).
+  - *Chưa đo ở b9*: GPU RTX (biểu đồ 10.000 đoạn ≤ 0,5 ms), `path-clip-probe` trên adapter thật, GPU path ở `Off`/`X4`/`Auto`,
+    `Msaa::Auto` làm mặc định: nợ #116. Độ lệch trên các nét UI điển hình 1–4 px (PM b1 (b)): không có công cụ đo độ lệch trên
+    nét tùy ý (oracle `path_ref` chỉ chạy bộ ca ngẫu nhiên cố định của b1); làm công cụ mới ngoài phạm vi b9 ⇒ "chưa đo",
+    đề xuất PM.
+- **Hàng "GPU: biểu đồ 10.000 đoạn" trên RTX** (`gpu_chart_10k`; PM đăng ký 2026-12-22, commit riêng, trước lượt đo: **chưa có số
+  nào khi đăng ký**). Theo đề xuất ở `changes/WP-PATH-perf-rtx.md` mục 1.1; ngưỡng ≤ 0,5 ms của bảng mục 7 không đổi. Không sửa
+  sau khi có số.
+  - *Đại lượng*: p50 thời gian GPU theo `GpuTimings` của mỗi vòng, cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét), 1920 × 1080 px,
+    `Msaa::Off`, 200 khung sau 5 khung khởi động; 5 vòng mỗi lượt, hai lượt P1, P2, bằng kit `changes/WP-PATH-perf-rtx/`. Vòng
+    dùng được: sạch (`tải_ngoài < 1,0` lõi) và mẫu của vòng hợp lệ (đủ 200 mẫu, không khung bỏ, không path bị bỏ; [gpu.valid]).
+  - *Một lượt*: < 3 vòng dùng được ⇒ CHƯA ĐỦ DỮ LIỆU; trung vị qua vòng dùng được ≤ 0,5 ms ⇒ ĐẠT; trung vị VÀ giá trị nhỏ
+    nhất > 0,5 ms ⇒ KHÔNG ĐẠT; còn lại CHƯA ĐỦ DỮ LIỆU.
+  - *Hai lượt*: cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU.
+  - Số là của cả khung `H3`, gồm phần cố định (xoá đích, một lượt vẽ), không phải Δ so `blank`: ĐẠT chặt hơn đòi hỏi, KHÔNG ĐẠT có
+    thể do phần cố định.
+  - `X4`, `Auto`, `H1`, `H2` và Δ so `blank`: chỉ là số liệu, không tiêu chí.
+  - Parser của kit chưa kết luận hàng này (`CONCLUDED_ROWS` rỗng); thêm hàng vào parser là một thay đổi riêng, theo đúng quy tắc
+    trên.
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
@@ -1100,14 +1206,14 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
 | Lyon không chèn tam giác chồng giữa đoạn thẳng của nét (bội 2/1/1 ở ca tự cắt) | b1 |
 | Trọng số công `w_0`, `w_n`, `w_s`, `w_p`, `w_t`, `FRAME_TESSELLATION_UNITS` | b0 |
 | Thời gian của phần kiểm trước ở `MAX_OVERLAP_TESTS` (comment mã: vài chục ms) | b0 |
-| Công của lyon có thật sự tuyến tính theo `steps` và `pairs` không (mô hình `u`) | b0; b9 so `tessellate_units` với `tessellate_ns` |
+| Công của lyon có thật sự tuyến tính theo `steps` và `pairs` không (mô hình `u`) | b0; b9 so `tessellate_units` với `tessellate_ns` (đã đo, mục 10 b9) |
 | `PATH_ENTRY_BYTES`, `size_of` của `Segment` (28 B là tính) | b2 |
 | Chỗ nối kênh "xin khung tiếp" trong vòng lặp cửa sổ và headless | đầu b3 |
 | Lưới tô lyon không chồng, không cạnh chữ T | b1 (oracle 2, 4) |
 | Thống kê tham chiếu 4 mẫu so 16 điểm trên 6 ô thật | b1 |
 | Cỡ PNG golden mới | b1, b4 |
 | Resolve 4 mẫu của GPU ≤ 2/255 so tham chiếu số thực trên WARP, RTX | b5; RTX: #116 |
-| Chi phí `create_buffer_init` đỉnh/chỉ số mỗi khung | b9 |
+| Chi phí `create_buffer_init` đỉnh/chỉ số mỗi khung | b9 (đã đo, không ngưỡng, mục 10 b9) |
 | ms trên GPU thật | #116 |
 | `Auto` trên cửa sổ thật, `PostMultiplied` | sau WP-MSAA b7; tay |
 | Web: chạy trong trình duyệt | nợ chung |
@@ -3719,7 +3825,338 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở b8 fix1:** PA-14, PA-27, PA-39, PA-41 vẫn không có trong kit; kit chỉ chạy trên llvmpipe home1; cột panic
     đếm theo ký tự (như `Location::column` của rustc) và chỉ kiểm trên dòng mà phần trước macro là ASCII (mọi chỗ panic
     thật của b8); test cột với ký tự nhiều byte trước macro trên cùng dòng chưa có.
-- Kết quả b9: chưa có.
+- 2026-12-19, **b9: đo hiệu năng theo đăng ký 7.1** (bước cuối của WP-PATH). Số nguyên văn, lệnh, SHA hai cây, SHA-256 nhị
+  phân, loadavg: [`WP-PATH-perf.md`](WP-PATH-perf.md). Số llvmpipe home1, KHÔNG phải ms GPU thật.
+  - **Commit.** Trước khi đo: `57219d3` (chế độ `path` của `frame_report`, hình chung `frame_report/path_fixtures.rs`,
+    dòng `SDK.md`), `8de3d95` (kit `changes/WP-PATH-perf/`, self-test), `5542440` (đăng ký 7.1). Sau khi đo: commit ghi
+    `WP-PATH-perf.md`, cột "Trạng thái" của bảng mục 7 và mục này. Mã sản phẩm không đổi: `git diff 9e3c9eb --
+    crates/macon-engine/src` rỗng; không dòng `pub` mới; không golden, Cargo, `.github`.
+  - **Lượt thử kit trước đăng ký** (cây làm việc, chưa commit; số không dùng): `path-b9-dry1` (`REMOTE_EXIT=101`: clippy
+    đỏ ở `type_complexity` của `hit_scenes` và `duplicate_mod` vì hai probe cùng nạp tệp hình; sửa: kiểu `HitScene`,
+    `#[allow(clippy::duplicate_mod)]` ở hai probe); `path-b9-dry2` (`REMOTE_EXIT=7`: B4 làm `headless::run` trả
+    `Err(Budget)` ở khung đầu, xem dưới; sửa: B4 đo ở offscreen, phần `reject`, ghi vào 7.1 trước commit); `path-b9-dry3`
+    (`REMOTE_EXIT=0`, một vòng `path` đủ, parser đọc hết).
+  - **Lượt đo** (home1, nối tiếp, `OTHERS_START=0`, `OTHERS_END=0`, `LOAD_WAIT=ok` ở mọi lượt): `path-b9-gauge`
+    (`GAUGE=PASS`: k = 0 ⇒ 0,123 và 0,037; k = 1 ⇒ 1,128 và 1,047; k = 2 ⇒ 2,037 và 2,042 lõi), `path-b9-off1`,
+    `path-b9-off2` (**bỏ**: vòng 14 và 15 có `tải_ngoài` 6,018 và 3,029 lõi, tức một tiến trình khác chạy giữa lượt mà
+    không có lúc bắt đầu hay kết thúc; theo yêu cầu "lượt có tiến trình khác không dùng được", chạy lại), `path-b9-off2b`,
+    `path-b9-auto1`, `path-b9-p1`, `path-b9-p2`; mọi lượt `REMOTE_EXIT=0`. `tải_ngoài` lớn nhất mỗi vòng của các lượt dùng:
+    ABBA 1 0,044, ABBA 2 chạy lại 0,040, `Auto` 0,039, P1 0,047, P2 0,050 lõi.
+  - **Từng hàng của mục 7** (ngưỡng / số đo / kết luận theo 7.1; "P1/P2" là trung vị qua 5 vòng sạch của hai lượt `path`,
+    trong ngoặc là khoảng qua vòng):
+    - *Khung không path, CPU `render` p50* (≤ +2 %, hai lượt `Off`): **CHƯA ĐỦ DỮ LIỆU** (`VERDICT=CHƯA ĐỦ DỮ LIỆU`; lượt 1
+      `path-b9-off1`, lượt 2 `path-b9-off2b`). ĐẠT: `render:Off` (+0,63 / −0,65 %), `vp:render:M0` (−0,01 / +0,41 %),
+      `vp:render:M15` (+0,40 / +0,95 %). Không đủ phân giải ở ít nhất một lượt: `render:Counters` (+0,09 / +0,81 %; IQR
+      A/A' −0,94..+2,02 và −1,51..+2,30), `render:Timings` (−0,27 / −0,68 %; lượt 2 IQR −2,41..+1,03), `render:GpuTimings`
+      (+0,12 / +1,25 %; lượt 2 IQR −2,41..+0,52), `vp:render:M4` (−0,08 / +1,65 %; lượt 2 chỉ 7 vòng sạch A/A' < 8). Không
+      khoá nào KHÔNG ĐẠT (không trung vị > +2 % đủ phân giải, không hồi quy lớn). Hàng giữ ngưỡng +2 %, không tuyên bố đạt.
+    - *Lượt `Auto`* (I-P1 về thời gian, một lượt, không đổi kết luận hàng trên): `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`. ĐẠT:
+      `render:Counters` −0,84 %, `vp:render:M0` −0,81 %, `vp:render:M15` −0,14 %; không đủ phân giải (IQR A/A' vượt ±2 %):
+      `render:Off` −0,68 %, `render:Timings` +0,01 %, `render:GpuTimings` +0,27 %, `vp:render:M4` −0,44 %. Không khoá nào
+      KHÔNG ĐẠT. Dòng "khung cuối" (primitive, lượt vẽ, pass, byte instance, byte tải lên) giống nhau ở A, A', B
+      (`FRAME_COUNTERS_SAME=1`).
+    - *Khung có path, cache trúng: CPU thêm* (≤ 0,1 µs = 100 ns/đỉnh): **ĐẠT**. Δ`encode_ns`/V: H1 (V = 6.400) 18,10
+      [17,66..19,57] / 18,63 [17,82..19,33]; H2 (V = 10.000) 7,04 / 6,84; H3 (nét 10.000 đoạn, V = 22.754) 7,09 / 7,15
+      ns/đỉnh. Δ`instance_bytes` = `12V + 4I + 32P` của probe ở cả ba cảnh (H1 154.400, H2 206.072, H3 517.904 B): hàng
+      "Bộ nhớ khung của path" khớp. Báo thêm Δ(`encode_ns` + `upload_ns`)/V: 23,06 / 10,82 / 10,31 ns/đỉnh (P1).
+    - *Tessellation khi trượt cache, nét Butt/Miter polyline* (≤ 2 µs/đoạn): **ĐẠT**. Δ`encode_ns`/đoạn: 1.000 đoạn 149,3
+      [141,8..153,1] / 142,5; 10.000 đoạn 126,2 / 125,9 ns/đoạn; probe đo thẳng `tessellate`: 125,8 / 125,2 và 114,7 / 115,1.
+      99.999 đoạn: **không áp dụng**, `U_PATH` từ chối ở mọi khung (`u` đầy đủ 20.008.000; kiểm trước tiêu 10.008.000 đơn
+      vị, 23,4 ns/đoạn tới lúc từ chối); không tính là đạt.
+    - *`ns ≤ u` (D-4)*: **ĐẠT**, 30/30 ca. 14 ca được nhận: ns/u trung vị 0,571–0,753 (lớn nhất `poly-round-10k-s2`, P1;
+      P2 0,750), lớn nhất qua vòng 0,815 (P2). 16 ca bị từ chối (`result=err`), tỉ số so thời gian tới lúc từ chối với công
+      đã tiêu: 0,230–0,760. Ca bị từ chối: tô biểu đồ 10.000 và 100.000 đoạn (`u` đầy đủ 92,7 triệu và 8,75 tỉ), nét
+      100.000 đoạn Miter và Round, tô Bézier 1.000 cubic (`u` 68,8 / 96,9 triệu ở `s1` / `s2`), mọi ca Bézier 10.000 cubic
+      (`work_split` lỗi ở kiểm trước: tô có 296.116 / 416.751 bước > `MAX_FLATTEN_STEPS` = 262.144), mỗi ca ở cả hai scale.
+      Báo thêm (không kết luận, như b0): ns/u của lần lặp chậm nhất vượt 1 một lần, `poly-round-10k-s2` 1,012 ở P1 (P2:
+      lớn nhất 0,979).
+    - *Chi phí đếm `A`* (≤ `ACTIVITY_COUNT` = 170 ns/bước): **ĐẠT**, 13/13 ca. 60,1 (biểu đồ 1.000 đoạn) đến 127,0 / 127,2
+      ns/bước (tô Bézier 10.000 cubic `s2`, 416.751 bước), lớn nhất qua vòng 128,5; vòng 99.999 đỉnh 112,4 / 112,5.
+    - *Nhiều path trượt cache cùng khung*: **I-P9 ĐẠT** (tất định, giống nhau ở 10 vòng): công lớn nhất mỗi khung B1
+      3.997.826, B2 3.955.800, B3 3.989.400, B4 749.300 đơn vị, đều ≤ ngân sách 4.000.000 (cận I-P9: 6.996.980 / 4.416.400
+      / 8.947.700 / 36.000.000), 0 khung vượt. **I-P11 ĐẠT** (tất định): khung tới hết hàng B1 50, B2 6, B3 100 cho 100
+      path; app tự xin 0; Σ hoãn 2.450 / 215 / 4.950; Σ bỏ 0. (b0 tính theo mô hình cũ 20 / 6 / 100 khung; B1 nay 50 khung, 2 path
+      mỗi khung, với mô hình sau D-1: tổng `min(u, U_PATH)` của B1 là 143,3 triệu.) Báo số, không ngưỡng, P1 / P2: `frame_ns` lớn nhất B1 72,21 / 72,84 ms, B2 192,90 /
+      181,78 ms, B3 917,24 / 906,37 ms (thời gian của llvmpipe cho cả khung); `encode_ns` lớn nhất B1 8,29 / 8,86, B2 8,78
+      / 8,72, B3 85,49 / 90,57 ms; `upload_ns` lớn nhất 0,66 / 0,72, 1,75 / 1,51, 49,11 / 47,49 ms. B4 (offscreen, phần
+      `reject`): 10/10 path bị bỏ ở 60/60 khung, p50 `encode_ns` 0,556 / 0,566 ms, p50 `render` 0,602 / 0,598 ms.
+    - *`create_buffer_init`* (8.3, R-10; báo số): Δ`upload_ns` so nền H1 31,8 µs/khung (215,8 µs/MiB), H2 37,9 (193,0),
+      H3 73,2 (148,2) (P1; P2 trong 1 %); +3 buffer tạo mỗi khung có path. Đợt B3 (khung cuối vẽ cả 100 lưới Bézier `s2`):
+      `upload_ns` lớn nhất 47–49 ms, `encode_ns` 85–91 ms.
+    - *Công của lyon tuyến tính* (8.3; báo số): ns/đoạn của probe gần như không đổi theo cỡ ở ca được nhận: nét Miter
+      125,7 (1.000) / 114,7 (10.000), nét Round 240,5 / 238,5 (`s1`, P1); ns/u 0,571–0,753 ở mọi ca được nhận.
+    - *GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms trên RTX*: **chưa đo** (nợ #116).
+  - **Không đo ở b9:** mọi số trên GPU thật (nợ #116, thêm vào danh sách nợ: biểu đồ 10.000 đoạn ≤ 0,5 ms; `path-clip-probe`
+    trên adapter thật; GPU path ở `Off`, `X4`, `Auto`; `Msaa::Auto` làm mặc định); độ lệch trên các nét UI điển hình 1–4 px
+    (PM b1 (b)): **chưa đo**, không có công cụ đo độ lệch trên nét tùy ý (oracle `path_ref` chỉ chạy bộ ca ngẫu nhiên cố
+    định của b1), làm công cụ mới ngoài phạm vi b9; vòng lặp cửa sổ thật (burst chỉ chạy headless); web.
+  - **Quan sát và đề xuất cho PM** (không sửa gì, không nới ngưỡng):
+    1. Hàng CPU `render` p50 CHƯA ĐỦ DỮ LIỆU: 3/7 khoá ĐẠT, 4 khoá không phân giải được vì sàn nhiễu A/A' của
+       llvmpipe home1 ở 24 vòng (IQR vượt ±2 % ở một lượt; nhiều vòng bị loại vì hai lần cùng loại chênh > 3 %, vd.
+       `render:GpuTimings` lượt 2 còn 9 vòng sạch). Trung vị A/B mọi khoá −0,68..+1,65 %, không khoá nào vượt. Lượt bỏ
+       `path-b9-off2` không được dùng. Đề xuất PM chọn: (a) đăng ký trước một cặp lượt mới với nhiều vòng hơn (vd. 48) ở
+       bước sau; hoặc (b) chấp nhận hàng ở trạng thái "chưa đủ dữ liệu" kèm các số này. b9 không chạy thêm lượt ngoài
+       đăng ký và không gọi hàng này là đạt.
+    2. Lượt `Auto` CHƯA ĐỦ DỮ LIỆU (4/7 khoá không đủ phân giải, không khoá nào vượt): như mục 1.
+    3. Path bị trần từ chối làm khung offscreen trả `Err(Budget)` (bảng 3.15, đúng thiết kế) và vì vậy `headless::run` dừng
+       ở lỗi khung đầu (hành vi có sẵn của headless: lỗi khung là lỗi chạy, test `set_budget_is_applied_by_the_headless_driver`),
+       trong khi cửa sổ bỏ path, đếm và vẫn present. "Headless chạy như cửa sổ" (3.13) nên không đúng ở ca này. Đề xuất PM
+       quyết có ghi rõ ở `SDK.md` hay đổi headless ở bước sau; b9 không đổi.
+    4. `U_PATH` (D-2) từ chối vùng tô biểu đồ 10.000 điểm (`u` 92,7 triệu: hạng cặp xa của đường nhiễu) và tô Bézier
+       1.000 cubic ở tolerance của bộ vẽ. Đây là hành vi đã duyệt, nhưng chạm biểu đồ thật; đề xuất PM xem có cần đường
+       khác cho tô biểu đồ dày (vd. dải hình thang, không qua lyon) ở WP sau.
+    5. Khung trúng cache có nhiều đỉnh vẫn đắt trên CPU dù ≤ 0,1 µs/đỉnh: khung cuối của B3 (100 nét Bézier `s2`) tốn 85–91
+       ms `encode_ns` và 47–49 ms `upload_ns`. Đề xuất ghi vào R-10 như số đo, không ngưỡng mới.
+    6. Thêm công cụ đo độ lệch nét UI 1–4 px (PM b1 (b)) vào một bước sau, nếu PM còn cần số này.
+  - **Gate cuối** (một lần, sau khi đo): `path-b9-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây `5542440` cộng
+    `WP-PATH-perf.md` và mục này chưa commit, chỉ tài liệu): fmt `--check`, clippy `--workspace --all-targets --locked
+    -D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries
+    ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (97 OK), CODEMAP `--check`
+    (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không
+    lọc qua `tail` hay `grep`. 37 nhóm test: **1.590 qua** (như b8 fix1; b9 không thêm test sản phẩm), 0 đỏ, **32
+    ignored**. 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 dòng `panicked` (test chủ ý
+    gây panic có sẵn), `SKIPPED-CAPABILITY` 15 (`msaa-scissor-leak` của llvmpipe và VRAM của adapter phần mềm): như b8.
+    Dòng `error[E0639]`/`E0004`/`E0599` là 17 doctest `compile fail` (cả 17 `ok`); dòng "check_user_docs: 1 vi phạm" là
+    đầu ra của unittest `tools`. Cargo in cảnh báo manifest `unused workspace dependency macon-engine` (`Cargo.toml`,
+    không đổi).
+- 2026-12-20, **b9 fix1: vòng sửa sau Codex `pathb9-r1`** ("cần sửa trước khi merge": 4 chặn, 7 nên sửa, 3 nhỏ; mọi
+  mục ở kit đo và quy trình). Mã sản phẩm không đổi (`git diff 9e3c9eb -- crates/macon-engine/src` rỗng), không dòng `pub`
+  mới, đăng ký 7.1, ngưỡng và quy tắc kết luận không đổi. Phần này ghi TRƯỚC khi đo lại; số và kết luận ở các ý sau.
+  - **Sai lệch phương pháp của b9 (mục 4 của Codex, đúng).** 7.1 đăng ký hai khối `miss`/`hit` của phần trượt cache với
+    "thứ tự đảo theo vòng". `run.sh` của b9 chạy mỗi vòng ngoài bằng một tiến trình mới `frame_report path --rounds 1`,
+    nên vòng trong của ví dụ luôn là 0: ở cả 5 vòng của `path-b9-p1` và `path-b9-p2`, khối `miss` luôn chạy trước khối
+    `hit`; thứ tự cảnh của phần `hit` (mã định xoay theo vòng, 7.1 không đăng ký) luôn là nền, H1, H2, H3. Hai lượt này
+    **bỏ vì sai lệch thứ tự**: không dùng cho kết luận nào; số giữ nguyên văn ở `WP-PATH-perf.md`. Đăng ký 7.1 không sửa.
+    Sửa kit: `frame_report path --first-round <vòng ngoài>` (chỉ nhận ở chế độ `path`, mặc định 0; sáu chế độ cũ không
+    đổi), `run.sh` truyền `--first-round $i`, `parse.py` kiểm thứ tự khối, thứ tự cảnh và trường `round` mỗi vòng (sai ⇒
+    `PARSE_ERROR`). Lượt ABBA `Off`/`Auto` và kiểm thước đo không dùng chế độ `path`: không bị ảnh hưởng, không đo lại vì
+    mục này.
+  - **Kế hoạch đo lại** (cùng quy tắc 7.1): hai lượt mới `path-b9-pfix1`, `path-b9-pfix2` (`MODE=path`, 5 vòng), cây
+    `prepare.sh path` của commit kit đã sửa, home1 một mình (`OTHERS_START` = `OTHERS_END` = 0, `tải_ngoài` mỗi vòng; lượt
+    có tải ngoài ⇒ bỏ, chạy lại tên mới). Mọi hàng của chế độ `path` ở mục 7 (cache trúng, trượt cache, `ns ≤ u`, đếm `A`,
+    I-P9, I-P11, `create_buffer_init`) lấy theo hai lượt này, bằng `parse.py --path-verdict` đã sửa.
+  - **Kết quả kiểm từng mục của Codex** (kiểm trên mã thật trước khi sửa; mọi mục đúng, không mục nào bác):
+    1 `limit_verdict` bỏ khoá rỗng, `acount` lỗi vẫn ra ĐẠT (đúng); 2 `bframe`/`ip9` không đối chiếu tóm tắt (đúng); 3
+    probe I-P9 bỏ qua lỗi `render` và không dừng khi không hội tụ (đúng); 4 thứ tự `miss`/`hit` cố định (đúng, ý trên); 5
+    FAIL của trượt cache ghép chéo ca giữa Δ và probe (đúng); 6 lỗi `Budget` không tách khỏi lỗi khác, lỗi một phần không bị
+    bắt (đúng); 7 `CLK_TCK` = 0, trường thiếu hay sai kiểu làm parser ngã bằng ngoại lệ Python (đúng); 8 `prepare.sh` chép
+    probe từ worktree, không từ cây đã giải nén (đúng); 9 probe `tess` đo cả `format!`/`drop` (đúng); 10 fixture test không
+    nhất quán với log thật (đúng); 11 số cache trúng không kiểm `hits` = số path, `misses` = 0, không path bị bỏ (đúng); 12
+    biên dưới của dải gauge k = 0 (đúng, nay `≥ 0,25` là hở trên); 13 test đọc `NOISE`/`LOAD` bằng lát dòng `[43:45]` (đúng,
+    nay đọc bằng AST theo tên); 14 cột "Cách đo" của mục 7 ghi sai nguồn số (đúng, sửa ở `e4c994d`).
+  - **Commit** (nhánh `feat/wp-path-b9`, không push): `ff68ee1` (ví dụ `frame_report path`: `--first-round`, đếm lỗi
+    `Budget`), `f84157a` (probe dừng khi lỗi, chỉ đo lời gọi), `5de6825` (`run.sh` truyền vòng ngoài, `prepare.sh` chép probe
+    từ cây đã giải nén), `6dae9b9` (parser `path` dựng lại trên bảng khoá), `7fb3048` (định dạng probe `tess`), `e4c994d`
+    (ghi sai lệch và kế hoạch đo lại), `eb573fc`, `e147729` (ghi số), `2f0e27d` (sửa clippy, ý gate dưới). `src/` không đổi; ví dụ `frame_report` là mã ví dụ.
+  - **Bảng khoá của parser `path`** (chú thích ở đầu phần `path` của `parse.py`): mỗi hàng (cache trúng, trượt cache, `ns ≤
+    u`, đếm `A`, I-P9, I-P11, `create_buffer_init`) có (a) khoá bắt buộc (H1..H3; `stroke1k`, `stroke10k`, `stroke100k` và
+    khoá `:probe`; 30 ca `tess`; 13 ca `acount`; B1..B4), (b) số mẫu hợp lệ tối thiểu mỗi khoá (= `--rounds`, mặc định 5;
+    tất định: mọi vòng giống nhau), (c) trường và miền giá trị bắt buộc (schema mỗi loại dòng `PATHM`/`PATHP`: thiếu, thừa,
+    trùng, sai kiểu ⇒ `PARSE_ERROR`, mã 2), (d) điều kiện ĐẠT / KHÔNG ĐẠT / CHƯA ĐỦ DỮ LIỆU: khoá thiếu mẫu ⇒ CHƯA ĐỦ DỮ
+    LIỆU, trừ khi khoá khác của hàng đã đủ mẫu và vượt ngưỡng (⇒ KHÔNG ĐẠT); FAIL của trượt cache chỉ khi Δ và probe của
+    cùng một ca cùng vượt. Kiểm nhất quán thêm: thứ tự khối và cảnh theo vòng, trường `round`, 60 khung, `budget_errors ≤
+    errors ≤ frames`, khung `ip9`/`bframe` 1..N liền và khớp tóm tắt (khung cuối hết hoãn, `over` tính lại), `hits` = số
+    path, `misses` = 0, `dropped` = 0 ở khung trúng, `12V + 4I + 32P` = byte instance, B1..B3 `result=ok`.
+  - **Test**: `test_parse.py` của kit 162 test (1 bỏ qua: đọc `/proc` chỉ có trên Linux). Chạy trên kit cũ (`bff410b`):
+    `FAILED (failures=46, errors=33, skipped=1)`, tức 79 đỏ; trên kit mới: `OK (skipped=1)`. Phản ví dụ hành vi, parser cũ
+    → mới: `acount` lỗi ĐẠT → CHƯA ĐỦ DỮ LIỆU; bỏ hết dòng `bframe`/`ip9` ĐẠT → `PARSE_ERROR`; khung `ip9` cuối còn hoãn ĐẠT
+    → `PARSE_ERROR`; FAIL ghép chéo ca KHÔNG ĐẠT → CHƯA ĐỦ DỮ LIỆU; lỗi khác `Budget` ở `stroke10k` ĐẠT → CHƯA ĐỦ DỮ LIỆU;
+    `CLK_TCK` = 0 và trường không phải số: ngoại lệ Python → `PARSE_ERROR` mã 2; `hits` = 0 ĐẠT → CHƯA ĐỦ DỮ LIỆU.
+  - **Log cũ `path-b9-p1`/`p2` đọc bằng parser mới** (chi tiết: `WP-PATH-perf.md`, mục "b9 fix1"): nghiêm ngặt ⇒
+    `PARSE_ERROR` (log cũ thiếu `budget_errors`, `culled`/`dropped`, `result`). Thêm ba trường theo giả định có bằng chứng
+    (A1, A2) và một giả định không kiểm được (A3), kiểm thứ tự bật ⇒ `PARSE_ERROR` ở thứ tự cảnh `hit` vòng 1 (đúng sai lệch
+    của mục 4); kiểm thứ tự tắt ⇒ 6 hàng ĐẠT, `create_buffer_init` BÁO SỐ, số giống từng chữ số. Kết luận cũ không bị lật
+    bởi các kiểm mới, nhưng vẫn không dùng vì sai lệch thứ tự.
+  - **Lượt đo lại** (home1, nối tiếp, chỉ `MODE=path bash changes/WP-PATH-perf/run.sh`): thử kit `path-b9f1-dry1`
+    (`REMOTE_EXIT=1`: `rustfmt --check` báo một dòng probe `tess` có từ b9; sửa ở `7fb3048`), `path-b9f1-dry2`
+    (`REMOTE_EXIT=0`, 2 vòng, không dùng số); `path-b9-pfix1` (17:36, loadavg 0,22 / 3,64) và `path-b9-pfix2` (18:00, 0,24 /
+    3,52): `OTHERS_START=0`, `OTHERS_END=0`, `LOAD_WAIT=ok`, `PARSE_RC=0`, `REMOTE_EXIT=0`, 5/5 vòng sạch, `tải_ngoài` 0,043–0,051
+    lõi; cùng SHA-256 `frame_report` (`e62d088c…aec0`). Kết luận hai lượt (`parse.py --path-verdict`, mã 0,
+    `PATH_DETERMINISTIC_SAME=1`):
+    - *Cache trúng* (≤ 100 ns/đỉnh): **ĐẠT**. Δ`encode_ns`/V pfix1 / pfix2: H1 18,08 [17,25..19,88] / 17,52 [17,10..18,80];
+      H2 7,08 / 6,99; H3 7,15 / 7,03 ns/đỉnh. Byte instance = `12V + 4I + 32P` ở H1..H3 (154.400 / 206.072 / 517.904 B),
+      mọi khung trúng `hits` = số path, `misses` = 0, 0 path bị bỏ. Báo thêm Δ(`encode_ns` + `upload_ns`)/V pfix1: 23,14 /
+      10,90 / 10,37 ns/đỉnh.
+    - *Trượt cache, nét Butt/Miter polyline* (≤ 2 µs/đoạn): **ĐẠT**. Δ`encode_ns`/đoạn: 1.000 đoạn 143,0 [141,8..152,9] /
+      145,9 [142,0..148,4]; 10.000 đoạn 126,8 / 126,1; probe `tessellate`: 125,9 / 125,7 và 114,8 / 114,9 ns/đoạn. 99.999
+      đoạn: **không áp dụng** (`U_PATH` từ chối, kiểm trước tiêu 10.008.000 đơn vị).
+    - *`ns ≤ u` (D-4)*: **ĐẠT**, 30/30 ca ở cả hai lượt. 14 ca nhận: ns/u trung vị 0,571–0,751 / 0,570–0,751 (lớn nhất
+      `poly-round-10k-s2`); lớn nhất qua vòng 0,928 / 0,815. 16 ca bị từ chối: 0,230–0,762. Báo thêm, không kết luận: ns/u
+      của lần lặp chậm nhất trong 30 lần lặp vượt 1 ở pfix1 `poly-fill-1k-s2` 1,012, `poly-round-1k-s2` 1,022,
+      `poly-round-10k-s2` 1,015, `bez-miter-10k-s2` 1,077, `bez-round-10k-s2` 1,040; pfix2 `poly-round-1k-s2` 1,014,
+      `bez-miter-1k-s1` 1,015, `bez-miter-10k-s2` 1,075 (b9 cũ: một ca). Vì sao lần chậm nhất cao hơn b9 chưa rõ (không đo
+      riêng); xem mục quan sát.
+    - *Đếm `A`* (≤ 170 ns/bước): **ĐẠT**, 13/13 ca. 57,8 (`poly-fill-1k-s2`) đến 125,3 / 124,7 ns/bước (`bez-fill-10k-s2`),
+      lớn nhất qua vòng 126,2 / 125,5; vòng 99.999 đỉnh 110,4 / 109,9.
+    - *I-P9*: **ĐẠT** (tất định, giống nhau ở 10 vòng): công lớn nhất mỗi khung B1 3.997.826, B2 3.955.800, B3 3.989.400,
+      B4 749.300 (cận 6.996.980 / 4.416.400 / 8.947.700 / 36.000.000), 0 khung vượt; mọi khung B1..B3 `render` `ok`.
+      **I-P11 ĐẠT**: B1 50, B2 6, B3 100 khung cho 100 path, app tự xin 0, Σ hoãn 2.450 / 215 / 4.950, Σ bỏ 0. Báo số
+      pfix1 / pfix2: `frame_ns` lớn nhất B1 74,37 / 71,38, B2 190,46 / 180,56, B3 906,08 / 918,04 ms; `encode_ns` lớn nhất
+      B1 8,85 / 8,89, B2 11,24 / 9,28, B3 83,19 / 88,45 ms; `upload_ns` lớn nhất 0,69 / 0,68, 1,71 / 1,62, 47,50 / 47,96 ms.
+      B4 (`reject`): 60/60 khung lỗi, cả 60 là `Budget`, 600 path bị bỏ; p50 `encode_ns` 0,549 / 0,537 ms, `render` 0,590 /
+      0,590 ms.
+    - *`create_buffer_init`* (báo số): Δ`upload_ns` H1 31,7 / 31,8 µs/khung (215,5 / 215,7 µs/MiB), H2 38,4 / 37,9 (195,3 /
+      192,7), H3 73,6 / 73,0 (149,0 / 147,9); +3 buffer mỗi khung có path.
+    - So với b9 cũ: mọi kết luận giữ nguyên; số trong khoảng dao động của b9 (vd. H1 18,1 / 17,5 so 18,1 / 18,6; nét
+      1.000 đoạn 143,0 / 145,9 so 149,3 / 142,5).
+  - **Giai đoạn C, hai hàng ABBA chưa đủ dữ liệu** (CPU `render` ở `Off`, lượt `Auto`): 9 cặp (lượt, khoá) không phân giải;
+    8 cặp chỉ do (ii) IQR A/A' trên vòng sạch vượt ±2 % dù đủ ≥ 8 vòng sạch; 1 cặp (`vp:render:M4`, lượt 2: 7 vòng sạch
+    A/A') có cả (i) thiếu vòng và (ii). Bề rộng IQR A/A' 2,40–3,88 điểm %, sát hoặc vượt 4 điểm của "±2 %"; 2–12 trong 24
+    vòng mỗi nhãn có hai lần chạy cùng nhị phân chênh > 3 %. (ii) chiếm ưu thế ⇒ **không đăng ký, không đo thêm**; hai hàng
+    giữ CHƯA ĐỦ DỮ LIỆU (bảng số: `WP-PATH-perf.md`, mục "b9 fix1"). Không nới `NOISE` hay IQR. Đề xuất PM: (a) chấp nhận
+    hai hàng ở trạng thái chưa đủ dữ liệu kèm số này (trung vị A/B −0,68..+1,65 %, không khoá nào vượt); hoặc (b) đo ở
+    máy/adapter có sàn nhiễu A/A' thấp hơn (GPU thật, nợ #116) thay vì thêm vòng trên llvmpipe home1.
+  - **Quan sát thêm cho PM**: probe `tess` sau sửa (chỉ đo lời gọi) có lần lặp chậm nhất ns/u 1,01–1,08 ở 5 / 3 ca (hàng
+    `ns ≤ u` kết luận theo trung vị như 7.1, nên vẫn ĐẠT). Nếu PM muốn biên an toàn cho cả lần lặp chậm, cần quyết ở bước
+    sau (vd. hệ số của mô hình công), không sửa ở vòng này.
+  - **Gate cuối** (sau khi đo): `pathb9f1-gate1` **đỏ** (`REMOTE_EXIT=101`): clippy `manual_is_multiple_of` ở
+    `round % 2 == 0` của `frame_report path` (`ff68ee1`; hai lượt thử kit chỉ chạy clippy trên cây probe, không trên ví
+    dụ). Sửa ở `2f0e27d` (`round.is_multiple_of(2)`, cùng nghĩa: thứ tự khối không đổi, nên số của `pfix1`/`pfix2`, đo bằng
+    nhị phân trước sửa, vẫn dùng được; SHA-256 `frame_report` của cây mới sẽ khác `e62d088c…`). `pathb9f1-gate2` ở
+    `2f0e27d` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`,
+    doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến
+    trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (162 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua
+    `tail` hay `grep`. 37 nhóm test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9). 0 dòng `FAILED`, `Traceback`,
+    `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked` (test chủ ý gây panic có sẵn), 15 `SKIPPED-CAPABILITY`: như
+    b9. 34 dòng `error` là 17 doctest `compile fail` (cả 17 `ok`). Commit này (chỉ tài liệu) ghi sau gate.
+- 2026-12-20, **b9 fix2: vòng sửa sau Codex `pathb9-r2`** (không chặn; 6 nên sửa, 4 nhỏ; cùng một lớp lỗi: kit và parser
+  nhận dữ liệu không nhất quán rồi vẫn kết luận ĐẠT). Mã sản phẩm, `Cargo.*`, `.github`, golden không đổi (`git diff
+  74d539b -- crates/macon-engine/src Cargo.toml Cargo.lock .github` rỗng), không dòng `pub` mới; đăng ký 7.1, ngưỡng và
+  quy tắc kết luận không đổi. **Không đo thêm**: không hàng nào thành KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU khi đọc lại.
+  - **Cách sửa: bảng ràng buộc chéo** (đầu phần "Chế độ `path`" của `parse.py`). Với mỗi loại dòng của log (`OTHERS_*`,
+    ảnh chụp, `PATHM hit|miss|reject|bframe|bsum`, `PROBE hitv|tess|acount|ip9|ip9sum`) và mỗi trường: kiểu, miền, quan hệ
+    với trường khác cùng dòng, với dòng khác (cùng vòng; chi tiết với tóm tắt; cùng ca qua các vòng), với đăng ký 7.1
+    (scale, kịch bản, cận, số vòng). Mỗi ô có mã (`CROSS_RULES`, 56 ô: 42 E log sai ⇒ `PARSE_ERROR` mã 2; 10 D lệch tất
+    định ⇒ mã 1, khoá CHƯA ĐỦ DỮ LIỆU; 3 I không dùng số ⇒ khoá CHƯA ĐỦ DỮ LIỆU; 1 V `--path-verdict` chỉ với 5 vòng) và
+    đúng một đột biến trong `test_parse.py` (`CrossRuleTest`: đòi đúng mã thoát và đúng mã ô; kiểm phủ tập mã). Parser
+    viết lại phần kiểm theo bảng, không vá từng chỗ.
+  - **Kiểm từng mục của Codex** (trên mã thật trước khi sửa; không mục nào bác). Phản ví dụ trên parser cũ (`74d539b`,
+    log dạng fix1): 1 `bound=999999999` ở mọi dòng `ip9`/`ip9sum` ⇒ mã 0, `ip9` ĐẠT (đúng); 2 `bframe` B3 `scale=1` ⇒ mã 0
+    ĐẠT (đúng); 3 `poly-miter-1k-s2` `scale=1` ⇒ mã 0 ĐẠT (đúng); 4 probe `tess`/`acount` ghi đè `units`, kết quả, `A`
+    mỗi lần lặp, không so (đúng, đọc mã); 5 `same()` trả `None` khi lệch, trùng với "không có số": V ví dụ H1 đổi ở một
+    vòng ⇒ mã 1 nhưng `hit` vẫn ĐẠT (đúng); 6 `OTHERS_START=1` ⇒ mã 0 ĐẠT, parser không đọc dòng này (đúng); 7 `result=err
+    verts=123 indices=-` ⇒ mã 0 ĐẠT (đúng); 8 trung vị probe `xs[len/2]` khác `statistics.median` của parser khi số lần
+    chẵn (đúng, đọc mã); 9 test `run.sh` chỉ so chuỗi (đúng); 10 docstring "chép NGUYÊN" mâu thuẫn với sửa fix1 ở gauge
+    (đúng).
+  - **Sửa**: 1 probe in `cap1`, `cap2` (hai `min(u, U_PATH)` lớn nhất, hàm `top_two`), parser tính lại `bound = 4.000.000
+    + cap1 + cap2` và kiểm `cap2 ≤ cap1 ≤ U_PATH`, `cap1 + cap2 ≤ sum_caps ≤ cap1 + (paths − 1)·cap2`; log fix1 (không cap)
+    chỉ đọc với `--fix1-log`, khi đó cận phải nằm trong khoảng suy từ `sum_caps`. 2 scale đăng ký từng kịch bản
+    (`BURST_SCALES`, B3 = 2), kiểm mọi `bframe`; fixture test B3 = 2. 3 scale `tess` = hậu tố `-s1`/`-s2`, scale, tol,
+    verts, indices vào bộ tất định. 4 probe gom kết quả từng lần lặp sau `elapsed()`, `same_every_rep` panic khi khác
+    (bản test thoát khác 0 ⇒ `RUN_FAILED` ⇒ `PARSE_ERROR`). 5 dấu lệch riêng `DIFF` (in `≠`), lệch ⇒ khoá CHƯA ĐỦ DỮ
+    LIỆU và mã 1 (`hit`, `tess`, `acount`, `ip9` gồm cả chuỗi khung, `ip11` gồm cả Σ hoãn/bỏ). 6 `run.sh` ghi
+    `OTHERS_START`/`OTHERS_END` vào log bench (đầu ra đầy đủ có đúng một dòng mỗi loại), in `RUN_ELIGIBLE=1` hay
+    `RUN_ELIGIBLE=0 ...` và thoát mã 10 riêng trước parser ("chạy xong" `BENCH_RC=0` tách khỏi "dùng được"); parser kiểm
+    (`machine_check`, mọi chế độ kể cả ABBA và gauge): đúng một dòng mỗi loại, START trước vòng đầu, END sau vòng cuối,
+    cả hai 0; kiểm tải từng vòng giữ nguyên. 7 nhánh `ok`/`err` của `tess` kiểm riêng (ok: verts, indices > 0, indices
+    chia hết cho 3, `u_full = units ≤ U_PATH`; err: cả hai `-`, `u_full` `-` hay > `U_PATH`). 8 trung vị probe = trung bình
+    hai phần tử giữa khi chẵn, in số thực, parser nhận `ns_median` số thực; test Rust `kit_*`. 9 `run.sh` tách phần hàm
+    (`RUN_SH_FUNCTIONS_ONLY=1 source run.sh` chỉ nạp hàm); test hành vi: lịch vòng bằng `parse.schedule`, `bench` phân
+    loại thành công / `RUN_FAILED` / `RUN_TIMEOUT` (taskset giả, `RUN_TIMEOUT=1`), lọc tiến trình khác, đếm dòng, cổng
+    `eligible`; mọi tiến trình con có hạn 60 s; giới hạn khung và phân loại kết quả I-P9 là hàm thuần `ip9_next`,
+    `ip9_result` có test Rust. Test chuỗi còn giữ, có lý do ghi trong test: thân lượt đo (cần cây dựng, cargo, taskset,
+    `/proc` của home1), `frame_report.rs` (ví dụ `test = false`, Cargo.toml không được đổi), khoảng đo của probe. 10
+    docstring nêu phần kế thừa từ WP-MSAA và đúng hai chỗ khác (cận mở k = 0 ở fix1, `OTHERS_*` ở fix2). Thêm: lượt đo
+    chạy bản test với `--skip kit_` để tiến trình đo vẫn chỉ gồm `perf_probe_tess`, `perf_probe_frame` như fix1.
+  - **Tự soát `frame_report.rs` phần `path`** (Codex không xem vì diff bị cắt), theo bảng: `--first-round` chỉ nhận ở
+    `path` (chế độ khác ⇒ lỗi tham số); `round = first_round + vòng trong` ở `hit`/`miss`/`reject`; thứ tự khối `miss`/`hit`
+    theo `round.is_multiple_of(2)`, thứ tự cảnh xoay theo `round` (parser kiểm cả hai, ô `fr.order`); `errors` đếm mọi
+    `Err`, `budget_errors` chỉ `Error::Budget` (ô `miss.errors`, `reject.errors`); khung khởi động bỏ qua lỗi (không vào
+    số); không adapter: `renderer()` in `SKIPPED` và không in `PATHM done` (log sai), `path_bursts` in `SKIPPED` rồi
+    `PATHM done` vẫn in nên log thiếu `bsum` (log sai) và nay còn bị ô `run.skipped` bắt trực tiếp; scale `bframe` in từ
+    fixture (ô `bframe.scale`); V đóng của `hit` từ fixture (ô `hit.verts`); p50 qua `Percentiles` (hạng gần nhất).
+    Không thấy lỗi mới; không sửa.
+  - **Đọc lại log cũ bằng parser cuối** (chi tiết: `WP-PATH-perf.md`, mục "b9 fix2"). Log fix1 không có hai dòng `OTHERS_*`
+    trong log bench (chỉ in ra stdout) và không có `cap1`, `cap2`: đọc đầu ra ĐẦY ĐỦ của `run.sh` (bằng chứng `OTHERS_START=0`,
+    `OTHERS_END=0` nằm trong chính đầu ra gốc), với `--fix1-log`. `pfix1` + `pfix2`: mã 0, `PATH_DETERMINISTIC_SAME=1`, 6
+    hàng **ĐẠT** và `create_buffer_init` **BÁO SỐ**, KHÔNG ĐỔI; mọi bảng giống từng dòng đầu ra parser fix1. Cận I-P9 của
+    log thật nằm trong khoảng suy từ `sum_caps` ở cả bốn kịch bản; mọi ô E mới khác thoả không cần giả định. Log fix1
+    không chứng minh được: trung vị probe là phần tử giữa trên (không nhỏ hơn trung vị mới, nên ĐẠT theo nó vẫn ĐẠT) và các
+    lần lặp trong một vòng cùng kết quả (chỉ thấy lần cuối; giữa các vòng không lệch). ABBA `off1` + `off2b`, `auto1`,
+    gauge (loader dùng chung thêm `machine_check`): đầu ra giống hệt parser fix1, `VERDICT=CHƯA ĐỦ DỮ LIỆU`,
+    `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`, `GAUGE=PASS`, như trước.
+  - **Test**: kit `test_parse.py` 182 test (cục bộ Windows 1 bỏ qua: ảnh chụp `/proc` chỉ có trên Linux). Bộ test mới
+    (176 test lúc đó, chưa có test hành vi `run.sh`) chạy trên parser cũ: `FAILED (failures=160, errors=4)` (phần lớn vì
+    log giả nay có `cap1`, `cap2`); trên kit mới `OK (skipped=1)`. Test Rust
+    `kit_*` (6) là mới cùng hàm thuần mới (không có bản đỏ riêng: hàm chưa tồn tại trước sửa).
+  - **Commit** (nhánh `feat/wp-path-b9`, không push): `1fa24bd` (parser theo bảng, probe, `run.sh`, test), `9eff4ad` (lượt
+    đo bỏ qua test `kit_`), `0dd9227` (test số đoạn `miss`/probe), và commit tài liệu này.
+  - **Kiểm kit trên home1** (cây `prepare.sh path`, không đo): `pathb9-fix2-kit1` `REMOTE_EXIT=1` (`cargo fmt --check`: hai
+    chỗ xuống dòng ở probe, sửa trước `1fa24bd`), `pathb9-fix2-kit2` và `pathb9-fix2-kit3` `REMOTE_EXIT=0` (fmt, clippy
+    `-D warnings`, 6 `kit_` qua; bộ lọc của lượt đo liệt kê đúng 2 test).
+  - **Gate cuối** (ở `19ad597`): `pathb9f2-gate1` dừng tay khi clippy còn dựng phụ thuộc (hạn giờ của lệnh nền cục bộ
+    quá ngắn; chưa test nào chạy, kiểm sau đó không còn tiến trình cargo trên home1), không phải kết quả. `pathb9f2-gate2`
+    (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings` (gồm
+    `examples/`), doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh
+    giới kiến trúc: OK"), unittest `tools` (282 OK), unittest kit `WP-PATH-perf` (182 OK, 0 bỏ qua trên Linux: test ảnh
+    chụp `/proc` và test `bench` có chạy), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo
+    check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua `tail` hay `grep`. 37 nhóm test: **1.590 qua**, 0 đỏ,
+    **32 ignored** (như b9 fix1). 0 dòng `FAILED`, `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`,
+    15 `SKIPPED-CAPABILITY`, 34 dòng `error` (17 doctest `compile fail`, cả 17 `ok`): như b9 fix1. Dòng `check_user_docs: 1
+    vi phạm` giữa đầu ra là của test `tools` (dữ liệu giả), lượt kiểm thật in `OK`. Commit này (chỉ tài liệu) ghi sau gate.
+- 2026-12-20, **b9 fix3: vòng sửa sau Codex `pathb9-r3`, thiết kế lại phần kiểm chứng** (1 chặn, 6 nên sửa, 3 nhỏ; cùng
+  lớp lỗi với r1 và r2: kit hay parser nhận dữ liệu không hợp lệ rồi kết luận sai). Mã sản phẩm, `Cargo.*`, `.github`,
+  golden không đổi (`git diff c206c01 -- crates/macon-engine/src Cargo.toml Cargo.lock .github` rỗng), không dòng `pub`
+  mới; đăng ký 7.1, ngưỡng và quy tắc kết luận không đổi. **Không đo thêm.**
+  - **Vì sao thiết kế lại.** Đây là vòng thứ ba của cùng một lớp lỗi. r1 vá từng chỗ; r2 thêm bảng ràng buộc chéo, mỗi ô
+    một đột biến. Cả hai chỉ khoá đúng ca mà người viết nghĩ ra, nên mỗi vòng review lại tìm ra ca mới. Fix3 thêm một
+    lớp kiểm không do người chọn ca (`test_property.py`):
+    - bộ sinh log hợp lệ có đáp án biết trước, sinh ở dạng cấu trúc rồi mới in ra văn bản;
+    - mô hình tham chiếu viết lại độc lập từ 7.1/7.3 và bảng ràng buộc chéo, không gọi mã parser;
+    - đột biến hoá tự động, mỗi lần MỘT biến đổi (văn bản, trường, hai lượt), cộng lượt quét có hệ thống mọi lớp
+      trường với giá trị đúng kiểu gần giá trị cũ;
+    - định luật: (a) từ chối, (b) không tốt hơn gốc ở mọi hàng, (c) đúng kết luận gốc cho trường vô nghĩa; không lỗi nội
+      bộ. Hai danh sách khai tường minh, mỗi mục có lý do, chờ PM duyệt: `MEANINGLESS` (25 trường chỉ báo số hay không
+      dùng) và `LEGIT_BETTER` (8: bộ lọc nhiễu 7.3 của 7 số đo `render` ABBA; giá trị đầu của cột cây bench ở ảnh chụp
+      start vòng đầu, không có mốc trước).
+  - **Phần A, 10 mục của Codex: cả 10 ĐÚNG**, không mục nào bác; mỗi mục test đỏ trên mã cũ, xanh sau sửa. 1 `prepare.sh`
+    từ chối thư mục ra rỗng, tương đối, `/`, trong repo, đã có, cha chưa có, trước mọi lệnh git; tạo bằng `mkdir` không
+    `-p`; `rm -rf` chỉ dưới thư mục đã kiểm (`b01cd55`). 2 số học hữu tỉ chính xác ở mọi phép so với ngưỡng (`00b9ae5`).
+    3 từ chối cùng một lượt truyền hai lần: cùng tệp, bản chép, cùng ảnh chụp start đầu [run.distinct] (`4f03d92`).
+    4 dòng kết thúc theo từng nhóm probe [probe.order] (`0f13b06`). 5 tính nhất quán của probe trước hàng `miss`; probe
+    lệch không xác nhận gì (`fc99409`). 6, 7 `run.sh` phân loại tiến trình theo tên chương trình từ `/proc`, không in dòng
+    lệnh (`42fc9dc`). 8 `reps` lẻ ⇒ `ns_median` nguyên [tess.median, acount.median] (`3d4c55d`). 9 số tải của lượt dùng
+    (`7b9b610`). 10 dòng máy đọc trong khối mã sau bảng, ở mọi chế độ và trong `WP-PATH-perf.md` (`c9fcb0e`, `372250e`).
+  - **Phần B, kết quả** (seed `20261220`, in ra; seed 1, 2, 3 cũng sạch): parser = mô hình trên 350 log ABBA và 350 log
+    `path`; 4.116 biến đổi (ABBA 1.085, `path` 1.220, quét `path` 1.811 trên 119 lớp trường), 0 vi phạm sau sửa.
+    **Lỗi mới định luật tìm thấy: 2, đã sửa cả 2**:
+    - dòng đầu phần ABBA nhân đôi vẫn mã 0 ⇒ `[abba.sections]` (`3faa18a`);
+    - ảnh chụp hỏng mà đúng dạng làm kết luận TỐT LÊN (`CLK_TCK=1e30`, cột cây bench về 0, uptime lùi) ⇒ bốn ô E
+      `[snap.clk]` (`CLK_TCK` = 100), `[snap.tree]` (Δcây ≤ Δbusy), `[snap.order]` (không lùi giữa hai vòng),
+      `[snap.cpus]` (số CPU suy ra gần cùng một số nguyên ở mọi vòng) (`a544e93`).
+
+    Bảng ràng buộc chéo: 64 ô (49 E, 10 D, 3 I, 2 V).
+  - **Tái tạo lỗi cũ ⇒ định luật đỏ.** 19 lỗi của r1, r2, r3 (r1.1 tính hai lỗi) (mục 2, 3, 4, 5, 8) và 2 lỗi mới, mỗi lỗi dựng lại trong một bản
+    chép `parse.py` ngoài repo, chạy cả `test_property.py` với `WP_PATH_PARSE`: mọi bản đều ĐỎ (bảng:
+    `WP-PATH-perf.md`, mục "b9 fix3"). Một ngoại lệ có lý do: riêng phần "`main` không bắt mọi ngoại lệ" của r1.7 không
+    quan sát được khi đứng riêng (parser hiện tại không còn lỗi nội bộ nào để bắt); lỗi gốc đầy đủ (`CLK_TCK` 0 không
+    kiểm và không bắt) thì đỏ. Lượt đầu, r2.1 (cận I-P9) và r2.7 (`tess` `err` có số đỉnh) KHÔNG đỏ, vì đột biến ngẫu
+    nhiên hiếm khi chạm hai trường đó. Đây là lỗ hổng của chính lớp kiểm; đã vá bằng lượt quét có hệ thống (`4346723`),
+    sau đó cả hai đỏ.
+  - **Đọc lại log cũ bằng parser cuối**: `pfix1` + `pfix2` (`--fix1-log`) mã 0, 6 hàng **ĐẠT**, `create_buffer_init`
+    **BÁO SỐ**; ABBA `off1` + `off2b` CHƯA ĐỦ DỮ LIỆU; `auto1` CHƯA ĐỦ DỮ LIỆU; thước đo PASS. **KHÔNG ĐỔI**: mọi dòng máy
+    đọc giống hệt parser ở `c206c01`. Luật ảnh chụp mới thoả trên log thật (`CLK_TCK` 100, số CPU suy ra 27,915..27,982).
+  - **Gate cuối** (ở `4346723`): `pathb9f3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`): `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, `check_boundaries.py`, unittest `tools`, unittest kit `WP-PATH-perf` (gồm `test_property.py`), CODEMAP `--check`, `check_user_docs.py`, wasm `cargo check` và `cargo check --tests` với `-D warnings`, nối bằng `&&`, không lọc qua `tail` hay `grep`. 37 nhóm
+    test: **1.590 qua**, 0 đỏ, **32 ignored** (như b9 fix2); unittest `tools` 282 OK, unittest kit 213 OK. 0 dòng `FAILED`,
+    `Traceback`, `SKIPPED:`, `HANG:`, `UNMEASURED-MODEL-GAP`; 31 `panicked`, 15 `SKIPPED-CAPABILITY` như b9 fix2. Commit này
+    (chỉ tài liệu) ghi sau gate.
+  - **Commit** (nhánh `feat/wp-path-b9`, không push): `b01cd55`, `00b9ae5`, `4f03d92`, `0f13b06`, `fc99409`, `42fc9dc`,
+    `3d4c55d`, `c9fcb0e`, `372250e`, `7b9b610` (phần A); `3faa18a`, `a544e93`, `dbfb626`, `4346723` (phần B); và commit
+    tài liệu này.
+- 2026-12-20, **b9 fix4: mục chặn của Codex `pathb9-r4`** (ĐÚNG: sau `git archive`, `changes` là symlink thì `rm -rf` của `remove_under` xoá ngoài cây đo): `prepare.sh` không còn lệnh xoá nào; kit của A loại ngay trong archive (`:(exclude)changes/WP-PATH-perf`), kit của HEAD giải nén vào thư mục riêng vừa tạo; trước mọi lệnh ghi, chép, vá, `guard` từ chối đường dẫn có thành phần symlink hay `realpath` ra ngoài thư mục ra; giữ mọi kiểm của fix3. `PrepareTreeTest` (repo git tạm, symlink tới thư mục có canary ngoài cây đo): 4 đỏ trên script cũ (canary bị xoá, `frame_report.rs` và probe ghi ra ngoài; `.bench` chỉ khác thông báo), xanh sau sửa. Các mục nên sửa, nhỏ của r4 chưa sửa (PM ghi thành giới hạn hay issue).
+- 2026-12-20, **b9 fix5: hai mục chặn của Codex sau fix4** (cả hai ĐÚNG): định danh lượt lấy từ giá trị đã đọc của ảnh chụp (`472ca4c`); `run.sh` ghi dòng `KIT_META` (cấu hình, SHA A/B/công cụ, băm kit, số vòng) ở đầu log bench, `parse.py` đòi dòng này ở mọi chế độ, kiểm cấu hình theo kết luận và đòi hai lượt cùng metadata; log cũ chỉ đọc qua `--legacy-log`, ra dòng `LEGACY_`, không là bằng chứng nghiệm thu, nên mọi lượt đo b9 trước đó thành lịch sử và PM đo lại (`1959fd6`, `b494447`; chi tiết ở `WP-PATH-perf.md`, mục "b9 fix5").
+- 2026-12-20, **b9 fix6, fix7: QC `pathb9-fix5`, `pathb9-fix6` r2** (chi tiết ở `WP-PATH-perf.md`, mục "b9 fix6" và "b9 fix7"). **Quy trình nghiệm thu** (fix7): kết luận của một hàng (7.1: "ĐẠT khi và chỉ khi `VERDICT=ĐẠT`") chạy bằng `parse.py` của kit ĐÃ ĐO, tức `parse.py` trong cây đo hay của worktree ở SHA `tools` của dòng `KIT_META` (`git -c core.autocrlf=false worktree add <thư mục> <tools>`); kit khác ⇒ [meta.kit]. Hai cách đọc chỉ để tham khảo, không bao giờ là kết luận: `--legacy-log` (dòng `LEGACY …`, mã 3/4) và `--allow-kit-mismatch` (fix7: dòng `KIT-MISMATCH …`, mã 5/6; fix6 còn in `VERDICT=` và trả 0). Fix7 thêm ô [snap.span] (bộ đếm liền với uptime qua khoảng giữa hai vòng: log ghép thật dịch uptime và cây một hằng không còn lọt).
+- 2026-12-22, **b9 fix8: băm mọi đầu vào thật của lượt đo** (`WP-PATH-perf.md`, mục "b9 fix8"). `KIT_META` lên `meta=2`, thêm `inputs=` (bảng tự sinh từ dep-info của nhị phân được đo, cấu hình dựng, `rustc -vV`); `prepare.sh` so `rust-toolchain*`, `.cargo`, `build.rs` và ghi manifest; `run.sh` từ chối cây sai khác một byte. Không đo thêm. Số cũ còn hiệu lực (nhị phân dựng lại trùng từng byte); hai hàng CPU `Off`, `Auto` vẫn phải đo lại vì chưa đủ dữ liệu.
+- 2026-12-22, **b9 fix9: năm mục của issue #176** (`WP-PATH-perf.md`, mục "b9 fix9"): thứ tự phần và vòng của log, số lần lặp của probe theo `TARGET_NS`, phân loại tiến trình theo `argv` thật và chọn lõi theo affinity, mỗi log đọc một lần, `U_PATH` dùng chung. Không đo thêm; parser mới cho đầu ra giống từng byte trên mọi log thật, nên số cũ giữ nguyên hiệu lực như ở fix8. `parse.py` đổi SHA-256: #203 phải ghim lại.
+- 2026-12-23, **b9 đo lại hai hàng CPU `Off`, `Auto`: đăng ký, ghi TRƯỚC khi đo.** Quy tắc, ngưỡng, số vòng của 7.1 không đổi; kit là bản fix9, không sửa (bình luận PR #171 về `path_fixtures.rs` đã xử lý ở fix8: `inputs=`).
+  - Bốn lượt, đúng thứ tự: `gauge-1` (6 vòng), `off-1`, `off-2` (24 vòng mỗi lượt), `auto-1` (24 vòng, MỘT lượt như 7.1). A `9e3c9eb`, B `78b0fb4`. Cả bốn cây dựng trước khi đo, từ chính commit ghi dòng này. Tên cổng có chữ `measure` (home1 chạy độc quyền), các lượt nối tiếp.
+  - `gauge-1` không `GAUGE=PASS` ⇒ không chạy ABBA. Chỉ chạy lại một lượt khi nó không dùng được theo quy tắc sẵn có (`RUN_ELIGIBLE=0`, `RUN_FAILED`, lượt bị ngắt), không bao giờ vì kết luận; mọi lượt bỏ đều được ghi. `LOAD_WAIT=timeout` không tự nó loại lượt, nhưng phải nêu.
+  - Kết luận chỉ từ các lượt mới, bằng `parse.py` trong cây đo: `--verdict off-1 off-2`, `--verdict-one auto-1`. Không gộp với lượt cũ. Dự kiến trước: phân tích giai đoạn C của fix1 cho thấy nhiễu A/A' của llvmpipe nằm sát biên ±2 %, nên CHƯA ĐỦ DỮ LIỆU vẫn là kết quả có thể xảy ra và sẽ được ghi đúng như vậy.
+- 2026-12-23, **b9 đo lại: kết quả** (`WP-PATH-perf.md`, mục "b9 đo lại"). `GAUGE=PASS`. `Off` (`off-1c`, `off-2b`): `VERDICT=CHƯA ĐỦ DỮ LIỆU`, 5/7 khoá ĐẠT, còn `render:GpuTimings` (lượt 2) và `vp:render:M4` (lượt 1). `Auto` (`auto-1`): `VERDICT_ONE=CHƯA ĐỦ DỮ LIỆU`, 6/7 khoá ĐẠT, còn `render:GpuTimings`. Không khoá nào KHÔNG ĐẠT; không hàng nào được gọi là đạt.
+  - Ba cặp (lượt, khoá) chưa phân giải đều đủ vòng sạch, chỉ hỏng ở IQR A/A' vượt ±2 %. Không chạy thêm lượt.
+  - Bỏ ba lượt, đều vì lý do có trước khi thấy số: `off-1` (`OTHERS_START=17`), `off-1b` và `off-2` (PM dừng để nhường máy).
+  - Còn chờ: PM quyết cách đóng hai hàng này; phần RTX (#116) chờ chủ dự án.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
