@@ -19,6 +19,7 @@ mod gpu_slot;
 mod input;
 mod menu;
 mod opening;
+mod suspend;
 mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -28,6 +29,7 @@ use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
 use self::menu::MenuQueue;
 use self::opening::Opening;
+use self::suspend::SuspendHost;
 #[cfg(target_arch = "wasm32")]
 pub use self::web::run_on_canvas;
 use crate::error::Error;
@@ -835,43 +837,6 @@ impl<A: App> Runner<A> {
         self.alarm.set(next);
     }
 
-    /// Ứng dụng chạy lại sau `suspended`: tạo lại bề mặt nếu đã thả, báo cỡ và hệ số tỉ lệ hiện tại (có thể đã đổi trong lúc
-    /// treo mà không có sự kiện nào), thay bộ vẽ nếu GPU mất trong lúc treo hoặc bề mặt không tạo lại được, rồi xin một
-    /// khung. Không bị treo trước đó thì không làm gì.
-    fn resume_window(&mut self, event_loop: &ActiveEventLoop) {
-        let now = SystemClock.now();
-        let Some(gfx) = self.state.as_mut() else {
-            return;
-        };
-        if !self.loop_state.set_suspended(false, now) {
-            return;
-        }
-        gfx.gpu.resume(now);
-        let physical = self.frame.physical_size(&*gfx.window);
-        self.loop_state.set_minimized(!has_area(physical), now);
-        let renderer = gfx.gpu.renderer_mut();
-        let failed = renderer.and_then(|r| r.restore_surface(physical.width, physical.height));
-        let scale = gfx.window.scale_factor();
-        let resized = PlatformEvent::Resized {
-            size: physical_to_logical(physical, scale),
-            scale_factor: scale as f32,
-        };
-        self.update_pressure(event_loop, now);
-        let events = [resized]
-            .into_iter()
-            .chain(failed.map(PlatformEvent::Frame));
-        if !event_loop.exiting()
-            && !dispatch_in_order(events, |event| self.dispatch_event(event_loop, event))
-        {
-            // TRƯỚC khung: khung vẽ bằng bộ vẽ đã hỏng chỉ báo thêm lỗi.
-            self.serve_gpu(event_loop);
-            if !event_loop.exiting() {
-                self.request_frame();
-            }
-        }
-        self.arm_alarm();
-    }
-
     /// Lúc phải thức để thử tạo lại GPU đã mất; đang treo thì không có.
     fn next_gpu_attempt(&self) -> Option<Instant> {
         self.state.as_ref()?.gpu.next_attempt()
@@ -886,10 +851,15 @@ impl<A: App> Runner<A> {
 
     /// Thay bộ vẽ nếu GPU đã mất (`serve_gpu`). Gọi giữa hai sự kiện.
     fn serve_gpu(&mut self, event_loop: &ActiveEventLoop) {
-        serve_gpu(&mut WindowHost {
+        serve_gpu(&mut self.host(event_loop));
+    }
+
+    /// Vòng lặp này nhìn từ `gpu_slot` và `suspend`.
+    fn host<'r>(&'r mut self, event_loop: &'r ActiveEventLoop) -> WindowHost<'r, A> {
+        WindowHost {
             runner: self,
             event_loop,
-        });
+        }
     }
 
     /// Xin một khung ngoài lượt xử lý sự kiện (hẹn giờ, `Proxy`, GPU vừa có lại); cửa sổ đang ẩn thì giữ lại
@@ -909,7 +879,7 @@ impl<A: App> Runner<A> {
     }
 }
 
-/// Vòng lặp cửa sổ nhìn từ việc thay bộ vẽ.
+/// Vòng lặp cửa sổ nhìn từ việc thay bộ vẽ, treo và chạy lại.
 struct WindowHost<'r, A: App> {
     runner: &'r mut Runner<A>,
     event_loop: &'r ActiveEventLoop,
@@ -951,6 +921,38 @@ impl<A: App> GpuHost for WindowHost<'_, A> {
     }
 }
 
+impl<A: App> SuspendHost for WindowHost<'_, A> {
+    fn mark_suspended(&mut self, suspended: bool, now: Instant) -> bool {
+        self.runner.state.is_some() && self.runner.loop_state.set_suspended(suspended, now)
+    }
+
+    fn cancel_touch(&mut self) -> Vec<PlatformEvent> {
+        self.runner.touch.cancel()
+    }
+
+    fn measure(&mut self, now: Instant) -> Option<((u32, u32), PlatformEvent)> {
+        let window = &self.runner.state.as_ref()?.window;
+        let physical = self.runner.frame.physical_size(&**window);
+        let scale = window.scale_factor();
+        self.runner
+            .loop_state
+            .set_minimized(!has_area(physical), now);
+        let resized = PlatformEvent::Resized {
+            size: physical_to_logical(physical, scale),
+            scale_factor: scale as f32,
+        };
+        Some(((physical.width, physical.height), resized))
+    }
+
+    fn update_pressure(&mut self, now: Instant) {
+        self.runner.update_pressure(self.event_loop, now);
+    }
+
+    fn arm_alarm(&mut self) {
+        self.runner.arm_alarm();
+    }
+}
+
 /// Mốc sớm hơn trong hai mốc, bỏ qua mốc không có.
 fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     a.into_iter().chain(b).min()
@@ -964,7 +966,7 @@ fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
-            self.resume_window(event_loop);
+            suspend::resume(&mut self.host(event_loop));
             return;
         }
         // Web: đang chờ bộ vẽ đầu tiên, `user_event` đi tiếp.
@@ -981,22 +983,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     /// Chỉ di động (và web) phát sự kiện này; desktop thì không bao giờ.
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        let now = SystemClock.now();
-        if self.state.is_none() || !self.loop_state.set_suspended(true, now) {
-            return;
-        }
-        // Không còn cửa sổ gốc để tạo bộ vẽ: lịch phục hồi GPU chờ tới `resume_window`.
-        if let Some(gfx) = self.state.as_mut() {
-            gfx.gpu.suspend(now);
-        }
-        // Lần chạm đang dở có thể không bao giờ có sự kiện nhấc ngón.
-        let cancelled = self.touch.cancel();
-        dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event));
-        // Kể cả khi ứng dụng vừa thoát: bề mặt không được sống qua callback này.
-        if SUSPEND_DROPS_SURFACE && let Some(renderer) = self.renderer_mut() {
-            renderer.release_surface();
-        }
-        self.arm_alarm();
+        suspend::suspend(&mut self.host(event_loop), SUSPEND_DROPS_SURFACE);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
@@ -1091,7 +1078,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     },
                 );
             }
-            // Không có bề mặt để vẽ; `resume_window` luôn xin một khung.
+            // Không có bề mặt để vẽ; `suspend::resume` luôn xin một khung.
             WindowEvent::RedrawRequested if self.loop_state.is_suspended() => {}
             WindowEvent::RedrawRequested => {
                 // GPU đang mất thì không có khung nào để vẽ.

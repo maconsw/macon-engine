@@ -28,6 +28,13 @@ pub(super) struct HeadlessResources {
     /// Bộ vẽ đã dùng sổ cái của runner chưa. Bộ vẽ tạo giữa `App::event` còn dùng sổ riêng, vì `Context` đang mượn sổ của
     /// runner.
     attached: bool,
+    /// GPU đang mất theo kịch bản (`InputScript::with_gpu_loss`), từ `lose` tới `restore`.
+    lost: bool,
+}
+
+/// Lý do của lần mất GPU theo kịch bản.
+pub(super) fn scripted_loss() -> Error {
+    Error::DeviceLost("simulated".into())
 }
 
 impl HeadlessResources {
@@ -37,7 +44,30 @@ impl HeadlessResources {
             config,
             budget: None,
             attached: false,
+            lost: false,
         }
+    }
+
+    /// GPU mất: tới `restore`, mọi lời gọi texture trả lỗi như ở cửa sổ, và không bộ vẽ nào được tạo.
+    pub(super) fn lose(&mut self) {
+        self.lost = true;
+        if let Some(renderer) = &self.renderer {
+            renderer.simulate_device_lost();
+        }
+    }
+
+    /// Có GPU lại: thay bộ vẽ, thả cái cũ TRƯỚC rồi mới tạo cái mới như cửa sổ. Tạo ngay chứ không đợi khung đầu, để lỗi tạo lộ ra
+    /// ở đây. Chưa từng có bộ vẽ thì không tạo: ứng dụng không vẽ vẫn không cần adapter.
+    pub(super) fn restore(&mut self) -> Result<(), Error> {
+        self.lost = false;
+        let Some(old) = self.renderer.take() else {
+            return Ok(());
+        };
+        let handover = old.handover();
+        drop(old);
+        self.attached = false;
+        self.renderer_or_create()?.take_over(&handover);
+        Ok(())
     }
 
     /// Mức đo của bộ vẽ sẽ tạo.
@@ -54,6 +84,9 @@ impl HeadlessResources {
 
     /// Bộ vẽ, tạo nếu chưa có. Lỗi tạo không để lại gì: lần gọi sau thử lại.
     pub(super) fn renderer_or_create(&mut self) -> Result<&mut OffscreenRenderer, Error> {
+        if self.lost && self.renderer.is_none() {
+            return Err(scripted_loss());
+        }
         match &mut self.renderer {
             Some(renderer) => Ok(renderer),
             none => {

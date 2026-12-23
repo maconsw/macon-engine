@@ -16,7 +16,8 @@ use super::frame::{
     DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
     surface_failure_outcome,
 };
-use super::recovery::{MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
+use super::lock::lock_gpu;
+use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -89,8 +90,8 @@ pub(crate) struct Renderer {
     configured: Option<(u32, u32)>,
     /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
     last_frame_overflowed: bool,
-    /// Số lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
-    failed_frames: u32,
+    /// Các lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
+    failed_frames: FrameFailures,
     /// Số khung CỨNG liên tiếp (hết bộ nhớ, validation, vượt ngân sách giữ cố định): đủ giới hạn thì vòng liên tục
     /// dừng tự vẽ (xem `surface_stalled`).
     hard_failures: u32,
@@ -128,7 +129,15 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
+        // Một `OffscreenRenderer` ở luồng khác có thể đang tạo hay huỷ device (`gpu/lock.rs`).
+        let _creating = lock_gpu();
         pollster::block_on(Self::open(window, size, msaa, accept_software))
+    }
+
+    /// Thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
+    pub(crate) fn close(self) {
+        let _gpu = lock_gpu();
+        drop(self);
     }
 
     /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
@@ -195,7 +204,7 @@ impl Renderer {
             view_format,
             configured: None,
             last_frame_overflowed: false,
-            failed_frames: 0,
+            failed_frames: FrameFailures::default(),
             hard_failures: 0,
             deferred: None,
             begin_errors: ScopeErrors::default(),
@@ -230,7 +239,7 @@ impl Renderer {
             create_matching(create, adapter, config)
         });
         // Lỗi của bề mặt cũ không tính cho bề mặt mới.
-        self.failed_frames = 0;
+        self.failed_frames = FrameFailures::default();
         self.hard_failures = 0;
         self.resize(width, height);
         failed.map(|e| FrameOutcome::GpuError(Error::Surface(e)))
@@ -358,7 +367,7 @@ impl Renderer {
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
-        self.failed_frames >= MAX_FRAME_RETRIES
+        self.failed_frames.exhausted()
             || hard_failures_stalled(self.hard_failures)
             || self.health.lost_message().is_some()
     }
@@ -535,15 +544,16 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
-                let recovery = recovery_after(&other, self.failed_frames);
+                let failures = self.failed_frames.before(&other);
+                let recovery = recovery_after(&other, failures);
                 let (create, adapter, config) = (&self.create_surface, &self.adapter, &self.config);
                 let create = || create_matching(create, adapter, config);
                 let recovered = recover_surface(recovery, &mut self.surface, create, |new| {
                     new.configure(&self.gpu.core.device, config);
                 });
                 self.surface_broken = rebuild_reason(recovery, recovered.as_ref().err());
-                let outcome = surface_failure_outcome(&other, self.failed_frames);
-                self.failed_frames += 1;
+                let outcome = surface_failure_outcome(&other, failures);
+                self.failed_frames.note(&other);
                 return Err(match recovered {
                     Ok(()) => (outcome, surface_attempt_outcome(&other), None),
                     // Không tự xin khung: khung do app hay hệ thống xin sau sẽ thử tạo lại lần nữa.
@@ -557,7 +567,7 @@ impl Renderer {
                 });
             }
         };
-        self.failed_frames = 0;
+        self.failed_frames = FrameFailures::default();
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: self.view_format,
             ..Default::default()
@@ -1223,6 +1233,43 @@ mod tests {
         }
     }
 
+    /// Tạo bộ vẽ cửa sổ (lúc mở, lúc phục hồi) phải giữ khoá GPU: `OffscreenRenderer` ở luồng khác có thể đang tạo device. Cửa sổ
+    /// giả từ chối trao tay cầm, nên không cần màn hình hay adapter.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_window_renderer_is_created_under_the_gpu_lock() {
+        use wgpu::rwh;
+        thread_local! {
+            static HELD: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let note = || HELD.with(|h| h.borrow_mut().push(crate::gpu::lock::holds_gpu_lock()));
+        #[derive(Clone)]
+        struct NoWindow(fn());
+        impl rwh::HasWindowHandle for NoWindow {
+            fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+                (self.0)();
+                Err(rwh::HandleError::Unavailable)
+            }
+        }
+        impl rwh::HasDisplayHandle for NoWindow {
+            fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+                (self.0)();
+                Err(rwh::HandleError::Unavailable)
+            }
+        }
+        let created = Renderer::new(NoWindow(note), (8, 8), Msaa::Off, true);
+        assert!(matches!(
+            created.map(drop).map_err(|e| e.error),
+            Err(Error::Surface(_))
+        ));
+        let held = HELD.with(std::cell::RefCell::take);
+        assert!(
+            !held.is_empty() && held.iter().all(|held| *held),
+            "{held:?}"
+        );
+        assert!(!crate::gpu::lock::holds_gpu_lock(), "khoá được trả");
+    }
+
     #[test]
     fn a_software_adapter_is_taken_only_when_accepted() {
         use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
@@ -1844,51 +1891,25 @@ mod tests {
         assert!(code.contains("recover_surface(recovery,&mutself.surface,create,"));
     }
 
-    /// Điểm nối của vòng đời di động, kiểm bằng quét nguồn vì không có cửa sổ thật: `suspended` đánh dấu treo rồi thả bề mặt,
-    /// không trả về sớm ở giữa vì app thoát; chạy lại thì tạo lại bề mặt, báo cỡ và lỗi, thay bộ vẽ nếu
-    /// cần, rồi mới xin khung. Lịch phục hồi GPU dừng và chạy tiếp cùng lúc.
+    /// Điểm nối của vòng đời di động, kiểm bằng quét nguồn vì không có vòng lặp thật: callback của winit đi thẳng vào
+    /// `platform/suspend.rs`, nơi thứ tự các bước được test, và Android thả bề mặt.
     #[test]
-    fn the_window_loop_releases_and_restores_the_surface() {
-        let code = super::super::non_test_lines(include_str!("../platform/mod.rs"))
+    fn the_window_loop_suspends_and_resumes_through_the_tested_steps() {
+        let code: String = super::super::non_test_lines(include_str!("../platform/mod.rs"))
             .iter()
-            .map(|line| line.split("//").next().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let steps = |function: &str, steps: &[&str]| {
-            let start = code.find(function).expect(function);
-            let body = &code[start..];
-            let body = &body[..body.find("\n    }").expect("hết hàm")];
-            let mut at = 0;
-            for step in steps {
-                let found = body[at..].find(step);
-                at += found.unwrap_or_else(|| panic!("thiếu `{step}` đúng thứ tự: {function}"));
-            }
-            body[..at].matches("return").count()
-        };
-        let suspended = [
-            ".set_suspended(true, now)",
-            ".gpu.suspend(now)",
-            "self.touch.cancel()",
-            "SUSPEND_DROPS_SURFACE",
-            ".release_surface()",
-        ];
-        // Chỉ một lần trả về sớm: chưa có cửa sổ hoặc đã treo rồi.
-        assert_eq!(steps("fn suspended(", &suspended), 1);
-        let resumed = [
-            ".set_suspended(false, now)",
-            ".gpu.resume(now)",
-            ".restore_surface(",
-            "[resized]",
-            ".chain(failed.map(PlatformEvent::Frame))",
-            "dispatch_in_order(events,",
-            "self.serve_gpu(event_loop)",
-            "self.request_frame()",
-        ];
-        steps("fn resume_window(", &resumed);
-        steps(
-            "fn resumed(",
-            &["self.resume_window(event_loop)", "self.create("],
-        );
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect();
+        for wired in [
+            "fnsuspended(&mutself,event_loop:&ActiveEventLoop){suspend::suspend(&mutself.host(event_loop),SUSPEND_DROPS_SURFACE);}",
+            "fnresumed(&mutself,event_loop:&ActiveEventLoop){ifself.state.is_some(){suspend::resume(&mutself.host(event_loop));return;}",
+        ] {
+            assert_eq!(code.matches(wired).count(), 1, "{wired}");
+        }
     }
 
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và

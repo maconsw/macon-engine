@@ -246,10 +246,9 @@ impl TextureStore {
         self.health.lost_message()
     }
 
-    /// Ghi nhận mất device như callback của wgpu (chỉ test: device thật vẫn chạy).
-    #[cfg(test)]
+    /// Ghi nhận mất device như callback của wgpu, dù device thật vẫn chạy: test, và kịch bản headless.
     pub(crate) fn simulate_device_lost(&self) {
-        self.health.record_lost("simulated by test");
+        self.health.record_lost("simulated");
     }
 
     /// Tình trạng device mà callback của wgpu ghi vào (chỉ test: `frame_fault` kiểm callback đã chạy).

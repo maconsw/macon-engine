@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use super::resources::{CREATIONS, HeadlessResources, NO_ADAPTER};
 use super::{HeadlessConfig, InputScript, TimeMode, VirtualPacer, drive_with};
-use crate::display_list::DisplayList;
+use crate::display_list::{DisplayList, RectPrimitive};
 use crate::error::Error;
-use crate::geometry::{Color, Size};
+use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::offscreen::{Fault, FaultPoint, OffscreenConfig, OffscreenRenderer, arm_fault};
@@ -15,6 +15,7 @@ use crate::resource::ResourceBudget;
 use crate::runtime::conformance;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::resources::tests::{foreign_handle, pixel, with_context};
 use crate::runtime::resources::{TextureTurns, texture_turn};
 use crate::text::TextSystem;
@@ -464,6 +465,15 @@ fn run_events(
     max_events: u64,
     f: impl FnMut(&PlatformEvent, &mut Context),
 ) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
+    run_script(InputScript::new(), max_events, f)
+}
+
+/// Như [`run_events`], kèm kịch bản.
+fn run_script(
+    script: InputScript,
+    max_events: u64,
+    f: impl FnMut(&PlatformEvent, &mut Context),
+) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
     struct Logged<F>(Vec<PlatformEvent>, F);
     impl<F: FnMut(&PlatformEvent, &mut Context)> App for &mut Logged<F> {
         fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
@@ -480,7 +490,7 @@ fn run_events(
     let mut frames = 0;
     let ran = drive_with(
         config,
-        InputScript::new(),
+        script,
         &mut app,
         |_| frames += 1,
         &VirtualPacer(ManualClock::new()),
@@ -505,6 +515,8 @@ fn kinds(events: &[PlatformEvent]) -> Vec<&'static str> {
         PlatformEvent::Timer(_) => "Timer",
         PlatformEvent::TextureStatus { .. } => "Texture",
         PlatformEvent::RedrawRequested => "Redraw",
+        PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Lost",
+        PlatformEvent::GpuRestored => "Restored",
         other => panic!("{other:?}"),
     };
     events.iter().map(kind).collect()
@@ -815,4 +827,171 @@ fn headless_sends_the_conformance_texture_events() {
     let (ran, _, _) = run_events(1_000, |event, ctx| app.event(event.clone(), ctx));
     ran.expect("the run ends normally");
     assert_eq!(app.log, conformance::expected_textures());
+}
+
+fn losses(at_ms: &[u64]) -> InputScript {
+    at_ms.iter().fold(InputScript::new(), |script, at| {
+        script
+            .with_gpu_loss(Duration::from_millis(*at))
+            .expect("room")
+    })
+}
+
+/// Issue #299: chưa có bộ vẽ thì ứng dụng vẫn nhận đúng chuỗi sự kiện của cửa sổ, và không có adapter nào được hỏi tới.
+#[test]
+fn a_scripted_gpu_loss_without_a_renderer_needs_no_adapter() {
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let mut during = None;
+    let (ran, events, frames) = run_script(losses(&[10]), 100, |event, ctx| {
+        if matches!(event, PlatformEvent::Frame(_)) {
+            during = Some(create(ctx));
+        }
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Restored", "Redraw"]);
+    assert_eq!(frames, 0);
+    assert!(
+        matches!(during, Some(Err(Error::DeviceLost(_)))),
+        "{during:?}"
+    );
+    assert_eq!(CREATIONS.with(std::cell::Cell::get), created);
+}
+
+/// Issue #299: texture chết cùng bộ vẽ, kết quả còn chờ tới trước `GpuRestored`, và ứng dụng nạp lại được ngay trong sự kiện đó.
+#[test]
+fn a_scripted_gpu_loss_kills_textures_until_the_app_reloads_them() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut old = None;
+    let mut new = None;
+    let (ran, events, frames) = run_script(losses(&[20]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            ctx.set_timer_after(Duration::from_millis(20))
+                .expect("timer");
+            old = Some(create(ctx).expect("created"));
+        }
+        PlatformEvent::RedrawRequested => ctx.draw(DisplayList::new()),
+        PlatformEvent::Frame(_) => {
+            assert!(matches!(create(ctx), Err(Error::DeviceLost(_))));
+        }
+        PlatformEvent::GpuRestored => {
+            let old = old.expect("made");
+            assert!(matches!(status(ctx, old), Err(Error::InvalidHandle(_))));
+            new = Some(create(ctx).expect("the new GPU works"));
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        [
+            "Resized", "Texture", "Lost", "Restored", "Timer", "Texture", "Redraw"
+        ]
+    );
+    assert_eq!(frames, 1);
+    let ready = |t: Option<TextureHandle>| (t.expect("made"), TextureStatus::Ready);
+    assert_eq!(statuses(&events), [ready(old), ready(new)]);
+}
+
+/// Issue #299: mất nhiều lần, mỗi lần một bộ vẽ mới; cache của bộ vẽ cũ rời sổ của runner. App thoát giữa chừng thì không có
+/// bộ vẽ mới.
+#[test]
+fn scripted_gpu_losses_repeat_and_stop_when_the_app_exits() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut caches = Vec::new();
+    let mut buffers = Vec::new();
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, frames) =
+        run_script(
+            losses(&[10, 20, 30, 40, 50]),
+            100,
+            |event, ctx| match event {
+                PlatformEvent::RedrawRequested => {
+                    let mut list = DisplayList::new();
+                    let rect = Rect::new(Point::new(1.0, 1.0), Size::new(4.0, 4.0));
+                    list.push_rect(RectPrimitive::new(rect, Color::WHITE));
+                    ctx.draw(list);
+                }
+                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::Frame(_) => caches.push(ctx.memory_stats().caches.len()),
+                PlatformEvent::GpuRestored => buffers.push(ctx.resource_stats().buffers_created),
+                _ => {}
+            },
+        );
+    ran.expect("the run ends normally");
+    assert_eq!(events.len(), 2 + 5 * 3);
+    assert_eq!(frames, 6);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 6);
+    assert!(caches.iter().all(|n| *n == caches[0]), "{caches:?}");
+    // Bộ đếm nối tiếp qua các bộ vẽ: mỗi khung cộng thêm.
+    assert!(buffers[0] > 0, "{buffers:?}");
+    assert!(buffers.is_sorted_by(|a, b| a < b), "{buffers:?}");
+
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_script(losses(&[10]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            create(ctx).expect("created");
+        }
+        PlatformEvent::Frame(_) => ctx.exit(),
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Texture", "Lost"]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
+}
+
+/// Issue #299: texture còn chờ kết quả lúc GPU mất được báo hỏng đúng một lần, giữa lúc báo mất và `GpuRestored`.
+#[test]
+fn a_scripted_gpu_loss_reports_pending_textures_before_the_new_gpu() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let at = Duration::from_millis(10);
+    // Cùng mốc: lần mất đi trước lượt phát của texture vừa tạo.
+    let script = InputScript::new()
+        .with(at, PlatformEvent::FocusChanged(true))
+        .and_then(|script| script.with_gpu_loss(at))
+        .expect("room");
+    let mut pending = None;
+    let (ran, events, _) = run_script(script, 100, |event, ctx| {
+        if matches!(event, PlatformEvent::FocusChanged(_)) {
+            pending = Some(create(ctx).expect("created"));
+        }
+    });
+    ran.expect("the run ends normally");
+    let lost = TextureStatus::Failed(TextureFailure::DeviceLost);
+    assert_eq!(statuses(&events), [(pending.expect("made"), lost)]);
+    assert_eq!(
+        kinds(&events[2..]),
+        ["Lost", "Texture", "Restored", "Redraw"]
+    );
+}
+
+/// Issue #299: ngân sách ứng dụng đã đặt áp cho bộ vẽ mới trước khi nó nhận `GpuRestored`.
+#[test]
+fn a_scripted_gpu_loss_keeps_the_budget() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut checked = false;
+    let (ran, _, _) = run_script(losses(&[10]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            create(ctx).expect("created");
+            ctx.set_budget(TIGHT);
+        }
+        PlatformEvent::GpuRestored => {
+            assert!(!accepted(ctx), "ngân sách mặc định thì nhận");
+            checked = true;
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert!(checked);
 }

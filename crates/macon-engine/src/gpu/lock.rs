@@ -83,6 +83,13 @@ pub(crate) fn before_destroy() {
     });
 }
 
+/// Luồng này có đang giữ khoá GPU không.
+#[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn holds_gpu_lock() -> bool {
+    HELD.with(std::cell::Cell::get) > 0
+}
+
 /// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát huỷ texture của luồng hiện tại (xem [`before_destroy`]).
 // Chỉ test dùng luồng gọi; wasm32 không có luồng nên không ai gọi (ADR 0018).
 #[cfg(test)]
