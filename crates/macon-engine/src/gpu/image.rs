@@ -91,13 +91,24 @@ impl ImageState {
         let format = self.format;
         let samplers = self.samplers.get_or_insert_with(|| Samplers::new(device));
         self.pipelines.ensure(samples, |samples| {
-            create_image_pipeline(device, format, [texture_layout, &samplers.layout], samples)
+            create_image_pipeline(
+                device,
+                format,
+                [texture_layout, &samplers.layout],
+                samples,
+                None,
+            )
         });
     }
 
     /// Biến thể `samples` mẫu của pipeline, nếu đã tạo.
     pub(super) fn pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
         self.pipelines.get(samples)
+    }
+
+    /// Layout nhóm 1, nếu đã tạo.
+    pub(super) fn sampler_layout(&self) -> Option<&wgpu::BindGroupLayout> {
+        self.samplers.as_ref().map(|samplers| &samplers.layout)
     }
 
     /// Bind group sampler của `sampling`, nếu đã tạo.

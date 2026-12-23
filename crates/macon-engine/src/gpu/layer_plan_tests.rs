@@ -389,7 +389,9 @@ impl Driver {
                     build.ink = union(build.ink, quad.and_then(|q| q.intersect(clip)));
                 }
                 Primitive::Clip(group) => {
-                    let ClipShape::Rect(r) = group.shape();
+                    let ClipShape::Rect(r) = group.shape() else {
+                        panic!("mô hình lớp chưa có clip bo góc")
+                    };
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(r, self.scale).pixel_box())
                     {
@@ -684,7 +686,9 @@ fn m_bounds(list: &DisplayList, s: f32, clip: B) -> Option<B> {
                 }
             }
             Primitive::Clip(g) => {
-                let ClipShape::Rect(r) = g.shape();
+                let ClipShape::Rect(r) = g.shape() else {
+                    panic!("mô hình lớp chưa có clip bo góc")
+                };
                 m_inter(Some(clip), Some(m_placed(r, s)))
                     .and_then(|inner| m_bounds(g.content(), s, inner))
             }
@@ -745,7 +749,9 @@ impl Model {
                     b.ink = m_hull(b.ink, m_inter(Some(q), Some(clip)));
                 }
                 Primitive::Clip(g) => {
-                    let ClipShape::Rect(r) = g.shape();
+                    let ClipShape::Rect(r) = g.shape() else {
+                        panic!("mô hình lớp chưa có clip bo góc")
+                    };
                     if let Some(inner) = m_inter(Some(clip), Some(m_placed(r, self.s))) {
                         self.walk(g.content(), inner, d, in_vp, b);
                     }
@@ -1190,7 +1196,9 @@ impl InkOracle {
                     }
                 }
                 Primitive::Clip(g) => {
-                    let ClipShape::Rect(r) = g.shape();
+                    let ClipShape::Rect(r) = g.shape() else {
+                        panic!("mô hình lớp chưa có clip bo góc")
+                    };
                     if let Some(inner) = m_inter(Some(clip), Some(m_placed(r, s))) {
                         self.walk(g.content(), s, inner, system);
                     }
