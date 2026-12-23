@@ -434,3 +434,19 @@ công khai: Q2 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
   khung của E-D3a từ chối C khi có viewport (`UnusedTransient`). Damage của ảnh trong viewport do I20 và mô hình kiểm.
 - **Test chặn:** `partial_and_copy_paths_stay_off_until_they_are_proven` đỏ khi mặc định của `PathCaps` bật P hay C, và chú thích
   của nó liệt kê những gì E-D3b phải có trước.
+
+**P3 (phần đo của i4): KHÔNG ĐẠT**, đo ngày 2026-12-23. Khung không có ảnh, a = `596ff9e` (chưa có ảnh), b = `1badfca7`
+(`main`), `rect_frame_baseline_timing` bản release, A B B A × 24 vòng (mỗi bên 48 lượt, mỗi lượt 200 mẫu một cảnh), home1,
+llvmpipe (LLVM 15.0.7), cổng đo độc quyền; không vòng nào thấy cargo, rustc hay binary test khác ở đầu hoặc cuối vòng. Số
+quyết định, chốt trong kit trước khi đo: trung vị p95 của b chia của a, mỗi cảnh ≤ 1,05.
+
+| Cảnh | a: p50 / p95 (µs, trung vị 48 lượt) | b: p50 / p95 (µs) | b/a p50 | b/a p95 | p95 từng lượt: a; b (µs) |
+|---|---|---|---|---|---|
+| `rects` (1 lượt vẽ) | 888,5 / 930,4 | 943,7 / 985,9 | 1,062 | **1,060** | 915,5–946,9; 973,6–1.000,5 |
+| `clipped` (1.000 lượt vẽ) | 1.275,9 / 1.360,6 | 1.398,0 / 1.492,7 | 1,096 | **1,097** | 1.344,0–1.382,4; 1.473,7–1.519,7 |
+
+Số thô và kit: `changes/WP-IMG-perf/` (`p3-raw.txt`, `run.py`; kit chạy trên thư mục có `a/` và `b/` là `git archive` của hai
+commit). Ngưỡng giữ nguyên, chờ chủ dự án quyết. **Chưa quy được cho phần ảnh:** từ `596ff9e` tới `1badfca7` còn nhiều thay
+đổi khác của `main` (cửa sổ và texture của WP-T3, khôi phục thiết bị, path, 3D), và lần đo này không tách chúng. P1, P2,
+I27 (`random_images_match_the_cpu_reference`), I28 (`image_frame_timing`) và đột biến của i4 chưa làm; `image_window` có từ
+nay nhưng chưa ai xem trên cửa sổ thật (I32).

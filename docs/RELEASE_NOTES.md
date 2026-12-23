@@ -24,7 +24,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `e62
 - Bề mặt cửa sổ kiểu `PostMultiplied` ở chế độ `Continuous`: sau vài khung bị từ chối vì ngân sách, cửa sổ có thể ngừng tự vẽ cho tới khi có lời xin vẽ khác (issue #281; suy từ mã, chưa chạy).
 
 **Vẽ 2D**
-- Ảnh (`Primitive::Image`) đã vẽ được, nhưng chưa xem trên cửa sổ thật, và chi phí mỗi khung chưa đo theo ngân sách, kể cả cho cảnh không có ảnh (issue #286).
+- Ảnh (`Primitive::Image`) đã vẽ được, nhưng chưa xem trên cửa sổ thật (ví dụ `image_window`). Khung **không có ảnh** vượt ngân sách đã đăng ký: p95 CPU (encode và upload, 1.000 hình chữ nhật, lavapipe) tăng 6,0% (một lượt vẽ) và 9,7% (1.000 lượt vẽ) so với bản trước khi có ảnh, ngưỡng 5%; khoảng so gồm cả thay đổi khác nên chưa rõ phần nào do ảnh. Chi phí khung có ảnh chưa đo (issue #286; `changes/WP-IMG.md` mục 13).
 - **Clip chỉ có hình chữ nhật**: chưa clip được theo góc bo (thẻ, avatar) hay path; cạnh clip không khử răng cưa (issue #287).
 - Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
 - Texture API: chi phí chưa đo theo ngân sách đã đăng ký; chưa thử trên cửa sổ thật. Trên DX12 mới chạy với bộ vẽ phần mềm (WARP) trong CI, chưa chạy với GPU thật (issue #288).
