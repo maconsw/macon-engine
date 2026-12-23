@@ -4,6 +4,7 @@
 //! hình học ngẫu nhiên (hộp nguyên trên lưới 16 × 16, như A.7), chạy `decide` qua đủ các giai đoạn như bộ vẽ sẽ gọi, và
 //! so với cài đặt thủ tục thứ hai đi thẳng trên hình học (phép giao, hợp, chứa của riêng test).
 
+use super::super::effect_plan::effect_target;
 use super::*;
 
 /// Kết cục độc lập của test (không dùng `Outcome` của module).
@@ -80,12 +81,13 @@ fn valid(c: &Combo) -> bool {
         || !c.txt && !c.isub)
 }
 
-/// Cài đặt thủ tục trên đầu vào trừu tượng, theo trình tự 3.6: (kết cục, số lần dựng, cỡ target).
-fn procedure(c: &Combo) -> (Kind, u8, Size) {
+/// Cài đặt thủ tục trên đầu vào trừu tượng, theo trình tự 3.6: (kết cục, số lần dựng, cỡ target). `fx`: `E* ≠ ∅`
+/// (bảng D-B): không làm phẳng.
+fn procedure(c: &Combo, fx: bool) -> (Kind, u8, Size) {
     if c.o == 0 || !c.skd || !c.vp && !c.txt {
         return (Kind::Cull, 0, Size::No);
     }
-    if c.o == 2 && c.sh != 2 {
+    if c.o == 2 && c.sh != 2 && !fx {
         return (Kind::Flatten, 1, Size::No);
     }
     if (c.vp || c.vt) && !c.pre {
@@ -102,7 +104,7 @@ fn procedure(c: &Combo) -> (Kind, u8, Size) {
     }
 }
 
-fn inputs(c: &Combo) -> Inputs {
+fn inputs(c: &Combo, fx: bool) -> Inputs {
     Inputs {
         opacity: [OpacityClass::Zero, OpacityClass::Partial, OpacityClass::One][usize::from(c.o)],
         shape: [ShapeClass::None, ShapeClass::GridRect, ShapeClass::Other][usize::from(c.sh)],
@@ -114,6 +116,7 @@ fn inputs(c: &Combo) -> Inputs {
         ink_inside: c.isub,
         pre_ok: c.pre,
         fin_ok: c.fin,
+        effects: fx,
     }
 }
 
@@ -199,6 +202,8 @@ struct Case {
     txt: bool,
     cap_pre: i64,
     cap_fin: i64,
+    /// Lề `ins` (trái, trên, phải, dưới) và gốc neo của lớp có hiệu ứng (D-B); `None`: `E* = ∅`.
+    fx: Option<(B, (i64, i64))>,
 }
 
 fn rbox(rng: &mut Rng, p_none: f64) -> Option<B> {
@@ -254,7 +259,42 @@ fn gen_case(rng: &mut Rng) -> Case {
         txt,
         cap_pre,
         cap_fin,
+        fx: None,
     }
+}
+
+/// Ca có hiệu ứng: lề ngẫu nhiên 0..=6 mỗi phía (gồm cả bốn lề 0: bóng sắc không dịch), gốc neo ngẫu nhiên, trần theo
+/// diện tích `T` (bội 64).
+fn gen_effect_case(rng: &mut Rng) -> Case {
+    let mut inset = || rng.range(0, 7);
+    let ins = (inset(), inset(), inset(), inset());
+    let anchor = (rng.range(-9, 10), rng.range(-9, 10));
+    let case = gen_case(rng);
+    Case {
+        cap_pre: case.cap_pre * 4,
+        cap_fin: case.cap_fin * 4,
+        fx: Some((ins, anchor)),
+        ..case
+    }
+}
+
+/// `T` của 3.4 tính riêng: `(V ⊕ ins) ∩ (KD ⊕ swap(ins))` nới từng cạnh ra lưới 8 px quanh gốc neo, từng pixel một.
+fn target_of(v: Option<B>, kd: Option<B>, (l, t, r, b): B, (ax, ay): (i64, i64)) -> Option<B> {
+    let grow = |x: Option<B>, l, t, r, b| x.map(|x: B| (x.0 - l, x.1 - t, x.2 + r, x.3 + b));
+    let (mut x0, mut y0, mut x1, mut y1) = inter(grow(v, l, t, r, b), grow(kd, r, b, l, t))?;
+    while (x0 - ax) % 8 != 0 {
+        x0 -= 1;
+    }
+    while (y0 - ay) % 8 != 0 {
+        y0 -= 1;
+    }
+    while (x1 - ax) % 8 != 0 {
+        x1 += 1;
+    }
+    while (y1 - ay) % 8 != 0 {
+        y1 += 1;
+    }
+    Some((x0, y0, x1, y1))
 }
 
 /// Cài đặt thủ tục thứ hai, đi thẳng trên hình học theo 3.4/3.6 (A.7 `proc`, `fixed=True`).
@@ -263,34 +303,45 @@ fn geometric(c: &Case) -> (Kind, u8, Option<B>) {
         return (Kind::Cull, 0, None);
     }
     let s = c.s.unwrap_or((i64::MIN, i64::MIN, i64::MAX, i64::MAX));
-    let Some(skd) = inter(inter(Some(s), c.k), Some(c.d)) else {
+    // `KD ⊕ swap(ins)`: nội dung ngoài clip vẫn góp vào pixel thấy khi bộ lọc tràn (D-B); không hiệu ứng: `KD`.
+    let kd = inter(c.k, Some(c.d));
+    let reach = match c.fx {
+        Some(((l, t, r, b), _)) => kd.map(|k| (k.0 - r, k.1 - b, k.2 + l, k.3 + t)),
+        None => kd,
+    };
+    let Some(skd) = inter(Some(s), reach) else {
         return (Kind::Cull, 0, None);
+    };
+    // Diện tích target của vùng nội dung `v`.
+    let cost = |v: Option<B>| match c.fx {
+        Some((ins, anchor)) => area(target_of(v, kd, ins, anchor)),
+        None => area(v),
     };
     let vp = inter(c.ep, Some(skd));
     let vt = inter(c.et, Some(skd));
     if vp.is_none() && !c.txt {
         return (Kind::Cull, 0, None);
     }
-    if c.o == 2 && c.sh != 2 {
+    if c.o == 2 && c.sh != 2 && c.fx.is_none() {
         return (Kind::Flatten, 1, None);
     }
     let v = hull(vp, vt);
     let i = inter(c.ink, Some(skd));
-    if v.is_some() && area(v) > c.cap_pre {
+    if v.is_some() && cost(v) > c.cap_pre {
         return (Kind::Fallback, 1, None);
     }
     if i.is_none() {
         return (Kind::Cull, 1, None);
     }
     if inside(i, v) {
-        return if area(v) <= c.cap_fin {
+        return if cost(v) <= c.cap_fin {
             (Kind::Acquire, 1, v)
         } else {
             (Kind::Fallback, 1, None)
         };
     }
     let v2 = inter(hull(v, i), Some(skd));
-    if area(v2) <= c.cap_fin {
+    if cost(v2) <= c.cap_fin {
         (Kind::Acquire, 2, v2)
     } else {
         (Kind::Fallback, 2, None)
@@ -331,6 +382,23 @@ fn driven(c: &Case) -> (Kind, u8, Option<B>) {
         pre_ok: true,
         fin_ok: true,
         rebuilt: None,
+        effects: c.fx.map(|(ins, _)| {
+            let [left, top, right, bottom] = [ins.0, ins.1, ins.2, ins.3].map(|v| v as u32);
+            Insets {
+                left,
+                top,
+                right,
+                bottom,
+            }
+        }),
+    };
+    // Diện tích target như bộ vẽ sẽ kiểm: `V` khi không hiệu ứng, `T` khi có.
+    let kd = c.k.map(pixel).and_then(|k| k.intersect(pixel(c.d)));
+    let cost = |v: PixelBox| match (facts.effects, c.fx) {
+        (Some(insets), Some((_, anchor))) => box_area(
+            effect_target(v, kd.expect("KD khác rỗng"), insets, anchor).expect("V khác rỗng"),
+        ),
+        _ => box_area(v),
     };
     let v = match decide(&facts) {
         Step::Cull => return (Kind::Cull, 0, None),
@@ -340,7 +408,7 @@ fn driven(c: &Case) -> (Kind, u8, Option<B>) {
         other => panic!("giai đoạn A trả {other:?}"),
     };
     if let Some(v) = v
-        && box_area(v) > c.cap_pre
+        && cost(v) > c.cap_pre
     {
         facts.pre_ok = false;
         assert_eq!(decide(&facts), Step::Fallback, "L5 sau khi kiểm V thất bại");
@@ -351,7 +419,7 @@ fn driven(c: &Case) -> (Kind, u8, Option<B>) {
         Step::Cull => (Kind::Cull, 1, None),
         Step::Acquire { rect } => {
             assert_eq!(Some(rect), v, "L7 cấp đúng V");
-            if box_area(rect) <= c.cap_fin {
+            if cost(rect) <= c.cap_fin {
                 (Kind::Acquire, 1, Some(tuple(rect)))
             } else {
                 facts.fin_ok = false;
@@ -365,7 +433,7 @@ fn driven(c: &Case) -> (Kind, u8, Option<B>) {
                 panic!("giai đoạn C với fin_ok phải cấp V'");
             };
             assert_eq!(rect, v2, "L9 cấp đúng V'");
-            if box_area(rect) <= c.cap_fin {
+            if cost(rect) <= c.cap_fin {
                 (Kind::Acquire, 2, Some(tuple(rect)))
             } else {
                 facts.fin_ok = false;
@@ -385,7 +453,7 @@ fn layer_decision_table_exhaustive() {
     let mut per_row = std::collections::BTreeMap::<Row, usize>::new();
     let mut valid_count = 0;
     for c in &all {
-        let i = inputs(c);
+        let i = inputs(c, false);
         let hits: Vec<Row> = ROWS
             .iter()
             .filter(|r| (r.when)(&i))
@@ -396,7 +464,7 @@ fn layer_decision_table_exhaustive() {
         assert_eq!(spec.row, hits[0]);
         assert_eq!(
             (kind_of(spec.outcome), spec.builds, size_of(spec.target)),
-            procedure(c),
+            procedure(c, false),
             "tổ hợp {c:?}, dòng {:?}",
             spec.row
         );
@@ -485,6 +553,7 @@ fn layer_bounds_are_the_hull_of_clipped_parts() {
         pre_ok: true,
         fin_ok: true,
         rebuilt: None,
+        effects: None,
     };
     let g = facts.geometry();
     assert_eq!((g.v_p, g.v_t, g.v), (None, None, None));
@@ -499,4 +568,53 @@ fn layer_bounds_are_the_hull_of_clipped_parts() {
         ..facts
     };
     assert_eq!(decide(&no_text), Step::Cull, "L3");
+}
+
+/// D-B (WP-BLUR 3.6): D-L với `E* ≠ ∅`. Vét cạn lại mọi tổ hợp thô: vẫn đúng một dòng, không bao giờ L4 (làm phẳng bỏ
+/// mất hiệu ứng), mọi dòng khác như D-L. Rồi 100.000 ca hình học với `SKD_fx = S ∩ (KD ⊕ swap(ins))` và ngân sách tính
+/// trên `T`.
+#[test]
+fn effect_decision_table_exhaustive() {
+    for c in &combos() {
+        let i = inputs(c, true);
+        let hits: Vec<Row> = ROWS
+            .iter()
+            .filter(|r| (r.when)(&i))
+            .map(|r| r.row)
+            .collect();
+        assert_eq!(hits.len(), 1, "tổ hợp {c:?} khớp {hits:?}");
+        assert_ne!(hits[0], Row::L4, "tổ hợp {c:?}");
+        let spec = row(&i);
+        assert_eq!(
+            (kind_of(spec.outcome), spec.builds, size_of(spec.target)),
+            procedure(c, true),
+            "tổ hợp {c:?}, dòng {:?}",
+            spec.row
+        );
+    }
+    let mut rng = Rng(20_261_222);
+    let mut seen = std::collections::BTreeMap::<(Kind, u8), usize>::new();
+    // Ca mà nội dung chỉ nằm ngoài `KD` nhưng bộ lọc kéo vào: D-L cắt bỏ, D-B phải dựng.
+    let mut only_reached = 0;
+    for n in 0..100_000 {
+        let case = gen_effect_case(&mut rng);
+        let expected = geometric(&case);
+        assert_eq!(driven(&case), expected, "ca {n}: {case:?}");
+        *seen.entry((expected.0, expected.1)).or_default() += 1;
+        let plain = geometric(&Case { fx: None, ..case });
+        only_reached += usize::from(plain == (Kind::Cull, 0, None) && expected.0 == Kind::Acquire);
+    }
+    println!("MEASURED effect_decide random outcomes {seen:?}, only_reached {only_reached}");
+    for key in [
+        (Kind::Cull, 0),
+        (Kind::Fallback, 1),
+        (Kind::Cull, 1),
+        (Kind::Acquire, 1),
+        (Kind::Acquire, 2),
+        (Kind::Fallback, 2),
+    ] {
+        assert!(seen.contains_key(&key), "không gặp {key:?}");
+    }
+    assert!(!seen.contains_key(&(Kind::Flatten, 1)));
+    assert!(only_reached > 0);
 }

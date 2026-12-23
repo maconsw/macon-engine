@@ -1,6 +1,7 @@
 //! Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào
 //! hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và
-//! `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`).
+//! `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`). Bộ lọc nội dung của lớp (`Effect`: `Blur`,
+//! `DropShadow`, WP-BLUR) chưa công khai: mới có kiểu dữ liệu và luật danh sách.
 //!
 //! # Đơn vị và kẹp
 //! Mọi độ dài tính bằng dp; bộ vẽ nhân `scale` ra pixel vật lý, không làm tròn (σ ở pixel = σ dp × scale,
@@ -128,21 +129,218 @@ impl BoxShadow {
     /// Bản đã kẹp (dùng ở hàm dựng và lúc vẽ): σ vào `[0, MAX_EFFECT_SIGMA_DP]` (NaN ⇒ 0), `offset`/`spread`
     /// không hữu hạn ⇒ 0. Màu giữ nguyên.
     pub(crate) fn effective(self) -> Self {
-        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
-        // NaN và số âm (kể cả −∞) không qua phép so sánh: 0.
-        let sigma = if self.sigma >= 0.0 {
-            self.sigma.min(MAX_EFFECT_SIGMA_DP)
-        } else {
-            0.0
-        };
         Self {
-            offset: Point::new(finite(self.offset.x), finite(self.offset.y)),
-            sigma,
-            spread: finite(self.spread),
+            offset: Point::new(finite_or_zero(self.offset.x), finite_or_zero(self.offset.y)),
+            sigma: clamp_sigma(self.sigma),
+            spread: finite_or_zero(self.spread),
             color: self.color,
         }
     }
 }
+
+/// Số bộ lọc nội dung tối đa trong danh sách hiệu ứng của một lớp (ADR 0019 QĐ-6, đề xuất Q17). `Backdrop` và
+/// `Refraction` không tính vào trần này.
+pub(crate) const MAX_EFFECTS_PER_LAYER: usize = 4;
+
+/// σ (dp) vào `[0, MAX_EFFECT_SIGMA_DP]`; NaN và số âm (kể cả −∞) thành 0.
+fn clamp_sigma(sigma: f32) -> f32 {
+    // NaN và số âm không qua phép so sánh.
+    if sigma >= 0.0 {
+        sigma.min(MAX_EFFECT_SIGMA_DP)
+    } else {
+        0.0
+    }
+}
+
+/// `v` nếu hữu hạn, ngược lại 0.
+fn finite_or_zero(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Một bộ lọc nội dung của lớp (ADR 0019 4.4, QĐ-6), áp theo thứ tự trong danh sách lên ảnh của lớp:
+/// `LayerPrimitive::with_effects`.
+///
+/// Chưa công khai: cả kiểu, `Blur`, `DropShadow` và `with_effects` mở một đợt ở bl9, khi bộ vẽ chạy được chúng cùng
+/// mọi phương án lùi (`changes/WP-BLUR.md` 3.1). Tới đó chỉ là dữ liệu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) enum Effect {
+    /// Làm mờ ảnh.
+    Blur(Blur),
+    /// Bóng của ảnh, vẽ dưới ảnh.
+    DropShadow(DropShadow),
+}
+
+impl Effect {
+    /// Bản đã kẹp ([`Blur::effective`], [`DropShadow::effective`]).
+    pub(crate) fn effective(self) -> Self {
+        match self {
+            Self::Blur(blur) => Self::Blur(blur.effective()),
+            Self::DropShadow(shadow) => Self::DropShadow(shadow.effective()),
+        }
+    }
+
+    /// Thẻ loại cho [`check_chain`].
+    pub(crate) fn kind(&self) -> EffectKind {
+        match self {
+            Self::Blur(_) => EffectKind::Blur,
+            Self::DropShadow(_) => EffectKind::DropShadow,
+        }
+    }
+
+    /// Mọi kênh màu hữu hạn (bước không có màu: luôn đúng). Màu không có giá trị trung tính để kẹp, nên
+    /// `with_effects` từ chối thay vì sửa (Q-B15).
+    pub(crate) fn has_finite_color(&self) -> bool {
+        match self {
+            Self::Blur(_) => true,
+            Self::DropShadow(DropShadow { color, .. }) => [color.r, color.g, color.b, color.a]
+                .iter()
+                .all(|v| v.is_finite()),
+        }
+    }
+}
+
+impl From<Blur> for Effect {
+    fn from(blur: Blur) -> Self {
+        Self::Blur(blur)
+    }
+}
+
+impl From<DropShadow> for Effect {
+    fn from(shadow: DropShadow) -> Self {
+        Self::DropShadow(shadow)
+    }
+}
+
+/// Làm mờ Gaussian ảnh của lớp (CSS `filter: blur()`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) struct Blur {
+    /// Độ lệch chuẩn (dp), kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`, NaN ⇒ 0.
+    pub(crate) sigma: f32,
+}
+
+// Tới bl9 chỉ test dựng hiệu ứng.
+#[cfg_attr(not(test), allow(dead_code))]
+impl Blur {
+    /// Làm mờ với độ lệch chuẩn `sigma` (dp).
+    pub(crate) fn new(sigma: f32) -> Self {
+        Self { sigma }.effective()
+    }
+
+    /// Tham số như CSS `blur(radius)`: σ = `radius`, **không** chia đôi (khác [`DropShadow::css`]).
+    pub(crate) fn css(radius: f32) -> Self {
+        Self::new(radius)
+    }
+}
+
+impl Blur {
+    /// Bản đã kẹp σ (dùng ở hàm dựng và lúc `with_effects` lưu: trường gán thẳng được).
+    fn effective(self) -> Self {
+        Self {
+            sigma: clamp_sigma(self.sigma),
+        }
+    }
+}
+
+/// Bóng đổ của ảnh của lớp (CSS `filter: drop-shadow()`): kênh alpha làm mờ, dịch, tô màu, ghép dưới ảnh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) struct DropShadow {
+    /// Vectơ dịch (dp). Thành phần không hữu hạn ⇒ 0.
+    pub(crate) offset: Point,
+    /// Độ lệch chuẩn (dp), kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`, NaN ⇒ 0.
+    pub(crate) sigma: f32,
+    /// Màu (sRGB, alpha thẳng). Hàm dựng giữ nguyên; kênh không hữu hạn bị `with_effects` từ chối.
+    pub(crate) color: Color,
+}
+
+// Tới bl9 chỉ test dựng hiệu ứng.
+#[cfg_attr(not(test), allow(dead_code))]
+impl DropShadow {
+    /// Bóng dịch `offset`, độ lệch chuẩn `sigma` (dp), màu `color`.
+    pub(crate) fn new(offset: Point, sigma: f32, color: Color) -> Self {
+        Self {
+            offset,
+            sigma,
+            color,
+        }
+        .effective()
+    }
+
+    /// Tham số như CSS `drop-shadow()`: σ = `blur / 2`.
+    pub(crate) fn css(offset_x: f32, offset_y: f32, blur: f32, color: Color) -> Self {
+        Self::new(Point::new(offset_x, offset_y), blur / 2.0, color)
+    }
+}
+
+impl DropShadow {
+    /// Bản đã kẹp σ và `offset`, màu giữ nguyên (dùng ở hàm dựng và lúc `with_effects` lưu).
+    fn effective(self) -> Self {
+        Self {
+            offset: Point::new(finite_or_zero(self.offset.x), finite_or_zero(self.offset.y)),
+            sigma: clamp_sigma(self.sigma),
+            color: self.color,
+        }
+    }
+}
+
+/// Thẻ loại hiệu ứng của ADR 0019, gồm cả loại chưa có biến thể ở [`Effect`]: luật cấu trúc của danh sách viết một
+/// lần ở [`check_chain`] (Q-B1), WP sau chỉ thêm biến thể và `kind()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectKind {
+    /// [`Blur`].
+    Blur,
+    /// [`DropShadow`].
+    DropShadow,
+    /// Bộ lọc nền (WP-BACKDROP).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Backdrop,
+    /// Ma trận màu (WP-GLASS).
+    #[cfg_attr(not(test), allow(dead_code))]
+    ColorMatrix,
+    /// Hạt (WP-GLASS).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Noise,
+    /// Khúc xạ (WP-REFRACT).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Refraction,
+}
+
+impl EffectKind {
+    /// Bộ lọc nội dung, tức loại tính vào [`MAX_EFFECTS_PER_LAYER`].
+    pub(crate) fn is_content_filter(self) -> bool {
+        match self {
+            Self::Blur | Self::DropShadow | Self::ColorMatrix | Self::Noise => true,
+            Self::Backdrop | Self::Refraction => false,
+        }
+    }
+}
+
+/// Luật cấu trúc của danh sách hiệu ứng (ADR 0019 QĐ-9 bảng 1); `has_shape`: lớp đã có hình. Lỗi là lý do.
+pub(crate) fn check_chain(kinds: &[EffectKind], has_shape: bool) -> Result<(), &'static str> {
+    let count = |kind| kinds.iter().filter(|k| **k == kind).count();
+    let backdrops = count(EffectKind::Backdrop);
+    let refractions = count(EffectKind::Refraction);
+    if kinds.iter().filter(|k| k.is_content_filter()).count() > MAX_EFFECTS_PER_LAYER {
+        Err("more than 4 content filters")
+    } else if backdrops > 1 {
+        Err("more than one Backdrop")
+    } else if refractions > 1 {
+        Err("more than one Refraction")
+    } else if refractions > backdrops {
+        Err("Refraction without Backdrop")
+    } else if backdrops > 0 && !has_shape {
+        Err("Backdrop needs a layer shape (call with_shape first)")
+    } else {
+        Ok(())
+    }
+}
+
+const _: () = assert!(
+    MAX_EFFECTS_PER_LAYER == 4,
+    "thông điệp của check_chain ghi số 4"
+);
 
 #[cfg(test)]
 mod tests {
@@ -205,5 +403,103 @@ mod tests {
         // Màu không bị kẹp.
         s.color = Color::new(2.0, -1.0, 0.5, 0.25);
         assert_eq!(s.effective().color, s.color);
+    }
+
+    /// X1 (phần `Blur`, `DropShadow`): hàm dựng kẹp σ và offset như `BoxShadow`, giữ nguyên màu.
+    #[test]
+    fn effect_ctor_clamps() {
+        for (raw, want) in [
+            (f32::NAN, 0.0),
+            (-3.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::INFINITY, MAX_EFFECT_SIGMA_DP),
+            (64.5, MAX_EFFECT_SIGMA_DP),
+            (64.0, 64.0),
+            (0.3, 0.3),
+        ] {
+            assert_eq!(Blur::new(raw).sigma, want, "Blur::new({raw})");
+            let shadow = DropShadow::new(Point::new(1.0, 2.0), raw, RED);
+            assert_eq!(shadow.sigma, want, "DropShadow::new σ {raw}");
+        }
+        for (raw, want) in [
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (-1e30, -1e30),
+            (3e38, 3e38),
+        ] {
+            let x = DropShadow::new(Point::new(raw, 7.0), 1.0, RED).offset;
+            let y = DropShadow::new(Point::new(7.0, raw), 1.0, RED).offset;
+            assert_eq!((x, y), (Point::new(want, 7.0), Point::new(7.0, want)));
+        }
+        let odd = Color::new(2.0, -1.0, f32::INFINITY, 0.25);
+        assert_eq!(DropShadow::new(Point::new(0.0, 0.0), 1.0, odd).color, odd);
+    }
+
+    /// X3 (phần `Blur`, `DropShadow`): `Blur::css(r)` có σ = r, `DropShadow::css` có σ = blur / 2; cả hai vẫn kẹp.
+    #[test]
+    fn effect_css_matches_new() {
+        assert_eq!(Blur::css(9.0), Blur::new(9.0));
+        assert_eq!(Blur::css(1e9).sigma, MAX_EFFECT_SIGMA_DP);
+        assert_eq!(Blur::css(f32::NAN).sigma, 0.0);
+        assert_eq!(
+            DropShadow::css(3.0, -5.0, 9.0, RED),
+            DropShadow::new(Point::new(3.0, -5.0), 4.5, RED)
+        );
+        let clamped = DropShadow::css(f32::NAN, 1.0, 200.0, RED);
+        assert_eq!(
+            (clamped.offset, clamped.sigma),
+            (Point::new(0.0, 1.0), MAX_EFFECT_SIGMA_DP)
+        );
+    }
+
+    /// X2 ở mức thẻ (Q-B1): mọi luật cấu trúc của ADR 0019 QĐ-9 bảng 1, kể cả luật chưa dựng được từ `Effect`.
+    #[test]
+    fn check_chain_rejects_every_structural_error() {
+        use EffectKind::{Backdrop, Blur, ColorMatrix, DropShadow, Noise, Refraction};
+        for (kinds, has_shape) in [
+            (&[][..], false),
+            (&[Blur, DropShadow, ColorMatrix, Noise], false),
+            (&[Backdrop], true),
+            (&[Refraction, Backdrop], true),
+            (
+                &[Blur, Backdrop, DropShadow, Refraction, ColorMatrix, Noise],
+                true,
+            ),
+        ] {
+            assert_eq!(check_chain(kinds, has_shape), Ok(()), "{kinds:?}");
+        }
+        for (kinds, has_shape, reason) in [
+            (&[Blur; 5][..], true, "content filters"),
+            (
+                &[Blur, DropShadow, ColorMatrix, Noise, Blur],
+                false,
+                "content filters",
+            ),
+            (&[Backdrop, Backdrop], true, "more than one Backdrop"),
+            (
+                &[Backdrop, Refraction, Refraction],
+                true,
+                "more than one Refraction",
+            ),
+            (&[Refraction], true, "Refraction without Backdrop"),
+            (&[Backdrop], false, "needs a layer shape"),
+            (&[Backdrop, Refraction], false, "needs a layer shape"),
+        ] {
+            let error = check_chain(kinds, has_shape).expect_err("phải lỗi");
+            assert!(error.contains(reason), "{kinds:?}: {error}");
+        }
+    }
+
+    /// Trần `MAX_EFFECTS_PER_LAYER` chỉ tính bộ lọc nội dung (ADR 0019 QĐ-6), không tính `Backdrop`, `Refraction`.
+    #[test]
+    fn effects_kind_counts_content_filters() {
+        use EffectKind::{Backdrop, Blur, ColorMatrix, DropShadow, Noise, Refraction};
+        for kind in [Blur, DropShadow, ColorMatrix, Noise] {
+            assert!(kind.is_content_filter(), "{kind:?}");
+        }
+        for kind in [Backdrop, Refraction] {
+            assert!(!kind.is_content_filter(), "{kind:?}");
+        }
     }
 }

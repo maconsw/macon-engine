@@ -11,7 +11,8 @@
 //! hàm dựng và hàm đọc là `pub(crate)`, và `LayerPrimitive` không có `Default` hay `From`, nên ngoài crate không dựng
 //! được lớp và không có đường công khai nào tới một lớp. Xuất lại, đổi các hàm sang `pub` và tài liệu công khai
 //! (`SDK.md`, `RELEASE_NOTES.md`) làm một đợt ở cuối b8, khi mọi tổ hợp ứng dụng dựng được đã vẽ được và có test (3.1).
-//! `Effect`, `with_effects`, `effects()` thuộc WP-BLUR (Q-L3); trường dự trữ `effects` giữ chỗ.
+//! `Effect`, `with_effects`, `effects()` (WP-BLUR bl3, Q-L3) cũng `pub(crate)`: bộ vẽ chưa đọc danh sách hiệu ứng; công
+//! khai ở bl9.
 
 // Tới b4 chỉ test dựng lớp; bộ vẽ chưa gọi hàm nào ở đây.
 #![cfg_attr(not(test), allow(dead_code))]
@@ -21,6 +22,10 @@ use std::sync::Arc;
 use super::{ClipDepths, DisplayList, SegmentKey};
 use crate::error::Error;
 use crate::geometry::Rect;
+use crate::graphics::effect::{Effect, EffectKind, MAX_EFFECTS_PER_LAYER, check_chain};
+
+#[cfg(test)]
+mod effect_tests;
 
 /// Số lớp lồng tối đa trên một đường từ gốc list tới lá (ADR 0019 QĐ-3, đề xuất Q17; chốt ở WP-LAYER). Độ sâu lớp đi
 /// xuyên `Clip`, `Segment` và `Viewport` (viewport không đặt lại, Q24). `LayerPrimitive::new` từ chối lớp làm vượt trần.
@@ -74,10 +79,6 @@ pub enum CacheHint {
     Retain(SegmentKey),
 }
 
-/// Chỗ dự trữ cho kiểu `Effect` của WP-BLUR (Q-L3): không có giá trị nào, nên danh sách hiệu ứng luôn rỗng.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EffectSlot {}
-
 /// Một lớp: nội dung (`Arc`, dùng lại giữa các khung như segment), hình tuỳ chọn, opacity nhóm và gợi ý cache.
 ///
 /// Dựng bằng `LayerPrimitive::new`: lớp làm vượt `MAX_LAYER_DEPTH` bị từ chối ngay, nên `DisplayList` không chứa
@@ -97,8 +98,9 @@ pub struct LayerPrimitive {
     pub(super) depth: usize,
     /// Độ sâu clip lớn nhất của `content` (như `SegmentPrimitive::clip_depths`); tính lại khi kẹp nội dung.
     pub(super) clip_depths: ClipDepths,
-    /// Dự trữ cho danh sách `Effect` (WP-BLUR, Q-L3), luôn `None`: giữ bố cục `Primitive` khi WP-BLUR thêm hiệu ứng.
-    effects: Option<Arc<[EffectSlot]>>,
+    /// Danh sách hiệu ứng đã kẹp và đã kiểm (`with_effects`); `None` là rỗng. `Arc` để `clone` rẻ và `Primitive` không
+    /// lớn thêm.
+    effects: Option<Arc<[Effect]>>,
 }
 
 impl LayerPrimitive {
@@ -150,6 +152,38 @@ impl LayerPrimitive {
         self
     }
 
+    /// Đặt danh sách hiệu ứng, áp theo thứ tự (thay danh sách cũ; rỗng thì bỏ hết). Lưu bản đã kẹp (`Effect::effective`),
+    /// nên mọi số trong `effects()` hữu hạn và `==` của lớp ổn định (I-B14).
+    ///
+    /// Lỗi `Error::InvalidEffect` khi danh sách trái luật của `check_chain` (hơn `MAX_EFFECTS_PER_LAYER` bộ lọc) hoặc
+    /// màu `DropShadow` có kênh không hữu hạn.
+    pub(crate) fn with_effects(
+        mut self,
+        effects: impl IntoIterator<Item = Effect>,
+    ) -> Result<Self, Error> {
+        // Mọi `Effect` là bộ lọc nội dung: phần tử thứ `MAX_EFFECTS_PER_LAYER + 1` đã đủ để từ chối, không đọc tiếp.
+        let effects: Vec<Effect> = effects
+            .into_iter()
+            .take(MAX_EFFECTS_PER_LAYER + 1)
+            .map(Effect::effective)
+            .collect();
+        let kinds: Vec<EffectKind> = effects.iter().map(Effect::kind).collect();
+        check_chain(&kinds, self.shape.is_some())
+            .map_err(|reason| Error::InvalidEffect(format!("layer effects: {reason}")))?;
+        if let Some(bad) = effects.iter().find(|e| !e.has_finite_color()) {
+            return Err(Error::InvalidEffect(format!(
+                "layer effect color must be finite: {bad:?}"
+            )));
+        }
+        self.effects = (!effects.is_empty()).then(|| effects.into());
+        Ok(self)
+    }
+
+    /// Danh sách hiệu ứng đã kẹp, theo thứ tự áp.
+    pub(crate) fn effects(&self) -> &[Effect] {
+        self.effects.as_deref().unwrap_or_default()
+    }
+
     /// Nội dung.
     pub(crate) fn content(&self) -> &Arc<DisplayList> {
         &self.content
@@ -172,11 +206,10 @@ impl LayerPrimitive {
 
     /// Mọi tham số trừ nội dung bằng nhau (dùng cho `==` của lớp và của display list).
     pub(super) fn same_parameters(&self, other: &Self) -> bool {
-        let effects = |layer: &Self| layer.effects.as_deref().unwrap_or_default().len();
         self.shape == other.shape
             && self.opacity == other.opacity
             && self.cache_hint == other.cache_hint
-            && effects(self) == effects(other)
+            && self.effects() == other.effects()
     }
 }
 
