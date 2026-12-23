@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use self::resources::HeadlessResources;
+use self::resources::{HeadlessResources, scripted_loss};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::graphics::msaa::Msaa;
@@ -26,6 +26,7 @@ use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{
     ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup, key_text_allowed,
 };
@@ -477,7 +478,8 @@ impl InputScript {
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer`, `Frame`, `ClipboardText` và `TextureStatus`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// `Timer`, `Frame`, `ClipboardText`, `TextureStatus`, `GpuRestored` và `GpuUnavailable` (giả lập mất GPU:
+    /// [`with_gpu_loss`](Self::with_gpu_loss)); các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
@@ -705,6 +707,54 @@ impl InputScript {
     pub fn with_ime_commit(mut self, at: Duration, text: impl Into<String>) -> Result<Self, Error> {
         // `TextInput` không do engine sở hữu và không có điều kiện riêng ở `push`: chỉ còn trần.
         self.insert(at, PlatformEvent::TextInput(text.into()), true)?;
+        Ok(self)
+    }
+
+    /// **Experimental.** GPU mất tại mốc `at` rồi có lại ngay: để kiểm ứng dụng nạp lại texture khi nhận
+    /// [`PlatformEvent::GpuRestored`]. API này có thể đổi hoặc bị bỏ.
+    ///
+    /// Ứng dụng nhận đúng chuỗi sự kiện của cửa sổ, trong cùng một bước:
+    ///
+    /// 1. `Frame(GpuError(Error::DeviceLost(..)))`. Từ đây các lời gọi texture trả [`Error::DeviceLost`].
+    /// 2. `TextureStatus` của các texture còn chờ kết quả.
+    /// 3. `GpuRestored`. Mọi tay cầm cũ là [`Error::InvalidHandle`]; ngân sách và các bộ đếm cộng dồn giữ nguyên.
+    /// 4. Một `RedrawRequested`, sau các việc khác đã đến hạn.
+    ///
+    /// Ứng dụng gọi `exit` ở bước nào thì các bước sau không xảy ra. Trong kịch bản đây là một sự kiện; mỗi sự kiện ứng dụng nhận
+    /// vẫn tính vào [`HeadlessConfig::max_events`].
+    ///
+    /// Khác cửa sổ: phục hồi luôn được ở lần đầu, nên không có khoảng chờ giữa bước 2 và 3, không giới hạn số lần mất, và
+    /// `GpuUnavailable` không bao giờ tới. Không tạo lại được bộ vẽ thì [`HeadlessRunner::run`] trả lỗi đó. Ứng dụng chưa vẽ và chưa
+    /// tạo texture nào vẫn nhận các sự kiện trên mà không cần adapter. Đây là giả lập: driver và thiết bị thật không bị động tới, và
+    /// GPU mất thật trong headless vẫn làm `run` trả [`Error::DeviceLost`].
+    ///
+    /// Trả [`Error::Budget`] nếu kịch bản đã đủ [`MAX_SCRIPT_EVENTS`] sự kiện.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer;
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if event == PlatformEvent::GpuRestored {
+    ///             // Nạp lại texture ở đây.
+    ///             ctx.exit();
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let config = HeadlessConfig::new(Size::new(64.0, 48.0)).with_time(TimeMode::Virtual);
+    /// let script = InputScript::new().with_gpu_loss(Duration::from_millis(10)).unwrap();
+    /// // Nhánh `Err` (máy không có font hệ thống) vẫn hợp lệ ở đây.
+    /// let _ = HeadlessRunner::new(config).with_script(script).run(Viewer, |_image| {});
+    /// ```
+    pub fn with_gpu_loss(mut self, at: Duration) -> Result<Self, Error> {
+        // `push` từ chối mọi `Frame`, nên `Frame` trong kịch bản chỉ có thể là lần mất này (`Driver::step`).
+        let lost = PlatformEvent::Frame(FrameOutcome::GpuError(scripted_loss()));
+        self.insert(at, lost, false)?;
         Ok(self)
     }
 
@@ -1437,6 +1487,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                     self.size = *size;
                     self.scale_factor = *scale_factor;
                 }
+                if matches!(event, PlatformEvent::Frame(_)) {
+                    return self.lose_gpu(event);
+                }
                 // Chữ của phím (`InputScript::check_text` bảo đảm `TextInput` đứng ngay sau, cùng
                 // mốc): như đường cửa sổ (`dispatch_in_order`), phát trong CÙNG bước, nên không hẹn
                 // giờ hay khung nào chen giữa, kể cả hẹn vào quá khứ do callback của phím đặt.
@@ -1498,6 +1551,32 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 self.deliver(PlatformEvent::RedrawRequested)
             }
         }
+    }
+
+    /// Mất GPU theo kịch bản rồi có lại, theo thứ tự của cửa sổ (`serve_gpu`, `platform/gpu_slot.rs`). `lost` là sự kiện báo mất.
+    fn lose_gpu(&mut self, lost: PlatformEvent) -> Result<bool, Error> {
+        self.resources.lose();
+        if self.deliver(lost)? {
+            return Ok(true);
+        }
+        // Kết quả texture còn chờ phải tới ứng dụng trước khi kho texture bị thả cùng bộ vẽ.
+        let until = self.resources.open_turn();
+        while let Some(event) = self.resources.next_event(until) {
+            if self.deliver(event)? {
+                return Ok(true);
+            }
+        }
+        // Lượt phát đang dở là của bộ vẽ cũ.
+        self.turn = None;
+        self.next_turn = None;
+        self.resources.restore()?;
+        self.resources.attach_memory(&self.memory)?;
+        if self.deliver(PlatformEvent::GpuRestored)? {
+            return Ok(true);
+        }
+        let now = self.pacer.now();
+        self.request_frame(now);
+        Ok(false)
     }
 
     /// Vòng phát duy nhất. Mỗi bước: nhận yêu cầu `Proxy`, đọc lại đồng hồ, chọn việc kế tiếp theo

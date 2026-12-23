@@ -20,7 +20,7 @@ use crate::memory::MemoryLedger;
 use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
 };
-use crate::resource::ResourceBudget;
+use crate::resource::{Handover, ResourceBudget};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::resources::TextureTurns;
 use crate::text::TextSystem;
@@ -631,6 +631,16 @@ impl OffscreenRenderer {
         self.gpu.next_event(until)
     }
 
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        self.gpu.handover()
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận ngân sách và bộ đếm của nó.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.gpu.take_over(handover);
+    }
+
     /// Cần một lượt phát sau mốc `after` không (xem [`TextureTurns::has_work`]).
     pub(crate) fn has_texture_work(&self, after: u64) -> bool {
         self.gpu.has_work(after)
@@ -673,8 +683,7 @@ impl OffscreenRenderer {
         FORCE_SCOPE_ERROR.with(|f| f.set(true));
     }
 
-    /// Ghi nhận mất device như callback của wgpu (chỉ test: device thật vẫn chạy).
-    #[cfg(test)]
+    /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
     pub(crate) fn simulate_device_lost(&self) {
         self.gpu.textures.simulate_device_lost();
     }
