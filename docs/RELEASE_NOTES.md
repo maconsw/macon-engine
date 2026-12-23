@@ -2,6 +2,50 @@
 
 > **Đã phát hành dưới dạng pre-release.** Tag `v0.1.0-alpha.1` trỏ tới commit `218c7fc`; GitHub pre-release tạo ngày 2026-12-12. Các mục "Đã có", "Giới hạn đã biết" và "Chưa có" bên dưới mô tả bản alpha.1 tại tag đó. Mọi thay đổi trên `main` sau tag nằm riêng ở mục "Chưa phát hành" ngay dưới đây, KHÔNG sửa vào nội dung của alpha.1.
 
+## Giới hạn đã biết của `0.1.0-beta.1` (bản nháp, chưa phát hành)
+
+Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec85e11` (2026-12-23) cùng các issue còn mở lúc đó; phải rà lại trên đúng commit sẽ tag. Vài mục dưới đây vẫn đang là điều kiện của Desktop Beta (`docs/RELEASE_ALPHA_BETA.md` mục 0): liệt kê ở đây không có nghĩa là đã được chấp nhận.
+
+**Phần cứng và nền tảng**
+- **GPU AMD và Intel trên Windows: chưa kiểm** (không có phần cứng). Trên Windows mới kiểm với NVIDIA và adapter phần mềm. Một lượt chạy ngắn trên Linux với iGPU Intel và GPU NVIDIA qua các test, không kiểm cửa sổ. Desktop Beta không đòi kiểm hai hãng này (issue #292).
+- Chỉ Windows đã chạy với cửa sổ thật trên màn hình. Linux mới chạy headless và thử cửa sổ trên màn hình ảo (Xvfb); macOS, iOS, Android chưa chạy lần nào. `wasm32` chỉ biên dịch: `platform::run` và `OffscreenRenderer::new` trả lỗi (issue #296).
+- Chưa kiểm tay trên Windows: DPI khác 100%, chuyển và rút màn hình, thu nhỏ/khôi phục, khoá máy/sleep, mất surface thật, thanh tiêu đề tự vẽ, việc không còn khung trắng lúc mở (issue #285); IME, tiêu đề, clipboard, phím, GPU thật (issue #116).
+- Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) (issue #242)
+- Windows: kéo giãn cửa sổ thì hình mờ và giật lúc đang kéo, rõ lại khi dừng (issue #154).
+- Windows: hẹn giờ của ứng dụng không chạy khi menu hệ thống do ứng dụng mở đang hiện (issue #297).
+
+**Ổn định**
+- **Không tự phục hồi khi mất device GPU** (driver reset, ...): engine báo `Error::DeviceLost`, không tạo lại device; ứng dụng phải khởi động lại (cửa sổ) hoặc tạo `OffscreenRenderer` mới (issue #291). Chưa có cách công khai để giả lập mất device trong test headless (issue #299).
+- **RSS tăng khoảng 16 byte mỗi khung trên Windows**: soak offscreen 8 giờ (RTX 5060, Vulkan) tăng 86 MiB, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên; không tái hiện được trên Linux (bộ vẽ phần mềm). Chưa biết nguồn: engine, wgpu hay driver (issue #283, `changes/SOAK-RSS.md`).
+- Chưa chứng minh chạy cửa sổ dài giờ trên phần cứng thật: chưa lượt nào hoàn tất với cửa sổ luôn hiện (issue #284).
+- Tạo nhiều GPU device đồng thời từng treo hoặc crash, nguyên nhân gốc chưa xác định. Khoá toàn tiến trình chỉ bảo vệ `OffscreenRenderer`, không bảo vệ đường cửa sổ (`docs/research/gpu-concurrency.md`).
+
+**Vẽ 2D**
+- Ảnh (`Primitive::Image`) đã vẽ được, nhưng: chưa xem trên cửa sổ thật; damage (`FrameStats`) chưa tính việc nội dung texture đổi khi danh sách giữ nguyên; chi phí mỗi khung cho cảnh không có ảnh chưa đo theo ngân sách (issue #286).
+- **Clip chỉ có hình chữ nhật**: chưa clip được theo góc bo (thẻ, avatar) hay path; cạnh clip không khử răng cưa (issue #287).
+- Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
+- Texture API: chi phí chưa đo theo ngân sách đã đăng ký; chưa thử trên cửa sổ thật và DX12 (issue #288).
+- Hình chữ nhật rất mảnh (vd. rộng 0,01 px) được vẽ với độ phủ khoảng 50% thay vì gần như không thấy (issue #263).
+- Hình rỗng có bóng ngoài `spread` dương để lại một đường mảnh bán trong suốt ở toạ độ lẻ (issue #262; suy từ mã).
+- Do làm tròn lên trên `f32`, đích có thể dư 1 px, vd. 25 dp ở scale 1,2 ra 31 px (issue #240).
+- Viewport nằm ngoài clip hoặc ngoài đích vẫn chiếm texture và ngân sách, nên có thể làm viewport nhìn thấy bị bỏ hoặc `render` trả `Error::Budget` (issue #239; suy từ mã, chưa chạy trên GPU).
+- Path tô (issue #162): lưới tô hiếm khi vẫn phủ hai lần một mẫu, làm hình bán trong suốt đậm hơn một chút ở pixel đó, khi thư viện tessellate tự sinh lưới chồng (1 trên 20.000 lưới của khảo sát) hoặc path quá phức tạp để tô lại biên (`docs/SDK.md`, mục 4, "Path", "Cạnh").
+- Path lớn: ngân sách công từ chối, ví dụ, fill biểu đồ 10.000 điểm và fill 1.000 cubic Bézier; khung lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
+
+**Hiệu năng**
+- Phần lớn ngân sách hiệu năng GPU (gradient, bóng, MSAA, ảnh, clip, giữ chữ, pool viewport, texture) mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo trên card rời và GPU tích hợp với màn hình thật (issue #290). Chế độ `Continuous` chưa đo trên màn hình vật lý.
+
+**Chữ, giao diện, trợ năng**
+- Chưa đặt được chữ đậm hay nghiêng: `FontWeight`, `FontStyle` đã công khai nhưng `TextStyle` chưa có trường và dàn chữ chưa dùng. Chưa ép được hướng đoạn; emoji COLR v1 và SVG không được vẽ (issue #294).
+- Atlas emoji màu cố định 1024x1024. Thai không có từ điển ngắt từ; không có chữ dọc (`docs/research/e6b-text.md`).
+- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text`, chưa có hình đổi cỡ cột/hàng (issue #295).
+- **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
+- Chỉ vẽ 2D, chưa xem được mô hình 3D (issue #298).
+
+**Đóng gói và chuỗi cung ứng**
+- Chỉ phát hành mã nguồn (tag + GitHub pre-release), không lên crates.io. Lấy mã từ git tag: gói `.crate` không có `tests/`, `LICENSE-*` và README, nên không chạy được test từ `.crate` (`docs/RELEASE_ALPHA_BETA.md` mục 1).
+- Advisory **RUSTSEC-2026-0192** (`ttf-parser` không còn được bảo trì) được bỏ qua có điều kiện trong `deny.toml`; hạn xem lại trước 2027-03-10.
+
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
@@ -95,10 +139,7 @@
 
 - Damage tính trong lượt dựng instance ở mức đo mặc định `Counters`: nhánh segment không đổi (giữ nguyên `Arc` nội dung, cùng clip, cùng vị trí) được dùng lại mà không ghi lại, mỗi segment ở gốc vẫn tốn khoảng 10 ns mỗi khung trên máy đo; khung có segment đổi tốn hơn (10 000 segment, đổi 1: khoảng 0,22 ms; đổi 10%: khoảng 0,56 ms). Bản ghi khoảng 180-370 byte mỗi segment. `ProfileLevel::Off` không ghi và không tính biên damage nào; chỉ còn xoá bản ghi rỗng mỗi khung (vài chục ns) và một phép kiểm cờ mỗi lệnh. Số đo: `changes/E-D1.md`.
 
-**Giới hạn đã biết của `main`** (chưa phát hành; cộng với mục "Giới hạn đã biết" của alpha.1 bên dưới, chỗ nào đã đổi thì theo các mục ở trên)
-- Engine chưa được kiểm trên GPU AMD và Intel (không có phần cứng). Desktop Beta không đòi kiểm hai hãng này.
-- Windows: chưa hỗ trợ màn cảm ứng và bút. Ứng dụng không nhận sự kiện nào từ chúng, và Windows cũng không đổi chúng thành chuột: chạm vào nút không có tác dụng, vuốt không cuộn. Chuột và touchpad hoạt động bình thường. (Suy từ mã, chưa thử trên máy có màn cảm ứng.) (issue #242)
-- Path tô (issue #162): lưới tô hiếm khi vẫn phủ hai lần một mẫu, làm hình bán trong suốt đậm hơn một chút ở pixel đó, trong hai trường hợp: thư viện tessellate tự sinh lưới chồng (1 trên 20.000 lưới của khảo sát), hoặc path quá phức tạp để tô lại biên. Chi tiết: `docs/SDK.md`, mục 4, "Path", "Cạnh".
+**Giới hạn đã biết của `main`:** xem mục "Giới hạn đã biết của `0.1.0-beta.1`" ở trên. Mục "Giới hạn đã biết" bên dưới mô tả alpha.1 tại tag.
 
 **Tài liệu**
 - Thiết kế quyền sở hữu GPU dùng chung (SharedGpu): mới ở mức thiết kế, chưa có mã.
