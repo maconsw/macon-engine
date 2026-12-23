@@ -678,10 +678,9 @@ mod tests {
             host.messages[0].contains("GPU recovery attempt 1 failed"),
             "{messages}"
         );
-        assert!(
-            host.messages[1].contains("GPU restored on real at attempt 2"),
-            "{messages}"
-        );
+        let restored = &host.messages[1];
+        assert!(restored.contains("GPU restored on real ("), "{messages}");
+        assert!(restored.contains(" at attempt 2,"), "{messages}");
     }
 
     #[test]
