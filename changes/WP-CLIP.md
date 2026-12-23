@@ -265,10 +265,18 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
   trượt ngưỡng +2 %, nên **đo P2 ngay ở c1**, trên bản không `cfg(test)`, không đợi c4.
+  **Đã làm** (2026-12-23), trước khi i2 (#251) và i3 merge, theo lệnh giao việc: bên merge sau rebase. Phần chưa nối vào bộ vẽ nằm ở
+  `gpu/clip/rounded.rs` (một `expect(dead_code)` cho cả mô-đun, c2 gỡ), bảng số ở `damage/clips.rs`. Bộ vẽ truyền `ClipState` qua mọi
+  hàm lá nhưng `set` luôn là `NONE`. `MAX_ROUNDED_CLIP_DEPTH` còn là `pub(crate)`. Lá ảnh chưa có trên `main`: khi i2 merge thì
+  `add_image` nhận `ClipState` như các lá khác. T02–T05, T16, T18 đỏ trên khung hàm rỗng rồi xanh. A/B `rt1_ab` với `main` ở `4e0bd392`
+  trên home1: 164/164 tệp giống từng byte. Việc c2 phải làm khi nối: `Primitive::Segment` đưa số của `DamageTracker::clip_shape` vào
+  `enter` (c1 luôn đưa `NONE`), và nhóm `Rect` gọi `enter_rect`.
   **Đăng ký P2 trước khi đo** (2026-12-23): bộ `changes/WP-MSAA-perf` (ABBA kèm A', bản release, llvmpipe, home1), A = nhánh c1,
   B = `main` ở `4e0bd392`, **một** lượt 12 vòng. Số xét: p50 `encode_ns` của `viewports` M = 0 (400 hình, không viewport)
   và pha `encode` của `overhead` mức `Timings` (lưới 12.000 ô chữ). Đạt khi trung vị A/B của cả hai ≤ +2 %, mỗi số có ít nhất 8 vòng
   sạch và IQR của A/A' nằm trong ±2 %; không đủ phân giải thì ghi "không kết luận". Không đo lại để chọn số.
+  **P2 CHƯA ĐO.** Lượt duy nhất (`clip-c1-perf`, 2026-12-23) bị dừng từ bên ngoài (SIGTERM, mã 143) lúc còn chờ tải dưới 0,30, trước
+  vòng đầu: không có số nào. Không tự chạy lại vì phép đo giữ khoá độc quyền của home1. Ô c1 để trống tới khi có P2.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1. Chỉ bắt đầu khi chủ dự án đã xem golden c0.
   Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
