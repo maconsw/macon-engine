@@ -83,6 +83,22 @@ fn used(
         .collect()
 }
 
+/// Nạp `data` thành một face nữa của họ có `sibling`.
+fn load_into_family(system: &mut TextSystem, data: Vec<u8>, sibling: FontId) -> FontId {
+    let sibling = system.font(sibling).unwrap().id;
+    let families = system.fonts.db().face(sibling).unwrap().families.clone();
+    let id = system.load_font(data).unwrap();
+    let old = system.font(id).unwrap().id;
+    let mut info = system.fonts.db().face(old).unwrap().clone();
+    info.families = families;
+    system.fonts.db_mut().remove_face(old);
+    // Face đăng ký lại có id mới.
+    let new = system.fonts.db_mut().push_face_info(info);
+    let loaded = system.loaded.iter_mut().find(|f| f.id == old).unwrap();
+    loaded.id = new;
+    id
+}
+
 fn strict(system: &mut TextSystem) {
     let config = system.font_config().clone().with_mode(FontMode::Strict);
     system.set_font_config(config).unwrap();
@@ -443,4 +459,26 @@ fn a_glyph_missing_from_the_bold_face_comes_from_the_regular_face_of_the_family(
         700
     );
     assert_eq!(run.glyphs[1].font_id, regular_face);
+}
+
+/// Face đậm của họ DỰ PHÒNG thiếu một ký tự mà face thường của họ đó có: ký tự ấy dùng face thường của
+/// họ dự phòng, không nhảy sang một họ khác có face đậm; ký tự face đậm có thì vẫn đậm.
+#[test]
+fn a_glyph_missing_from_the_bold_fallback_face_comes_from_its_regular_face() {
+    let mut system = TextSystem::deterministic();
+    let primary = system.load_font(PRIMARY.to_vec()).unwrap();
+    let one = system.load_font(ONE.to_vec()).unwrap();
+    // Face thường có n-z, face đậm chỉ có x-z.
+    let one_bold = load_into_family(&mut system, face(TWO, 700, false), one);
+    let _bold_elsewhere = system.load_font(face(REGULAR, 700, false)).unwrap();
+    system
+        .set_font_config(FontConfig::default().with_fallback(vec![one]))
+        .unwrap();
+    for (text, expected) in [
+        ("anx", [primary, one, one_bold]),
+        ("axn", [primary, one_bold, one]),
+    ] {
+        let expected = expected.map(|id| (id, false));
+        assert_eq!(used(&mut system, text, &BOLD, &[]), expected, "{text}");
+    }
 }

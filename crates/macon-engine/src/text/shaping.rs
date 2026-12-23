@@ -136,6 +136,16 @@ struct Fallback {
     face: FaceAttrs,
 }
 
+/// Họ dự phòng của một face mà chữ thường dùng.
+#[derive(Clone)]
+struct FallbackFaces {
+    family: String,
+    /// Face mà chữ thường dùng.
+    plain: FaceAttrs,
+    /// Face gần nhất với độ đậm và kiểu nghiêng đã xin.
+    near: FaceAttrs,
+}
+
 fn attrs<'a>(family: Family<'a>, face: &FaceAttrs, request: usize, px: Option<f32>) -> Attrs<'a> {
     let attrs = Attrs::new()
         .family(family)
@@ -269,7 +279,8 @@ impl TextSystem {
     }
 
     /// Font cho các cụm đậm/nghiêng của `buffer` mà face yêu cầu không có: họ mà chữ thường dùng ở đúng
-    /// chỗ đó, rồi face gần nhất của họ ấy. Rỗng khi không có cụm nào như vậy (trường hợp thường gặp).
+    /// chỗ đó, rồi face gần nhất của họ ấy, hoặc face mà chữ thường dùng nếu face gần nhất thiếu ký tự của
+    /// cụm. Rỗng khi không có cụm nào như vậy (trường hợp thường gặp).
     ///
     /// Không để cosmic-text tự chọn: nó bỏ qua mọi font trong danh sách dự phòng không có đúng độ đậm đang
     /// xin, nên chữ đậm sẽ lấy font ngoài danh sách của ứng dụng.
@@ -311,7 +322,7 @@ impl TextSystem {
         }
         plain_fonts.sort_by_key(|(start, ..)| *start);
 
-        let mut faces: HashMap<(fontdb::ID, usize), Option<(String, FaceAttrs)>> = HashMap::new();
+        let mut faces: HashMap<(fontdb::ID, usize), Option<FallbackFaces>> = HashMap::new();
         let mut fallbacks = Vec::new();
         for (range, request) in clusters {
             let after = plain_fonts.partition_point(|(start, ..)| *start <= range.start);
@@ -324,17 +335,32 @@ impl TextSystem {
             let Request { weight, style, .. } = requests[request];
             let face = faces.entry((font, request)).or_insert_with(|| {
                 let info = self.fonts.db().face(font)?;
-                let name = info.families.first()?.0.clone();
-                let own = FaceAttrs::of(Some(info), Some(font));
-                let near = self.nearest_face(Family::Name(&name), own, weight, style);
+                let family = info.families.first()?.0.clone();
+                let plain = FaceAttrs::of(Some(info), Some(font));
+                let near = self.nearest_face(Family::Name(&family), plain, weight, style);
                 // Face gần nhất lại là chính face đang thiếu ký tự (chữ thường lấy từ face khác của
                 // cùng họ): giữ face của chữ thường.
                 let lacking = near.face == requests[request].face.face;
-                Some((name, if lacking { own } else { near }))
+                let near = if lacking { plain } else { near };
+                Some(FallbackFaces {
+                    family,
+                    plain,
+                    near,
+                })
             });
-            let Some((family, face)) = face.clone() else {
+            let Some(FallbackFaces {
+                family,
+                plain,
+                near,
+            }) = face.clone()
+            else {
                 continue;
             };
+            // Face đậm/nghiêng của họ dự phòng có thể thiếu ký tự mà face thường của họ đó có; khi đó
+            // cosmic-text sẽ nhảy sang họ khác, nên giữ face thường cho cụm này.
+            let cluster = &text[range.clone()];
+            let covers_less = self.covered(near, cluster) < self.covered(plain, cluster);
+            let face = if covers_less { plain } else { near };
             let piece = pieces.partition_point(|p| p.range.end <= range.start);
             let px = pieces
                 .get(piece)
@@ -349,5 +375,17 @@ impl TextSystem {
             });
         }
         fallbacks
+    }
+
+    /// Số ký tự của `text` mà `face` có.
+    fn covered(&mut self, face: FaceAttrs, text: &str) -> usize {
+        // `get_font_supported_codepoints_in_word` của cosmic-text luôn trả 0 khi tắt `monospace_fallback`.
+        let font = face
+            .face
+            .and_then(|id| self.fonts.get_font(id, face.weight));
+        font.map_or(0, |font| {
+            let charmap = font.as_swash().charmap();
+            text.chars().filter(|&c| charmap.map(c) != 0).count()
+        })
     }
 }
