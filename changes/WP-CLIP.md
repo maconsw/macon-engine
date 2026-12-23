@@ -4,7 +4,7 @@
 mép mượt, không tốn target.
 
 Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
-Đã làm c0 và c1; c2 trở đi chưa có mã. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c1 (gộp `main` ở `05f8a617`);
+Đã làm c0 và c1; c2 trở đi chưa có mã. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c1 (gộp `main` ở `2ec85e11`);
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
