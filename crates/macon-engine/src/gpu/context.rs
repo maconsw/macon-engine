@@ -160,6 +160,8 @@ pub(crate) struct Gpu {
     /// Bộ đếm lớp của lần vẽ gần nhất (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`) và số lớp
     /// lùi vì ngân sách cộng dồn (góp vào [`Gpu::drop_mark`], 3.14).
     pub(crate) layer_counts: super::draw::LayerCounters,
+    /// `Vec` instance của lớp chính, dùng lại giữa các khung (N-1).
+    pub(super) build_spare: super::batch::BuildSpare,
 }
 
 impl Gpu {
@@ -251,6 +253,7 @@ impl Gpu {
             #[cfg(test)]
             attachment_fault: None,
             layer_counts: super::draw::LayerCounters::default(),
+            build_spare: super::batch::BuildSpare::default(),
         })
     }
 
@@ -1070,6 +1073,12 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn set_paint_byte_cap(&mut self, cap: Option<u64>) {
         self.paint.set_byte_cap(cap);
+    }
+
+    /// Dung lượng byte hình giữ cho khung sau (chỉ test, N-1).
+    #[cfg(test)]
+    pub(crate) fn spare_rect_capacity(&self) -> usize {
+        self.build_spare.rects.capacity()
     }
 
     /// Số glyph của lần phát bị bỏ còn chờ lần phát lại dùng lại (chỉ test): 0 ngoài lần phát lại nội dung lớp.

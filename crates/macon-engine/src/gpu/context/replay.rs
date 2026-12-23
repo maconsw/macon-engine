@@ -107,6 +107,8 @@ impl Gpu {
             // `R` (thả `R` trong phép nhận chỗ là việc thật).
             damage: _,
             retained: _,
+            // Giữ: dung lượng `Vec` rỗng của khung trước, không phải số đếm.
+            build_spare: _,
             // Giữ: bản ghi và móc của test.
             #[cfg(test)]
                 last_damage: _,

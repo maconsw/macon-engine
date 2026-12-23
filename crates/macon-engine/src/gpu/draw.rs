@@ -1366,6 +1366,12 @@ impl Gpu {
             allow_viewports && self.attempt_level.counts(),
             scene_live,
         );
+        if allow_viewports {
+            let spare = std::mem::take(&mut self.build_spare);
+            build.rect_bytes = spare.rects;
+            build.glyph_bytes = spare.glyphs;
+            build.plan = BatchPlan::reusing(spare.batches);
+        }
         self.add_list(&mut build, list, PixelRect::full(physical));
         build.finish()
     }
@@ -1376,7 +1382,7 @@ impl Gpu {
     /// đây, ở pass đầu tiên cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ, biến
     /// thể 4 mẫu từ lúc số mẫu được bật. `viewports`: ô texture
     /// của lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và
-    /// `Vec` CPU của lớp thả ngay sau (3.5).
+    /// `Vec` CPU của lớp thả ngay sau (3.5), trừ dung lượng nhỏ mà `BuildSpare` giữ cho lớp chính của khung sau.
     fn encode_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1592,6 +1598,8 @@ impl Gpu {
                 }
             }
         }
+        self.build_spare
+            .give_back(rect_bytes, glyph_bytes, plan.batches);
     }
 
     /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh
