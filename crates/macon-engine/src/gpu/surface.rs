@@ -16,7 +16,7 @@ use super::frame::{
     DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
     surface_failure_outcome,
 };
-use super::recovery::{MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
+use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -89,8 +89,8 @@ pub(crate) struct Renderer {
     configured: Option<(u32, u32)>,
     /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
     last_frame_overflowed: bool,
-    /// Số lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
-    failed_frames: u32,
+    /// Các lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
+    failed_frames: FrameFailures,
     /// Số khung CỨNG liên tiếp (hết bộ nhớ, validation, vượt ngân sách giữ cố định): đủ giới hạn thì vòng liên tục
     /// dừng tự vẽ (xem `surface_stalled`).
     hard_failures: u32,
@@ -195,7 +195,7 @@ impl Renderer {
             view_format,
             configured: None,
             last_frame_overflowed: false,
-            failed_frames: 0,
+            failed_frames: FrameFailures::default(),
             hard_failures: 0,
             deferred: None,
             begin_errors: ScopeErrors::default(),
@@ -230,7 +230,7 @@ impl Renderer {
             create_matching(create, adapter, config)
         });
         // Lỗi của bề mặt cũ không tính cho bề mặt mới.
-        self.failed_frames = 0;
+        self.failed_frames = FrameFailures::default();
         self.hard_failures = 0;
         self.resize(width, height);
         failed.map(|e| FrameOutcome::GpuError(Error::Surface(e)))
@@ -358,7 +358,7 @@ impl Renderer {
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
-        self.failed_frames >= MAX_FRAME_RETRIES
+        self.failed_frames.exhausted()
             || hard_failures_stalled(self.hard_failures)
             || self.health.lost_message().is_some()
     }
@@ -534,15 +534,16 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
-                let recovery = recovery_after(&other, self.failed_frames);
+                let failures = self.failed_frames.before(&other);
+                let recovery = recovery_after(&other, failures);
                 let (create, adapter, config) = (&self.create_surface, &self.adapter, &self.config);
                 let create = || create_matching(create, adapter, config);
                 let recovered = recover_surface(recovery, &mut self.surface, create, |new| {
                     new.configure(&self.gpu.core.device, config);
                 });
                 self.surface_broken = rebuild_reason(recovery, recovered.as_ref().err());
-                let outcome = surface_failure_outcome(&other, self.failed_frames);
-                self.failed_frames += 1;
+                let outcome = surface_failure_outcome(&other, failures);
+                self.failed_frames.note(&other);
                 return Err(match recovered {
                     Ok(()) => (outcome, surface_attempt_outcome(&other), None),
                     // Không tự xin khung: khung do app hay hệ thống xin sau sẽ thử tạo lại lần nữa.
@@ -556,7 +557,7 @@ impl Renderer {
                 });
             }
         };
-        self.failed_frames = 0;
+        self.failed_frames = FrameFailures::default();
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: self.view_format,
             ..Default::default()
