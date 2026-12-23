@@ -423,7 +423,8 @@ pub enum PlatformEvent {
     ///
     /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
     /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
-    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên.
+    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
+    /// lại `Context::max_texture_dimension`.
     ///
     /// Engine tự xin một khung ngay sau sự kiện này. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa được vào kịch bản
     /// headless.
@@ -451,7 +452,7 @@ pub enum PlatformEvent {
     /// Engine đã thôi tự thử tạo lại GPU của cửa sổ, kèm lỗi của lần thử cuối (hoặc lý do mất, nếu GPU mất quá dày). Cửa sổ
     /// còn sống và ứng dụng vẫn nhận sự kiện, nhưng không vẽ được: nên lưu dữ liệu và báo người dùng.
     ///
-    /// Engine thử thêm đúng một lần mỗi khi cửa sổ nhận focus hoặc hiện lại; được thì phát
+    /// Chưa chắc là trạng thái cuối: engine thử thêm đúng một lần mỗi khi cửa sổ nhận focus hoặc hiện lại; được thì phát
     /// [`GpuRestored`](PlatformEvent::GpuRestored), hỏng thì không phát gì. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa
     /// được vào kịch bản headless.
     GpuUnavailable(Error),
