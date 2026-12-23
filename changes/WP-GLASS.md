@@ -10,7 +10,7 @@ Nhánh `docs/wp-glass-plan` từ `origin/main` `2518887`; `tệp:dòng` dưới 
 **Phạm vi (chủ dự án 2026-12-20, "xem lên plan cho glass").** V1 = backdrop blur (WP-BACKDROP) + **glass material** (phần A
 của tệp này, WP-GLASS). **Liquid Glass** (`Refraction`) là **phần B, WP riêng WP-REFRACT**, sau WP-GLASS (lý do ở B.0).
 
-**Trạng thái: kế hoạch, chưa duyệt; mới có tham chiếu CPU một pixel (`graphics/glass_ref.rs`, chỉ test).** Câu hỏi Q-G1..Q-G11 (A.8, B.4) chờ chủ dự án/PM; Q-G12 chủ dự án đã
+**Trạng thái: kế hoạch, chưa duyệt; mới có tham chiếu CPU một pixel (`graphics/glass_ref.rs`, chỉ test).** Q-G1..Q-G11 do Opus quyết theo ủy quyền của chủ dự án (2026-12-23, "cái nào cần hỏi đưa opus review"; A.8, B.4). Các câu ghi "tạm" chưa được chủ dự án duyệt bằng mắt: phải xem ảnh trước khi công khai API (`gl6` cho phần A, `rf6` cho phần B). Q-G12 chủ dự án đã
 duyệt (2026-12-21, A.8). Bước: `gl0`..`gl7`
 (phần A), `rf0`..`rf6` (phần B); bước của WP-BACKDROP `bk0`..`bk14`, WP-BLUR `bl*`, WP-LAYER `L-b*`.
 
@@ -360,12 +360,12 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 
 | # | Người quyết | Câu hỏi | Khuyến nghị | Hệ quả nếu không | Quyết định |
 |---|---|---|---|---|---|
-| Q-G1 | Chủ dự án | Công thức viền sáng (C-G1) | (a) vô hướng, `RIM_WIDTH_DP = 1`, trắng phủ trên `N`; hằng chốt M-V3 | (b) có hướng: thêm hai hằng thẩm mỹ, test đối xứng không áp | |
-| Q-G2 | Chủ dự án | Seed và hàm băm của hạt backdrop (C-G2, C-G3) | seed hằng 0, `lowbias32`, đều `[−0,5, 0,5)` | seed theo vị trí: hạt "bơi" khi bảng di chuyển (trái Q16) | |
-| Q-G3 | Chủ dự án | Thời điểm công khai Backdrop/Glass | Sau M-V3: `gl5` + WP-SCENE ⇒ `gl7` (M-V3, cổng) ⇒ `gl6` (công khai) ⇒ `rf0` (A.5); đây là thứ tự duy nhất khớp Q-K15 (xem ảnh biên MSAA ở M-V3 trước khi công khai); demo M-V3 là test `#[ignore]` trong crate; API và WP-REFRACT chậm hơn một vòng duyệt | Công khai trước M-V3 (`gl6` ⇒ `gl7`): trái Q-K15, tạo vòng phụ thuộc; chỉ mở lại nếu chủ dự án đổi Q-K15 | |
-| Q-G4 | Chủ dự án | Giá trị preset `glass` | Giữ đề xuất ADR tới M-V3, chốt ở M-V3 (MC-GLASS) | — | |
-| Q-G5 | Chủ dự án | Lùi của glass không hạt, không viền (ADR) | Giữ ADR | Thêm viền trên lùi: đổi QĐ-8, thêm đường | |
-| Q-G6 | PM | `gpu/backdrop.wgsl` đổi tên `gpu/compose.wgsl` chứa cả `fs_compose` (C-G5) | Đồng ý ở `gl3` | Hai module trùng hàm | |
+| Q-G1 | Chủ dự án | Công thức viền sáng (C-G1) | (a) vô hướng, `RIM_WIDTH_DP = 1`, trắng phủ trên `N`; hằng chốt M-V3 | (b) có hướng: thêm hai hằng thẩm mỹ, test đối xứng không áp | Opus quyết theo ủy quyền 2026-12-23: chọn (a), viền đều, trắng, rộng 1 dp. **Tạm, chủ dự án xem ảnh trước khi công khai API (M-V3)**, gồm ảnh ở scale 1 và scale 2. Hằng để nội bộ; đổi sang (b) thì sửa tham chiếu và shader, không đổi API. |
+| Q-G2 | Chủ dự án | Seed và hàm băm của hạt backdrop (C-G2, C-G3) | seed hằng 0, `lowbias32`, đều `[−0,5, 0,5)` | seed theo vị trí: hạt "bơi" khi bảng di chuyển (trái Q16) | Opus quyết theo ủy quyền 2026-12-23: `lowbias32`, phân bố đều `[−0,5, 0,5)`, seed hằng 0, không lộ ra API. Hàm băm đổi được nếu `gl0` thấy GPU lệch CPU. Việc mọi bảng chung một mẫu hạt là **tạm, chủ dự án xem ảnh trước khi công khai API (M-V3)**, gồm ảnh hai bảng cạnh nhau. Chấp nhận pixel đúng gốc neo luôn có hạt −0,5. |
+| Q-G3 | Chủ dự án | Thời điểm công khai Backdrop/Glass | Sau M-V3: `gl5` + WP-SCENE ⇒ `gl7` (M-V3, cổng) ⇒ `gl6` (công khai) ⇒ `rf0` (A.5); đây là thứ tự duy nhất khớp Q-K15 (xem ảnh biên MSAA ở M-V3 trước khi công khai); demo M-V3 là test `#[ignore]` trong crate; API và WP-REFRACT chậm hơn một vòng duyệt | Công khai trước M-V3 (`gl6` ⇒ `gl7`): trái Q-K15, tạo vòng phụ thuộc; chỉ mở lại nếu chủ dự án đổi Q-K15 | Opus quyết theo ủy quyền 2026-12-23: công khai sau M-V3, giữ thứ tự `gl5` ⇒ `gl7` ⇒ `gl6`. Khớp Q-K1 và Q-K15 mà chủ dự án đã quyết 2026-12-21. |
+| Q-G4 | Chủ dự án | Giá trị preset `glass` | Giữ đề xuất ADR tới M-V3, chốt ở M-V3 (MC-GLASS) | — | Opus quyết theo ủy quyền 2026-12-23: giữ số đề xuất của ADR 4.4 (σ 20 dp, bão hoà 1,8, độ sáng 1,0, hạt 0,03, viền 0,35). **Tạm, chủ dự án xem ảnh trước khi công khai API (M-V3).** Rustdoc của preset ghi "có thể đổi giữa 0.x". |
+| Q-G5 | Chủ dự án | Lùi của glass không hạt, không viền (ADR) | Giữ ADR | Thêm viền trên lùi: đổi QĐ-8, thêm đường | Opus quyết theo ủy quyền 2026-12-23: giữ ADR QĐ-8, lùi về màu đặc, không hạt, không viền. |
+| Q-G6 | PM | `gpu/backdrop.wgsl` đổi tên `gpu/compose.wgsl` chứa cả `fs_compose` (C-G5) | Đồng ý ở `gl3` | Hai module trùng hàm | Opus quyết theo ủy quyền 2026-12-23: đồng ý đổi tên thành `gpu/compose.wgsl` ở `gl3`, một commit đổi tên riêng, không đổi hành vi. |
 | Q-G12 | Chủ dự án | Tràn `f32` của `ColorMatrix` với hệ số hữu hạn lớn (C-G10) | Kẹp mọi phần tử hữu hạn vào `[−2^64, 2^64]` trong hàm chuẩn hoá (A.3.4), như trần của Q-K3; ghi rustdoc và PR ADR (QĐ-6) trước `gl2` | Kẹp kết quả trung gian: NaN/`∞` phụ thuộc thứ tự cộng, CPU ≠ GPU; từ chối bằng lỗi: trái cách ADR chuẩn hoá `ColorMatrix` không lỗi; không quy định: ảnh không xác định | Chủ dự án duyệt 2026-12-21 (head `9328489`, bình luận trên #194): "Duyệt: kẹp hệ số hữu hạn của ColorMatrix vào [-2^64, 2^64]." Yêu cầu QC: "kiểm `ColorMatrix::then` (phép nhân hai hệ số 2^64 vẫn có thể tràn f32); đề xuất dùng f64 cho tính toán trung gian." Áp: A.3.4 (`then` năm bước (bước 5 `−0` ⇒ `+0` sau khi ép `f32`, glassplan-fix6), trung gian `f64`, bảng `table:cm_then`), `gl2` (`color_matrix_then_huge_no_overflow`, `color_matrix_then_identity_bitwise`, `color_matrix_then_underflow_positive_zero`), PG-22, PG-23, PG-24, C.7; vẫn cần PR ADR (QĐ-6) trước `gl2` |
 
 ---
@@ -578,11 +578,11 @@ Kit PR (ngoài đột biến của X17 (d), X21 (d); "bắt bởi" là dự đo�
 
 | # | Người quyết | Câu hỏi | Khuyến nghị | Quyết định |
 |---|---|---|---|---|
-| Q-G7 | Chủ dự án | Tách Liquid Glass thành WP-REFRACT riêng, sau WP-GLASS, công khai riêng (B.0) | Đồng ý | |
-| Q-G8 | PM | Làm tròn `Δmax` (C-R1) | `m = ⌈c⌉` trên `f64` theo thứ tự công thức ADR (bảo thủ, có thể dư 1 px); kỳ vọng X17 (a) là bảng viết sẵn B.2, quy tắc làm tròn kiểm riêng | |
-| Q-G9 | Chủ dự án | Hằng `specular` (C-R3) | Đề xuất ở B.1, chốt M-V4 | |
-| Q-G10 | Chủ dự án | `K_DISP` (C-R4) | Chọn trên ảnh `rf0`; mặc định 0,5 tới đó | |
-| Q-G11 | Chủ dự án | `bevel` > bán kính góc (C-R5) | Giữ (ADR), xem ở M-V4 | |
+| Q-G7 | Chủ dự án | Tách Liquid Glass thành WP-REFRACT riêng, sau WP-GLASS, công khai riêng (B.0) | Đồng ý | Opus quyết theo ủy quyền 2026-12-23: đồng ý tách WP-REFRACT, làm sau WP-GLASS, công khai riêng ở `rf6`. |
+| Q-G8 | PM | Làm tròn `Δmax` (C-R1) | `m = ⌈c⌉` trên `f64` theo thứ tự công thức ADR (bảo thủ, có thể dư 1 px); kỳ vọng X17 (a) là bảng viết sẵn B.2, quy tắc làm tròn kiểm riêng | Opus quyết theo ủy quyền 2026-12-23: `m = ⌈c⌉` tính bằng `f64`, không dung sai, chấp nhận dư 1 px; kỳ vọng X17 (a) là số viết sẵn. Nếu X17 (b) hoặc (c) thấy GPU đọc ra ngoài vùng thu thì cộng thêm 1 px, không nới test. |
+| Q-G9 | Chủ dự án | Hằng `specular` (C-R3) | Đề xuất ở B.1, chốt M-V4 | Opus quyết theo ủy quyền 2026-12-23: dùng số đề xuất ở B.1, để nội bộ; hướng đèn theo trục y xuống dưới, tức từ trên-trái. **Tạm, chủ dự án xem ảnh trước khi công khai API (`rf0`, M-V4).** `rf0` phải viết đủ công thức trước `rf4`: pháp tuyến bề mặt và cách cộng Fresnel với đèn, nay chưa có. |
+| Q-G10 | Chủ dự án | `K_DISP` (C-R4) | Chọn trên ảnh `rf0`; mặc định 0,5 tới đó | Opus quyết theo ủy quyền 2026-12-23: `K_DISP` = 0,5. **Tạm, chủ dự án xem ảnh trước khi công khai API**; chọn trên ảnh 0,25 / 0,5 / 1 của `rf0`. Đổi thì tính lại bảng X17 trong cùng PR. |
+| Q-G11 | Chủ dự án | `bevel` > bán kính góc (C-R5) | Giữ (ADR), xem ở M-V4 | Opus quyết theo ủy quyền 2026-12-23: giữ ADR, không kẹp `bevel` theo bán kính góc. **Tạm, chủ dự án xem ảnh trước khi công khai API (`rf0`, M-V4).** Nếu đường nối ở góc khó chịu thì mới kẹp, kèm PR ADR vì đổi hành vi. |
 
 ---
 
@@ -627,6 +627,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | 2026-12-22 | glassplan-fix9 | Sửa theo review Codex r9: test nội bộ của `gl2`, `rf2` dựng bằng `with_effect_entries` và đọc bằng `effect_entries()` (A.3.4 bỏ quy ước "`effects()` nghĩa là `effect_entries()`"; đổi tên `with_effect_entries_normalizes_direct_fields`, `refraction_with_effect_entries_renormalizes`, `with_effect_entries_refraction_errors`; PG-17, PR-10, PR-11; luật `check_test_api` của WP-BACKDROP 5.1); oracle của vét cạn khúc xạ theo thang, không thoát sớm (B.2, `rf3`); `gl0` là tổ tiên của `gl1` (A.5, nhãn D-G1..D-G3, D-R1, D-R2); `refraction_ctor_clamps` một lần ở `rf2`. Không đổi quyết định nào của chủ dự án. Chưa chạy cargo |
 | 2026-12-22 | glassplan-fix10 | Sửa theo review Codex r10 (không còn chặn; chỉ bộ kiểm của mô hình): oracle khúc xạ so từng trường của panel đã chọn và chạy cả ở ca lề vượt miền, "đường" của bảng `table:refraction_margin` lấy từ quyết định thật (B.2; số của bảng không đổi); luật tên API trong cột test thấy cả lời gọi có đối số, tên lạ là lỗi, giới hạn ghi rõ (A.3.4, WP-BACKDROP 5.1). Không đổi quyết định nào của chủ dự án, không đổi hành vi thiết kế. Chưa chạy cargo |
 | 2026-12-23 | glass-ref | Phần của `gl1` không chờ quyết định: `graphics/glass_ref.rs` (chỉ test) tính một pixel kính từ nền **đã mờ**: băm và hạt, `ColorMatrix` năm bước, chuẩn hoá hệ số, đuôi bộ lọc, viền, ghép, lùi. Viền theo khuyến nghị Q-G1 (a), seed theo Q-G2, lùi theo Q-G5: đổi quyết định thì sửa tham chiếu. **Còn lại của `gl1`:** nối vào `backdrop_ref` và mô hình khoảng 8 bit (chờ `bk1`), xác nhận băm trên GPU (D-G1 của `gl0`). Ghi nhận cho Q-G2: `lowbias32(0) = 0` nên với seed 0 pixel đúng gốc neo luôn có hạt −0,5 (thấp nhất); mọi pixel khác bình thường. Ghi nhận cho Q-G1: `w` lấy tại tâm pixel nên ở scale 1, mép trùng lưới, viền chỉ đạt 0,5 × `highlight` trên một hàng pixel; ở scale 2 là 0,75 rồi 0,25 |
+| 2026-12-23 | glass-decisions | Opus quyết Q-G1..Q-G11 theo ủy quyền của chủ dự án (A.8, B.4). Tạm, chờ chủ dự án xem ảnh: Q-G1, Q-G2 (mẫu hạt chung), Q-G4, Q-G9, Q-G10, Q-G11. Quyết định tạm **không** thay cho duyệt M-V3 và M-V4: `gl6` và `rf6` vẫn cần chủ dự án duyệt ảnh. Không đổi thiết kế, không đổi mã |
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
