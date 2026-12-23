@@ -32,7 +32,7 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 ## 3. Bước w1: cách làm
 
 1. **Một hàm tạo bộ vẽ** (QĐ-3): `Renderer::open` là `async`. Native gọi nó qua `Renderer::new`, chỗ duy nhất có
-   `pollster::block_on` trên đường tạo bộ vẽ của cửa sổ. Tạo pipeline nằm trong scope lỗi chờ bằng `await`
+   `pollster::block_on` trên đường tạo bộ vẽ của cửa sổ, cả lúc mở lẫn lúc thay bộ vẽ đã mất GPU. Tạo pipeline nằm trong scope lỗi chờ bằng `await`
    (`frame_scopes_async`), nên lỗi khởi tạo trên web vẫn thành `Err`.
 2. **Không cần bộ chạy tác vụ.** `platform/opening.rs` giữ future; `Waker` của nó gửi `user_event` vào vòng lặp winit, vòng
    lặp hỏi lại. Không thêm `wasm-bindgen-futures`.
@@ -45,6 +45,15 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 5. **Phụ thuộc.** Không đổi `Cargo.toml`. `web_sys` lấy từ `wgpu::web_sys`, được `wgpu` re-export; các tính năng
    `Document`, `Element`, `console`, `Window` của nó có là nhờ `winit` bật. Nếu `winit` bỏ một tính năng thì
    `platform/web.rs` không biên dịch, và job `wasm` của CI sẽ báo.
+6. **Mất GPU (#310).** Cùng `serve_gpu`, cùng lịch thử và cùng sự kiện như native. Khác một điểm: `GpuHost::create` trả
+   `Poll`. Trên web lần gọi đầu bắt đầu `Renderer::open` (`Runner::poll_renderer`), rồi trả `Pending`; `Waker` đánh thức vòng
+   lặp, `serve_gpu` hỏi lại đúng việc đó. Lần thử đang chờ không tính là hỏng và không đặt mốc thức (`GpuSlot::waiting`): mốc
+   của nó đã qua, để lại thì vòng lặp quay bận. `data-macon-state` giữ `ready` trong lúc phục hồi; ứng dụng biết qua
+   `GpuRestored`, `GpuUnavailable`.
+7. **Vòng đời trang (#303).** winit phát `suspended` khi trang vào bộ nhớ lùi/tới của trình duyệt, `resumed` khi trở lại.
+   Lúc treo: ngừng vẽ, không hỏi lại lần thử GPU đang chờ. Bề mặt không bị thả (`SUSPEND_DROPS_SURFACE` chỉ bật trên
+   Android). Trở lại: `Resized`, thay bộ vẽ nếu GPU đã mất, rồi một khung. Treo khi bộ vẽ đầu tiên còn đang tạo thì bỏ qua:
+   `App` chưa nhận gì, việc tạo đi tiếp khi trang chạy lại.
 
 Điểm "chưa kiểm" của ADR 0018 đã giải bằng đọc mã `wgpu` 31.0.1:
 
@@ -74,7 +83,11 @@ Rồi mở `http://localhost:8080/`. WebGPU cần `https` hoặc `localhost`; m�
 
 ## 5. Chưa kiểm
 
-- Mọi thứ lúc chạy trên trình duyệt: khởi tạo, màu, shader WGSL qua bộ biên dịch của Chrome, đổi cỡ, chuột, nhịp khung.
+- Mọi thứ lúc chạy trên trình duyệt: khởi tạo, màu, shader WGSL qua bộ biên dịch của Chrome, đổi cỡ, chuột, nhịp khung,
+  mất GPU rồi phục hồi, rời trang rồi quay lại. Phần chờ của việc phục hồi chỉ có test với bộ vẽ giả trên native.
+- Bộ nhớ GPU của bộ vẽ cũ sau khi thay: `wgpu` trên web không huỷ device lúc thả, trình duyệt tự dọn.
+- Nhật ký phục hồi GPU ghi ra `stderr`, trên web không đi đâu cả.
+- Chạm: `TOUCH_IS_POINTER` chỉ bật trên Android và iOS, nên trình duyệt trên màn cảm ứng không nhận chạm.
 - Kích thước gói sau `wasm-bindgen`, hiệu năng.
 - Trình duyệt ngoài Chrome.
 - Tạo texture khi upload chờ vượt 64 MiB: đường đó chờ GPU đồng bộ, trên web `wgpu` trả lỗi thay vì chờ.
@@ -90,5 +103,15 @@ Trên home1, cây của bước w1. Gate chia thành các phần chạy song son
 | `web-w1-wasm` | Với `RUSTFLAGS=-D warnings`, target `wasm32-unknown-unknown`: `cargo check`, `cargo clippy --lib --example web_canvas`, `cargo build --example web_canvas --release` | Qua; `web_canvas.wasm` 5.411.748 byte, chưa qua `wasm-bindgen` |
 | `web-w1-tools` | `unittest` của `tools/`, `generate_codemap.py --check`, `check_user_docs.py` | Qua |
 
-Test mới (native): `platform::opening` (chưa xong thì không chặn, `Waker` đánh thức vòng lặp), định dạng canvas và view sRGB,
+Sau khi merge main có #303 và #310, trên home1, mỗi lần một cổng:
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `web-merge-wasm` | Với `RUSTFLAGS=-D warnings`, target `wasm32-unknown-unknown`: `cargo check`, `cargo clippy --lib --example web_canvas` | Qua |
+| `web-merge-native` | `cargo fmt --check`, `clippy`, `doc`, `cargo test --workspace --locked -- --skip offscreen_`, ranh giới, CODEMAP, tài liệu, `unittest` của `tools/`, `cargo build --example web_canvas --release` cho `wasm32` | Qua: 0 test hỏng (44 test bị lọc ở crate chính); `web_canvas.wasm` 5.452.052 byte, chưa qua `wasm-bindgen` |
+
+Test mới của lần merge (native): `an_attempt_that_waits_for_the_gpu_does_not_spin_or_fail` (`platform/gpu_slot.rs`);
+`platform_passes_the_window_msaa_to_the_renderer` nay kiểm cả `Renderer::open`.
+
+Test mới của bước w1 (native): `platform::opening` (chưa xong thì không chặn, `Waker` đánh thức vòng lặp), định dạng canvas và view sRGB,
 lỗi muộn chỉ tính một lần. Vòng khởi tạo trên trình duyệt chưa có test nào chạy.
