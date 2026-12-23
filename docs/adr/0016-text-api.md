@@ -225,7 +225,7 @@ arboard = { version = "3.7", default-features = false }
 - **(A) Thêm `with_family`, `with_max_width` (cộng thêm); chuyển người gọi; rồi `#[deprecated]` `family()`/`wrapped()` ở PR phá; gỡ hẳn ở bản beta** — khuyến nghị, khớp quy ước G0 (ADR 0014 mục 6.2, 7.3).
   - `#[deprecated]` là cảnh báo, nhưng CI của engine, macon-ui và macon-studio dùng `-D warnings` ⇒ với họ đó là lỗi build. Vì vậy deprecate **sau** khi người gọi đã chuyển (khác [kế hoạch], nơi deprecate ngay ở PR cộng thêm đầu tiên): nếu deprecate sớm, job đêm `engine-compat` của macon-ui (build với engine `main` không ghim, ADR 0014 ràng buộc 8) sẽ đỏ tới khi macon-ui đổi tên — nếu job đó chạy clippy `-D warnings` (chưa kiểm trong repo này).
   - Người gọi đã biết (theo [kế hoạch]): macon-ui dùng `.family(` (`crates/macon-ui/src/layouts.rs:257-258` ở `a0965f3`); macon-studio dùng `.wrapped(` (`crates/studio/src/lib.rs:590,843` ở `dd8e0b8`); engine dùng `.family(`/`.wrapped(` ở 43 dòng trong 17 tệp `src/`, `tests/`, `examples/` (grep ở `1f6d193`).
-- (B) Giữ tên `family()`/`wrapped()`, chỉ thêm `with_weight`/`with_style`. Rẻ hơn (không đổi tên ở ba repo), nhưng lệch quy ước `with_*` và để hai kiểu đặt tên trên cùng struct. Chủ dự án có thể chọn (B); khi đó bỏ bước T3b khỏi chuỗi mục 5, chỉ còn phá do `#[non_exhaustive]` (đã biết không có literal `TextStyle`/`Span` ở macon-ui/macon-studio, theo [kế hoạch]).
+- (B) Giữ tên `family()`/`wrapped()`, chỉ thêm `with_weight`/`with_style`. Rẻ hơn (không đổi tên ở ba repo), nhưng lệch quy ước `with_*` và để hai kiểu đặt tên trên cùng struct. Chủ dự án có thể chọn (B); khi đó bỏ bước T3b khỏi chuỗi mục 5, chỉ còn phá do `#[non_exhaustive]` ([kế hoạch] ghi không có literal `TextStyle`/`Span` ở macon-ui/macon-studio; thực tế macon-ui có một, xem mục 5).
 
 ### QĐ-13 — Bật/tắt IME (E-TXT5)
 
@@ -361,7 +361,7 @@ Mọi kiểu mới công khai phải có `///` tiếng Việt (lint `missing_doc
 | QĐ-1, 2, 3, 6, 7, 8, 9, 13 | Cộng thêm | Không | Không cần di chuyển |
 | QĐ-4 | Đổi hành vi `TextSystem::new()` + `load_font` lần đầu | Mã dựa vào việc font đầu chiếm generic trên hệ thống có font hệ thống; trong repo không có (mục 3, QĐ-4) | Ghi chú phát hành; gọi `set_generic` tường minh |
 | QĐ-5 | Đổi hành vi generic trên Windows | App cửa sổ dùng `Monospace`/`Serif` trên Windows | Ghi chú phát hành; muốn giữ cũ thì `set_generic(…, system_font("Segoe UI")?)` |
-| QĐ-10, 11 | **Phá**: literal/pattern đủ trường của `TextStyle`, `Span` (literal: E0639; pattern thiếu `..`: E0027/E0638) | Engine: 1 literal `Span` (`tests/text_layout.rs:200`); macon-ui, macon-studio: 0 literal (theo [kế hoạch]) | Chuỗi 5.3 |
+| QĐ-10, 11 | **Phá**: literal/pattern đủ trường của `TextStyle`, `Span` (literal: E0639; pattern thiếu `..`: E0027/E0638) | Engine: 1 literal `Span` (`tests/text_layout.rs:200`); macon-ui: 1 literal `Span` (`crates/macon-ui/src/styles.rs`; [kế hoạch] ghi 0 là sai), sửa ở macon-ui#97, phải merge trước khi macon-ui bump `rev`; macon-studio: 0 literal (theo [kế hoạch], chưa kiểm) | Chuỗi 5.3 |
 | QĐ-12 | **Phá dưới `-D warnings`**: `#[deprecated]` `family()`/`wrapped()` | Engine (17 tệp), macon-ui, macon-studio (mục 3, QĐ-12) | Chuỗi 5.3; deprecate sau khi người gọi đã chuyển |
 
 ### 5.3 Chuỗi PR của E-TXT3+
@@ -505,3 +505,5 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 
 ## Lịch sử
 - 2026-12-12: Đề xuất, nâng từ [nháp] (soạn trên `18ffc30`, số dòng đã cập nhật theo `1f6d193`) và bổ sung từ [kế hoạch]: `system_font`/`is_monospace` (QĐ-3), generic theo nền tảng (QĐ-5), nghiêng (QĐ-11), phương án giấy phép clipboard (QĐ-9), đặt deprecate sau bước chuyển người gọi (QĐ-12), headless rỗng trả `NotText` và `set_clipboard_text` trả `Result` cho `TooLarge` (QĐ-8).
+- 2026-12-23: Làm QĐ-10 và QĐ-11 (issue #294, PR-T3c), nhãn Experimental. Khác bản duyệt: (1) có thêm độ đậm và kiểu nghiêng theo span, vì issue #294 đòi; (2) `family()`/`wrapped()` CHƯA `#[deprecated]` (bước T3b ở macon-ui chưa xác nhận); (3) không truyền thẳng độ đậm đã xin xuống cosmic-text mà tìm face gần nhất trong họ trước, vì cosmic-text 0.19 bỏ qua cả họ khi không face nào có đúng độ đậm đó; (4) `NORMAL`/`Normal` nghĩa là giữ face mà `FontFamily` đã chọn; (5) chưa có golden GPU riêng cho đậm/nghiêng, thay bằng test pixel ở `tests/text_spans_render.rs`.
+- 2026-12-23: Làm Q9: `GlyphReport` và `TextStats` là `#[non_exhaustive]`. Hàm dựng là `Default` có sẵn, không thêm `new`. Mục 1.3 và QĐ-10 mô tả trạng thái trước đó. Chưa thêm bộ đếm "weight bị thay". Trong repo có một literal ngoài crate (`tests/font_resolution.rs`), đã sửa.

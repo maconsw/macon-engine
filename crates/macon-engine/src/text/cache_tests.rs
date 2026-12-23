@@ -491,6 +491,28 @@ fn variants(font: FontId) -> (Variant, Vec<Variant>) {
             base_spans.clone(),
             1.0,
         ),
+        (
+            "weight",
+            "abc def",
+            style.with_weight(FontWeight::BOLD),
+            base_spans.clone(),
+            1.0,
+        ),
+        (
+            "style",
+            "abc def",
+            style.with_style(FontStyle::Italic),
+            base_spans.clone(),
+            1.0,
+        ),
+        with_spans(
+            "span weight",
+            vec![base_spans[0].clone().with_weight(FontWeight::NORMAL)],
+        ),
+        with_spans(
+            "span style",
+            vec![base_spans[0].clone().with_style(FontStyle::Normal)],
+        ),
         ("scale", "abc def", style, base_spans, 2.0),
         with_spans(
             "span range start",

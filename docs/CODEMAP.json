@@ -1196,7 +1196,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 1
+            "tests": 2
           },
           {
             "file": "tests/viewport_text.rs",
@@ -1658,7 +1658,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 1
+            "tests": 2
           },
           {
             "file": "tests/texture_context.rs",
@@ -8833,7 +8833,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 1
+            "tests": 2
           },
           {
             "file": "tests/viewport_text.rs",
@@ -12238,6 +12238,13 @@
           "doc": "",
           "doc_items": [],
           "path": "src/text/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Đậm/nghiêng (#294): chọn face theo `TextStyle` và span, face thiếu, font dự phòng, bộ nhớ đệm.",
+          "doc_items": [],
+          "path": "src/text/weight_tests.rs"
         }
       ],
       "methods": [
@@ -12294,59 +12301,59 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 147,
+          "line": 170,
           "methods": [
             {
               "class": "production",
-              "line": 157,
+              "line": 180,
               "name": "load_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 225,
+              "line": 248,
               "name": "system_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 282,
+              "line": 305,
               "name": "is_monospace",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 294,
+              "line": 317,
               "name": "font_by_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 328,
+              "line": 351,
               "name": "set_generic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 364,
+              "line": 387,
               "name": "set_font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 421,
               "name": "font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 404,
+              "line": 427,
               "name": "set_font_byte_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 416,
+              "line": 439,
               "name": "font_byte_budget",
               "vis": "pub"
             }
@@ -12358,24 +12365,36 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 31,
+          "line": 45,
           "methods": [
             {
               "class": "production",
-              "line": 33,
+              "line": 47,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 43,
+              "line": 59,
               "name": "with_size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 50,
+              "line": 66,
               "name": "with_color",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 73,
+              "name": "with_weight",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 80,
+              "name": "with_style",
               "vis": "pub"
             }
           ],
@@ -12386,23 +12405,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 134,
+          "line": 164,
           "methods": [
             {
               "class": "production",
-              "line": 136,
+              "line": 166,
               "name": "glyph_report",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 141,
+              "line": 171,
               "name": "size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 146,
+              "line": 176,
               "name": "line_count",
               "vis": "pub"
             }
@@ -12414,17 +12433,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 278,
+          "line": 308,
           "methods": [
             {
               "class": "production",
-              "line": 285,
+              "line": 315,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 429,
+              "line": 459,
               "name": "layout_text",
               "vis": "pub"
             }
@@ -12464,17 +12483,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 51,
+          "line": 82,
           "methods": [
             {
               "class": "production",
-              "line": 53,
+              "line": 84,
               "name": "stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 63,
+              "line": 94,
               "name": "validate",
               "vis": "pub"
             }
@@ -12486,35 +12505,47 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 27,
+          "line": 46,
           "methods": [
             {
               "class": "production",
-              "line": 29,
+              "line": 48,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 39,
+              "line": 60,
               "name": "with_max_width",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 46,
+              "line": 67,
               "name": "with_family",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 54,
+              "line": 74,
+              "name": "with_weight",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 81,
+              "name": "with_style",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 89,
               "name": "wrapped",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 61,
+              "line": 96,
               "name": "family",
               "vis": "pub"
             }
@@ -12526,17 +12557,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 74,
+          "line": 119,
           "methods": [
             {
               "class": "production",
-              "line": 100,
+              "line": 145,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 111,
+              "line": 156,
               "name": "value",
               "vis": "pub"
             }
@@ -12622,11 +12653,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 631,
+          "line": 652,
           "methods": [
             {
               "class": "production",
-              "line": 632,
+              "line": 653,
               "name": "default",
               "vis": ""
             }
@@ -12666,11 +12697,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 83,
+          "line": 113,
           "methods": [
             {
               "class": "production",
-              "line": 84,
+              "line": 114,
               "name": "fmt",
               "vis": ""
             }
@@ -12682,7 +12713,7 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 98,
+          "line": 128,
           "methods": [],
           "path": "src/text/layout.rs",
           "trait": "std::error::Error",
@@ -12747,7 +12778,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "name",
-            "tests": 1
+            "tests": 2
           },
           {
             "file": "tests/text_system_font.rs",
@@ -12820,7 +12851,7 @@
             "tests": 4
           }
         ],
-        "unit": 101
+        "unit": 122
       },
       "used_by": [
         "display_list",
@@ -13599,7 +13630,7 @@
       ]
     }
   ],
-  "src_tests": 1693,
+  "src_tests": 1714,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

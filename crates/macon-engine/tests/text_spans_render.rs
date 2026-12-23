@@ -1,11 +1,11 @@
-//! E6a.2: màu theo span đến tận pixel khi vẽ offscreen (cần adapter GPU; thiếu thì `skip_required`).
+//! E6a.2 và #294: màu, độ đậm và kiểu nghiêng theo span đến tận pixel khi vẽ offscreen (cần adapter GPU; thiếu thì `skip_required`).
 
 mod common;
 
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::offscreen::Image;
-use macon_engine::text::{Span, TextStyle, TextSystem};
+use macon_engine::text::{FontStyle, FontWeight, Span, TextStyle, TextSystem};
 
 const RED: Color = Color::rgb(1.0, 0.0, 0.0);
 const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
@@ -91,4 +91,46 @@ fn span_colours_reach_pixels_and_unspanned_text_keeps_primitive_colour() {
     let none = render(&mut r, Vec::new());
     assert_eq!(count(&none, 0, none.width, reddish), 0);
     assert!(count(&none, 0, none.width, blackish) > 100);
+}
+
+/// Font biến thiên tổng hợp: chữ `a` là hình chữ nhật rộng 400/1000 em ở độ đậm 400, 700/1000 ở 700.
+#[test]
+fn span_weight_and_style_reach_pixels() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = common::renderer(true) else {
+        return;
+    };
+    let font = include_bytes!("fonts/MaconTestVariable.ttf").to_vec();
+    let mut text = TextSystem::with_font_data(font).expect("font");
+    let mut ink = |spans: Vec<Span>| {
+        let mut list = DisplayList::new();
+        let style = TextStyle::new(40.0);
+        let prim = TextPrimitive::new(Point::new(10.0, 4.0), "a", Color::BLACK, style);
+        list.push_text(prim.with_spans(spans).expect("valid spans"));
+        let white = Color::rgb(1.0, 1.0, 1.0);
+        let img = r
+            .render(&list, Size::new(80.0, 60.0), 1.0, white, Some(&mut text))
+            .expect("render");
+        // Cột đầu và cột cuối có mực.
+        let dark: Vec<u32> = (0..img.width)
+            .filter(|&x| count(&img, x, x + 1, blackish) > 0)
+            .collect();
+        (
+            dark[0],
+            dark[dark.len() - 1],
+            count(&img, 0, img.width, blackish),
+        )
+    };
+    let plain = ink(vec![]);
+    assert_eq!(
+        ink(vec![Span::new(0..1).with_weight(FontWeight::NORMAL)]),
+        plain
+    );
+    let bold = ink(vec![Span::new(0..1).with_weight(FontWeight::BOLD)]);
+    let (plain_width, bold_width) = (plain.1 - plain.0, bold.1 - bold.0);
+    assert!(bold_width >= plain_width + 10, "{plain:?} {bold:?}");
+    // Nghiêng giả: cùng lượng mực, mép phải lệch sang phải (hình cao 28 px, xiên 14 độ là 7 px).
+    let italic = ink(vec![Span::new(0..1).with_style(FontStyle::Italic)]);
+    assert!(italic.1 >= plain.1 + 5, "{plain:?} {italic:?}");
+    assert!(italic.2 * 10 > plain.2 * 7, "{plain:?} {italic:?}");
 }
