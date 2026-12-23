@@ -27,15 +27,17 @@ fn attempts(chosen: Option<wgpu::Backends>, windows: bool) -> Result<Vec<wgpu::B
         // DX12 có instance riêng: được dùng thì không nạp driver Vulkan (rò bộ nhớ theo khung, changes/SOAK-RSS.md).
         None if windows => Ok(vec![
             wgpu::Backends::DX12,
-            wgpu::Backends::default() - wgpu::Backends::DX12,
+            wgpu::Backends::VULKAN,
+            wgpu::Backends::GL,
         ]),
         None => Ok(vec![wgpu::Backends::default()]),
     }
 }
 
 /// Kết quả đầu tiên dùng được của `open` trên `attempts`. Adapter phần mềm mà người gọi không xin (`software` tắt) chỉ là dự
-/// phòng: Windows luôn có WARP cho DX12, nó không được che GPU thật mà chỉ backend khác thấy. Mọi lượt đều lỗi thì trả lỗi
-/// duy nhất nguyên vẹn, hoặc `Error::NoAdapter` gộp lý do của từng lượt.
+/// phòng: Windows luôn có WARP cho DX12, nó không được che GPU thật mà Vulkan thấy. Đang giữ dự phòng thì chỉ lượt Vulkan
+/// được thay nó: wgpu gán mọi adapter GL là `Other`/`IntegratedGpu`, và GL dưới 4.3 có thể không tạo được device của engine.
+/// Mọi lượt đều lỗi thì trả lỗi duy nhất nguyên vẹn, hoặc `Error::NoAdapter` gộp lý do của từng lượt.
 fn first_usable<T>(
     attempts: &[wgpu::Backends],
     software: bool,
@@ -44,6 +46,9 @@ fn first_usable<T>(
     let mut spare = None;
     let mut errors = Vec::new();
     for &backends in attempts {
+        if spare.is_some() && backends != wgpu::Backends::VULKAN {
+            break;
+        }
         match open(backends) {
             Ok((value, kind)) if software || kind != wgpu::DeviceType::Cpu => return Ok(value),
             Ok((value, _)) => spare = spare.or(Some(value)),
@@ -84,9 +89,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_tries_dx12_alone_then_every_other_backend() {
+    fn windows_tries_dx12_alone_then_vulkan_then_gl() {
         let got = attempts(None, true).expect("mặc định");
-        assert_eq!(got, [Backends::DX12, Backends::all() - Backends::DX12]);
+        assert_eq!(got, [Backends::DX12, Backends::VULKAN, Backends::GL]);
     }
 
     /// `WGPU_BACKEND` luôn thắng: một lượt, đúng tập đã nêu, không lùi về backend khác.
@@ -120,22 +125,34 @@ mod tests {
         }
     }
 
-    /// Chạy `first_usable` trên hai lượt DX12 rồi phần còn lại; trả kết quả và số lượt đã mở.
+    /// Chạy `first_usable` trên các lượt của Windows; trả kết quả và số lượt đã mở. Như wgpu, một lượt nhiều backend ra
+    /// adapter đầu tiên theo thứ tự Vulkan, DX12, GL.
     fn run(
         software: bool,
         dx12: Result<DeviceType, Error>,
-        rest: Result<DeviceType, Error>,
+        vulkan: Result<DeviceType, Error>,
+        gl: Result<DeviceType, Error>,
     ) -> (Result<&'static str, Error>, usize) {
-        let mut answers = vec![rest.map(|k| ("rest", k)), dx12.map(|k| ("dx12", k))];
+        let mut answers = [
+            (Backends::VULKAN, "vulkan", Some(vulkan)),
+            (Backends::DX12, "dx12", Some(dx12)),
+            (Backends::GL, "gl", Some(gl)),
+        ];
         let mut opened = 0;
-        let result = first_usable(
-            &[Backends::DX12, Backends::all() - Backends::DX12],
-            software,
-            |_| {
-                opened += 1;
-                answers.pop().expect("không quá hai lượt")
-            },
-        );
+        let windows = attempts(None, true).expect("mặc định");
+        let result = first_usable(&windows, software, |set| {
+            opened += 1;
+            let mut error = None;
+            for (backend, name, answer) in &mut answers {
+                if set.contains(*backend) {
+                    match answer.take().expect("mỗi backend được hỏi một lần") {
+                        Ok(kind) => return Ok((*name, kind)),
+                        Err(e) => error = error.or(Some(e)),
+                    }
+                }
+            }
+            Err(error.expect("lượt không có backend nào"))
+        });
         (result, opened)
     }
 
@@ -146,7 +163,8 @@ mod tests {
     #[test]
     fn a_dx12_gpu_is_used_without_opening_other_backends() {
         for kind in [DeviceType::DiscreteGpu, DeviceType::IntegratedGpu] {
-            let (got, opened) = run(false, Ok(kind), Ok(DeviceType::DiscreteGpu));
+            let gpu = Ok(DeviceType::DiscreteGpu);
+            let (got, opened) = run(false, Ok(kind), gpu, missing("gl"));
             assert!(matches!(got, Ok("dx12")), "{got:?}");
             assert_eq!(opened, 1);
         }
@@ -154,23 +172,46 @@ mod tests {
 
     #[test]
     fn without_a_dx12_adapter_the_other_backends_are_used() {
-        let (got, _) = run(false, missing("dx12"), Ok(DeviceType::DiscreteGpu));
-        assert!(matches!(got, Ok("rest")), "{got:?}");
-        let (got, _) = run(true, missing("dx12"), Ok(DeviceType::Cpu));
-        assert!(matches!(got, Ok("rest")), "{got:?}");
+        let gpu = || Ok(DeviceType::DiscreteGpu);
+        let (got, _) = run(false, missing("dx12"), gpu(), gpu());
+        assert!(matches!(got, Ok("vulkan")), "{got:?}");
+        let (got, _) = run(false, missing("dx12"), missing("vulkan"), gpu());
+        assert!(matches!(got, Ok("gl")), "{got:?}");
+        let cpu = Ok(DeviceType::Cpu);
+        let (got, _) = run(true, missing("dx12"), cpu, missing("gl"));
+        assert!(matches!(got, Ok("vulkan")), "{got:?}");
     }
 
-    /// DX12 luôn có WARP trên Windows: adapter phần mềm không được che GPU thật của backend khác.
+    /// DX12 luôn có WARP trên Windows: adapter phần mềm không được che GPU thật mà Vulkan thấy.
     #[test]
-    fn a_software_dx12_adapter_yields_to_a_gpu_of_another_backend() {
-        let (got, _) = run(false, Ok(DeviceType::Cpu), Ok(DeviceType::IntegratedGpu));
-        assert!(matches!(got, Ok("rest")), "{got:?}");
+    fn a_software_dx12_adapter_yields_to_a_vulkan_gpu() {
+        let (got, _) = run(
+            false,
+            Ok(DeviceType::Cpu),
+            Ok(DeviceType::IntegratedGpu),
+            missing("gl"),
+        );
+        assert!(matches!(got, Ok("vulkan")), "{got:?}");
+    }
+
+    /// Adapter GL luôn mang loại `Other`/`IntegratedGpu`, và GL dưới 4.3 có thể không tạo được device của engine (0 storage
+    /// buffer): nó không được thắng adapter phần mềm đang giữ, và lượt GL không được mở.
+    #[test]
+    fn gl_does_not_replace_a_software_adapter() {
+        for kind in [DeviceType::Other, DeviceType::IntegratedGpu] {
+            let (got, opened) = run(false, Ok(DeviceType::Cpu), missing("vulkan"), Ok(kind));
+            assert!(matches!(got, Ok("dx12")), "{got:?}");
+            assert_eq!(opened, 2);
+            // Không có DX12: Vulkan phần mềm đứng trước GL, như thứ tự của wgpu.
+            let (got, _) = run(false, missing("dx12"), Ok(DeviceType::Cpu), Ok(kind));
+            assert!(matches!(got, Ok("vulkan")), "{got:?}");
+        }
     }
 
     #[test]
     fn a_software_dx12_adapter_is_used_when_nothing_better_exists() {
-        for rest in [missing("rest"), Ok(DeviceType::Cpu)] {
-            let (got, opened) = run(false, Ok(DeviceType::Cpu), rest);
+        for vulkan in [missing("vulkan"), Ok(DeviceType::Cpu)] {
+            let (got, opened) = run(false, Ok(DeviceType::Cpu), vulkan, missing("gl"));
             assert!(matches!(got, Ok("dx12")), "{got:?}");
             assert_eq!(opened, 2);
         }
@@ -178,7 +219,8 @@ mod tests {
 
     #[test]
     fn a_software_request_accepts_the_software_dx12_adapter_at_once() {
-        let (got, opened) = run(true, Ok(DeviceType::Cpu), Ok(DeviceType::Cpu));
+        let cpu = || Ok(DeviceType::Cpu);
+        let (got, opened) = run(true, cpu(), cpu(), cpu());
         assert!(matches!(got, Ok("dx12")), "{got:?}");
         assert_eq!(opened, 1);
     }
@@ -186,9 +228,10 @@ mod tests {
     #[test]
     fn when_every_attempt_fails_the_error_names_each_reason() {
         let surface = Err(Error::Surface("no surface".into()));
-        let (got, _) = run(false, missing("no dx12"), surface);
+        let (got, _) = run(false, missing("no dx12"), surface, missing("no gl"));
         assert!(
-            matches!(&got, Err(Error::NoAdapter(m)) if m.contains("no dx12") && m.contains("no surface")),
+            matches!(&got, Err(Error::NoAdapter(m))
+                if m.contains("no dx12") && m.contains("no surface") && m.contains("no gl")),
             "{got:?}"
         );
     }

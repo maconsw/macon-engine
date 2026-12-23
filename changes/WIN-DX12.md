@@ -11,13 +11,15 @@ trên Vulkan rò khoảng 55-66 byte/khung, tắt lớp phủ vẫn rò; DX12 ph
 
 | `WGPU_BACKEND` | Windows | Nơi khác |
 |---|---|---|
-| không đặt | lượt 1: chỉ DX12; lượt 2: mọi backend trừ DX12 (wgpu xét Vulkan rồi GL) | một lượt, mặc định của wgpu (như trước) |
+| không đặt | lượt 1: chỉ DX12; lượt 2: chỉ Vulkan; lượt 3: chỉ GL | một lượt, mặc định của wgpu (như trước) |
 | có tên đúng | một lượt, đúng tập đã nêu | như Windows |
 | rỗng hoặc không tên nào đúng | `Error::NoAdapter` | như Windows |
 
 - Lượt 2 chạy khi lượt 1 lỗi (tạo bề mặt hoặc xin adapter), **hoặc** khi DX12 chỉ cho adapter phần mềm mà người gọi không xin phần mềm.
   Vế sau là phần thêm so với yêu cầu "không được adapter thì rơi về": Windows thường có WARP cho DX12, nên thiếu nó thì máy có GPU chỉ
   chạy được Vulkan sẽ rơi xuống vẽ bằng CPU. Lượt 2 không có GPU thật thì vẫn dùng adapter DX12 đó.
+- Đang giữ adapter phần mềm dự phòng thì lượt 3 (GL) không chạy: wgpu gán adapter GL là `Other`/`IntegratedGpu`, và GL dưới 4.3
+  không có storage buffer nên `request_device` của engine lỗi. Thứ tự cũ (WARP trước GL) được giữ.
 - Mỗi lượt một instance: DX12 dùng được thì instance Vulkan không được tạo.
 - Chỉ lỗi tới lúc có adapter mới rơi về. Có adapter mà `request_device` lỗi, hoặc `Msaa::X4` không hỗ trợ, thì trả lỗi như trước.
 
@@ -37,7 +39,7 @@ Nguồn: đọc mã wgpu 31.0.1 (`wgpu-hal`, `wgpu-types`) và engine. **Không 
 | Độ trễ khung | 2 → 3 bộ đệm; `acquire` chờ waitable object | số ảnh do driver, tối thiểu theo độ trễ | ước tính swapchain (`độ trễ + 1` ảnh) khớp DX12. Chỗ chờ trong một khung có thể đổi | độ trễ nhập **chưa đo** |
 | Đổi cỡ | `ResizeBuffers`, `DXGI_SCALING_STRETCH`, bỏ khung cũ ở lần present đầu | `vkDeviceWaitIdle` rồi tạo swapchain mới | bảng đầy đủ ở `changes/WIN-RESIZE-DIAG.md` mục 2.2; hiện tượng mờ và giật khi kéo có thể khác | **chưa kiểm** |
 | `Lost`/`Outdated` | đường lấy ảnh của DX12 không trả `Outdated`; `Lost` khi chờ waitable lỗi | `OUT_OF_DATE` → `Outdated` | nhánh `Outdated` của engine có thể không chạy trên DX12; engine đã tự cấu hình lại theo cỡ mới | **chưa kiểm** |
-| Bề mặt thứ hai trên một HWND | lượt 1 thất bại hoặc chỉ có WARP thì lượt 2 tạo bề mặt khác trên cùng cửa sổ | | chưa lượt nào `configure` lúc đó, nên theo mã chưa có swapchain nào (ADR 0014, bằng chứng mã vòng 2) | **chưa kiểm** |
+| Bề mặt thứ hai trên một HWND | lượt 1 thất bại hoặc chỉ có WARP thì lượt sau tạo bề mặt khác trên cùng cửa sổ | | chưa lượt nào `configure` lúc đó, nên theo mã chưa có swapchain nào (ADR 0014, bằng chứng mã vòng 2) | **chưa kiểm** |
 | MSAA | cờ 4 mẫu lấy từ truy vấn định dạng của driver (`set_sample_count(4, ..)`) | như bên | `require_msaa` vẫn hỏi đúng adapter đã chọn. Vị trí mẫu và phép resolve có thể lệch pixel | GPU thật DX12 **chưa kiểm** |
 | Kích thước texture | 16384, hằng số | theo driver, có thể lớn hơn | cửa sổ rộng hoặc cao hơn 16384 pixel báo `GpuError` trên DX12; offscreen và viewport vẫn 8192 | đọc mã |
 | Giới hạn khác | storage buffer mỗi stage: 2 ở phần cứng binding tier 1 + feature level 11_0, từ 16 ở mức cao hơn | theo driver | engine xin `Limits::default()` (8): GPU ở mức thấp nhất đó có adapter mà `request_device` lỗi, và **không** rơi về Vulkan | **chưa kiểm**, không có phần cứng |
