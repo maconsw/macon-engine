@@ -4085,3 +4085,39 @@ vị các vòng sạch.
 A/B I-L1 (Phụ lục B, bản vá v3): A = `4214f36`, B = `2dc7ebb`: `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng
 `9a148d92…5b2906` ở cả hai. Gate đủ trên `2dc7ebb` đạt. Đột biến M3, M50, M51: 3/3 KILLED (46 đột biến còn lại không chạy
 lại; mọi neo vẫn khớp đúng một chỗ).
+
+## Nhật ký layer-n1 (2026-12-23)
+
+### Gộp `origin/main`
+
+Ba lần gộp (`d126944e`, `6e3404fb`, `22882454`; main tới `f0151734`). Chỗ cần quyết định, không chỉ ghép chữ:
+
+- `Gpu::add_rect_shape`: giữ tham số `IN_LAYER` của nhánh và phép bỏ hình rỗng của main; hình rỗng trong lớp trả `None` nên
+  không góp mực.
+- `Primitive::Image` (WP-IMG i2) trong nội dung lớp: `Nesting::draws` cho vẽ; `Gpu::add_image` dời quad theo gốc target, nhân
+  hệ số lùi vào opacity, kẹp scissor vào target và ghi mực. `ImageState` thuộc loại "Giữ" ở `gpu/context/replay.rs`.
+  Test `layer_images_match_direct` so cả ba đường (làm phẳng, target, lùi trước và sau dựng); đột biến M52–M55.
+- `layers_not_drawn` và test của nó bỏ hẳn (b4 đã vẽ lớp).
+
+### N-1: chẩn đoán thêm
+
+Cảnh `r400` = `s0`, `direct` = S20-thẳng. Lượt thăm dò `d1` (home1, độc quyền, 3 vòng × 40 khung, **không** phải số nghiệm
+thu), nhị phân release không `cfg(test)`:
+
+| So với main | `direct` encode | `r400` encode |
+|---|---:|---:|
+| nhánh đã gộp, chưa sửa | −7,4 % (−11,0..+1,8) | −3,9 % (−39,0..−1,2) |
+| main + giữ `Vec` | −6,8 % (−11,8..−3,0) | −10,9 % (−33,6..−1,3) |
+| nhánh + giữ `Vec` | −14,3 % (−19,5..−8,0) | −9,7 % (−39,0..−9,5) |
+
+- **Bác bỏ: page fault do glibc trả heap** (hướng để ngỏ ở layerb4-n1fix): trung vị 0 page fault mỗi khung ở mọi biến thể,
+  và tắt việc trả heap (`MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_`) không đổi thứ tự.
+- Ba lượt N-1 trước (`n1-2`…`n1-5`) đo bản **test** release. Lượt thăm dò gợi ý phần chậm không có ở bản phát hành; phép đo
+  đăng ký dưới đây kiểm điều đó trên cả hai loại nhị phân.
+
+### Sửa (`f15b25db`)
+
+Lớp chính của mỗi khung cấp phát lại `Vec` byte hình, byte glyph và danh sách lượt từ rỗng. `BuildSpare` (`gpu/batch.rs`) giữ
+dung lượng của chúng giữa các khung, tối đa 256 KiB mỗi `Vec`; nội dung luôn rỗng nên không đổi ngân sách hay ảnh. Đây là tối ưu
+**chung** cho mọi khung, không phải bỏ một khoản mà lớp thêm vào: main cũng sẽ nhanh lên nếu có nó. Test:
+`build_spare_keeps_the_largest_empty_buffer_within_the_cap`, `reused_instance_buffers_do_not_change_the_image`.
