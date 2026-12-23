@@ -354,6 +354,8 @@ Bất biến sự kiện:
   (`Gpu::discard_frame`, `render` lỗi sớm) không cấp mốc và không đăng ký gì, trừ một ca (issue #276): đích trung gian của bề mặt
   `PostMultiplied` không vừa ngân sách. Byte chờ nằm trong trần, nên khung bị từ chối vì chính byte đó và không submit nào trả nó. Ở đó
   `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả: cấp mốc, không chờ, không `poll`.
+  Lần submit đó có thể chạy callback của lần trước, nên hàm rút ô tiến độ ngay và người gọi kiểm lại ngân sách (issue #281): để
+  tới lần thử sau thì vòng `Continuous` đã dừng ở giới hạn lỗi liên tiếp.
 - **Ô tiến độ:** mỗi thế hệ device một `Arc<AtomicU64>`; callback giữ `Arc` của thế hệ đã đăng ký nó và gọi
   `fetch_max(mốc)`. Nhiều callback chạy trước một lần rút, theo thứ tự nào cũng để lại mốc lớn nhất. Thế hệ mới dùng ô mới,
   nên callback muộn ghi vào ô không ai đọc. `note_completed` (`resource/ledger.rs:1146`) kiểm thế hệ lần nữa và lấy max.
