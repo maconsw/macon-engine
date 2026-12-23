@@ -450,3 +450,34 @@ commit). Ngưỡng giữ nguyên, chờ chủ dự án quyết. **Chưa quy đư
 đổi khác của `main` (cửa sổ và texture của WP-T3, khôi phục thiết bị, path, 3D), và lần đo này không tách chúng. P1, P2,
 I27 (`random_images_match_the_cpu_reference`), I28 (`image_frame_timing`) và đột biến của i4 chưa làm; `image_window` có từ
 nay nhưng chưa ai xem trên cửa sổ thật (I32).
+
+**P3, quy nguyên nhân (issue #318)**, đo ngày 2026-12-23 và 2026-12-24. Cùng kit, cùng cách đo, ngưỡng giữ nguyên; bốn cặp
+commit liền kề, mỗi cặp một cổng độc quyền, 24 vòng ABBA, không vòng nào bị tiến trình ngoài làm nhiễu. p95 là trung vị 48 lượt
+(µs).
+
+| Cặp | a → b | `rects`: a → b | b/a | `clipped`: a → b | b/a |
+|---|---|---|---|---|---|
+| 1 | `596ff9e` → `e159101d` | 931,1 → 940,1 | 1,010 | 1.364,1 → 1.406,8 | 1,031 |
+| 2 | `e159101d` → `817a7a03` (#272) | 939,2 → 959,8 | 1,022 | 1.404,8 → 1.436,5 | 1,023 |
+| 3 | `817a7a03` → `4ffd5f13` | 960,5 → 980,1 | 1,021 | 1.435,2 → 1.486,3 | 1,036 |
+| 4 | `4ffd5f13` → `1badfca7` | 981,5 → 986,9 | 1,006 | 1.488,7 → 1.493,7 | 1,003 |
+
+**Kết luận:** không cặp nào vượt +5%. P3 trượt do cộng dồn: tích bốn tỉ số là 1,059 (`rects`) và 1,096 (`clipped`), khớp số đo
+trực tiếp 1,060 và 1,097. Ba commit ở giữa được đo hai lần ở hai cổng khác nhau, p95 lệch nhau không quá 0,2%. Cặp 4 (có i2, i3
+và khôi phục thiết bị) gần như không góp.
+
+Nguyên nhân dưới đây **suy từ diff, chưa đo tách**:
+
+- **Cặp 1** (`clipped` +42,7 µs, `rects` +9,0 µs): i1 (PR #224) thêm `BatchKind::Image { texture, sampling }`. Theo cách xếp
+  trường thì `Batch` to thêm khoảng 16 byte (48 → 64, ước tính), và cảnh 1.000 lượt chịu nhiều nhất. Cặp này còn nhiều merge khác.
+- **Cặp 2** (+20,6 và +31,7 µs): việc thêm cho mỗi hình ở `rect_instance` (`axis_px` hai lần, `margin`), phép kiểm hình rỗng ở
+  `add_rect_shape`, và cho mỗi clip ở `PixelRect::from_clip` (tính qua closure, mép xa bằng `f64`).
+- **Cặp 3** (+19,6 và +51,1 µs): **chưa quy được.** Diff không đổi mã nào trong đường được đo (`draw_frame`: `draw.rs`,
+  `batch.rs`, `instance.rs`, `clip.rs`, damage, chữ, paint, path). Giả thuyết: crate lớn thêm làm trình biên dịch chia đơn vị
+  sinh mã hay nội tuyến khác đi (bản release dùng mặc định: nhiều đơn vị sinh mã, không LTO). Chưa kiểm.
+
+**Đề xuất sửa** (chưa làm; mỗi mục phải đo lại cùng cách): (1) đưa `texture` và `sampling` của lượt ảnh sang bảng phụ của lớp,
+`BatchKind::Image` chỉ mang chỉ số `u32`; (2) `rect_instance` có đường nhanh nội tuyến cho hình nằm gần đích, `from_clip` chỉ
+lấy `f64` khi tích `f32` không hữu hạn hay mép quá lớn, giữ hành vi của #238; (3) để tách giả thuyết của cặp 3, đo lại cặp đó với
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` (chỉ để chẩn đoán, không thay số của P3). Số thô: `changes/WP-IMG-perf/318-p1-raw.txt`
+tới `318-p4-raw.txt`.
