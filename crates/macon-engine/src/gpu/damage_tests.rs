@@ -22,8 +22,8 @@ use cosmic_text::CacheKey;
 use crate::damage::merge::MergeConfig;
 use crate::damage::model::{Rng, Scene};
 use crate::damage::{
-    Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation, PixelBox,
-    add_glyph_ink, quad_box, rect_raster_quad,
+    ClipShapeId, Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation,
+    PixelBox, add_glyph_ink, quad_box, rect_raster_quad,
 };
 use crate::display_list::{
     ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
@@ -285,7 +285,9 @@ impl Walk<'_> {
                 // Như `Gpu::add_list`: nhánh dùng lại được vẽ mà không ghi gì bên trong.
                 Primitive::Segment(segment) => {
                     let entered = match self.tracker.as_deref_mut() {
-                        Some(tracker) if !self.paused => Some(tracker.enter(segment, scissor)),
+                        Some(tracker) if !self.paused => {
+                            Some(tracker.enter(segment, scissor, ClipShapeId::NONE))
+                        }
                         _ => None,
                     };
                     match entered {

@@ -39,7 +39,7 @@
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
-use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
+use crate::damage::{ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, PathPrimitive, Primitive, RectPrimitive};
 use crate::error::Error;
 use crate::geometry::Color;
@@ -1696,7 +1696,7 @@ impl Gpu {
                 Primitive::Segment(segment) => {
                     if !build.records_damage {
                         self.add_list(build, segment.content(), clip);
-                    } else if self.damage.enter(segment, clip.pixel_box()) {
+                    } else if self.damage.enter(segment, clip.pixel_box(), ClipShapeId::NONE) {
                         self.add_list(build, segment.content(), clip);
                         self.damage.leave();
                     } else {

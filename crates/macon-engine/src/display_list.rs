@@ -41,6 +41,10 @@ use layer::LayerPrimitive;
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
 pub const MAX_CLIP_DEPTH: usize = 16;
 
+/// Số clip bo góc lồng nhau tối đa (WP-CLIP 3.1), tức số hình của một bản ghi clip. Nội bộ tới khi clip bo góc công
+/// khai (c2).
+pub(crate) const MAX_ROUNDED_CLIP_DEPTH: usize = 4;
+
 /// Độ sâu lồng tối đa của MỌI [`DisplayList`]. "Lệnh lồng" là lệnh có nội dung là một list khác:
 /// [`SegmentPrimitive`], [`ClipGroup`] và [`ViewportPrimitive`], ba loại TÍNH CHUNG một độ sâu. Lệnh lồng
 /// nằm thẳng trong list có độ sâu 1; lệnh lồng trong nội dung một lệnh lồng độ sâu `d` có độ sâu `d + 1`

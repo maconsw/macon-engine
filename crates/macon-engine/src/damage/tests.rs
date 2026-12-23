@@ -2,6 +2,7 @@
 //! và các điều kiện toàn khung mà chỉ bộ vẽ báo được (atlas, primitive bị bỏ). Bảng QĐ-8 với biên thật
 //! và mô hình ngẫu nhiên nằm ở `gpu/damage_tests.rs`.
 
+use super::clips::{limit_after, next_id};
 use super::model::Rng;
 use super::*;
 use crate::display_list::{ClipGroup, ClipShape, RectPrimitive};
@@ -205,7 +206,7 @@ fn segment_frame(
     list.push_segment(segment.clone());
     t.begin(env((100, 100)));
     // Clip thật như bộ vẽ đưa (luôn nằm trong đích).
-    let recorded = t.enter(segment, bx(0, 0, 100, 100));
+    let recorded = t.enter(segment, bx(0, 0, 100, 100), ClipShapeId::NONE);
     if recorded {
         t.leaf(ink);
         t.leave();
@@ -274,13 +275,16 @@ fn branches_recorded_in_a_dropped_frame_are_never_reused() {
 /// cũ ∪ mới), tức thận trọng chứ không sai.
 #[test]
 fn unpackable_clips_never_match() {
-    let c = pack_clip(bx(1, 2, 30, 40));
+    let c = pack_clip(bx(1, 2, 30, 40), ClipShapeId::NONE);
     assert!(same_clip(c, c));
-    assert!(!same_clip(c, pack_clip(bx(1, 2, 30, 41))));
-    let everything = pack_clip(PixelBox::EVERYTHING);
+    assert!(!same_clip(
+        c,
+        pack_clip(bx(1, 2, 30, 41), ClipShapeId::NONE)
+    ));
+    let everything = pack_clip(PixelBox::EVERYTHING, ClipShapeId::NONE);
     assert_eq!(everything, UNMATCHED_CLIP);
     assert!(!same_clip(everything, everything));
-    let negative = pack_clip(bx(-1, 0, 5, 5));
+    let negative = pack_clip(bx(-1, 0, 5, 5), ClipShapeId::NONE);
     assert!(!same_clip(negative, negative));
     let mut content = DisplayList::new();
     content.push_rect(rect(0.0));
@@ -293,7 +297,7 @@ fn unpackable_clips_never_match() {
     for _ in 0..2 {
         t.begin(env((100, 100)));
         assert!(
-            t.enter(&segment, PixelBox::EVERYTHING),
+            t.enter(&segment, PixelBox::EVERYTHING, ClipShapeId::NONE),
             "không được dùng lại"
         );
         t.leaf(Some(ink));
@@ -304,6 +308,107 @@ fn unpackable_clips_never_match() {
         (damages[1].full, damages[1].rects.clone()),
         (None, vec![ink])
     );
+}
+
+/// Tập một hình bo góc 100x100, bán kính `radius`.
+fn clip_key(radius: f32) -> ClipKey {
+    ClipKey::new([[0.0, 0.0, 100.0, 100.0, radius].map(f32::to_bits)].into_iter())
+}
+
+/// Biên của lệnh trong segment của [`shaped_frame`].
+const SHAPED_INK: PixelBox = PixelBox {
+    x0: 0,
+    y0: 0,
+    x1: 30,
+    y1: 30,
+};
+
+/// Một khung có các tập clip `keys` và đúng segment `segment` nằm dưới tập đầu, scissor không đổi. Trả `(damage, nhánh có
+/// được dùng lại không, số tập trong bảng sau khung)`.
+fn shaped_frame(
+    t: &mut DamageTracker,
+    segment: &SegmentPrimitive,
+    keys: impl Iterator<Item = ClipKey>,
+) -> (Damage, bool, usize) {
+    let mut list = DisplayList::new();
+    list.push_segment(segment.clone());
+    t.begin(env((100, 100)));
+    let ids: Vec<_> = keys.map(|k| t.clip_shape(k).expect("còn số")).collect();
+    let recorded = t.enter(segment, bx(0, 0, 100, 100), ids[0]);
+    if recorded {
+        t.leaf(Some(SHAPED_INK));
+        t.leave();
+    }
+    let damage = t.finish(&list, FrameEvents::default());
+    (damage, !recorded, t.clips.len())
+}
+
+fn shaped_segment() -> SegmentPrimitive {
+    let mut content = DisplayList::new();
+    content.push_rect(rect(0.0));
+    SegmentPrimitive::new(SegmentKey(1), content)
+}
+
+/// Cùng nội dung, cùng scissor, khác bán kính: không dùng lại nhánh và damage là cả nhánh.
+#[test]
+fn a_clip_shape_change_damages_an_unchanged_segment() {
+    let segment = shaped_segment();
+    let mut t = DamageTracker::default();
+    let mut frame = |radius: f32| {
+        let (d, reused, _) = shaped_frame(&mut t, &segment, [clip_key(radius)].into_iter());
+        (d.full, d.rects, reused)
+    };
+    assert_eq!(frame(4.0).0, Some(FullReason::First));
+    assert_eq!(frame(4.0), (None, vec![], true));
+    assert_eq!(frame(8.0), (None, vec![SHAPED_INK], false));
+    assert_eq!(frame(8.0), (None, vec![], true));
+    // Trở lại giá trị cũ: vẫn là đổi so với khung trước.
+    assert_eq!(frame(4.0), (None, vec![SHAPED_INK], false));
+}
+
+/// T05: bảng chỉ bị xoá ở đầu khung, và khung đó vẽ toàn bộ.
+#[test]
+fn clip_interner_reset_forces_a_full_frame() {
+    let segment = shaped_segment();
+    let keys = |n: usize| (0..n).map(|i| clip_key(i as f32));
+    let mut t = DamageTracker::default();
+    let mut frame = |n: usize| {
+        let (d, _, len) = shaped_frame(&mut t, &segment, keys(n));
+        (d.full, d.px, len)
+    };
+    assert_eq!(frame(1), (Some(FullReason::First), 10_000, 1));
+    assert_eq!(frame(1023), (None, 0, 1023));
+    // Vượt ngưỡng giữa khung: chưa xoá, damage bình thường.
+    assert_eq!(frame(1025), (None, 0, 1025));
+    assert_eq!(frame(2), (Some(FullReason::First), 10_000, 2));
+    assert_eq!(frame(2), (None, 0, 2));
+
+    // Cảnh tĩnh nhiều hơn ngưỡng nhỏ nhất: không khung nào sau khung đầu phải vẽ toàn khung.
+    let mut t = DamageTracker::default();
+    for n in 0..10 {
+        let (d, _, len) = shaped_frame(&mut t, &segment, keys(1100));
+        assert_eq!((d.full.is_some(), len), (n == 0, 1100), "khung {n}");
+    }
+}
+
+/// T05: danh tính so đủ bit, và số không tràn.
+#[test]
+fn clip_shape_ids_compare_bits_and_never_wrap() {
+    let mut t = DamageTracker::default();
+    t.begin(env((100, 100)));
+    let mut id = |radius: f32| t.clip_shape(clip_key(radius)).expect("còn số");
+    let (zero, negative, again) = (id(0.0), id(-0.0), id(0.0));
+    assert_eq!(zero, again);
+    assert!(zero != negative && zero != ClipShapeId::NONE && negative != ClipShapeId::NONE);
+
+    let max = u32::MAX as usize;
+    assert_eq!(next_id(0), Some(1));
+    assert_eq!(next_id(max - 1), Some(u32::MAX));
+    assert_eq!(next_id(max), None);
+    assert_eq!((limit_after(0), limit_after(512)), (1024, 1024));
+    assert_eq!(limit_after(1100), 2200);
+    assert_eq!(limit_after(1 << 31), u32::MAX);
+    assert_eq!(limit_after(usize::MAX), u32::MAX);
 }
 
 /// Đặt đột biến cho luồng này tới khi bị huỷ.
