@@ -47,3 +47,8 @@ huỷ (`Drop`) của `OffscreenRenderer` (commit kèm ghi chú này). Cục bộ
 vẫn 20/20 ×3 lần. CHƯA kiểm trên lavapipe: máy dev không có Linux; cần chạy CI song song ≥20 lần.
 Nếu vẫn SIGSEGV thì giữ `--test-threads=1` trong CI và coi đây là giới hạn đã biết (nguyên nhân gốc
 chưa rõ: wgpu hay driver). Các GPU khác (cửa sổ thật) không bị ảnh hưởng: khoá chỉ có ở đường offscreen.
+
+## Cập nhật 2026-12-23: đường cửa sổ (issue #312)
+
+Cửa sổ nay giữ khoá lúc tạo bộ vẽ (`Renderer::new`) và lúc thả bộ vẽ đã mất GPU (`Renderer::close`), vì tự phục hồi tạo device giữa lúc ứng
+dụng có thể đang dùng `OffscreenRenderer` ở luồng khác. Vẽ khung cửa sổ vẫn không khoá. Chưa chạy thử trên cửa sổ thật.
