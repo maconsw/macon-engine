@@ -1266,7 +1266,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 match p.work {
                     PassWork::Copy { rect, .. } if covers(rect, r) => return true,
                     PassWork::Copy { .. } => {}
-                    PassWork::Draw(_) => return p.store == Store::Store,
+                    PassWork::Draw(_) | PassWork::Effect(_) => return p.store == Store::Store,
                 }
             }
         }
@@ -1287,7 +1287,8 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 pass: Some(i),
             })
         };
-        let is_draw = matches!(p.work, PassWork::Draw(_));
+        // Mọi pass trừ `Copy` là render pass.
+        let is_draw = !matches!(p.work, PassWork::Copy { .. });
         let all = refs(p);
         let src = sources(p);
         if all
@@ -2351,4 +2352,68 @@ fn plan_build_time() {
             "{case}: p95 {p95} ns vượt ngân sách {BUDGET_NS} ns"
         );
     }
+}
+
+/// Pass hiệu ứng luân phiên đọc/ghi một cặp target (ping-pong, WP-BLUR 3.5): hợp lệ, kể cả khi pass cuối ghi `cur` mà
+/// không đọc nó; hai target sống tới pass đọc cuối. Đọc và ghi cùng một target trong một pass vẫn bị K3 chặn.
+#[test]
+fn plan_validate_effect_ping_pong() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let cur = fx.declare(&mut plan, VP);
+    let other = fx.declare(&mut plan, VP);
+    let effect = |target, source, slot| PassDesc {
+        work: PassWork::Effect(EffectPass {
+            kind: EffectPassKind::H,
+            step: 0,
+            divisor: 1,
+            uniform_slot: slot,
+        }),
+        group: PassGroup::Effect,
+        ..draw(target, Load::Clear([0.0; 4]), vec![source])
+    };
+    plan.push(draw(cur, Load::Clear([0.0; 4]), vec![]));
+    plan.push(effect(other, cur, 0));
+    plan.push(effect(cur, other, 1));
+    plan.push(effect(other, cur, 2));
+    plan.push(effect(cur, other, 3));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![cur]));
+    let lifetimes = fx.check(&plan).expect("ping-pong hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(0)), Some((0, 5)));
+    assert_eq!(lifetimes.span(TargetId(1)), Some((1, 4)));
+    assert_eq!(lifetimes.peak_bytes(), 2 * VP.bytes());
+    plan.passes[2].reads = vec![cur];
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 2));
+}
+
+/// Pass hiệu ứng là render pass: `validate` áp đúng các luật của pass vẽ. Đổi mọi pass `Draw` của kế hoạch tuỳ ý thành
+/// `Effect` không đổi kết quả, và kết quả khớp bộ kiểm tham chiếu.
+#[test]
+fn effect_passes_follow_the_draw_rules() {
+    let mut rejected = 0;
+    for seed in 0..2_000 {
+        let (fx, mut plan) = arbitrary_case(&mut Rng::new(seed));
+        let before = fx.check(&plan);
+        for pass in &mut plan.passes {
+            if let PassWork::Draw(_) = pass.work {
+                pass.work = PassWork::Effect(EffectPass {
+                    kind: EffectPassKind::Merge,
+                    step: 0,
+                    divisor: 1,
+                    uniform_slot: 0,
+                });
+            }
+        }
+        let after = fx.check(&plan);
+        assert_eq!(after, before, "seed {seed}");
+        let env = PlanEnv {
+            surface: fx.surface,
+            scene_valid: fx.scene_valid,
+            pool: &fx.book,
+            pins: &fx.pins,
+        };
+        assert_eq!(after, reference(&plan, &env), "seed {seed}");
+        rejected += usize::from(after.is_err());
+    }
+    assert!(rejected > 100, "{rejected}");
 }
