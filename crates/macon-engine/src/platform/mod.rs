@@ -13,6 +13,7 @@ mod alarm;
 mod clipboard;
 mod gpu_slot;
 mod input;
+mod menu;
 mod opening;
 mod suspend;
 mod touch;
@@ -22,6 +23,7 @@ mod window_frame;
 
 use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
+use self::menu::MenuQueue;
 use self::opening::Opening;
 use self::suspend::SuspendHost;
 #[cfg(target_arch = "wasm32")]
@@ -254,10 +256,23 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     if cfg!(target_arch = "wasm32") {
         return Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()));
     }
-    let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
+    let menu = MenuQueue::default();
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut builder = EventLoop::builder();
+    // Menu hệ thống của Windows phải mở ngoài handler sự kiện, nếu không hẹn giờ đứng (issue #297).
+    #[cfg(windows)]
+    menu.hook(&mut builder);
+    let event_loop = builder
+        .build()
+        .map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let text = TextSystem::new()?;
     let mut runner = Runner::new(&event_loop, Window::default_attributes(), config, app, text)?;
+    // Hàng chờ đã gắn móc ở trên thay cho hàng chờ chưa nối của `Runner::new`.
+    if cfg!(windows) {
+        menu.connect(Box::new(WinitWaker(Mutex::new(event_loop.create_proxy()))));
+    }
+    runner.menu = menu;
     let result = event_loop
         .run_app(&mut runner)
         .map_err(|e| Error::EventLoop(e.to_string()));
@@ -320,6 +335,8 @@ struct Runner<A: App> {
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
+    /// Menu hệ thống đang chờ mở; chưa nối waker (web) thì mở ngay.
+    menu: MenuQueue<Window>,
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
     last_title: Option<String>,
@@ -370,6 +387,7 @@ impl<A: App> Runner<A> {
             timers: Timers::default(),
             // Chỉ Windows có vòng lặp riêng làm `ControlFlow::WaitUntil` đứng (issue #230).
             alarm: Alarm::new(cfg!(windows).then(|| Box::new(waker()) as _)),
+            menu: MenuQueue::default(),
             proxy: Proxy::new(waker()),
             profiler: FrameProfiler::default(),
             state: None,
@@ -709,13 +727,19 @@ impl<A: App> Runner<A> {
             gfx.window.request_redraw();
         }
         if outcome.exit {
+            // Menu chưa kịp mở thì thôi: đang thoát mà bật menu là giữ ứng dụng lại.
+            self.menu.cancel();
             event_loop.exit();
             return true;
         }
         let release = self
             .frame
-            .command(&*gfx.window, window_command, self.shown)
+            .command(&self.menu.window(&gfx.window), window_command, self.shown)
             .then(|| drag_release(self.pointer));
+        // Menu sắp mở: hẹn ứng dụng vừa đặt ở lần này phải có chuông.
+        if self.menu.is_pending() {
+            self.arm_alarm();
+        }
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
         dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)

@@ -1239,6 +1239,8 @@ impl Gpu {
                         self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
+                // Chưa nơi nào lập pass hiệu ứng cho khung thật (WP-BLUR bl5 encode).
+                PassWork::Effect(_) => debug_assert!(false, "pass hiệu ứng chưa có bộ vẽ"),
             }
         }
         self.hold_frame(encoder, mark);
@@ -1708,6 +1710,13 @@ impl Gpu {
                         self.record_leaf(build, || None);
                         continue;
                     };
+                    // Ngoài clip hoặc ngoài đích (`clip` đã nằm trong đích): không có pixel nào để vẽ, nên không xin texture
+                    // hay ngân sách và không dựng nội dung (issue #239). Không đếm là bị bỏ, như nhóm clip có giao rỗng.
+                    let placed = PixelRect::from_clip(&viewport.rect, build.scale);
+                    if clip.scissor.intersect(placed).is_none() {
+                        self.record_leaf(build, || None);
+                        continue;
+                    }
                     // Byte theo định dạng thật của đích (WP-MSAA 7.1), cùng mô tả mà pool cấp bên dưới.
                     let desc = TargetDesc::viewport(size, self.targets.output());
                     let new_bytes = desc.bytes();
