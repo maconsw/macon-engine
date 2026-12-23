@@ -86,6 +86,10 @@ impl FrameWindow for FakeWindow {
         self.size.get()
     }
 
+    fn leave_modal(&self) {
+        self.log("leave modal");
+    }
+
     fn show_menu(&self, position: Point) {
         self.log(format!("menu {} {}", position.x, position.y));
     }

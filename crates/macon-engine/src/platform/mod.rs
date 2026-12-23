@@ -215,6 +215,28 @@ fn drag_release(position: Point) -> PlatformEvent {
     }
 }
 
+/// Phần cửa sổ ở cuối một lượt phát: chạy lệnh của app, hoặc dọn menu nếu app thoát. Trả `None` nếu app thoát, còn
+/// không thì việc kéo cửa sổ có vừa bắt đầu hay không.
+fn finish_turn<W: FrameWindow>(
+    frame: &mut FrameState,
+    menu: &MenuQueue<W>,
+    window: &Arc<W>,
+    command: Option<WindowCommand>,
+    shown: bool,
+    exit: bool,
+) -> Option<bool> {
+    if exit {
+        // Menu chưa kịp mở thì thôi: đang thoát mà bật menu là giữ ứng dụng lại.
+        menu.cancel();
+        // Đang trong vòng lặp riêng của Windows (vd. hẹn giờ gọi `exit` lúc menu mở) thì winit chỉ thoát khi nó kết thúc.
+        if shown {
+            window.leave_modal();
+        }
+        return None;
+    }
+    Some(frame.command(&menu.window(window), command, shown))
+}
+
 /// Cỡ vùng client của `window` (dp), để dò dải mép dưới con trỏ (không có khi thu nhỏ). Cỡ để vẽ hoặc báo ứng dụng thì
 /// dùng `FrameState::physical_size`.
 fn client_size(window: &Window) -> Size {
@@ -785,16 +807,18 @@ impl<A: App> Runner<A> {
         if has_gpu && (outcome.request_redraw || reveal == Reveal::ShowAndRedraw) {
             gfx.window.request_redraw();
         }
-        if outcome.exit {
-            // Menu chưa kịp mở thì thôi: đang thoát mà bật menu là giữ ứng dụng lại.
-            self.menu.cancel();
+        let Some(dragged) = finish_turn(
+            &mut self.frame,
+            &self.menu,
+            &gfx.window,
+            window_command,
+            self.shown,
+            outcome.exit,
+        ) else {
             event_loop.exit();
             return true;
-        }
-        let release = self
-            .frame
-            .command(&self.menu.window(&gfx.window), window_command, self.shown)
-            .then(|| drag_release(self.pointer));
+        };
+        let release = dragged.then(|| drag_release(self.pointer));
         // Menu sắp mở: hẹn ứng dụng vừa đặt ở lần này phải có chuông.
         if self.menu.is_pending() {
             self.arm_alarm();
@@ -1022,6 +1046,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
+        self.menu.drop_stale();
         self.poll_opening(event_loop);
         self.drain_proxy(event_loop);
         // Trong vòng lặp riêng của Windows không có `new_events`: lời đánh thức của chuông xử lý hẹn đến hạn ở đây. Lúc
@@ -1277,6 +1302,7 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Duration;
 
     use super::window_frame::tests::{FakeWindow, ICONIC, windows_custom};
@@ -1662,7 +1688,10 @@ mod tests {
         focused: bool,
         /// Kết quả khung mà "bộ vẽ" báo sau mỗi `RedrawRequested`.
         frame: Option<FrameOutcome>,
-        window: FakeWindow,
+        window: Arc<FakeWindow>,
+        /// Như `Runner::menu`; `posted` đếm lời đánh thức đang nằm trong hàng thông điệp.
+        menu: MenuQueue<FakeWindow>,
+        posted: Arc<AtomicU32>,
         frame_state: FrameState,
         /// Kết quả lần thử khung mà "bộ vẽ" báo cho mỗi `RedrawRequested`.
         attempt: FrameAttemptOutcome,
@@ -1672,9 +1701,24 @@ mod tests {
         reveals: Vec<(Reveal, usize)>,
     }
 
+    struct Post(Arc<AtomicU32>);
+    impl Waker for Post {
+        fn wake(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+    }
+
+    // `FakeWindow` ghi lời gọi bằng `RefCell`; `Arc` chỉ để giống `Arc<Window>` của đường cửa sổ.
+    #[allow(clippy::arc_with_non_send_sync)]
     impl ClipboardSim {
         fn new(app: ClipApp, clipboard_text: &str) -> Self {
+            let menu = MenuQueue::default();
+            let posted = Arc::new(AtomicU32::new(0));
+            menu.connect(Box::new(Post(Arc::clone(&posted))));
             Self {
+                menu,
+                posted,
                 app,
                 text: TextSystem::deterministic(),
                 memory: MemoryLedger::new(),
@@ -1687,7 +1731,7 @@ mod tests {
                 },
                 focused: DEFAULT_FOCUSED,
                 frame: None,
-                window: FakeWindow::default(),
+                window: Arc::new(FakeWindow::default()),
                 frame_state: FrameState::default(),
                 attempt: FrameAttemptOutcome::Presented,
                 shown: false,
@@ -1716,23 +1760,43 @@ mod tests {
                 return true;
             };
             settle(is_redraw, &mut commands);
-            let drawable = has_area(self.frame_state.physical_size(&self.window));
+            let drawable = has_area(self.frame_state.physical_size(&*self.window));
             let exit = self.loop_state.apply(&commands, drawable, false).exit;
             let reveal = reveal_after(&mut self.shown, is_redraw.then_some(self.attempt), exit);
             if reveal != Reveal::Keep {
                 self.reveals.push((reveal, self.app.seen.len()));
                 self.window.calls.borrow_mut().push("show".into());
             }
-            if exit {
+            let Some(dragged) = finish_turn(
+                &mut self.frame_state,
+                &self.menu,
+                &self.window,
+                commands.window,
+                self.shown,
+                exit,
+            ) else {
                 return true;
-            }
+            };
             let frame = if is_redraw { self.frame.clone() } else { None };
-            let release = self
-                .frame_state
-                .command(&self.window, commands.window, self.shown)
-                .then(|| drag_release(Point::default()));
+            let release = dragged.then(|| drag_release(Point::default()));
             // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
             dispatch_follow_ups(reply, frame, release, |event| self.dispatch(event))
+        }
+
+        /// Chuyển hết lời đánh thức đang chờ như winit trên Windows. `modal`: Windows đang chạy vòng lặp riêng, nên
+        /// móc thông điệp không được gọi.
+        fn deliver_posted(&mut self, modal: bool) {
+            while self.posted.load(Ordering::SeqCst) > 0 {
+                self.posted.fetch_sub(1, Ordering::SeqCst);
+                if !modal {
+                    self.menu.show_pending();
+                }
+                // Như `Runner::user_event`.
+                self.menu.drop_stale();
+                if self.proxy.take().woken {
+                    self.dispatch(PlatformEvent::Woken);
+                }
+            }
         }
 
         /// Như nhánh `WindowEvent::MouseInput` với nút trái.
@@ -1740,9 +1804,9 @@ mod tests {
             let button = PointerButton::Primary;
             let position = Point::default();
             let size = || Size::new(100.0, 100.0);
-            let (_, deliver) = self
-                .frame_state
-                .button(&self.window, button, state, position, size);
+            let (_, deliver) =
+                self.frame_state
+                    .button(&*self.window, button, state, position, size);
             if deliver {
                 self.dispatch(PlatformEvent::PointerButton {
                     button,
@@ -1757,7 +1821,7 @@ mod tests {
             let (physical, maximized) = window_resized(
                 &mut self.frame_state,
                 &mut self.loop_state,
-                &self.window,
+                &*self.window,
                 self.window.size.get(),
                 Instant::now(),
             );
@@ -2040,6 +2104,61 @@ mod tests {
         let mut sim = ClipboardSim::new(app, "x");
         sim.shown = true;
         sim.focus(true);
+        assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    /// Ứng dụng xin menu khi nhận `Woken` và khi đổi focus; `exit_on` như ở `ClipApp`.
+    fn menu_sim(exit_on: &'static [&'static str]) -> ClipboardSim {
+        let menu = WindowCommand::show_menu(Point::new(3.0, 4.0));
+        let mut app = ClipApp::new(&[], exit_on);
+        app.window_commands = vec![("Woken", menu), ("Focus", menu)];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.shown = true;
+        sim
+    }
+
+    #[test]
+    fn a_menu_request_opens_from_the_next_message_of_the_main_loop() {
+        let mut sim = menu_sim(&[]);
+        sim.focus(true);
+        assert!(sim.window.take().is_empty(), "menu mở ngay trong handler");
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["menu 3 4"]);
+        // Xin từ chính `user_event` ở vòng lặp ngoài cũng vậy.
+        sim.dispatch(PlatformEvent::Woken);
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["menu 3 4"]);
+    }
+
+    #[test]
+    fn a_menu_request_made_inside_a_windows_loop_does_not_pop_up_later() {
+        let mut sim = menu_sim(&[]);
+        // Alt+Space hoặc kéo cửa sổ đang diễn ra.
+        sim.dispatch(PlatformEvent::Woken);
+        sim.deliver_posted(true);
+        // Vòng lặp riêng kết thúc, vòng lặp ngoài nhận thông điệp kế tiếp.
+        sim.menu.show_pending();
+        assert!(sim.window.take().is_empty(), "menu bật ra muộn");
+        // Lời xin sau đó vẫn mở như thường.
+        sim.focus(true);
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["menu 3 4"]);
+    }
+
+    #[test]
+    fn exit_leaves_the_windows_loop_and_drops_the_waiting_menu() {
+        let mut sim = menu_sim(&["Woken"]);
+        sim.focus(true);
+        assert!(sim.dispatch(PlatformEvent::Woken));
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    #[test]
+    fn exit_before_the_window_is_shown_does_not_touch_it() {
+        let mut sim = menu_sim(&["Woken"]);
+        sim.shown = false;
+        assert!(sim.dispatch(PlatformEvent::Woken));
         assert!(sim.window.take().is_empty());
     }
 

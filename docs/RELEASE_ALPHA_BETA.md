@@ -37,7 +37,7 @@ Mã: `main` = `fa458065`. Issue và PR đọc ngày 2026-12-24. Một mục ch�
 | GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
 | Chuẩn bị phát hành: version, gói, `cargo deny`, ghi chú | CHƯA ĐẠT | Đã có: version đã bump, gói đo tại `213f16c0` (mục 1), `cargo-deny` của CI đạt trên `fa458065`. Còn (#289): chạy lại `cargo deny` và `cargo package` trên commit phát hành, chốt ghi chú phát hành; macon-ui chưa bump |
 
-Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space). PR #352 sửa hai trường hợp này nhưng **chưa merge** và chưa thử trên cửa sổ thật; #330 còn đòi kiểm tay hẹn giờ, mục menu và `exit`. #297 đã sửa bằng PR #327 (đã merge); issue còn mở (nay ghi mục tiêu Later), chưa kiểm trên cửa sổ thật. #318 và #333 đã đóng. Với #330, chủ dự án chọn sửa trước Beta hoặc giữ trong giới hạn đã biết.
+Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space). PR #352 đã sửa hai trường hợp này trong mã nhưng chưa thử trên cửa sổ thật; #330 còn đòi kiểm tay hẹn giờ, mục menu và `exit`, nên giữ mở. #297 đã sửa bằng PR #327 (đã merge); issue còn mở (nay ghi mục tiêu Later), chưa kiểm trên cửa sổ thật. #318 và #333 đã đóng.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 

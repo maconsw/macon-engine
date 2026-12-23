@@ -29,6 +29,8 @@ pub(super) trait FrameWindow {
     fn inner_size(&self) -> PhysicalSize<u32>;
     /// Mở menu hệ thống tại `position` (dp).
     fn show_menu(&self, position: Point);
+    /// Thoát vòng lặp riêng của hệ thống (menu, kéo, đổi cỡ) nếu cửa sổ đang ở trong đó.
+    fn leave_modal(&self);
 }
 
 impl FrameWindow for Window {
@@ -72,6 +74,17 @@ impl FrameWindow for Window {
             f64::from(position.x),
             f64::from(position.y),
         ));
+    }
+
+    fn leave_modal(&self) {
+        // Cửa sổ bị tắt thì Windows gửi `WM_CANCELMODE`, thông điệp đóng menu và dừng kéo; bật lại ngay vì chỉ cần nó.
+        // `EndMenu` làm thẳng việc này nhưng phải gọi qua `unsafe`.
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowExtWindows;
+            self.set_enable(false);
+            self.set_enable(true);
+        }
     }
 }
 
