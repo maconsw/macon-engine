@@ -179,7 +179,7 @@ pub(crate) enum TargetLifetime {
     Persistent(TargetOwner),
 }
 
-/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, ...
+/// Loại target theo ADR 0015 QĐ-3, cho thống kê.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
     Viewport,
@@ -191,6 +191,10 @@ pub(crate) enum TargetKind {
     /// Bộ vẽ chưa cấp (b4).
     #[cfg_attr(not(test), allow(dead_code))]
     Layer,
+    /// Target trung gian của hiệu ứng của một lớp (WP-BLUR 3.5, 3.8, nhóm Khung của QĐ-3): cùng mô tả với target lớp.
+    /// Bộ vẽ chưa cấp (bl5).
+    #[cfg_attr(not(test), allow(dead_code))]
+    EffectTransient,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).

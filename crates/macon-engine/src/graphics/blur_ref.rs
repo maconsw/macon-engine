@@ -111,7 +111,7 @@ fn taps(sigma: f64, cut: f64) -> u64 {
 
 /// Nhân Gaussian rời rạc `w_j = exp(−j²/(2σ²))`, `|j| ≤ ⌈cut · σ⌉`, chuẩn hoá tổng 1 (`f64`). Chỉ số `j + K`.
 /// σ trong miền của [`assert_kernel_sigma`], `cut ∈ (0, 6]`.
-fn kernel(sigma: f64, cut: f64) -> Vec<f64> {
+pub(crate) fn kernel(sigma: f64, cut: f64) -> Vec<f64> {
     assert_kernel_sigma(sigma);
     assert!(cut > 0.0 && cut <= IDEAL_CUT_SIGMAS, "cắt {cut}");
     let k = kernel_radius(sigma, cut) as i64;
