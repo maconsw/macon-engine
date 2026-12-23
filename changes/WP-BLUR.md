@@ -18,7 +18,7 @@ ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow
 **Trạng thái (2026-12-22): đang triển khai; mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
 Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
 Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
-vẽ). bl3, bl4 (11.3) ở nhánh `feat/wp-blur-next`: `Effect` còn `pub(crate)`, chưa vẽ blur.** Điều kiện bắt đầu implementation:
+vẽ), bl3 và bl4 (PR #324, 11.3): `Effect` còn `pub(crate)`, chưa vẽ blur. bl5 trở đi chờ `L-b4` merge (11.4).** Điều kiện bắt đầu implementation:
 5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
 ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
@@ -1585,6 +1585,28 @@ ca cho thang.
 
 **Gate** (home1, mã ở `4ed30f4`): fmt, clippy, doc, `cargo test --workspace --locked -- --skip offscreen_` (lib 1.580 qua,
 0 hỏng) và `check_boundaries.py`, `REMOTE_EXIT=0`. Các test tên chứa `offscreen_` để CI của PR chạy.
+
+### 11.4 Sau bl4: việc của #325 không chờ bộ vẽ lớp
+
+**Bước kế tiếp bị chặn (kiểm 2026-12-23, `main` ở `cc482810`).** bl5 cần `L-b4` (mục 5). `main` chưa có bộ vẽ lớp:
+không có `gpu/draw/layer.rs`, `Gpu::draw` bỏ qua cả khối lớp. Mã bl5, bl6 đã viết (`50adc29f`, `600f0c3a`, nhánh
+`feat/wp-blur-bl5-next`) dựng trên nhánh `feat/wp-layer-b4-next` và sửa chính tệp đó, nên không cherry-pick riêng được.
+bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đứng sau chúng.
+
+**#325, từng mục:**
+
+| Mục | Trạng thái |
+|---|---|
+| `with_effects` cắt danh sách bằng `take(5)` | Xong. `collect_chain` (`graphics/effect.rs`) đọc tối đa 7 phần tử; danh sách hợp lệ dài nhất là 6 (bốn bộ lọc, `Backdrop`, `Refraction`), dài hơn luôn trái luật đếm. Test `collect_chain_never_drops_entries_silently` |
+| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Phần còn lại chờ bộ vẽ gọi (bl5) hoặc công khai (bl9) |
+| Nhánh `PassWork::Effect` trong `draw.rs` | Chờ bl5. Hiện chưa nơi nào ngoài test lập pass hiệu ứng, nên bản phát hành chưa bỏ pass nào |
+| Chi phí `effect_anchor` | Chờ bl5: chưa có khung nào gọi. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
+| Chạy lại A/B | Chờ bl5 (6.3) |
+
+**#181:** `Effect`, `with_effects` có ở mức `pub(crate)` (bl3). Ca X2 "5 bộ lọc nội dung" chạy qua `with_effects`
+(`with_effects_errors`); 2 `Backdrop`, 2 `Refraction`, `Refraction` không `Backdrop`, `Backdrop` không hình chạy qua
+`check_chain` theo thẻ, vì `Effect` chưa có hai biến thể đó (WP-BACKDROP, WP-REFRACT). Còn lại: công khai API (bl9); hàng
+X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần chủ dự án.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
