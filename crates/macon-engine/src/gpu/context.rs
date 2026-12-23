@@ -13,7 +13,9 @@ use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{ResourceDamage, StatusChange, TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
-use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
+use crate::resource::{
+    Accounting, Demand, Diagnostics, GpuHealth, Handover, ResourceBudget, ResourceStats,
+};
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
@@ -84,6 +86,8 @@ pub(crate) struct Gpu {
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
     pub(crate) acct: Accounting,
+    /// Số liệu của các bộ vẽ mà bộ vẽ này thay (`take_over`); `stats` nối tiếp chúng. Mặc định khi không thay ai.
+    earlier: ResourceStats,
     /// Vòng timestamp không chặn của profiler; tạo lười ở lần thử đầu có `GpuTimings`.
     frame_timer: Option<FrameTimer>,
     /// Thời gian theo nhóm pass của mẫu GPU mới nhất mà vòng profiler thu (`attempt_id` của mẫu, nhóm); WP-RT1
@@ -221,6 +225,7 @@ impl Gpu {
             textures,
             timer: None,
             acct: Accounting::default(),
+            earlier: ResourceStats::default(),
             frame_timer: None,
             gpu_groups: None,
             attempt_level: ProfileLevel::default(),
@@ -856,17 +861,28 @@ impl Gpu {
 
     /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): rút tiến độ GPU
     /// (byte chờ mà GPU đã báo xong về sổ; không `poll`, W-7), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
-    /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó.
+    /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó. Damage đã được đánh dấu cho khung kế
+    /// tiếp ([`Gpu::take_texture_damage`]); giá trị trả về chỉ để xem, người gọi không phải chuyển nó đi đâu.
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
-    #[must_use = "the damage is taken from the store: the frame must account for it"]
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
         self.textures.drain_progress();
+        self.take_texture_damage()
+    }
+
+    /// Phân giải, lấy damage của kho và báo từng texture đổi cho `DamageTracker`. Điểm DUY NHẤT lấy damage của kho: dấu nằm
+    /// trên bản ghi của khung trước tới khi một khung khép xong, nên lần thử lỗi trước khi vẽ không làm mất nó (WP-IMG D3).
+    /// `draw_frame` gọi lại ở đầu (S1): kết quả tới sau khi lần thử mở không đưa texture hỏng tới lệnh vẽ, và khung bỏ ảnh
+    /// có ngay damage của nó.
+    pub(super) fn take_texture_damage(&mut self) -> Vec<ResourceDamage> {
         self.settle_textures();
-        self.textures.take_damage()
+        let damage = self.textures.take_damage();
+        for change in &damage {
+            self.damage.texture_changed(change.texture);
+        }
+        damage
     }
 
     /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
-    /// `draw_frame` cũng gọi ở đầu (WP-IMG S1): kết quả tới sau khi lần thử mở không được để texture hỏng tới lệnh vẽ.
     pub(crate) fn settle_textures(&mut self) {
         self.textures.settle();
     }
@@ -1159,6 +1175,20 @@ impl Gpu {
         };
     }
 
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        Handover {
+            budget: self.acct.budget,
+            counters: self.stats(),
+        }
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận phần chép sang, trước khung đầu tiên.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.acct.budget = handover.budget;
+        self.earlier = handover.counters;
+    }
+
     pub(crate) fn stats(&self) -> ResourceStats {
         let counters = self.retained.counters();
         ResourceStats {
@@ -1182,6 +1212,7 @@ impl Gpu {
             scene_copies: counters.copies,
             direct_no_budget_frames: counters.direct_no_budget,
         }
+        .continuing(&self.earlier)
     }
 }
 

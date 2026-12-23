@@ -1,5 +1,6 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
+use crate::error::Error;
 use crate::geometry::{Point, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
@@ -418,6 +419,43 @@ pub enum PlatformEvent {
         /// Trạng thái lúc phát, không bao giờ là `Pending`.
         status: TextureStatus,
     },
+    /// Engine đã tạo lại GPU của cửa sổ sau khi mất (driver khởi động lại, card bị rút). Tạo lại texture ngay ở đây.
+    ///
+    /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
+    /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
+    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
+    /// lại `Context::max_texture_dimension`.
+    ///
+    /// Engine tự xin một khung ngay sau sự kiện này. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa được vào kịch bản
+    /// headless.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer {
+    ///     photo: DecodedImage,
+    ///     texture: Option<TextureHandle>,
+    /// }
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::GpuRestored => self.texture = ctx.create_texture(&self.photo).ok(),
+    ///             PlatformEvent::GpuUnavailable(why) => eprintln!("không vẽ được nữa: {why}"),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    GpuRestored,
+    /// Engine đã thôi tự thử tạo lại GPU của cửa sổ, kèm lỗi của lần thử cuối (hoặc lý do mất, nếu GPU mất quá dày). Cửa sổ
+    /// còn sống và ứng dụng vẫn nhận sự kiện, nhưng không vẽ được: nên lưu dữ liệu và báo người dùng.
+    ///
+    /// Chưa chắc là trạng thái cuối: engine thử thêm đúng một lần mỗi khi cửa sổ nhận focus hoặc hiện lại; được thì phát
+    /// [`GpuRestored`](PlatformEvent::GpuRestored), hỏng thì không phát gì. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa
+    /// được vào kịch bản headless.
+    GpuUnavailable(Error),
 }
 
 impl PlatformEvent {

@@ -28,7 +28,7 @@
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |
 //! | `PathCache` (`gpu/path.rs`) | `keys`; `culled`, `deferred`, `vertices`, `indices` | `hits`, `misses`, `screens` | nội dung cache, lịch sử hoãn, đồng hồ công (`units`), quyền miễn đã dùng, byte giữ |
 //! | `TextSystem` (`text/mod.rs`) | `glyphs_missing`, `glyphs_fallback` | `layout_cache_hits` | `shapes` (shaping thật), font, cache bố cục, thế hệ |
-//! | `Gpu` (`gpu/context.rs`) | các struct trên | — | thiết bị, pool target và pin (không bỏ pin được), encoder, texture, pipeline ảnh, damage (nội dung lớp không ghi lá), `R`, mốc của lần thử, cấu hình MSAA, móc test |
+//! | `Gpu` (`gpu/context.rs`) | các struct trên | — | thiết bị, pool target và pin (không bỏ pin được), encoder, texture, pipeline ảnh, damage (nội dung lớp không ghi lá; hộp ảnh báo lại thì trùng, khử khi so), số liệu của bộ vẽ trước, `R`, mốc của lần thử, cấu hình MSAA, móc test |
 //!
 //! # Phát hiện trường mới
 //! Mỗi hàm chụp (hay hàm khôi phục của struct `Copy` chụp nguyên giá trị) destructure ĐẦY ĐỦ struct của nó, không `..`:
@@ -104,8 +104,11 @@ impl Gpu {
             samples: _,
             msaa_layers: _,
             attachment_retry: _,
-            // Giữ: damage (nội dung lớp không ghi lá: `records_damage` tắt; lớp ghi một lá sau lần dựng cuối, 3.14) và
-            // `R` (thả `R` trong phép nhận chỗ là việc thật).
+            // Giữ: số liệu của bộ vẽ trước (đặt một lần khi thay GPU, không đổi trong lúc dựng).
+            earlier: _,
+            // Giữ: damage (nội dung lớp không ghi lá: `records_damage` tắt; lớp ghi một lá sau lần dựng cuối, 3.14; hộp
+            // ảnh theo texture ở toạ độ khung, lần phát lại báo lại đúng hộp đó và phép so khử trùng) và `R` (thả `R`
+            // trong phép nhận chỗ là việc thật).
             damage: _,
             retained: _,
             // Giữ: dung lượng `Vec` rỗng của khung trước, không phải số đếm.

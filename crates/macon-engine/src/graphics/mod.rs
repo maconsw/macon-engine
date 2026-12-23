@@ -15,10 +15,18 @@ pub(crate) mod blur_ref;
 #[cfg(test)]
 pub(crate) mod clip_ref;
 #[cfg(test)]
+pub(crate) mod glass_ref;
+#[cfg(test)]
 pub(crate) mod golden_cpu;
 #[cfg(test)]
 pub(crate) mod layer_ref;
 #[cfg(test)]
 pub(crate) mod path_ref;
+// Dữ liệu 3D thuần CPU (ADR 0020): chỉ biên dịch trong test cho tới khi có pass 3D gọi nó; khi đó `glam` mới vào
+// `[dependencies]`.
+#[cfg(test)]
+pub(crate) mod scene3d;
+#[cfg(test)]
+pub(crate) mod scene3d_ref;
 #[cfg(test)]
 pub(crate) mod shadow_ref;

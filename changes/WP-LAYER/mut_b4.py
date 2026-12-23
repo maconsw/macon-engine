@@ -297,6 +297,9 @@ MUTATIONS = [
      """        let scissor = build.local(clip);
         build.plan.push(kind, 1, scissor);""",
      """        build.plan.push(kind, 1, clip);"""),
+    ("M56", "layer-n1: ảnh trong nội dung lớp không báo texture cho damage", DRAW,
+     "if ink.is_none() || !self.attempt_level.counts() {",
+     "if ink.is_none() || build.in_layer || !self.attempt_level.counts() {"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp

@@ -369,10 +369,33 @@ fn the_window_wires_begin_errors_and_device_loss() {
     let platform = compact(include_str!("../platform/mod.rs"));
     let create = body(&platform, "fncreate(", "fnfit_engine_caches(");
     assert!(create.contains("renderer.on_device_lost(move||proxy.device_lost());"));
-    assert!(platform.contains("resume||(!occluded&&gfx.renderer.has_deferred_paths())"));
+    assert!(platform.contains("resume||(!occluded&&renderer.has_deferred_paths())"));
     let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
     assert!(drain.contains("requests.device_lost&&!event_loop.exiting()"));
     assert_eq!(drain.matches("take_loss_report()").count(), 1);
+}
+
+/// Điểm nối của việc tự phục hồi GPU, kiểm bằng quét nguồn: vòng lặp thay bộ vẽ ở cả hai chỗ nó có thể đang chạy (lượt thường
+/// và vòng lặp riêng của Windows), thức theo hẹn thử lại ở cả hai cách ngủ, không phát `RedrawRequested` khi chưa có GPU, và
+/// thử thêm khi cửa sổ được focus hay hiện lại.
+#[test]
+fn the_window_loop_drives_gpu_recovery() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    for (name, code) in [("user_event", user), ("about_to_wait", sleep)] {
+        assert_eq!(
+            code.matches("self.serve_gpu(event_loop);").count(),
+            1,
+            "{name}"
+        );
+    }
+    assert!(sleep.contains("self.next_gpu_attempt()"), "ngủ của winit");
+    let alarm = body(&platform, "fnarm_alarm(", "fnnext_gpu_attempt(");
+    assert!(alarm.contains("self.next_gpu_attempt()"), "chuông");
+    let window = body(&platform, "fnwindow_event(", "fnime_event(");
+    assert!(window.contains("gfx.gpu.renderer().map(|_|PlatformEvent::RedrawRequested)"));
+    assert_eq!(window.matches("self.nudge_gpu();").count(), 3);
 }
 
 /// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
@@ -384,8 +407,8 @@ fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
     assert!(surface.contains("path_frame_due(&self.gpu,self.surface_stalled())"));
     let platform = compact(include_str!("../platform/mod.rs"));
     let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
-    let asked = dispatch.find("gfx.renderer.wants_path_frame()");
-    let ended = dispatch.find("gfx.renderer.end_attempt()");
+    let asked = dispatch.find("||renderer.wants_path_frame()");
+    let ended = dispatch.find("renderer.end_attempt()");
     assert!(
         asked.is_some() && asked < ended,
         "hỏi {asked:?}, kết thúc {ended:?}"
@@ -522,6 +545,83 @@ fn window_gpu_settles_textures_before_it_builds() {
     assert_eq!(green(&attempt.image), 64);
     let control = w.frame(&without, &mut text, ProfileLevel::Counters);
     assert_eq!(attempt.image, control.image);
+}
+
+/// WP-IMG D1 ở bộ vẽ cửa sổ khi chỉ có `draw_frame` lấy damage của kho: texture đổi dưới danh sách không đổi vẫn thành damage
+/// của khung kế tiếp, và chỉ của khung đó.
+#[test]
+fn window_gpu_reports_texture_damage() {
+    use crate::display_list::ImagePrimitive;
+    use crate::graphics::image::DecodedImage;
+
+    let _gpu = super::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let pixels = |g| DecodedImage::from_rgba8(1, 1, vec![0, g, 0, 255]).expect("image");
+    let texture = w.gpu.create_texture(&pixels(255)).expect("create");
+    let mut list = DisplayList::new();
+    let area = Rect::new(Point::new(4.0, 4.0), Size::new(8.0, 8.0));
+    list.push_image(ImagePrimitive::new(texture, area));
+    let mut damage = |w: &mut Window| {
+        let work = w.frame(&list, &mut text, ProfileLevel::Counters).work;
+        (work.full_redraw, work.resource_damage_rects, work.damage_px)
+    };
+    assert!(damage(&mut w).0);
+    assert_eq!(damage(&mut w), (false, 0, 0));
+    w.gpu
+        .update_texture(texture, (0, 0), &pixels(90))
+        .expect("update");
+    assert_eq!(damage(&mut w), (false, 1, 64));
+    assert_eq!(damage(&mut w), (false, 0, 0));
+    w.gpu.destroy_texture(texture).expect("destroy");
+    assert_eq!(damage(&mut w), (false, 1, 64));
+    assert_eq!(damage(&mut w), (false, 0, 0));
+}
+
+/// WP-IMG D1 theo thứ tự thật của `Renderer::render`: `open_texture_attempt` lấy damage của kho TRƯỚC khi vẽ, và khung vẫn phải
+/// thấy nó. Kết quả hỏng chỉ lộ ra sau khi lần thử đã mở là damage của chính khung bỏ ảnh, không phải của khung sau.
+#[test]
+fn window_attempt_keeps_the_texture_damage_it_takes() {
+    use crate::display_list::ImagePrimitive;
+    use crate::gpu::{Fault, FaultPoint, arm_fault};
+    use crate::graphics::image::DecodedImage;
+
+    let _gpu = super::test_gpu();
+    let Some(mut w) = Window::new() else { return };
+    let mut text = TextSystem::with_font_data(LATIN.to_vec()).expect("font");
+    let pixels = |g| DecodedImage::from_rgba8(1, 1, vec![0, g, 0, 255]).expect("image");
+    let texture = w.gpu.create_texture(&pixels(255)).expect("create");
+    let mut list = DisplayList::new();
+    let area = Rect::new(Point::new(4.0, 4.0), Size::new(8.0, 8.0));
+    list.push_image(ImagePrimitive::new(texture, area));
+    // Kết quả GPU còn bị giữ lúc mở lần thử, và lúc vẽ.
+    let mut attempt = |w: &mut Window, at_open: bool, at_draw: bool| {
+        w.gpu.textures.withhold_results(at_open);
+        let _ = w.gpu.open_texture_attempt();
+        w.gpu.textures.withhold_results(at_draw);
+        let work = w.frame(&list, &mut text, ProfileLevel::Counters).work;
+        (work.full_redraw, work.resource_damage_rects, work.damage_px)
+    };
+    assert!(attempt(&mut w, false, false).0);
+    assert_eq!(attempt(&mut w, false, false), (false, 0, 0));
+    w.gpu
+        .update_texture(texture, (0, 0), &pixels(90))
+        .expect("update");
+    let updated = attempt(&mut w, false, false);
+    assert_eq!(updated, (false, 1, 64), "cập nhật");
+    assert_eq!(attempt(&mut w, false, false), (false, 0, 0));
+
+    // Khung đầu chỉ thấy cập nhật; kết quả hỏng của nó còn bị giữ. Khung sau chỉ còn mục damage của `Failed`.
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+    w.gpu
+        .update_texture(texture, (0, 0), &pixels(30))
+        .expect("accepted");
+    assert_eq!(attempt(&mut w, true, true), (false, 1, 64));
+    assert_eq!(w.gpu.stats().diagnostics.images_skipped, 0, "chưa ai biết");
+    let failed = attempt(&mut w, true, false);
+    assert_eq!(failed, (false, 1, 64), "hỏng lộ ra muộn");
+    assert_eq!(w.gpu.stats().diagnostics.images_skipped, 1);
+    assert_eq!(attempt(&mut w, false, false), (false, 0, 0));
 }
 
 /// W-3: vòng timer của profiler không tạo được. Lỗi thuộc về khung đó, và các khung sau tạo lại vòng.

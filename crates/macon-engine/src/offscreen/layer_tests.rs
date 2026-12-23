@@ -29,8 +29,8 @@ use super::*;
 use crate::damage::PixelBox;
 use crate::display_list::layer::{LayerPrimitive, LayerShape};
 use crate::display_list::{
-    ClipGroup, ClipShape, ImagePrimitive, ImageSampling, PathPrimitive, RectPrimitive,
-    TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, ImagePrimitive, ImageSampling, PathPrimitive, RectPrimitive, SegmentKey,
+    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
@@ -1505,6 +1505,70 @@ fn layer_rebuild_budget_fits_v_only() {
 }
 
 // ---------------------------------------------------------------- lùi (3.10)
+
+/// Texture đổi nội dung dưới ảnh nằm trong lớp (WP-IMG 4.4): damage đúng bằng hộp của chính ảnh, như khi ảnh nằm thẳng ở lớp
+/// chính. Mọi đường: làm phẳng, target gốc khác 0, dựng lại, lùi trước và sau dựng; cả khi lớp ở trong nhánh dùng lại.
+#[test]
+fn layer_image_texture_damage_is_the_image_box() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let texels = |c: [u8; 4]| DecodedImage::from_rgba8(1, 1, c.to_vec()).expect("ảnh thử");
+    let size = (96.0, 64.0);
+    for (row, opacity, shrink, deny) in [
+        (LayerRow::L4, 1.0, false, None),
+        (LayerRow::L7, 0.5, false, None),
+        (LayerRow::L9, 0.5, true, None),
+        (LayerRow::L5, 0.5, false, Some(LayerCheck::Pre)),
+        (LayerRow::L8, 0.5, false, Some(LayerCheck::Final)),
+    ] {
+        for in_segment in [false, true] {
+            let what = format!("{row:?} segment={in_segment}");
+            let texture = rig.r.create_texture(&texels([200, 30, 10, 255]));
+            let texture = texture.expect("texture");
+            let mut content = list_of(&[solid(rect(50.0, 20.0, 80.0, 50.0), Color::BLACK)]);
+            content.push_image(ImagePrimitive::new(texture, rect(16.0, 8.0, 40.0, 30.0)));
+            let mut list = DisplayList::new();
+            list.push_layer(layer(content, opacity));
+            if in_segment {
+                let mut outer = DisplayList::new();
+                outer.push_segment(SegmentPrimitive::new(SegmentKey(3), list));
+                list = outer;
+            }
+            layer_hooks::set_shrink(shrink.then_some(Shrink {
+                px: 4,
+                edges: Edges::LeftTop,
+                select: Select::All,
+            }));
+            // `TooLarge`, không phải ngân sách: lùi vì ngân sách làm khung sau thành toàn khung (WP-LAYER 3.14).
+            layer_hooks::set_deny(deny.map(|check| Deny {
+                check,
+                cause: LayerDenial::TooLarge,
+                select: Select::All,
+            }));
+            rig.draw(&list, size, 1.0, Color::WHITE);
+            let (before, _) = rig.draw(&list, size, 1.0, Color::WHITE);
+            assert_eq!(only_record(&what).row, row, "{what}");
+            assert_eq!(rig.r.last_damage().px, 0, "{what}: khung không đổi");
+
+            let update = rig
+                .r
+                .update_texture(texture, (0, 0), &texels([10, 30, 200, 255]));
+            update.expect("cập nhật texture");
+            let (after, work) = rig.draw(&list, size, 1.0, Color::WHITE);
+            assert!(after != before, "{what}: ảnh phải đổi");
+            let damage = rig.r.last_damage();
+            assert_eq!(
+                (damage.full, &damage.raw[..], work.resource_damage_rects),
+                (None, &[pixel_box(16, 8, 40, 30)][..], 1),
+                "{what}"
+            );
+            rig.r.destroy_texture(texture).expect("huỷ texture");
+        }
+    }
+}
 
 /// Ảnh (WP-IMG) trong nội dung lớp, hai cách lấy mẫu, có clip, scale 1,25, ở cả ba đường: làm phẳng (L4) bằng vẽ thẳng
 /// từng byte; trong target gốc khác 0 (L7) theo oracle `T_d ± 1`; lùi (L5) bằng ảnh có opacity tự nhân 0,5 từng byte.
