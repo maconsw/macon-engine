@@ -265,6 +265,10 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
   trượt ngưỡng +2 %, nên **đo P2 ngay ở c1**, trên bản không `cfg(test)`, không đợi c4.
+  **Đăng ký P2 trước khi đo** (2026-12-23): bộ `changes/WP-MSAA-perf` (ABBA kèm A', bản release, llvmpipe, home1), A = nhánh c1,
+  B = `main` ở `4e0bd392`, **một** lượt 12 vòng. Số xét: p50 `encode_ns` của `viewports` M = 0 (400 hình, không viewport)
+  và pha `encode` của `overhead` mức `Timings` (lưới 12.000 ô chữ). Đạt khi trung vị A/B của cả hai ≤ +2 %, mỗi số có ít nhất 8 vòng
+  sạch và IQR của A/A' nằm trong ±2 %; không đủ phân giải thì ghi "không kết luận". Không đo lại để chọn số.
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
   API ở 3.1. Chỉ bắt đầu khi chủ dự án đã xem golden c0.
   Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
