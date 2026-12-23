@@ -228,6 +228,16 @@ impl PostMultipliedOutput {
         Some(view)
     }
 
+    /// Khung cỡ `size` vừa bị từ chối (`draw` trả `None`) có phải lỗi cứng không: vẫn không vừa trần kể cả khi byte của
+    /// texture đã huỷ về hết. `false` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
+    /// được tính vào giới hạn lỗi liên tiếp làm vòng `Continuous` dừng (issue #281).
+    pub(super) fn refused_for_good(&self, gpu: &Gpu, size: (u32, u32)) -> bool {
+        let pending = gpu.textures.pending_release();
+        let held = gpu.gpu_bytes_held().saturating_sub(pending);
+        let bytes = staging_bytes(self.bytes_per_pixel, size);
+        gpu.acct.gpu_over_budget(held.saturating_add(bytes))
+    }
+
     /// Một khung lên texture bề mặt `target` cỡ `size`: vẽ `list` (premultiplied) vào đích trung gian cùng
     /// cỡ, rồi pass cuối chia alpha lên `target`, cả hai trong encoder của khung. Trả `Some(overflowed)` như
     /// `Gpu::draw`; `None` nếu đích trung gian không vừa trần cứng (không vẽ, không cấp phát, không mở khung).
