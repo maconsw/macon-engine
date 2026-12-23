@@ -65,9 +65,16 @@ impl<W: FrameWindow> MenuQueue<W> {
         self.shared.pending.borrow().is_some()
     }
 
-    /// Bỏ lời xin đang chờ (ứng dụng thoát).
+    /// Bỏ lời xin đang chờ.
     pub(super) fn cancel(&self) {
         self.shared.pending.take();
+    }
+
+    /// Bỏ lời xin mà móc thông điệp chưa mở. Gọi ở đầu mỗi `user_event`: vòng lặp ngoài luôn chạy móc trước khi chuyển
+    /// thông điệp, nên lời xin còn chờ ở đây nghĩa là Windows đang chạy vòng lặp riêng (menu Alt+Space, kéo cửa sổ).
+    /// Giữ lại thì menu bật ra sau khi vòng lặp ấy kết thúc (issue #330).
+    pub(super) fn drop_stale(&self) {
+        self.cancel();
     }
 
     /// Mở menu đang chờ. Chỉ gọi ở NGOÀI handler sự kiện.
