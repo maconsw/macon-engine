@@ -85,6 +85,7 @@ fn frame(steps: &[StepPx], divisors: &[u32], first_slot: u32) -> (Vec<String>, S
         load: Load::Clear([0.0; 4]),
         store: Store::Store,
         resolve_to: None,
+        depth: None,
         region: PixelRect::full(SIZE),
         reads,
         work: PassWork::Draw(LayerIndex(0)),
