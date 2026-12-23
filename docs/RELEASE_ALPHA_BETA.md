@@ -16,27 +16,28 @@ Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `
 - **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo (CI kiểm ở job `check`, `RUSTDOCFLAGS="-D warnings"`; repo `macon-ui` cần bước riêng).
 - **Hardware Acceptance** (kiểm trên phần cứng thật): đã kiểm trên phần cứng hiện có (một máy NVIDIA + WARP/lavapipe); các mục "chưa kiểm tay" (DPI khác 100%, mất surface thật, minimize bằng tay) thì không coi là đạt (`docs/research/core-acceptance-status.md`). Giới hạn ghi ở `docs/research/stress-long-run.md` (đã merge qua #57); mốc alpha chấp nhận giới hạn này, beta thì không. **Ngoại lệ (chủ dự án, 2026-12-22):** Desktop Beta không đòi kiểm trên GPU AMD và Intel; ghi chú phát hành Beta phải nêu rõ engine chưa được kiểm trên hai hãng này. Các mục kiểm tay ở trên vẫn bắt buộc. **Mất surface thật (chủ dự án, 2026-12-22):** mục này đạt khi ứng dụng không sập và nhận được lỗi; engine tự phục hồi bề mặt (W-9, issue #220) để sau Beta. (Cập nhật: engine nay đã tạo lại bề mặt bị `Lost`, chưa kiểm trên cửa sổ thật; tiêu chí đạt ở trên không đổi.)
 
-### 0.1 Đối chiếu điều kiện Beta (2026-12-23)
+### 0.1 Đối chiếu điều kiện Beta (2026-12-24)
 
-Mã: `main` = `213f16c0` cộng commit bump version. Issue đọc cùng ngày. ĐẠT = có bằng chứng trong mã, CI hoặc lượt chạy; phần chưa ai làm hoặc chưa đo thì ghi CHƯA ĐẠT.
+Mã: `main` = `fa458065`. Issue và PR đọc ngày 2026-12-24. Một mục chỉ ghi ĐẠT khi đủ "Done when" của issue theo dõi (mục không có issue: có bằng chứng trong mã hoặc CI); thiếu thì ghi CHƯA ĐẠT và nêu còn gì. Các lượt kiểm tay ngày 2026-12-23 làm trên bản build từ `main`, chưa phải commit phát hành đóng băng.
 
 | Điều kiện | Kết quả | Bằng chứng / còn thiếu |
 |---|---|---|
-| E5: clip chữ nhật và bo góc | ĐẠT về tính năng | `ClipShape::Rect`, `ClipShape::RoundedRect` (#313); golden `cpu/clip_*` ở 4 tỉ lệ. Phép đo P2 phải có trước tag: chưa kết luận (#307, #287) |
-| E5: ảnh | CHƯA ĐẠT | Vẽ được (#251, #269), golden `image_*` ở 100/125/150/200 % (`tests/image.rs`, đạt). Còn: chi phí khung không ảnh vượt ngưỡng 5 % (+6,0 % và +9,7 %, #318); chưa xem `image_window` trên cửa sổ thật (#286) |
+| E5: clip chữ nhật và bo góc | CHƯA ĐẠT | Tính năng có: `ClipShape::Rect`, `ClipShape::RoundedRect` (#313); golden `cpu/clip_*` ở 4 tỉ lệ. P7 đạt (+3,62 %, ngưỡng +5 %; #347). Còn: P2 ở cảnh lưới chữ KHÔNG KẾT LUẬN ĐƯỢC (cảnh 400 hình đạt, +0,47 %; `docs/research/beta-budgets.md`), phải đo lại trên máy vắng trước tag (#307, #287) |
+| E5: ảnh | ĐẠT (theo #286) | Vẽ được (#251), damage (#269), golden `image_*` ở 100/125/150/200 % (`tests/image.rs`). Khung không có ảnh trong ngân sách: p95 +1,3 % và +4,4 %, ngưỡng +5 % (#350, #318 đã đóng; `changes/WP-IMG.md` mục 13). `image_window` đã kiểm tay trên Windows (bình luận 2026-12-23 ở #286). Ngoài "Done when" (theo dõi ở #355): P1, P2 và I27 của `changes/WP-IMG.md` chưa làm |
 | E5: path, gradient, MSAA | ĐẠT | `Primitive::Path`, `RectPrimitive::with_paint`, `PathPrimitive::with_paint`, `Msaa::{Off, X4, Auto}`; golden `cpu/path_*`, `cpu/gradient_*`. Phép đo trên GPU thật thuộc mốc Production (#290) |
-| Texture API công khai (ADR 0013) | CHƯA ĐẠT | Có trên `Context` và `OffscreenRenderer`. Còn: ba trường `ResourceStats` của QĐ-11 (`textures`, `texture_bytes`, `pending_release_bytes`) chưa có trong mã (WP-T4 t4a, t4c); P1, P2, P6 chưa đo; `texture_window` chưa chạy trên cửa sổ thật (#288) |
-| Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; `check_boundaries.py` đạt; CI của `213f16c0` xanh cả 7 job |
+| Texture API công khai (ADR 0013) | CHƯA ĐẠT | Đã có: API trên `Context` và `OffscreenRenderer`; ba trường `ResourceStats` của QĐ-11 (#343); P1, P2, P6 đạt trên bộ vẽ phần mềm (#347; hiệu P2 ra số âm, chưa rõ vì sao); `texture_window` đã kiểm tay các phím C, U, 3, D, X, B, K (bình luận ở #288). Còn (#288): phím L (luồng nền + `Proxy::wake`); `texture_window` chưa in ba trường mới (phần t4c, `changes/WP-T4.md` mục 6). t4b đã chuyển sang #219 (sau Beta). DX12 chưa thử |
+| Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; job `boundaries` của CI đạt trên `fa458065`; CI đầy đủ xanh trên `bbecb70c` (lượt của `fa458065` còn đang chạy lúc viết) |
 | README và SDK usage | ĐẠT | `README.md` (Quick start), `docs/SDK.md`, rustdoc mức crate |
 | `cargo doc` không cảnh báo, engine | ĐẠT | Bước trong job `check`, ubuntu và windows |
 | `cargo doc` không cảnh báo, macon-ui | ĐẠT | Bước CI đã merge (macon-ui#102) |
-| Kiểm tay trên Windows: DPI khác 100 %, thu nhỏ, mất surface thật | CHƯA ĐẠT | Chưa làm (#285; IME, clipboard, phím, tiêu đề ở #116); `docs/research/core-acceptance-status.md` |
-| Chạy cửa sổ dài giờ trên GPU thật | CHƯA ĐẠT | Chưa có lượt 8 giờ hợp lệ (#284) |
+| Kiểm tay trên Windows: DPI khác 100 %, thu nhỏ, mất surface thật, sleep, khung cửa sổ | CHƯA ĐẠT | Bình luận 2026-12-23 ở #285: khung tự vẽ, thu nhỏ, nhiều màn hình, tỷ lệ màn hình, khoá máy đạt. Còn: chạy trên commit phát hành đóng băng; ghi từng mức 100/125/150/200 %; bình luận không nêu rút màn hình, sleep, mất surface thật, khung trắng lúc mở, nạp lại texture sau khi mất device thật; kết quả chưa ghi vào `docs/research/core-acceptance-status.md` |
+| Kiểm tay IME, clipboard, phím, tiêu đề, GPU thật | CHƯA ĐẠT | Bình luận 2026-12-23 ở #116: gõ tiếng Việt bằng bộ gõ kiểu Unikey đúng (chưa phải commit đóng băng). Còn: IME Telex của Windows; con trỏ đổi cỡ, `set_title`, clipboard chưa xác nhận; các mục còn lại của #116 chưa ghi kết quả |
+| Chạy cửa sổ dài giờ trên GPU thật | CHƯA ĐẠT | Lượt 8 giờ đang chạy ngày 2026-12-24, chưa có kết quả. Còn: chạy hết 8 giờ đạt và ghi vào `docs/research/stress-long-run.md` (#284) |
 | Bộ nhớ không tăng dần (soak 8 giờ, ngưỡng 32 MiB) | MIỄN | Tăng 86 MiB; nguồn ở phần Vulkan của NVIDIA, ngoài engine (#283). Chủ dự án chấp nhận là giới hạn đã biết của Desktop Beta (2026-12-23); issue vẫn mở. Không miễn lượt chạy cửa sổ dài giờ (#284) |
 | GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
-| Version, gói, `cargo deny` | ĐẠT một phần | Version đã bump, gói đo lại (mục 1), `cargo deny` đạt trên CI. Phải chạy lại trên commit phát hành; macon-ui chưa bump (#289) |
+| Chuẩn bị phát hành: version, gói, `cargo deny`, ghi chú | CHƯA ĐẠT | Đã có: version đã bump, gói đo tại `213f16c0` (mục 1), `cargo-deny` của CI đạt trên `fa458065`. Còn (#289): chạy lại `cargo deny` và `cargo package` trên commit phát hành, chốt ghi chú phát hành; macon-ui chưa bump |
 
-Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space) và #333 (mô hình test kế hoạch lớp chưa phủ clip bo góc; sửa ở PR #335, chưa vào `main`). #297 đã sửa bằng PR #327 (đã merge); issue còn mở vì chưa kiểm trên cửa sổ thật. #330 đã sửa trong mã, còn phải kiểm tay trên cửa sổ Windows thật.
+Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space). PR #352 đã sửa hai trường hợp này trong mã nhưng chưa thử trên cửa sổ thật; #330 còn đòi kiểm tay hẹn giờ, mục menu và `exit`, nên giữ mở. #297 đã sửa bằng PR #327 (đã merge); issue còn mở (nay ghi mục tiêu Later), chưa kiểm trên cửa sổ thật. #318 và #333 đã đóng.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
