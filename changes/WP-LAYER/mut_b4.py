@@ -100,8 +100,10 @@ MUTATIONS = [
             (qv.y1 - qv.y0) as f32,
         ];"""),
     ("M11", "Mực của chữ không ghi (I bỏ chữ)", DRAW,
-     "build.note_ink(ink);",
-     "let _ = ink;"),
+     """build.note_ink(ink);
+                        self.record_leaf""",
+     """let _ = ink;
+                        self.record_leaf"""),
     ("M12", "PL-25: lùi sau dựng đếm lại lá (không trả hạch toán về bản chụp trước lần dựng đầu)", LAYER,
      """        let before = replay.map(|mark| self.begin_replay(mark, build.text_system.as_deref_mut()));
         #[cfg(test)]
@@ -120,8 +122,10 @@ MUTATIONS = [
      "if let Some(v) = v\n            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)",
      "if let Some(v) = v.filter(|_| false)\n            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)"),
     ("M15", "Không trừ gốc ở instance bóng", DRAW,
-     "instance[x] -= gx;",
-     "instance[x] -= 0.0 * gx;"),
+     """(18, 19)] {
+                instance[x] -= gx;""",
+     """(18, 19)] {
+                instance[x] -= 0.0 * gx;"""),
     ("M16", "Không trừ gốc ở đỉnh path", DRAW,
      "offset[0] - build.origin.0 as f64,",
      "offset[0] - 0.0 * build.origin.0 as f64,"),
@@ -278,6 +282,21 @@ MUTATIONS = [
                             build.note_ink(""",
      """                        if in_layer && build.physical.0 == 0 {
                             build.note_ink("""),
+    # layer-n1 (gộp WP-IMG): ảnh trong nội dung lớp.
+    ("M52", "layer-n1: quad ảnh không dời theo gốc target", DRAW,
+     "for (x, y) in [(0, 1), (2, 3)] {",
+     "for (x, y) in [(0, 1), (2, 3)].into_iter().skip(2) {"),
+    ("M53", "layer-n1: ảnh bỏ hệ số lùi", DRAW,
+     "instance[12] *= build.alpha;",
+     "instance[12] *= 1.0;"),
+    ("M54", "layer-n1: mực của ảnh trong nội dung lớp không ghi", DRAW,
+     """        let ink = Some(quad.visible());
+        build.note_ink(ink);""",
+     """        let ink = Some(quad.visible());"""),
+    ("M55", "layer-n1: scissor của lượt ảnh ở toạ độ khung", DRAW,
+     """        let scissor = build.local(clip);
+        build.plan.push(kind, 1, scissor);""",
+     """        build.plan.push(kind, 1, clip);"""),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
