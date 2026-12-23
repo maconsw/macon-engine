@@ -5,7 +5,8 @@
 //!
 //! # Trạng thái
 //!
-//! Desktop Beta (0.1.0-beta.1): API còn đổi, chưa phát hành lên crates.io (`publish = false`).
+//! Đang chuẩn bị Desktop Beta (0.1.0-beta.1): mốc này chưa phát hành và còn điều kiện chưa đạt. API còn đổi, chưa
+//! phát hành lên crates.io (`publish = false`).
 //!
 //! # Bản đồ module
 //!
