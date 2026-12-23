@@ -392,6 +392,20 @@ fn the_window_asks_for_a_path_frame_before_the_attempt_ends() {
     );
 }
 
+/// Issue #271, kiểm bằng quét nguồn: vòng lặp biết lần thử khung đã xong TRƯỚC khi áp lời xin mới của cùng sự kiện; ngược
+/// lại thì lời xin mới bị coi là đã phục vụ.
+#[test]
+fn the_loop_hears_about_the_attempt_before_new_requests() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let attempted = dispatch.find("self.loop_state.frame_attempted(attempt_outcome);");
+    let applied = dispatch.find("self.loop_state.apply(");
+    assert!(
+        attempted.is_some() && attempted < applied,
+        "báo {attempted:?}, áp {applied:?}"
+    );
+}
+
 /// Issue #229, kiểm bằng quét nguồn: khung do hẹn giờ và do `Proxy` xin cũng qua cổng "cửa sổ đang ẩn" của `LoopState`
 /// (`Runner::request_frame`), không xin thẳng winit.
 #[test]

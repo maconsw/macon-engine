@@ -397,10 +397,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:175`): `new` L176, `ensure_pipelines` L232, `color_atlas_bytes` L261, `color_bind_group` L269, `glyphs_dropped` L273, `glyphs_unsupported` L277, `texts_skipped` L281, `uploaded_bytes` L286, `set_counters` L290, `cache_entries` L296, `reset_if_overflowed` L301, `distrust` L324, `overflowed` L331, `fill_atlas` L338 (test-only), `queue_text` L350
   - `SubmitMarks` (`src/gpu/textures.rs:113`): `next` L115, `issue` L120, `cell` L126, `add_upload` L131, `waiting` L158, `drain` L163, `device_lost` L176, `upload_total` L184 (test-only)
-  - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `max_dimension` L225, `device_lost` L230, `lost_message` L235, `simulate_device_lost` L241 (test-only), `health` L247 (test-only), `create` L310, `create_blocking` L340, `note_submit` L390, `submit_release` L404, `poll_progress` L414, `drain_progress` L425, `reclaim` L436, `update` L497, `update_blocking` L559, `destroy` L593, `info` L617, `status` L625, `wait_submitted` L634, `settle` L641, `drawable` L678, `bind_layout` L687, `bind` L692, `withhold_results` L698 (test-only), `flush` L704, `take_damage` L718, `report_mark` L723, `has_turn_work` L728, `next_report` L733, `gpu_idle` L739, `upload_pending` L750 (test-only), `idle_count` L756 (test-only), `gpu_texture` L762 (test-only), `revision` L768 (test-only), `len` L774 (test-only), `ledger` L780 (test-only), `observe` L786, `metadata_len` L802 (test-only)
-  - `Observed` (`src/gpu/textures.rs:827`): `before_create` L829, `since` L836
+  - `TextureStore` (`src/gpu/textures.rs:200`): `new` L202, `bytes` L220, `max_dimension` L225, `device_lost` L230, `lost_message` L235, `simulate_device_lost` L241 (test-only), `health` L247 (test-only), `create` L310, `create_blocking` L340, `note_submit` L390, `submit_release` L405, `poll_progress` L416, `drain_progress` L427, `reclaim` L438, `update` L499, `update_blocking` L561, `destroy` L595, `info` L619, `status` L627, `wait_submitted` L636, `settle` L643, `drawable` L680, `bind_layout` L689, `bind` L694, `withhold_results` L700 (test-only), `flush` L706, `take_damage` L720, `report_mark` L725, `has_turn_work` L730, `next_report` L735, `gpu_idle` L741, `upload_pending` L752 (test-only), `idle_count` L758 (test-only), `gpu_texture` L764 (test-only), `revision` L770 (test-only), `len` L776 (test-only), `ledger` L782 (test-only), `observe` L788, `metadata_len` L804 (test-only)
+  - `Observed` (`src/gpu/textures.rs:829`): `before_create` L831, `since` L838
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
-  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L183, `draw` L234, `resolve` L266
+  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:66`): `new` L69, `held_bytes` L135, `resized` L149, `settle` L164, `staging` L184, `draw` L237, `resolve` L269
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:267`): `fits`, `admit`
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:485`): `pool`
@@ -418,7 +418,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1083`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 434
+- Test đơn vị trong module (`#[test]`): 436
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -624,11 +624,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
   - `Waker for WinitWaker` (`src/platform/mod.rs:275`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:613`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:614`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:34`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 134
+- Test đơn vị trong module (`#[test]`): 135
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -751,7 +751,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameOutcome` (`src/runtime/frame.rs:50`): `wants_redraw` L52, `into_failure` L57, `should_report` L62
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:738`): `accept_key` L739, `accept_ime` L743, `key_released` L748, `may_drop_key_text` L755
-  - `LoopState` (`src/runtime/loop_state.rs:51`): `apply` L54, `admit_redraw` L75, `has_exited` L84, `is_continuous` L88, `wants_continuous_frame` L92, `set_surface_stalled` L96, `set_occluded` L102, `set_minimized` L113, `memory_pressure` L128, `hidden_wakeup` L141, `alarm_deadline` L151, `sync_hidden` L190
+  - `LoopState` (`src/runtime/loop_state.rs:54`): `apply` L57, `admit_redraw` L78, `frame_attempted` L90, `has_exited` L97, `is_continuous` L101, `wants_continuous_frame` L105, `set_surface_stalled` L109, `set_occluded` L115, `set_minimized` L128, `memory_pressure` L144, `hidden_wakeup` L157, `alarm_deadline` L167, `sync_hidden` L206
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L333, `request_redraw` L338, `device_lost` L343, `take` L348, `close` L358
