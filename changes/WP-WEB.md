@@ -1,0 +1,94 @@
+# WP-WEB: engine chạy trên trình duyệt (WebGPU)
+
+ADR 0018 (E-W1, E-W1b, E-W2). Mục tiêu nhìn thấy được: một trang mở trong Chrome vẽ được cảnh đơn giản bằng engine qua
+WebGPU. Nhánh `feat/wp-web-runtime`; chủ dự án cho viết trước, merge sau. Hành vi native không đổi.
+
+Trạng thái: **bước w1 đã viết, chưa mở trong trình duyệt nào** (thiếu công cụ ở mục 4).
+
+## 1. Các bước
+
+| Bước | Nội dung | Cần trước | Xong khi |
+|---|---|---|---|
+| w1 (bước này) | Tạo GPU bất đồng bộ trên `<canvas>` có sẵn, vòng vẽ, ví dụ `web_canvas` và trang HTML | — | Trang chạy trong Chrome: thẻ gradient có bóng, bóng tròn chạy, nhấn thì đổi nền, console không lỗi |
+| w2 | Error scope và xác nhận khung bất đồng bộ (QĐ-9), quy lỗi texture đúng thao tác, `read_pixels_async` (QĐ-13) | w1 chạy thật | Tiêm lỗi: đúng khung, đúng texture báo lỗi; ảnh đọc về khớp ảnh native trong ngưỡng |
+| w3 | `mount`/`unmount` và nhiều canvas trên một vòng lặp, dùng chung thiết bị (QĐ-12) | w2, duyệt A-2 | 100 lần gắn/gỡ không rò listener, byte GPU về mức đầu |
+| w4 | Chữ: tải font theo byte, báo bằng sự kiện (QĐ-6); clipboard bất đồng bộ (QĐ-10) | w1, duyệt A-3 | Cảnh có chữ tiếng Việt khớp ảnh native |
+| w5 | Smoke test trình duyệt không đầu trên CI | w1, duyệt A-4 | Job xanh, có ảnh chụp khung đầu |
+
+IME (QĐ-11) là E-W3, ngoài WP này.
+
+## 2. API cần chủ dự án duyệt
+
+| # | Mục | Trạng thái |
+|---|---|---|
+| A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã có trên nhánh** |
+| A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã có trên nhánh** |
+| A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
+| A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
+| A-4 | Đổi workflow: job dựng trang và smoke test; phụ thuộc trực tiếp `web-sys`/`wasm-bindgen` nếu không muốn dùng bản mà `wgpu` re-export (mục 3.5) | Chưa làm |
+
+`platform::run` trên web vẫn trả `Error::EventLoop` (QĐ-12): hàm đó hứa chặn tới khi cửa sổ đóng, trình duyệt không cho.
+
+## 3. Bước w1: cách làm
+
+1. **Một hàm tạo bộ vẽ** (QĐ-3): `Renderer::open` là `async`. Native gọi nó qua `Renderer::new`, chỗ duy nhất có
+   `pollster::block_on` trên đường tạo bộ vẽ của cửa sổ. Tạo pipeline nằm trong scope lỗi chờ bằng `await`
+   (`frame_scopes_async`), nên lỗi khởi tạo trên web vẫn thành `Err`.
+2. **Không cần bộ chạy tác vụ.** `platform/opening.rs` giữ future; `Waker` của nó gửi `user_event` vào vòng lặp winit, vòng
+   lặp hỏi lại. Không thêm `wasm-bindgen-futures`.
+3. **Màu.** Canvas WebGPU không nhận định dạng sRGB (`get_capabilities` chỉ có `Bgra8Unorm`, `Rgba8Unorm`, có thể thêm
+   `Rgba16Float`), còn engine xuất màu tuyến tính. Canvas được cấu hình bằng định dạng thường, khung vẽ qua view sRGB của
+   nó (`canvas_draw_formats`, `canvas_config`). Thiếu bước này ảnh sẽ tối hơn native.
+4. **Lỗi khung.** Trên web khung chạy không có error scope. Lỗi tới qua callback của thiết bị và được tính vào khung kế
+   tiếp, một lần (`late_errors`). Hệ quả tới w2: không biết lỗi thuộc khung nào, hết bộ nhớ báo như lỗi validation, và
+   texture hỏng vẫn báo `Ready`.
+5. **Phụ thuộc.** Không đổi `Cargo.toml`. `web_sys` lấy từ `wgpu::web_sys`, được `wgpu` re-export; các tính năng
+   `Document`, `Element`, `console`, `Window` của nó có là nhờ `winit` bật. Nếu `winit` bỏ một tính năng thì
+   `platform/web.rs` không biên dịch, và job `wasm` của CI sẽ báo.
+
+Điểm "chưa kiểm" của ADR 0018 đã giải bằng đọc mã `wgpu` 31.0.1:
+
+- QĐ-9 mục 1: `ErrorScopeGuard::pop` gọi `popErrorScope` ngay lúc gọi, không đợi lần poll đầu
+  (`backend/webgpu.rs`, `pop_error_scope`). w2 làm được theo hợp đồng của ADR.
+
+## 4. Dựng và mở trang
+
+Công cụ còn thiếu, **cần chủ dự án cho cài** (chưa cài ở đâu):
+
+| Công cụ | Phiên bản | Lệnh |
+|---|---|---|
+| `wasm-bindgen-cli` | đúng `0.2.130` (phải trùng `wasm-bindgen` trong `Cargo.lock`) | `cargo install wasm-bindgen-cli --version 0.2.130 --locked` |
+| Target Rust | theo toolchain đang dùng | `rustup target add wasm32-unknown-unknown` (home1 đã có) |
+| Chrome | bản có WebGPU | Dùng Chrome sẵn có của người kiểm; mở `chrome://gpu` xem dòng WebGPU |
+
+Các lệnh, từ gốc repo:
+
+```sh
+cargo build -p macon-engine --example web_canvas --target wasm32-unknown-unknown --release --locked
+wasm-bindgen --target web --no-typescript --out-dir target/web_canvas target/wasm32-unknown-unknown/release/examples/web_canvas.wasm
+cp crates/macon-engine/examples/web_canvas/index.html target/web_canvas/
+python -m http.server 8080 --bind 127.0.0.1 --directory target/web_canvas
+```
+
+Rồi mở `http://localhost:8080/`. WebGPU cần `https` hoặc `localhost`; mở tệp trực tiếp (`file://`) không chạy.
+
+## 5. Chưa kiểm
+
+- Mọi thứ lúc chạy trên trình duyệt: khởi tạo, màu, shader WGSL qua bộ biên dịch của Chrome, đổi cỡ, chuột, nhịp khung.
+- Kích thước gói sau `wasm-bindgen`, hiệu năng.
+- Trình duyệt ngoài Chrome.
+- Tạo texture khi upload chờ vượt 64 MiB: đường đó chờ GPU đồng bộ, trên web `wgpu` trả lỗi thay vì chờ.
+
+## 6. Kiểm đã chạy
+
+Trên home1, cây của bước w1. Gate chia thành các phần chạy song song, mỗi phần là một lượt `remote-check.sh`:
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `web-w1-lint` | `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo doc` với `-D warnings`, `tools/check_boundaries.py` | Qua |
+| `web-w1-test` | `cargo test --workspace --locked -- --skip offscreen_` | Qua: 0 test hỏng (44 test bị lọc bởi `--skip` ở crate chính) |
+| `web-w1-wasm` | Với `RUSTFLAGS=-D warnings`, target `wasm32-unknown-unknown`: `cargo check`, `cargo clippy --lib --example web_canvas`, `cargo build --example web_canvas --release` | Qua; `web_canvas.wasm` 5.411.748 byte, chưa qua `wasm-bindgen` |
+| `web-w1-tools` | `unittest` của `tools/`, `generate_codemap.py --check`, `check_user_docs.py` | Qua |
+
+Test mới (native): `platform::opening` (chưa xong thì không chặn, `Waker` đánh thức vòng lặp), định dạng canvas và view sRGB,
+lỗi muộn chỉ tính một lần. Vòng khởi tạo trên trình duyệt chưa có test nào chạy.
