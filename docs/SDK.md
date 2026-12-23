@@ -278,6 +278,10 @@ match event {
 }
 ```
 
+### Android (Experimental)
+
+Trên Android, `platform::run` trả `Error::EventLoop`: vòng lặp cần `AndroidApp`. Ứng dụng là thư viện `cdylib` xuất `android_main(android_app: AndroidApp)` và gọi `platform::android::run(android_app, config, app)`; `AndroidApp` nằm ở `platform::android`. Engine bật `NativeActivity`. Module này chỉ có khi biên dịch cho Android. Mới `cargo check`, chưa link và chưa chạy trên thiết bị hay giả lập (`changes/WP-MOBILE.md`).
+
 ## 3. Hẹn giờ và luồng nền
 
 `Proxy` (`macon_engine::scheduler::Proxy`) là `Clone + Send + Sync`. Luồng nền gọi `wake()` thì ứng dụng nhận `PlatformEvent::Woken` (nhiều `wake` trước khi vòng lặp xử lý gộp thành một). `wake()` trả lỗi khi vòng lặp đã đóng: luồng nền nên dừng, không panic. Hẹn giờ (`TimerId`) nằm ở `macon_engine::scheduler::TimerId`.
