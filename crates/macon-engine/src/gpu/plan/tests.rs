@@ -110,6 +110,7 @@ fn draw(target: TargetRef, load: Load, reads: Vec<TargetRef>) -> PassDesc {
         load,
         store: Store::Store,
         resolve_to: None,
+        depth: None,
         region: PixelRect::full(SURFACE),
         reads,
         work: PassWork::Draw(LayerIndex(0)),
@@ -123,6 +124,7 @@ fn copy(src: TargetRef, target: TargetRef, rect: PixelRect) -> PassDesc {
         load: Load::Load,
         store: Store::Store,
         resolve_to: None,
+        depth: None,
         region: rect,
         reads: Vec::new(),
         work: PassWork::Copy { src, rect },
@@ -633,6 +635,204 @@ fn validate_limits_sample_counts_usage_and_format() {
             pass: None,
         })
     );
+}
+
+/// Pass 3D mẫu (ADR 0020 QĐ-6): vẽ vào viewport `VP` có depth, `samples` mẫu, rồi lớp chính lấy mẫu viewport. Trả kế
+/// hoạch, chỉ số của pass 3D là 0; target tạm theo thứ tự: viewport, depth, rồi attachment màu nếu 4 mẫu.
+fn depth_case(fx: &mut Fx, depth: TargetDesc, samples: u32) -> FramePlan {
+    let mut plan = FramePlan::new();
+    let vp = fx.declare(&mut plan, VP);
+    let depth = fx.declare(&mut plan, depth);
+    let mut pass = draw(vp, Load::Clear(BG), Vec::new());
+    if samples > 1 {
+        let msaa = fx.declare(&mut plan, TargetDesc::msaa(VP.size, FMT));
+        pass.target = msaa;
+        pass.store = Store::Discard;
+        pass.resolve_to = Some(vp);
+    }
+    pass.depth = Some(depth);
+    plan.push(pass);
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp]));
+    plan
+}
+
+/// Depth sống đúng ở pass của nó và nằm trong đỉnh byte. Tính tay (ADR 0020 QĐ-6): 32 pixel × 8 byte = 256 ở 1 mẫu,
+/// × 36 byte = 1.152 ở 4 mẫu.
+#[test]
+fn validate_accepts_a_pass_with_matching_depth() {
+    for (samples, peak) in [(1, 256), (4, 1152)] {
+        let mut fx = Fx::new();
+        let plan = depth_case(&mut fx, TargetDesc::depth(VP.size, samples), samples);
+        let checked = fx.check(&plan);
+        assert!(checked.is_ok(), "{samples} mẫu: {checked:?}");
+        let lifetimes = checked.expect("đã khẳng định ở trên");
+        assert_eq!(lifetimes.span(TargetId(1)), Some((0, 0)), "{samples} mẫu");
+        assert_eq!(lifetimes.peak_bytes(), peak, "{samples} mẫu");
+    }
+}
+
+/// Hai pass cùng cỡ dùng lần lượt một depth: mỗi pass xoá nên không cần nội dung cũ.
+#[test]
+fn one_depth_serves_passes_in_turn() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let a = fx.declare(&mut plan, VP);
+    let b = fx.declare(&mut plan, VP);
+    let depth = fx.declare(&mut plan, TargetDesc::depth(VP.size, 1));
+    for target in [a, b] {
+        let mut pass = draw(target, Load::Clear(BG), Vec::new());
+        pass.depth = Some(depth);
+        plan.push(pass);
+    }
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![a, b]));
+    let checked = fx.check(&plan);
+    assert!(checked.is_ok(), "{checked:?}");
+    let lifetimes = checked.expect("đã khẳng định ở trên");
+    assert_eq!(lifetimes.span(TargetId(2)), Some((0, 1)));
+}
+
+/// K14: mỗi ca sai đúng một điều kiện.
+#[test]
+fn validate_rejects_mismatched_depth() {
+    let good = TargetDesc::depth(VP.size, 1);
+    for (what, bad) in [
+        (
+            "cỡ",
+            TargetDesc {
+                size: (9, 4),
+                ..good
+            },
+        ),
+        ("số mẫu", TargetDesc { samples: 4, ..good }),
+        (
+            "định dạng",
+            TargetDesc {
+                format: FMT,
+                ..good
+            },
+        ),
+        (
+            "lấy mẫu được",
+            TargetDesc {
+                usage: ATT.union(SAMPLED),
+                ..good
+            },
+        ),
+        (
+            "thiếu ATTACHMENT",
+            TargetDesc {
+                usage: TargetUsage::NONE,
+                ..good
+            },
+        ),
+    ] {
+        let mut fx = Fx::new();
+        let plan = depth_case(&mut fx, bad, 1);
+        assert_eq!(
+            fx.check(&plan),
+            err(PlanErrorKind::DepthMismatch, 0),
+            "{what}"
+        );
+    }
+    // Depth 1 mẫu dưới màu 4 mẫu.
+    let mut fx = Fx::new();
+    let plan = depth_case(&mut fx, good, 4);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
+    // Đích của khung không phải target depth.
+    let mut fx = Fx::new();
+    let mut plan = depth_case(&mut fx, good, 1);
+    plan.passes[1].depth = Some(TargetRef::Surface);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 1));
+    // Pass chép và pass hiệu ứng không có depth.
+    let effect = PassWork::Effect(EffectPass {
+        kind: EffectPassKind::H,
+        step: 0,
+        divisor: 1,
+        uniform_slot: 0,
+    });
+    let mut fx = Fx::new();
+    let mut plan = depth_case(&mut fx, good, 1);
+    plan.passes[0].work = effect;
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
+    let mut fx = Fx::new().with_scene(true);
+    let mut plan = FramePlan::new();
+    let depth = fx.declare(&mut plan, TargetDesc::depth(SURFACE, 1));
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    let mut pass = copy(scene, TargetRef::Surface, PixelRect::full(SURFACE));
+    pass.depth = Some(depth);
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
+}
+
+/// Depth chịu các luật chung: K1, K11, K3, K2, K7, K10.
+#[test]
+fn depth_follows_the_common_target_rules() {
+    let good = TargetDesc::depth(VP.size, 1);
+    let case = || {
+        let mut fx = Fx::new();
+        let plan = depth_case(&mut fx, good, 1);
+        (fx, plan)
+    };
+    let depth = TargetRef::Transient(TargetId(1));
+    let (fx, mut plan) = case();
+    plan.passes[0].depth = Some(TargetRef::Transient(TargetId(9)));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::UnknownTarget, 0));
+    // Ô không bị pin.
+    let (mut fx, plan) = case();
+    fx.pins = FramePins::default();
+    fx.pins.insert(plan.transients[0].slot);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+    // Pass đọc chính depth của nó; pass sau đọc depth đã bị bỏ.
+    let (fx, mut plan) = case();
+    plan.passes[0].reads.push(depth);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 0));
+    let (fx, mut plan) = case();
+    plan.passes[1].reads.push(depth);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadBeforeWrite, 1));
+    // Vẽ màu vào target depth.
+    let (fx, mut plan) = case();
+    plan.passes[0].depth = None;
+    plan.passes[0].target = depth;
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::AttachmentMismatch, 0));
+    // Khai mà không pass nào gắn, 1 và 4 mẫu.
+    for samples in [1, 4] {
+        let mut fx = Fx::new();
+        let mut plan = depth_case(&mut fx, TargetDesc::depth(VP.size, samples), samples);
+        plan.passes[0].depth = None;
+        assert_eq!(
+            fx.check(&plan),
+            Err(PlanError {
+                kind: PlanErrorKind::UnusedTransient,
+                pass: None,
+            }),
+            "{samples} mẫu"
+        );
+    }
+}
+
+/// ADR 0020 QĐ-8: kế hoạch của khung 2D không có depth ở pass nào.
+#[test]
+fn frames_without_3d_attach_no_depth() {
+    for path in [
+        PlanPath::Direct,
+        PlanPath::Full,
+        PlanPath::Partial(PixelRect::full((4, 4))),
+        PlanPath::Cached,
+    ] {
+        let mut fx = Fx::new().with_scene(true);
+        let mut plan = FramePlan::new();
+        let slot = fx.lend(VP);
+        let vp = plan
+            .viewport(VP, slot, LayerIndex(1), BG)
+            .expect("khai viewport");
+        plan.root(path, LayerIndex(0), BG, vec![vp], SURFACE, None);
+        assert!(plan.passes().iter().all(|pass| pass.depth.is_none()));
+        assert!(
+            plan.transients()
+                .iter()
+                .all(|decl| decl.kind != TargetKind::Depth)
+        );
+    }
 }
 
 #[test]
@@ -1210,8 +1410,8 @@ impl Rng {
     }
 }
 
-/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11 và K13 (WP-MSAA 3.4): mỗi pass, từng luật theo thứ tự K1,
-/// K11, K5, K3, K13 (lấy mẫu), K2, K4, K6, K7, K13 (thao tác), K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
+/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11, K13 (WP-MSAA 3.4) và K14 (WP-3D mục 6): mỗi pass, từng luật theo
+/// thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2, K4, K6, K7, K13 (thao tác), K14, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
 /// chạy như cài đặt: pass gần nhất ghi target quyết định, trừ `Copy` vùng con (không phủ cả đích theo `pixel_box`)
 /// không quyết định gì, nên quét tiếp. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính
 /// bằng cách duyệt từng chỉ số pass.
@@ -1229,6 +1429,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
     let refs = |p: &PassDesc| -> Vec<TargetRef> {
         let mut out = vec![p.target];
         out.extend(p.resolve_to);
+        out.extend(p.depth);
         out.extend(sources(p));
         out
     };
@@ -1305,6 +1506,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         }
         let writes: Vec<_> = std::iter::once(p.target)
             .chain(p.resolve_to)
+            .chain(p.depth)
             .map(phys)
             .collect();
         if src.iter().any(|&r| writes.contains(&phys(r))) {
@@ -1361,6 +1563,18 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         {
             return fail(PlanErrorKind::MultisampleMisuse);
         }
+        // K14: chỉ pass `Draw` có depth, và mô tả của nó đúng từng trường.
+        if let Some(d) = p.depth {
+            let wanted = TargetDesc {
+                size: t.size,
+                format: TargetFormat::Depth32Float,
+                samples: t.samples,
+                usage: ATT,
+            };
+            if !matches!(p.work, PassWork::Draw(_)) || desc(d) != Some(wanted) {
+                return fail(PlanErrorKind::DepthMismatch);
+            }
+        }
         if let PassWork::Copy { src, rect } = p.work {
             let good = match desc(src) {
                 Some(s) => {
@@ -1407,7 +1621,9 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         let resolved_from = passes
             .iter()
             .any(|p| p.target == me && p.resolve_to.is_some());
-        let used = if decl.desc.samples != 1 {
+        let used = if decl.desc.format == TargetFormat::Depth32Float {
+            passes.iter().any(|p| p.depth == Some(me))
+        } else if decl.desc.samples != 1 {
             resolved_from
         } else {
             written && read
@@ -1698,6 +1914,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
                     Store::Discard
                 },
                 resolve_to: rng.chance(15).then(|| random_ref(rng, n)),
+                depth: None,
                 region: PixelRect::full(SURFACE),
                 reads: (0..rng.below(4)).map(|_| random_ref(rng, n)).collect(),
                 work,
@@ -1705,10 +1922,57 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             });
         }
     }
+    if rng.chance(30) {
+        attach_random_depth(rng, &mut fx, &mut plan);
+    }
     (fx, plan)
 }
 
-const ALL_KINDS: [PlanErrorKind; 12] = [
+/// Gắn depth vào một pass của `plan` (WP-3D mục 6): đúng mô tả của đích vẽ, hoặc sai đúng một trường, hoặc là một target
+/// bất kỳ; đôi khi thêm pass thứ hai dùng chung depth, hay một pass đọc depth.
+fn attach_random_depth(rng: &mut Rng, fx: &mut Fx, plan: &mut FramePlan) {
+    let passes = plan.passes.len() as u64;
+    if passes == 0 {
+        return;
+    }
+    let i = rng.below(passes) as usize;
+    let target = match plan.passes[i].target {
+        TargetRef::Surface => Some(fx.surface),
+        TargetRef::Transient(id) => plan.transients.get(id.index()).map(|t| t.desc),
+        TargetRef::Persistent(owner) => fx.book.persistent_desc(owner),
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let mut d = TargetDesc::depth(target.size, target.samples);
+    match rng.below(12) {
+        0 => d.usage = d.usage.union(SAMPLED),
+        1 => d.size.0 += 1,
+        2 => d.samples = if d.samples == 1 { 4 } else { 1 },
+        3 => d.format = target.format,
+        _ => {}
+    }
+    let slot = fx.lend(d);
+    let Ok(id) = plan.declare(d, TargetKind::Depth, slot) else {
+        return;
+    };
+    let depth = TargetRef::Transient(id);
+    match rng.below(12) {
+        // Khai mà không gắn: K10.
+        0 => {}
+        1 => plan.passes[i].depth = Some(random_ref(rng, plan.transients.len())),
+        _ => plan.passes[i].depth = Some(depth),
+    }
+    let j = rng.below(passes) as usize;
+    match rng.below(12) {
+        0 => plan.passes[j].depth = Some(depth),
+        1 => plan.passes[j].reads.push(depth),
+        2 => plan.passes[j].target = depth,
+        _ => {}
+    }
+}
+
+const ALL_KINDS: [PlanErrorKind; 13] = [
     PlanErrorKind::UnknownTarget,
     PlanErrorKind::ReadBeforeWrite,
     PlanErrorKind::ReadWriteSame,
@@ -1721,12 +1985,15 @@ const ALL_KINDS: [PlanErrorKind; 12] = [
     PlanErrorKind::UnusedTransient,
     PlanErrorKind::DeadTarget,
     PlanErrorKind::MultisampleMisuse,
+    PlanErrorKind::DepthMismatch,
 ];
 
 #[test]
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
-    let mut kinds = [0u32; 12];
+    let mut kinds = [0u32; 13];
+    // Kế hoạch hợp lệ có pass gắn depth 1 mẫu và 4 mẫu (WP-3D mục 6).
+    let mut depth_valid = [0u32; 2];
     let (mut shared, mut partial) = (0u32, 0u32);
     // Kế hoạch hợp lệ có pass vẽ vào attachment 4 mẫu (WP-MSAA b1), và kế hoạch hợp lệ với đích 8 B/px.
     let (mut msaa_valid, mut wide_valid) = (0u32, 0u32);
@@ -1817,6 +2084,9 @@ fn arbitrary_plans_match_the_reference_checker() {
         match got {
             Ok(_) => {
                 valid += 1;
+                for p in plan.passes.iter().filter(|p| p.depth.is_some()) {
+                    depth_valid[usize::from(samples(p.target) > 1)] += 1;
+                }
                 msaa_valid += u32::from(multisampled);
                 wide_valid += u32::from(fx.surface.format == WIDE);
             }
@@ -1827,7 +2097,11 @@ fn arbitrary_plans_match_the_reference_checker() {
         "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
          partial_copy={partial} msaa_valid={msaa_valid} wide_valid={wide_valid} odd_samples={odd_samples} \
          unresolved={unresolved} scene_load={scene_load} scene_resolved={scene_resolved} \
-         transient_resolve={transient_resolve}"
+         transient_resolve={transient_resolve} depth_valid={depth_valid:?}"
+    );
+    assert!(
+        depth_valid.iter().all(|&count| count > 0),
+        "thiếu kế hoạch hợp lệ có depth 1 mẫu hay 4 mẫu"
     );
     assert!(
         shared > 0 && partial > 0,
@@ -2393,6 +2667,10 @@ fn effect_passes_follow_the_draw_rules() {
     let mut rejected = 0;
     for seed in 0..2_000 {
         let (fx, mut plan) = arbitrary_case(&mut Rng::new(seed));
+        // Trừ K14: chỉ pass `Draw` có depth (`validate_rejects_mismatched_depth`).
+        for pass in &mut plan.passes {
+            pass.depth = None;
+        }
         let before = fx.check(&plan);
         for pass in &mut plan.passes {
             if let PassWork::Draw(_) = pass.work {
