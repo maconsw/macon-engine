@@ -1,3 +1,4 @@
+commit a=817a7a03 b=4ffd5f13
 [gate.sh] ĐỘC QUYỀN (phép đo): p3attrib-p3-measure
 yên sau 15 s, loadavg (5.76318359375, 4.1826171875, 3.06689453125)
 RAW round 1 slot 0 tree a rects batches 1 p50 924.9 p95 961.3 samples 200 adapter llvmpipe (LLVM 15.0.7, 256 bits)

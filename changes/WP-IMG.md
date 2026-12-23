@@ -462,7 +462,7 @@ commit liền kề, mỗi cặp một cổng độc quyền, 24 vòng ABBA, khô
 | 3 | `817a7a03` → `4ffd5f13` | 960,5 → 980,1 | 1,021 | 1.435,2 → 1.486,3 | 1,036 |
 | 4 | `4ffd5f13` → `1badfca7` | 981,5 → 986,9 | 1,006 | 1.488,7 → 1.493,7 | 1,003 |
 
-**Kết luận:** không cặp nào vượt +5%. P3 trượt do cộng dồn: tích bốn tỉ số là 1,059 (`rects`) và 1,095 (`clipped`), khớp số đo
+**Kết luận:** không cặp nào vượt +5%. P3 trượt do cộng dồn: tích bốn tỉ số là 1,059 (`rects`) và 1,096 (`clipped`), khớp số đo
 trực tiếp 1,060 và 1,097. Ba commit ở giữa được đo hai lần ở hai cổng khác nhau, p95 lệch nhau không quá 0,2%. Cặp 4 (có i2, i3
 và khôi phục thiết bị) gần như không góp.
 
