@@ -16,7 +16,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 
 **Ổn định**
 - **Không tự phục hồi khi mất device GPU** (driver reset, ...): engine báo `Error::DeviceLost`, không tạo lại device; ứng dụng phải khởi động lại (cửa sổ) hoặc tạo `OffscreenRenderer` mới (issue #291). Chưa có cách công khai để giả lập mất device trong test headless (issue #299).
-- **RSS tăng khoảng 16 byte mỗi khung trên Windows**: soak offscreen 8 giờ (RTX 5060, Vulkan) tăng 86 MiB, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên; không tái hiện được trên Linux (bộ vẽ phần mềm). Chưa biết nguồn: engine, wgpu hay driver (issue #283, `changes/SOAK-RSS.md`).
+- **RSS tăng khoảng 16 byte mỗi khung trên Windows với Vulkan** (backend mặc định trên máy đo): soak offscreen 8 giờ (RTX 5060) tăng 86 MiB, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên; không tái hiện được trên Linux (bộ vẽ phần mềm). Chương trình chỉ dùng wgpu, không có engine, cũng tăng khoảng 18 byte mỗi lần submit trên Vulkan và không tăng trên DX12, nên nguồn nhiều khả năng nằm dưới engine; chưa biết là wgpu, Vulkan loader hay driver. Mới đo trên một GPU và một driver. Đặt `WGPU_BACKEND=dx12` có thể tránh được, nhưng đường cửa sổ, ảnh golden và tốc độ khung trên DX12 với GPU thật chưa kiểm (issue #283, `changes/SOAK-RSS.md`).
 - Chưa chứng minh chạy cửa sổ dài giờ trên phần cứng thật: chưa lượt nào hoàn tất với cửa sổ luôn hiện (issue #284).
 - Tạo nhiều GPU device đồng thời từng treo hoặc crash, nguyên nhân gốc chưa xác định. Khoá toàn tiến trình chỉ bảo vệ `OffscreenRenderer`, không bảo vệ đường cửa sổ (`docs/research/gpu-concurrency.md`).
 
@@ -24,7 +24,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 - Ảnh (`Primitive::Image`) đã vẽ được, nhưng: chưa xem trên cửa sổ thật; damage (`FrameStats`) chưa tính việc nội dung texture đổi khi danh sách giữ nguyên; chi phí mỗi khung cho cảnh không có ảnh chưa đo theo ngân sách (issue #286).
 - **Clip chỉ có hình chữ nhật**: chưa clip được theo góc bo (thẻ, avatar) hay path; cạnh clip không khử răng cưa (issue #287).
 - Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
-- Texture API: chi phí chưa đo theo ngân sách đã đăng ký; chưa thử trên cửa sổ thật và DX12 (issue #288).
+- Texture API: chi phí chưa đo theo ngân sách đã đăng ký; chưa thử trên cửa sổ thật. Trên DX12 mới chạy với bộ vẽ phần mềm (WARP) trong CI, chưa chạy với GPU thật (issue #288).
 - Hình chữ nhật rất mảnh (vd. rộng 0,01 px) được vẽ với độ phủ khoảng 50% thay vì gần như không thấy (issue #263).
 - Hình rỗng có bóng ngoài `spread` dương để lại một đường mảnh bán trong suốt ở toạ độ lẻ (issue #262; suy từ mã).
 - Do làm tròn lên trên `f32`, đích có thể dư 1 px, vd. 25 dp ở scale 1,2 ra 31 px (issue #240).
@@ -33,7 +33,7 @@ Chưa đổi số phiên bản, chưa tag. Mục này mô tả `main` tại `2ec
 - Path lớn: ngân sách công từ chối, ví dụ, fill biểu đồ 10.000 điểm và fill 1.000 cubic Bézier; khung lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
 
 **Hiệu năng**
-- Phần lớn ngân sách hiệu năng GPU (gradient, bóng, MSAA, ảnh, clip, giữ chữ, pool viewport, texture) mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo trên card rời và GPU tích hợp với màn hình thật (issue #290). Chế độ `Continuous` chưa đo trên màn hình vật lý.
+- Phần lớn ngân sách hiệu năng GPU (gradient, bóng, MSAA, ảnh, clip, giữ chữ, pool viewport, texture) mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo trên card rời và GPU tích hợp với màn hình thật (issue #290). Chế độ `Continuous` trên cửa sổ thật mới có số từ hai lượt khoảng 25 phút, khoảng 60 khung/giây; chưa đo trên màn hình tần số quét cao, chưa đo độ trễ từ nhập đến hiển thị.
 
 **Chữ, giao diện, trợ năng**
 - Chưa đặt được chữ đậm hay nghiêng: `FontWeight`, `FontStyle` đã công khai nhưng `TextStyle` chưa có trường và dàn chữ chưa dùng. Chưa ép được hướng đoạn; emoji COLR v1 và SVG không được vẽ (issue #294).
