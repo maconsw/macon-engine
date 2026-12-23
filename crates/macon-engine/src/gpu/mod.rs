@@ -3,10 +3,16 @@
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
+//! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
-//! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, biên `effect_chain_bounds`,
-//!   instance của `shadow.wgsl`).
+//! - `image` (WP-IMG i1, thuần CPU, chưa nối vào bộ vẽ): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance.
+//! - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và
+//!   chỉ số).
+//! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
+//! - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của
+//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối
+//!   vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`.
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -17,6 +23,9 @@
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
 //!   attachment lỗi.
+//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp
+//!   (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế
+//!   hoạch so với mô hình CPU độc lập và số đo lượt biên.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -24,27 +33,41 @@
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //! - `format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo
 //!   định dạng thật.
+//! - `frame_fault` (chỉ test, issue #202): lỗi GPU tiêm vào từng chặng của một lượt vẽ.
 //! - `pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo
 //!   ở cấu hình `Off`.
+//! - `window_fault_tests` (chỉ test): khung cửa sổ gặp lỗi GPU báo đúng loại và không làm hỏng các khung sau.
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
 //!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
 //!   gian và attachment rảnh).
+//! - `service` (WP-T3 t3e): `ResourceService` cho `Gpu`, để `Context` của cửa sổ gọi được kho texture;
+//!   `service_tests` (chỉ test): ma trận trạng thái × lời gọi của hợp đồng.
+//! - `window_texture_tests` (chỉ test, WP-T3): kho texture trên đường cửa sổ: đầu lần thử vẽ (phân giải rồi lấy damage).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
 
 mod admit;
 mod batch;
+mod blur_plan;
 mod clip;
 mod context;
 #[cfg(test)]
 pub(crate) mod damage_tests;
 mod draw;
+mod effect_bounds;
 #[cfg(test)]
 mod format_tests;
 mod frame;
+#[cfg(test)]
+pub(crate) mod frame_fault;
 mod frame_timer;
+mod image;
 mod instance;
+mod layer_bounds;
+mod layer_decide;
+#[cfg(test)]
+mod layer_plan_tests;
 #[cfg(test)]
 mod limits_probe;
 mod lock;
@@ -60,6 +83,9 @@ mod recovery;
 mod retained;
 mod samples;
 mod scope;
+mod service;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod service_tests;
 mod shadow;
 mod surface;
 mod target;
@@ -69,7 +95,11 @@ mod textures;
 mod timer;
 mod unpremultiply;
 #[cfg(test)]
+mod window_fault_tests;
+#[cfg(test)]
 mod window_msaa_tests;
+#[cfg(test)]
+mod window_texture_tests;
 
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]
@@ -113,6 +143,8 @@ pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
 pub(crate) use targets::require_msaa;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use textures::Observed;
 
 /// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
 /// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).

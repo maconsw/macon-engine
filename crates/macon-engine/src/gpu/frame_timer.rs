@@ -3,10 +3,11 @@
 //!
 //! Một vòng `FRAME_TIMER_SETS` bộ (query set, buffer resolve, buffer đọc về). Mỗi lần thử lấy một bộ
 //! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó; resolve và chép sang buffer đọc về nằm trong
-//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
-//! chờ) và đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ chờ GPU (không `PollType::Wait`):
-//! offscreen có số cùng lần thử chỉ vì bản thân nó đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU
-//! nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào `gpu_passes_untimed`.
+//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. `submit` của
+//! các lần thử sau chạy callback map (không chờ), và cuối mỗi lần thử đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ
+//! chờ GPU và không gọi `Device::poll` (xem [`FrameTimer::harvest`]): offscreen có số cùng lần thử chỉ vì bản thân nó
+//! đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào
+//! `gpu_passes_untimed`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -121,6 +122,9 @@ impl FrameTimer {
         }
         let queries = MAX_TIMED_PASSES * 2;
         let bytes = u64::from(queries) * TIMESTAMP_BYTES;
+        #[cfg(test)]
+        let queries =
+            super::frame_fault::query_count(super::frame_fault::Stage::FrameTimer, device, queries);
         let sets = (0..FRAME_TIMER_SETS)
             .map(|_| QuerySlot {
                 query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -296,20 +300,17 @@ impl FrameTimer {
         std::mem::take(&mut self.untimed)
     }
 
-    /// Có bộ nào đang chờ GPU không.
-    fn in_flight(&self) -> bool {
+    /// Số bộ đã submit mà mẫu chưa được thu.
+    pub(crate) fn in_flight(&self) -> u32 {
         self.sets
             .iter()
-            .any(|s| matches!(s.state, SetState::InFlight { .. }))
+            .map(|s| u32::from(matches!(s.state, SetState::InFlight { .. })))
+            .sum()
     }
 
-    /// Thu mẫu đã sẵn sàng: `device.poll(Poll)` KHÔNG chờ, rồi đọc các bộ đã map xong và trả chúng về
-    /// rảnh. Không có bộ nào đang chờ thì không gọi `poll`.
-    pub(crate) fn harvest(&mut self, device: &wgpu::Device) -> Harvest {
-        if !self.in_flight() {
-            return Harvest::default();
-        }
-        let _ = device.poll(wgpu::PollType::Poll);
+    /// Thu mẫu đã sẵn sàng: đọc các bộ đã map xong và trả chúng về rảnh. Không gọi `Device::poll`: `Queue::submit` của
+    /// wgpu tự chạy callback map của những submit đã xong, còn `poll` thì panic nếu fence báo mất device (Vulkan; W-7).
+    pub(crate) fn harvest(&mut self) -> Harvest {
         let mut ready = Vec::new();
         let mut failed = 0;
         for set in &mut self.sets {
@@ -387,6 +388,7 @@ mod tests {
 
     const SCENE: PassGroup = PassGroup::Scene;
     const VIEWPORT: PassGroup = PassGroup::Viewport;
+    const LAYER: PassGroup = PassGroup::Layer;
 
     #[test]
     fn group_ns_sums_each_pass_into_its_group_and_scales_by_the_period() {
@@ -394,23 +396,26 @@ mod tests {
         let both = group_ns(&data, 1.0, &[SCENE, SCENE]);
         assert_eq!(
             (both.ns, both.passes, both.total_ns()),
-            ([70, 0], [2, 0], 70)
+            ([70, 0, 0], [2, 0, 0], 70)
         );
         assert_eq!(group_ns(&data, 2.5, &[SCENE, SCENE]).total_ns(), 175);
         let split = group_ns(&data, 2.5, &[VIEWPORT, SCENE]);
-        assert_eq!((split.ns, split.passes), ([25, 150], [1, 1]));
+        assert_eq!((split.ns, split.passes), ([25, 150, 0], [1, 1, 0]));
+        // Pass lớp (WP-LAYER 3.5) có nhóm riêng, không trộn vào `Viewport`.
+        let layer = group_ns(&data, 2.5, &[LAYER, VIEWPORT]);
+        assert_eq!((layer.ns, layer.passes), ([0, 25, 150], [0, 1, 1]));
         // Timestamp lùi (driver lỗi) không làm tràn số.
-        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0]);
+        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0, 0]);
         // Chỉ `used` cặp có nhóm được đếm.
-        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1]);
+        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1, 0]);
     }
 
     #[test]
     fn harvest_keeps_the_newest_sample_and_counts_the_rest() {
         let s = |attempt_id, ns| GpuSample { attempt_id, ns };
         let g = |ns: u64| GroupTimes {
-            ns: [ns, 0],
-            passes: [1, 0],
+            ns: [ns, 0, 0],
+            passes: [1, 0, 0],
         };
         assert_eq!(newest_sample(Vec::new(), 0), Harvest::default());
         let h = newest_sample(
@@ -436,6 +441,10 @@ mod tests {
     /// `window_gpu_has_no_blocking_timer` ở `context.rs`). Từ WP-RT1 b2 gồm cả kế hoạch khung và pool target
     /// (3.1), và quét cả tệp tới module test cuối tệp (`crate::gpu::non_test_lines`), không dừng ở
     /// `#[cfg(test)]` đầu tiên (vd. `draw.rs` có mục chỉ test ở đầu tệp).
+    ///
+    /// Cũng không được gọi `Device::poll` dạng nào (W-7): fence báo mất device thì wgpu panic trong `poll`. Kho texture
+    /// (`textures.rs`) có `poll`, nhưng chỉ trong lời gọi tạo hay cập nhật thiếu chỗ và trong các hàm chờ của offscreen: danh
+    /// sách hàm chạm tới `poll` phải đúng bằng danh sách dưới đây, nên đầu khung và lượt phát không có mặt (issue #266).
     #[test]
     fn window_path_sources_never_wait_for_the_gpu() {
         for (name, source) in [
@@ -448,10 +457,18 @@ mod tests {
             ("plan.rs", include_str!("plan.rs")),
             ("targets.rs", include_str!("targets.rs")),
             ("targets/book.rs", include_str!("targets/book.rs")),
+            ("service.rs", include_str!("service.rs")),
         ] {
             let code = crate::gpu::non_test_lines(source);
             assert!(code.len() > 20, "{name}: phần mã không test quá ngắn");
-            let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait")];
+            let forbidden = [
+                "wait_indefinitely",
+                concat!("PollType::", "Wait"),
+                ".poll(",
+                "poll_progress(",
+                "reclaim_textures()",
+                "collect_legacy_timer()",
+            ];
             for word in forbidden {
                 assert!(
                     !code.iter().any(|line| {
@@ -461,6 +478,54 @@ mod tests {
                     "{name} gọi {word} trên đường cửa sổ"
                 );
             }
+            // `Gpu::reclaim_textures` là chỗ gọi duy nhất, và không tệp nào ở đây gọi nó.
+            let reclaims = code.iter().filter(|l| l.contains("textures.reclaim("));
+            let expected = usize::from(name == "context.rs");
+            assert_eq!(reclaims.count(), expected, "{name}: số chỗ gọi reclaim");
+            // Tương tự với `Gpu::collect_legacy_timer` của timer cũ (issue #250): nó chờ qua `wait_submitted`.
+            let waits = code.iter().filter(|l| l.contains("wait_submitted("));
+            assert_eq!(waits.count(), expected, "{name}: số chỗ chờ GPU không hạn");
         }
+        let mut polling = std::collections::BTreeSet::new();
+        let mut function = "";
+        for line in crate::gpu::non_test_lines(include_str!("textures.rs")) {
+            let line = line.trim_start();
+            if line.starts_with("//") {
+                continue;
+            }
+            let words = [
+                ".poll(",
+                "poll_checked(",
+                "poll_progress(",
+                "wait_idle(",
+                "make_room_for_upload(",
+                "reclaim(",
+            ];
+            if let Some((_, rest)) = line.split_once("fn ")
+                && line.ends_with(['(', '{', ')', ',', '>'])
+                && !line.starts_with("let ")
+            {
+                function = rest.split(['(', '<']).next().unwrap_or_default();
+            } else if words.iter().any(|word| line.contains(word)) {
+                polling.insert(function);
+            }
+        }
+        let allowed = [
+            "create",
+            "hit", // Lỗi tiêm của test.
+            "make_room_for_upload",
+            "poll_checked",
+            "poll_progress",
+            "reclaim",
+            "try_create",
+            "update",
+            "wait_idle",
+            "wait_submitted",
+        ];
+        assert_eq!(
+            polling.into_iter().collect::<Vec<_>>(),
+            allowed,
+            "textures.rs: hàm chạm tới Device::poll"
+        );
     }
 }

@@ -1,0 +1,224 @@
+# Kiến trúc macon-engine
+
+Tài liệu viết tay, không tự sinh. Nó cho cái nhìn tổng quan: các tầng, đường đi của MỘT khung từ ứng dụng tới GPU,
+vòng đời tài nguyên, ranh giới giữa các module và trạng thái tính năng. Chi tiết từng module (tệp, mục `pub`, phương
+thức, số test, shader) ở [`CODEMAP.md`](CODEMAP.md) (sinh từ mã). Cách dùng engine ở [`SDK.md`](SDK.md).
+
+Mọi tên tệp và hàm dưới đây đã đối chiếu với mã khi viết. Đường dẫn tương đối `crates/macon-engine/src/`. Mã đổi mà tài
+liệu này chưa đổi thì mã đúng: sửa tài liệu theo mã.
+
+## 1. Các tầng
+
+| Tầng | Module | Vai trò |
+|------|--------|---------|
+| Ứng dụng | (ngoài crate; `macon-ui` hoặc ứng dụng) | Cài trait `App` (`runtime/event.rs`), nhận `PlatformEvent`, ra lệnh qua `Context` |
+| Runtime | `runtime/`, `time` | Vòng lặp thuần, không biết cửa sổ hay GPU: `Context` (`runtime/context.rs`) chỉ ghi lệnh, `LoopState`/`settle` (`runtime/loop_state.rs`), hẹn giờ và `Proxy` (`runtime/scheduler.rs`), đồng hồ (`time.rs`: `Clock`, `SystemClock`, `ManualClock`) |
+| Nền tảng | `platform/`, `headless` | Cửa sổ winit và vòng lặp sự kiện (`platform/mod.rs`: `run`, `Runner`), clipboard hệ điều hành. `headless` chạy cùng `App`/`Context` không cửa sổ và dựng ảnh qua `offscreen` |
+| Mô tả cảnh | `display_list`, `geometry`, `graphics`, `text`, `text_index` | Dữ liệu thuần theo dp: `DisplayList` và `Primitive` (hình, chữ, path, viewport, clip, segment), logic CPU của từng tính năng (`graphics/`: gradient, path, bóng, ảnh, MSAA, texture), dàn chữ cosmic-text (`text/`) |
+| Vẽ | `gpu/` (nội bộ), `offscreen`, `damage` | Bộ vẽ wgpu: dựng instance, kế hoạch khung `FramePlan`, pipeline và shader, pool target, render target bền vững `R`; `offscreen` vẽ ra ảnh RGBA; `damage` tính vùng hỏng phía CPU |
+| Tài nguyên và chẩn đoán | `resource`, `memory`, `profile`, `error` | Ngân sách cứng và số liệu (`resource/`: `ResourceBudget`, `ResourceStats`, `Diagnostics`, `ResourceLedger`), sổ cái bộ nhớ cache (`memory/`: `MemoryLedger`, `MemoryPressure`), profiler khung (`profile.rs`: `FrameStats`, `ProfileLevel`), lỗi (`error.rs`) |
+
+`gpu` là module riêng tư: bên ngoài crate chỉ thấy `OffscreenRenderer` (offscreen), `platform::run` và `headless`.
+Kiểu `wgpu`/`winit` không lộ ở API công khai (mục 5).
+
+## 2. Luồng một khung (sơ đồ)
+
+Sơ đồ dưới đây chỉ là LUỒNG CHỨC NĂNG của một khung (ai gọi ai, dữ liệu gì đi qua). Nó KHÔNG phải đồ thị phụ thuộc
+giữa các module; đồ thị phụ thuộc thật (cạnh `crate::x`) ở mục "Phụ thuộc" của từng module trong `CODEMAP.md`.
+
+```mermaid
+flowchart TD
+    App["App::event (ứng dụng)"] -->|"ctx.draw(DisplayList)"| Ctx["runtime: Context ghi lệnh; settle()"]
+    Ctx --> Win["platform: Runner::dispatch_event"]
+    Ctx --> Hl["headless: Driver::draw_frame"]
+    Win --> Rend["gpu/surface.rs: Renderer::render (error scope)"]
+    Hl --> Off["offscreen.rs: OffscreenRenderer::render_attempt (error scope)"]
+    Rend -->|"Gpu::draw: luôn đường D"| DF["gpu/draw.rs: Gpu::draw_frame"]
+    Off -->|"output = R nếu bật"| DF
+    DF --> Build["build_layer / add_list: instance, BatchPlan, damage"]
+    Build --> Plan["gpu/plan.rs: FramePlan dựng, validate (K1-K13)"]
+    Plan --> Enc["encode_plan / encode_pass: pipeline + shader WGSL"]
+    Enc --> Sub["gpu/context.rs: Gpu::submit_frame (một submit)"]
+    Sub --> Pres["surface: queue.present"]
+    Sub --> Read["offscreen: read_back -> Image RGBA alpha thẳng"]
+    Pres --> Res["gpu/frame.rs: kết quả khung -> FrameOutcome"]
+    Read --> Res
+```
+
+## 3. Hành trình một khung
+
+### 3.1 Đường cửa sổ
+
+1. **Khởi động.** `platform::run` (`platform/mod.rs`) tạo `EventLoop`, `TextSystem` và `MemoryLedger`, rồi chạy
+   `Runner`. Ở `resumed`, `Runner::create` gọi `Renderer::new` (`gpu/surface.rs`), dựng `Gpu` (`gpu/context.rs`) và
+   gắn sổ cái bộ nhớ (`Renderer::attach_memory` → `Gpu::attach_memory`). Cửa sổ được tạo ẩn; `dispatch_start` phát
+   `Resized` rồi khung đầu ngay trong `resumed` (Windows không gửi `WM_PAINT` cho cửa sổ ẩn), và `reveal_after` hiện
+   cửa sổ sau lần thử khung đầu, dù khung đó có present được hay không.
+2. **Sự kiện tới ứng dụng.** `Runner::dispatch_event` (`platform/mod.rs`) mở lần thử khung khi là `RedrawRequested`
+   (`Renderer::begin_attempt` → `Gpu::begin_attempt`), dựng `Context` và gọi `App::event` qua `deliver_to_app`.
+   Ứng dụng dựng `DisplayList` (`display_list.rs`) và gọi `Context::draw` (`runtime/context.rs`), hàm này chỉ ghi
+   lệnh.
+3. **Quyết định vẽ.** `settle` (`runtime/loop_state.rs`) gom lệnh: `draw` ngoài `RedrawRequested` thành yêu cầu vẽ
+   lại. Sau đó `platform` áp ngân sách, con trỏ, tiêu đề, IME, rồi gọi `Renderer::render` với `DisplayList` (tham
+   chiếu), `TextSystem`, hệ số scale và kích thước pixel vật lý.
+4. **Bề mặt.** `Renderer::render` (`gpu/surface.rs`) trả sớm nếu kích thước bằng 0 (`is_drawable`, `gpu/target.rs`)
+   hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
+   lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
+   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
+   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
+   `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
+   Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
+   đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
+   `queue.present` có scope riêng (`present_checked`); lỗi của nó tính vào khung. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
+5. **Vẽ.** `Gpu::draw` (`gpu/draw.rs`) gọi `Gpu::draw_frame` với `output = None`: bộ vẽ cửa sổ luôn đi đường D (vẽ
+   thẳng), không có `R`. `draw_frame` lần lượt:
+   - `begin_plan` (pha `Building`), `targets.begin_frame`, `text.reset_if_overflowed`;
+   - damage: `DamageTracker::begin` (`damage.rs`), hoặc `forget` khi profiler tắt;
+   - dựng instance: `build_layer` → `add_list` duyệt `Primitive`: hình và bóng, chữ (`TextRenderer::queue_text`,
+     `gpu/text_render.rs`), viewport (`TargetPool::acquire` rồi dựng đệ quy một lớp con), clip, segment
+     (`DamageTracker::enter`/`leave`), path (`add_path`, cache lưới ở `gpu/path.rs`). `Primitive::Layer` bị bỏ qua cả
+     khối (WP-LAYER chưa vẽ lớp, mục 6). Primitive vẽ được (hình, bóng, chữ, viewport, path) thêm instance vào
+     `BatchPlan` (`gpu/batch.rs`; `BatchPlan::push` gộp vào lượt trước nếu cùng loại và cùng scissor, bỏ qua khi
+     số instance bằng 0) và ghi một lá damage. Clip và segment không tự vẽ: chúng duyệt đệ quy nội dung (`add_list`)
+     với clip giao hoặc cùng clip. Bị bỏ qua chỉ ghi lá damage rỗng: `Primitive::Layer`, viewport không đặt được hoặc
+     vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
+   - `DamageTracker::finish` cho `FrameDamage`; chỉ khi có `R`: `choose_path` (`admit`, `Retained::select`);
+   - kế hoạch khung: `sealed_plan` → `frame_plan` dựng `FramePlan` (`gpu/plan.rs`: `new`, `tree`, `declare`,
+     `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K13); lỗi thì dựng lại một lần (`Rejected` →
+     `Revalidate`);
+   - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
+     pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
+6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung (khung bị từ chối trước đó vì đích
+   trung gian `PostMultiplied` không vừa ngân sách thì `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả, đọc
+   tiến độ rồi kiểm ngân sách lần cuối: byte vừa về đủ chỗ thì vẫn vẽ), rồi
+   `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
+   `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
+   (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
+   `NeedsRetry(AtlasReset)` một lần để `platform` xin thêm một khung; lần đầy thứ hai liên tiếp cho
+   `ResourceExhausted`. Huỷ encoder trước submit bằng `Gpu::discard_frame` rồi vẽ lại ngay chỉ có ở đường offscreen
+   (mục 3.2).
+7. **Sau khung.** `platform` đọc `FrameOutcome`, kết thúc lần thử (`end_attempt`, profiler) và phát
+   `PlatformEvent::Frame` cho ứng dụng.
+
+Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
+`Building → Sealed | Rejected → Sealed → Encoded → Submitted | Discarded → Retired`.
+
+### 3.2 Đường offscreen và headless
+
+- `OffscreenRenderer::new` (`offscreen.rs`) dựng `Gpu::new`, gắn sổ cái bộ nhớ riêng và bật `R` nếu
+  `OffscreenConfig::with_retained_target`.
+- `OffscreenRenderer::render` gọi `render_attempt`: khoá GPU (`lock_gpu`, `gpu/lock.rs`), `Gpu::open_texture_attempt`
+  (rút tiến độ GPU không chờ, phân giải thao tác texture rồi lấy damage của chúng; `Renderer::render` của cửa sổ gọi cùng hàm), mở error
+  scope ngay trong hàm (không qua `with_frame_scopes`), rồi `render_locked`: kiểm ngân sách và thang giải phóng
+  (`release_idle_viewports`, `admit`, `reclaim_textures`), tạo texture đích, gọi `Gpu::draw_frame` (với
+  `output = Some(..)` khi khung đi qua `R`), rồi `read_back`: chép texture sang buffer, `submit_frame`, chờ map và đổi
+  premultiplied sang alpha thẳng, trả `Image`. Atlas glyph đầy trong `render_locked`: `Gpu::discard_frame` huỷ
+  encoder trước submit rồi `draw_frame` vẽ lại ngay một lần. Cuối lần thử: `end_attempt`, `finish_scene` (khi khung
+  qua `R`), và `TextureStore::gpu_idle` CHỈ khi lần thử thành công (`result.is_ok()`, sau khi `read_back` đã chờ GPU).
+- `headless` (`headless.rs`): `run` → `drive_with_clipboard` → `Driver::run` lặp sự kiện với thời gian thật hoặc ảo
+  (`Pacer`). `Driver::deliver` làm như `dispatch_event` (gọi `App::event`, `settle`), `Driver::draw_frame` gọi
+  `render_attempt`. `OffscreenRenderer` tạo lười trong `HeadlessResources` (`headless/resources.rs`): ở khung đầu, hoặc ở lời
+  gọi tạo texture đầu tiên của `Context` (seam `ResourceService` ở `runtime/resources.rs`, nội bộ crate; bên cửa sổ
+  do `gpu/service.rs` cài). `headless` không gọi `gpu` trực tiếp (mục 5).
+
+### 3.3 Pipeline và shader
+
+| Lượt vẽ | Shader (`gpu/`) | Nơi tạo pipeline |
+|---------|-----------------|------------------|
+| Hình chữ nhật màu đặc | `rect.wgsl` | `create_rect_pipeline` (`gpu/pipeline.rs`) |
+| Hình gradient | `rect.wgsl` + `paint_rect.wgsl` | `PAINT_RECT_WGSL` (`gpu/pipeline.rs`), tạo lười trong `encode_pass` |
+| Path | `rect.wgsl` + `paint_rect.wgsl` + `path.wgsl` | `PATH_WGSL` (`gpu/pipeline.rs`), tạo lười |
+| Bóng | `rect.wgsl` + `shadow.wgsl` | `SHADOW_WGSL` (`gpu/pipeline.rs`), tạo lười |
+| Glyph, glyph màu | `text.wgsl`, `text_color.wgsl` | `TextRenderer::ensure_pipelines` (`gpu/text_render.rs`) |
+| Ghép viewport | `blit.wgsl` | `TargetPool::ensure_pipeline` (`gpu/targets.rs`) |
+| Pass cuối bề mặt `PostMultiplied` | `unpremultiply.wgsl` | `PostMultipliedOutput::new` (`gpu/unpremultiply.rs`) |
+
+Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples` (`gpu/pipeline.rs`). Danh sách đầy đủ điểm vào
+`vs_`/`fs_` và mọi chỗ `include_str!` ở mục "Shader (WGSL)" của `CODEMAP.md`.
+
+## 4. Vòng đời tài nguyên
+
+| Tài nguyên | Chủ sở hữu | Cấp | Giải phóng | Sổ |
+|------------|------------|-----|------------|----|
+| Target tạm (viewport, attachment nhiều mẫu) | `TargetPool` (`gpu/targets.rs`), sổ thuần CPU `PoolBook` (`gpu/targets/book.rs`) | `acquire`: dùng lại ô rảnh cùng mô tả hoặc tạo mới, ghim cho khung | `end_frame` nhả pin; ô rảnh quá hạn hoặc thừa bị thả (`release_idle`, `fit_to_quota`) | cache `macon.viewport_pool` trong `MemoryLedger` |
+| Render target bền vững `R` | `Retained` (`gpu/retained.rs`) với máy trạng thái `SceneMachine` (`gpu/retained/policy.rs`); texture là một ô bền của pool | `ensure_persistent`/`TargetPool::ensure_scene` khi chọn đường qua `R` | thả trước mọi tài nguyên khác khi thiếu chỗ (`Admit::admit`, `gpu/admit.rs`), `drop_persistent` | cache `macon.scene_target` |
+| Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong submit đầu tiên sau lần huỷ **và** kho xử lý tiến độ đó: `drain_progress` (chỉ đọc ô tiến độ, đầu mỗi lần thử vẽ và ở lượt phát), `poll_progress` (thêm một `poll` không chờ, khi `create` hay `update` thiếu chỗ) hoặc `gpu_idle` (sau khi đã chờ GPU) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
+| Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
+| Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
+| Bố cục chữ | cache của `TextSystem` (`text/cache.rs`) | khi dàn chữ (đặt trước byte trong sổ) | đuổi LRU khi sổ từ chối | cache `macon.text_layout` (loại `TextLayout`) |
+
+- `ResourceBudget` (`resource/`) là ngân sách của một bộ vẽ cho tài nguyên engine tự quản lý (ước tính, không phải
+  giới hạn RAM/VRAM của máy): vượt thì `OffscreenRenderer::render` trả `Error::Budget`, còn đường cửa sổ bỏ phần vượt
+  và đếm trong `Diagnostics`. Tổng byte GPU đang giữ: `Gpu::gpu_bytes_held` (`gpu/context.rs`). `MemoryLedger`
+  (`memory/`) là sổ cái HỢP TÁC: cache đăng ký, xin byte trước khi cấp, nhận hạn mức theo `MemoryProfile` và
+  `MemoryPressure`.
+- Áp lực bộ nhớ: cửa sổ ẩn liên tục `HIDDEN_LONG` (30 s, `runtime/loop_state.rs`) thì `MemoryPressure::Hidden`, hạn
+  mức lớp GPU về 0. Headless chỉ có áp lực khi kịch bản tiêm vào (`InputScript`).
+- Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
+  khi cửa sổ hiện ra. Lời xin đã giao cho winit mà chưa lần thử khung nào phục vụ (`LoopState::frame_attempted`) cũng được giữ khi
+  cửa sổ ẩn.
+- Hẹn giờ khi Windows chạy vòng lặp riêng (giữ thanh tiêu đề, kéo mép): `platform/alarm.rs` đánh thức vòng lặp từ một luồng, vì
+  winit không phát `new_events` lúc đó; `Runner::user_event` xử lý hẹn đến hạn.
+- Mất device: đường cửa sổ trả lỗi GPU, không tạo lại device (`Renderer::render`); chưa khung nào báo thì callback đánh
+  thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
+  lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
+- Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
+  (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
+  của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.
+- Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) hiện CHỈ BÁO qua `FrameStats`: mọi khung vẫn vẽ toàn bộ. Khi
+  `R` bật, `FrameDamage` còn là đầu vào của `choose_path`.
+
+## 5. Ranh giới
+
+Các luật dưới đây là những gì `CLAUDE.md` (mục 3) nêu và `tools/check_boundaries.py` kiểm (job `boundaries` của CI):
+
+- Engine không phụ thuộc crate Macon nào: `macon-ui` phụ thuộc engine, không ngược lại.
+- API riêng của hệ điều hành (kể cả raw window handle, phần mở rộng theo nền tảng của winit) chỉ nằm trong module
+  `platform`.
+- Kiểu `wgpu`/`winit` không lộ ở chữ ký `pub` của API công khai.
+- `runtime/` không import `platform`, `headless`, `gpu` hay `offscreen`, và không dùng `winit`/`wgpu`.
+- `headless` được dùng `offscreen` (ngoại lệ có chủ đích, để dựng ảnh) nhưng không import trực tiếp `platform` hay
+  `gpu`, và không dùng `winit`/`wgpu`.
+- Không có vòng phụ thuộc giữa các module cấp cao.
+- `std::time::Instant` chỉ nêu trong `src/time.rs` (seam thời gian, ADR 0018 QĐ-2); mã khác (trừ test) dùng
+  `crate::time::Instant`.
+
+Ngoài cổng tự động, `CLAUDE.md` còn quy ước: `unsafe_code = "forbid"`; mã mới sẵn sàng cho web (không thêm
+`Instant::now`, `std::thread`, `std::fs`... ngoài module nền tảng và seam; điểm vào chặn luồng trả lỗi trên `wasm32`
+bằng `cfg!`); các enum và struct cấu hình công khai là `#[non_exhaustive]`.
+
+## 6. Trạng thái tính năng
+
+Trạng thái lấy từ mã và hồ sơ `changes/` (dòng "Trạng thái" ở đầu hồ sơ có thể chưa cập nhật; mục lịch sử cuối hồ sơ và lịch sử
+merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests/`, test đơn vị ở `src/`.
+
+| Tính năng | Trạng thái | Ghi chú | Chứng minh |
+|-----------|------------|---------|------------|
+| Hình chữ nhật (màu đặc, bo góc, viền) | Hoạt động | `RectPrimitive::rounded`, `bordered` | `tests/offscreen.rs`, `tests/alpha_pixels.rs`; SDK mục 4 |
+| Gradient tuyến tính, xuyên tâm | Hoạt động | Cho hình chữ nhật và path; chữ và viền chưa | `tests/offscreen/paint.rs`, `src/offscreen/paint_tests.rs`; SDK "Gradient"; `changes/WP-GRAD.md` |
+| Bóng ngoài, bóng trong | Hoạt động | Chỉ hình chữ nhật, giải tích trong shader | `src/offscreen/shadow_tests.rs`, `src/gpu/shadow/tests.rs`; SDK "Bóng"; `changes/WP-SHADOW.md` |
+| Path (tô, nét) | Hoạt động | `PathPrimitive::fill`/`stroke`, `push_path`; tessellate trên CPU, vẽ bằng `path.wgsl` | `tests/offscreen/path_random.rs`, `src/offscreen/path_tests.rs`; SDK "Path"; `changes/WP-PATH.md` |
+| Chữ | Hoạt động, một phần cho emoji | Glyph màu CBDT, sbix, COLR v0; COLR v1 và SVG không vẽ (đếm `glyphs_unsupported`) | `tests/text_layout.rs`, `tests/text_color.rs`; SDK mục 6 |
+| Clip | Một phần | `ClipShape` chỉ có hình chữ nhật (scissor); bo góc và path chưa | `tests/clip.rs`; SDK mục 4 |
+| Viewport | Hoạt động | Viewport lồng bị bỏ và được đếm | `tests/viewport_text.rs`, `src/offscreen/scene_pool_tests.rs`; SDK mục 4 |
+| Segment và damage (E-D1, E-D2) | Chỉ báo | Damage báo qua `FrameStats`, khung vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
+| Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; mới có đường D và F (E-D3a), chưa có vẽ một phần (E-D3b) | `tests/offscreen/rt1_ab.rs`, `src/offscreen/retained_tests.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
+| MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
+| Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
+| Blur, Effect API (WP-BLUR) | Chưa có | bl1 (tham chiếu CPU, chỉ test) và bl2 (kế hoạch blur và biên hiệu ứng, hàm thuần; `blur_plan` chưa nối vào bộ vẽ) đã merge. Chưa có API `Effect`, chưa vẽ blur; trường dự trữ `effects` trong lớp luôn `None` | `src/graphics/blur_ref.rs`, `src/gpu/blur_plan.rs`, `src/gpu/effect_bounds.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
+| Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; cùng các lời gọi đó trên `Context` (cửa sổ, headless), trừ `flush_resources`, kèm sự kiện `TextureStatus`; chưa vẽ được từ display list; cửa sổ thật chưa kiểm | `src/offscreen/texture_tests.rs`, `src/gpu/service_tests.rs`, `src/headless/resource_tests.rs`, `tests/texture_context.rs`; SDK mục 5, hai phần "Texture của ứng dụng"; `changes/WP-T1.md`, `changes/WP-T2.md`, `changes/WP-T3.md` |
+| Offscreen và đọc ảnh | Hoạt động | `OffscreenRenderer::render` trả `Image` alpha thẳng | `tests/offscreen.rs`, `tests/lifecycle.rs`, `src/offscreen/submit_tests.rs`; SDK mục 5 |
+| Headless | Hoạt động | `headless::run`, `HeadlessRunner`, `InputScript`, thời gian thật hoặc ảo | `tests/headless.rs`, `tests/headless_script.rs`; SDK mục 5 |
+| Profiler khung, thời gian GPU | Hoạt động | `FrameStats`, `ProfileLevel::GpuTimings`, `FrameReport`; profiler cửa sổ mới kiểm tay | `tests/headless.rs`, `src/offscreen/stats_tests.rs`; SDK "Profiler khung", "Cần kiểm tay" |
+| Ngân sách tài nguyên, áp lực bộ nhớ | Hoạt động | Trần cứng `ResourceBudget`; `MemoryLedger` hợp tác | `tests/budget.rs`, `tests/resource_snapshot.rs`, `src/memory/tests.rs`; SDK mục 7, 7.1 |
+| Clipboard | Hoạt động (native) | Chỉ văn bản UTF-8; `wasm32` không có clipboard hệ thống | `tests/headless_clipboard.rs`; SDK "Clipboard" |
+| Bề mặt `PostMultiplied` | Một phần | Pass cuối `unpremultiply.wgsl`; mới kiểm trên texture đại diện, chưa xem trên cửa sổ thật | `src/gpu/window_msaa_tests.rs`, test trong `src/gpu/unpremultiply.rs`; `changes/WP-ALPHA.md` |
+| Web (`wasm32`, E-W0) | Chỉ biên dịch | `cargo check` trên CI; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; `changes/E-W0.md` |
+
+## 7. Giữ tài liệu đúng
+
+- `CODEMAP.md` và `CODEMAP.json` sinh bằng `python tools/generate_codemap.py`, kiểm bằng `--check`; không sửa tay. Thêm
+  tệp dưới `src/gpu/` thì xếp nó vào bảng `FILE_GROUPS` của bộ sinh, nếu không bộ sinh dừng. Thêm module cấp cao thì
+  thêm vào `MODULE_GROUPS` (test của bộ sinh đỏ nếu thiếu).
+- Tài liệu này viết tay: đổi luồng khung, chủ sở hữu tài nguyên, ranh giới hay trạng thái tính năng thì sửa mục tương
+  ứng trong cùng PR.

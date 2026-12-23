@@ -295,9 +295,10 @@ pub struct FrameStats {
     /// ở mức `GpuTimings`: mẫu về trễ sau khi hạ xuống mức thấp hơn được thu nhưng không công bố.
     pub gpu: Option<GpuSample>,
     /// Số mẫu GPU đã submit nhưng không công bố ở lần thử này: mẫu cũ hơn về cùng lúc với `gpu` (chỉ
-    /// giữ mẫu mới nhất) cộng mẫu đọc về lỗi (map lỗi hoặc không lấy được vùng nhớ). Hai loại chưa tách
-    /// bộ đếm. KHÔNG gồm pass không được đo vì vòng query đầy hay vượt số pass tối đa: những pass đó
-    /// không có mẫu và đếm ở `gpu_passes_untimed`. Chỉ đếm ở `GpuTimings`.
+    /// giữ mẫu mới nhất), mẫu đọc về lỗi (map lỗi hoặc không lấy được vùng nhớ), và mẫu chưa thu khi khung
+    /// cửa sổ gặp lỗi GPU (cả vòng query bị bỏ). Các loại chưa tách bộ đếm. KHÔNG gồm pass không được đo vì
+    /// vòng query đầy hay vượt số pass tối đa: những pass đó không có mẫu và đếm ở `gpu_passes_untimed`. Chỉ
+    /// đếm ở `GpuTimings`.
     pub gpu_samples_dropped: u32,
     /// Số pass của lần thử này không được đo GPU vì vượt số pass tối đa mỗi lần thử, hoặc vì cả vòng
     /// query còn bận (GPU chậm hơn CPU nhiều khung).
@@ -308,7 +309,7 @@ pub struct FrameStats {
     /// mọi khung vẫn được vẽ toàn bộ. Lần thử không vẽ (`NotDrawn`, `Skipped*`, `Surface*`) để `false`.
     pub full_redraw: bool,
     /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, SAU KHI GỘP: các vùng
-    /// hỏng được gộp thành nhiều nhất K hình (K và ngưỡng gộp chưa chốt, hiện K = 8), có thể chồng nhau,
+    /// hỏng được gộp thành nhiều nhất K hình (K = 8; ngưỡng gộp 25 % còn tạm), có thể chồng nhau,
     /// cùng phủ mọi pixel hỏng. Toàn khung: 1. Không có gì đổi hoặc lần thử không vẽ: 0.
     pub damage_rects: u32,
     /// Số pixel vật lý trong HỢP các vùng hỏng TRƯỚC khi gộp (mỗi pixel đếm một lần): diện tích hỏng thật,

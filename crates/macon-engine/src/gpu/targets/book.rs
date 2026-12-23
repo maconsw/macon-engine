@@ -179,13 +179,18 @@ pub(crate) enum TargetLifetime {
     Persistent(TargetOwner),
 }
 
-/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, `Layer`, ...
+/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, ...
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
     Viewport,
     Scene,
     /// Attachment nhiều mẫu (WP-MSAA 3.3, nhóm Khung của QĐ-3), mô tả `TargetPool::msaa_desc`.
     MsaaAttachment,
+    /// Target tạm của một lớp (WP-LAYER 3.5, nhóm Khung của QĐ-3): cùng mô tả với target viewport
+    /// (`TargetDesc::viewport`), nên ô rảnh dùng lại được giữa hai loại (sổ lọc theo mô tả, không theo loại).
+    /// Bộ vẽ chưa cấp (b4).
+    #[cfg_attr(not(test), allow(dead_code))]
+    Layer,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).
@@ -422,6 +427,29 @@ fn saturating_sum(bytes: impl Iterator<Item = u64>) -> u64 {
     bytes.fold(0, u64::saturating_add)
 }
 
+/// Tổng byte danh nghĩa của các ô trong sổ, theo vòng đời, giữ sẵn để phép nhận chỗ của mỗi hình đọc O(1). `u128`: tổng
+/// chính xác, trừ được sau khi vượt `u64` (tổng đã bão hoà thì không); chỉ bão hoà lúc đọc ([`LiveBytes::read`]).
+#[derive(Debug, Default)]
+struct LiveBytes {
+    transient: u128,
+    scene: u128,
+}
+
+impl LiveBytes {
+    /// Tổng mà ô có vòng đời `lifetime` góp vào.
+    fn of_mut(&mut self, lifetime: TargetLifetime) -> &mut u128 {
+        match lifetime {
+            TargetLifetime::Transient => &mut self.transient,
+            TargetLifetime::Persistent(TargetOwner::Scene) => &mut self.scene,
+        }
+    }
+
+    /// Bằng `saturating_sum` của cùng các ô.
+    fn read(total: u128) -> u64 {
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+}
+
 /// Sổ của pool target. Xem tài liệu module và bảng 4.2 của `changes/WP-RT1.md`.
 pub(crate) struct PoolBook<Q> {
     /// `None` = chỗ trống. Chỉ `end_frame` dồn ô.
@@ -438,6 +466,9 @@ pub(crate) struct PoolBook<Q> {
     /// Số ô nhiều mẫu đang giữ (bị pin hay rảnh). Chỉ `create` cộng và chỉ `free` trừ: mọi đường khác đặt hay bỏ ô đều đi
     /// qua hai hàm đó. 0 (luôn vậy ở `Off`) thì `release_idle_msaa` không duyệt ô nào.
     msaa_slots: usize,
+    /// Tổng byte giữ sẵn. Như `msaa_slots`: chỉ `create` cộng và chỉ `free` trừ; đổi trạng thái tại chỗ (`InUse`, `Idle`)
+    /// không đổi vòng đời hay mô tả của ô.
+    live_bytes: LiveBytes,
     /// Số ô mà `release_idle_where` đã duyệt, cộng dồn (chỉ test).
     #[cfg(test)]
     slots_scanned: u64,
@@ -461,6 +492,7 @@ impl<Q: Quota> PoolBook<Q> {
             viewport_created: 0,
             next_serial: 0,
             msaa_slots: 0,
+            live_bytes: LiveBytes::default(),
             #[cfg(test)]
             slots_scanned: 0,
             idle_deadline: None,
@@ -769,26 +801,17 @@ impl<Q: Quota> PoolBook<Q> {
         saturating_sum(self.slots.iter().flatten().map(|slot| slot.desc.bytes()))
     }
 
-    /// Byte ô bền của `owner`, cộng bão hoà; byte danh nghĩa (`bytes`).
+    /// Byte ô bền của `owner`, cộng bão hoà; byte danh nghĩa (`bytes`). O(1): `Admit::new` đọc nó cho mỗi hình.
     pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
-        saturating_sum(
-            self.slots
-                .iter()
-                .flatten()
-                .filter(|slot| slot.state == SlotState::Persistent(owner))
-                .map(|slot| slot.desc.bytes()),
-        )
+        LiveBytes::read(match owner {
+            TargetOwner::Scene => self.live_bytes.scene,
+        })
     }
 
-    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà; byte danh nghĩa (`bytes`).
+    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà; byte danh nghĩa (`bytes`). O(1): `Gpu::held_without_scene` đọc
+    /// nó cho mỗi hình.
     pub(crate) fn bytes_transient(&self) -> u64 {
-        saturating_sum(
-            self.slots
-                .iter()
-                .flatten()
-                .filter(|slot| slot.lifetime() == TargetLifetime::Transient)
-                .map(|slot| slot.desc.bytes()),
-        )
+        LiveBytes::read(self.live_bytes.transient)
     }
 
     /// Byte ô tạm và phần không bị pin của nó, từ một lần duyệt sổ, để `rảnh ≤ giữ` đúng theo cấu trúc (WP-MSAA I-11);
@@ -895,6 +918,7 @@ impl<Q: Quota> PoolBook<Q> {
         slot.serial = self.next_serial;
         self.next_serial += 1;
         self.msaa_slots += usize::from(slot.desc.samples > 1);
+        *self.live_bytes.of_mut(slot.lifetime()) += u128::from(slot.desc.bytes());
         if let Some(free) = self.slots.iter().position(Option::is_none) {
             self.slots[free] = Some(slot);
             PoolSlot::at(free)
@@ -908,6 +932,7 @@ impl<Q: Quota> PoolBook<Q> {
     fn free(&mut self, i: usize) {
         if let Some(slot) = self.slots[i].take() {
             self.msaa_slots -= usize::from(slot.desc.samples > 1);
+            *self.live_bytes.of_mut(slot.lifetime()) -= u128::from(slot.desc.bytes());
             let bytes = slot.reserved_bytes();
             if bytes > 0
                 && let Some(memory) = self.memory.as_mut()

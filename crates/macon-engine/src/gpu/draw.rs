@@ -53,9 +53,10 @@ use crate::text::TextSystem;
 use crate::time::Instant;
 
 use super::admit::{Admit, Item, SceneHolder};
-use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
+use super::batch::{BatchKind, BatchPlan, InstanceBuffers, filled_buffer};
 use super::clip::PixelRect;
 use super::context::Gpu;
+use super::effect_bounds::rect_shadow_bounds;
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
 };
@@ -68,15 +69,13 @@ use super::path::{
     write_mesh,
 };
 use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath,
-    PlanStep, Store, TargetId, TargetRef,
+    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassGroup, PassWork, PlanEnv, PlanError,
+    PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
-use super::shadow::{
-    BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
-};
+use super::shadow::{BYTES_PER_SHADOW, ShadowKind, clip_quad, plan_shadow, shadow_instance};
 use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
@@ -375,13 +374,16 @@ struct BuiltLayer {
     plan: BatchPlan,
 }
 
-/// Viewport đã dựng, chờ encode trong encoder của khung: lớp nội dung, ô của pool (pin tới hết khung), cỡ
-/// texture và nền xoá.
+/// Nút có target đã dựng (viewport; lớp từ WP-LAYER b4), chờ encode trong encoder của khung: lớp nội dung, ô của pool
+/// (pin tới hết khung), cỡ texture, nền xoá, loại và số con trực tiếp. Các nút của khung trải theo thứ tự hậu tố
+/// (`plan::TreeNode`, WP-LAYER 3.5): `children` nút đứng ngay trước (cùng cây con của chúng) là con của nút này.
 struct ChildLayer {
     built: BuiltLayer,
     slot: PoolSlot,
     size: (u32, u32),
     clear: Color,
+    kind: NodeKind,
+    children: u32,
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -808,17 +810,6 @@ impl Gpu {
     /// chỉ là lưới an toàn.
     /// `samples`: số mẫu HIỆU LỰC của pass lớp chính (I-9, I-10).
     fn choose_path(&mut self, damage: FrameDamage, live: u64, samples: u32) -> Decision {
-        #[cfg(test)]
-        if self.textures.device_lost()
-            && super::retained::policy::mutated(
-                super::retained::policy::Mutation::PanicBeforeSelect,
-            )
-        {
-            panic!(
-                "Failed to get mapped range for buffer created with mapped_at_creation \
-                 (đột biến PanicBeforeSelect)"
-            );
-        }
         self.admit(Item::Frame, live, Demand::default());
         let rest = self
             .held_without_scene()
@@ -917,8 +908,11 @@ impl Gpu {
         });
         match child {
             Some(child) => {
+                // Cả cây con của nút bị bỏ theo (`FramePlan::tree`); chỉ viewport đếm `viewports_skipped`.
                 skipped[child] = true;
-                self.acct.diagnostics.viewports_skipped += 1;
+                if children[child].kind == NodeKind::Viewport {
+                    self.acct.diagnostics.viewports_skipped += 1;
+                }
             }
             None => decision = Decision::direct(DirectReason::Disabled),
         }
@@ -939,9 +933,11 @@ impl Gpu {
             Ok(peak) => self.note_transient_peak(peak),
             Err(error) => {
                 debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
-                for skip in skipped.iter_mut().filter(|skip| !**skip) {
+                for (skip, child) in skipped.iter_mut().zip(children) {
+                    if !*skip && child.kind == NodeKind::Viewport {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                    }
                     *skip = true;
-                    self.acct.diagnostics.viewports_skipped += 1;
                 }
                 decision = Decision::direct(DirectReason::Disabled);
                 // Kế hoạch không viewport, 1 mẫu: không có target tạm, đỉnh 0.
@@ -976,13 +972,14 @@ impl Gpu {
         self.msaa_layers.clone()
     }
 
-    /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
-    /// của lớp chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
+    /// Kế hoạch của khung (3.3): pass của từng nút có target chưa bị bỏ (viewport; lớp từ WP-LAYER b4), theo cây hậu
+    /// tố của `children` (`FramePlan::tree`, WP-LAYER 3.5: con trước cha, cha lấy mẫu target của con), rồi pass của lớp
+    /// chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
     /// dần theo cỡ; rỗng: cả khung 1 mẫu; pass không xin nhiều mẫu vẽ thẳng 1 mẫu) rồi resolve vào đích thật của nó: texture viewport, đích của khung (D) hay `R` (F). Attachment khai ở pass đầu
     /// tiên dùng nó, nên không attachment nào thừa (K10). Khai không được (`DeclareError`: hết `TargetId`, hay ô đã khai) một
     /// attachment hay một viewport của kế hoạch nhiều mẫu: dựng lại kế hoạch CẢ KHUNG ở 1 mẫu ([`Gpu::single_sample_plan`]),
-    /// vì mọi pass của khung cùng số mẫu và attachment không được làm mất viewport nào. Ở 1 mẫu, viewport khai không được bị
-    /// bỏ và đếm `viewports_skipped`.
+    /// vì mọi pass của khung cùng số mẫu và attachment không được làm mất viewport nào. Ở 1 mẫu, nút khai không được bị
+    /// bỏ cùng cả cây con của nó; viewport đếm `viewports_skipped`.
     fn frame_plan(
         &mut self,
         children: &[ChildLayer],
@@ -1013,41 +1010,38 @@ impl Gpu {
             }
             Ok::<_, DeclareError>(declared[i])
         };
-        let mut reads = Vec::new();
-        for (i, child) in children.iter().enumerate() {
-            if skipped[i] {
-                continue;
+        // Cây nút có target, hậu tố (WP-LAYER 3.5): pass của con trước pass của cha, cha đọc target của con.
+        let output = self.targets.output();
+        let nodes: Vec<TreeNode> = children
+            .iter()
+            .map(|child| TreeNode {
+                kind: child.kind,
+                desc: TargetDesc::viewport(child.size, output),
+                slot: child.slot,
+                clear: clear_rgba(child.clear),
+                children: child.children,
+            })
+            .collect();
+        let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
+            Ok(tree) => {
+                for &i in &tree.failed {
+                    if children[i].kind == NodeKind::Viewport {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                    }
+                }
+                tree.root_reads
             }
-            let target = plan.viewport(
-                TargetDesc::viewport(child.size, self.targets.output()),
-                child.slot,
-                LayerIndex(i as u32),
-                clear_rgba(child.clear),
-            );
-            let target = target.and_then(|target| {
-                if let Some(id) = attach(&mut plan, i, child.size)? {
-                    plan.draw_last_through(id);
-                }
-                Ok(target)
-            });
-            match target {
-                Ok(target) => reads.push(target),
-                Err(_) if !list.is_empty() => {
-                    return self.single_sample_plan(
-                        children,
-                        skipped,
-                        path,
-                        color,
-                        physical,
-                        attachments,
-                    );
-                }
-                Err(_) => {
-                    skipped[i] = true;
-                    self.acct.diagnostics.viewports_skipped += 1;
-                }
+            Err(_) => {
+                return self.single_sample_plan(
+                    children,
+                    skipped,
+                    path,
+                    color,
+                    physical,
+                    attachments,
+                );
             }
-        }
+        };
         // C không vẽ lớp chính: không pass nào dùng attachment của nó.
         let attachment = match path {
             PlanPath::Cached => Ok(None),
@@ -1135,11 +1129,14 @@ impl Gpu {
         skipped: &[bool],
     ) {
         let root = children.len();
-        let blits: Vec<Option<PoolSlot>> = children
-            .iter()
-            .zip(skipped)
-            .map(|(child, &skip)| (!skip).then_some(child.slot))
-            .collect();
+        // Lượt ghép thứ `k` của một lớp vẽ target của con trực tiếp thứ `k` của nó (cây hậu tố, WP-LAYER 3.5); con bị
+        // bỏ thì lượt đó không vẽ.
+        let parents = tree_parents(children.iter().map(|child| child.children))
+            .unwrap_or_else(|| vec![None; root]);
+        let mut blits: Vec<Vec<Option<PoolSlot>>> = vec![Vec::new(); root + 1];
+        for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
+            blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
+        }
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
             .map(|child| Some(child.built))
@@ -1184,7 +1181,7 @@ impl Gpu {
                         debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
                         continue;
                     };
-                    let viewports = if layer == root { &blits[..] } else { &[] };
+                    let viewports = blits.get(layer).map_or(&[][..], Vec::as_slice);
                     self.encode_pass(
                         &mut encoder,
                         &drawn,
@@ -1565,7 +1562,7 @@ impl Gpu {
                     let Some((dst, size)) = viewport_placement(
                         &viewport.rect,
                         build.scale,
-                        self.core.device.limits().max_texture_dimension_2d,
+                        super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.record_leaf(build, || None);
@@ -1645,11 +1642,14 @@ impl Gpu {
                     // 3.5: byte instance của con sống tới khi khung submit (encode sau); `draw_frame` trừ lại.
                     // Blit của nó ghi ngay dưới đây vào lớp này, nên không cộng lần nữa.
                     self.acct.pending_instance += content.used();
+                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa có target (b4): không có nút con.
                     build.children.push(ChildLayer {
                         built: content,
                         slot,
                         size,
                         clear: viewport.background,
+                        kind: NodeKind::Viewport,
+                        children: 0,
                     });
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     #[cfg(not(test))]
@@ -1707,6 +1707,17 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
+                // WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 dựng lớp theo bảng D-L). Tối thiểu cho `match` đầy đủ, không có
+                // hành vi mới: bỏ qua cả lớp (không vẽ nội dung), lá damage rỗng như chữ không có `TextSystem`, và đếm
+                // ở bộ đếm chỉ test `layers_not_drawn` (b4 thay bằng bộ đếm 3.13). Ngoài crate không dựng được lớp
+                // (`display_list/layer.rs`), nên hành vi quan sát được không đổi.
+                Primitive::Layer(_) => {
+                    #[cfg(test)]
+                    {
+                        self.layers_not_drawn += 1;
+                    }
+                    self.record_leaf(build, || None);
+                }
             }
         }
     }
@@ -1757,14 +1768,18 @@ impl Gpu {
     }
 
     /// Ghi hình `rect` (tô màu đặc, hoặc gradient qua [`Gpu::add_gradient_rect`]), chưa báo damage. Trả quad
-    /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình bị bỏ vì ngân sách (`rects_dropped`,
-    /// `over_budget`).
+    /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình rỗng (không vẽ, không đếm: độ phủ của shader ở
+    /// mép hình rỗng là 0,5 chứ không phải 0) hoặc bị bỏ vì ngân sách (`rects_dropped`, `over_budget`).
     fn add_rect_shape(
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
         clip: PixelRect,
     ) -> Option<[f32; 4]> {
+        let size = rect.rect.size;
+        if !(size.width * build.scale > 0.0 && size.height * build.scale > 0.0) {
+            return None;
+        }
         let paint = rect.paint.as_deref();
         if let Some(gradient) = paint.and_then(|p| encode(p, build.scale)) {
             return self.add_gradient_rect(build, rect, &gradient, clip);
@@ -1829,13 +1844,14 @@ impl Gpu {
     /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, kẹp tham
     /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
     /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `2^15` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
-    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad của `effect_chain_bounds` giao `clip`
-    /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
+    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad bóng của `rect_shadow_bounds`, tức
+    /// `effect_chain_bounds` của `gpu/effect_bounds.rs`, giao `clip` rỗng ⇒ không instance, không đếm). Ngân
+    /// sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
     /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
     /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
     /// bỏ), rồi hình đi đúng đường của hình không bóng: gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ
     /// hình (`rects_dropped`, `over_budget`), các bóng đã đếm `effects_skipped` ở bước trước vẫn được tính. Không
-    /// cộng `over_budget` vì bóng. Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
+    /// cộng `over_budget` vì bóng. Damage: biên `rect_shadow_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
     /// clip).
     fn add_shadowed_rect(
         &mut self,
@@ -1856,7 +1872,7 @@ impl Gpu {
             };
         let outer = plan(rect.shadow.as_deref(), ShadowKind::Outer);
         let inner = plan(rect.inner_shadow.as_deref(), ShadowKind::Inner);
-        let bounds = effect_chain_bounds(rect, scale, outer.as_ref());
+        let bounds = rect_shadow_bounds(rect, scale, outer.as_ref());
         let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip)?)));
         let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip)?)));
         let count = u64::from(outer.is_some()) + u64::from(inner.is_some());
@@ -1865,7 +1881,8 @@ impl Gpu {
             let demand = BYTES_PER_QUAD as u64
                 + self.new_paint_bytes(build, rect)
                 + BYTES_PER_SHADOW as u64 * count;
-            if !self.instance_fits(build, here, demand) {
+            if !self.instance_room(build, here, demand) || !self.instance_fits(build, here, demand)
+            {
                 self.acct.diagnostics.effects_skipped += count;
                 self.shadow.record_budget_fallback(count);
                 outer = None;
@@ -1933,8 +1950,9 @@ impl Gpu {
         let fallback = self
             .paint_cap_fallback(build, new_bytes, new_stops)
             .or_else(|| {
-                (!self.instance_fits(build, here, quad + new_bytes))
-                    .then_some(PaintFallback::Budget)
+                (!(self.instance_room(build, here, quad + new_bytes)
+                    && self.instance_fits(build, here, quad + new_bytes)))
+                .then_some(PaintFallback::Budget)
             });
         if fallback.is_some() && !self.instance_fits(build, here, quad) {
             self.acct.diagnostics.rects_dropped += 1;
@@ -2144,19 +2162,18 @@ impl Gpu {
     /// pipeline gradient và path; `None` nếu lớp không có gradient hay bản ghi path, hoặc chưa có pipeline nào dùng
     /// layout. Buffer tính vào `buffers_created`.
     fn paint_bind_group(&self, bytes: &[u8]) -> Option<wgpu::BindGroup> {
-        use wgpu::util::DeviceExt;
         let layout = self.paint.layout().filter(|_| !bytes.is_empty())?;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let buffer = self
-            .core
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("paint buffer"),
-                contents: bytes,
-                usage: wgpu::BufferUsages::STORAGE,
-            });
+        let usage = wgpu::BufferUsages::STORAGE;
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Paint,
+            &self.core.device,
+            usage,
+        );
+        let buffer = filled_buffer(&self.core.device, "paint buffer", bytes, usage);
         Some(
             self.core
                 .device
@@ -2173,17 +2190,16 @@ impl Gpu {
 
     /// Một buffer `usage` chứa `bytes` (đỉnh hay chỉ số path của lớp, không rỗng); tính vào `buffers_created`.
     fn path_buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        use wgpu::util::DeviceExt;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.core
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents: bytes,
-                usage,
-            })
+        #[cfg(test)]
+        let usage = super::frame_fault::buffer_usage(
+            super::frame_fault::Stage::Path,
+            &self.core.device,
+            usage,
+        );
+        filled_buffer(&self.core.device, label, bytes, usage)
     }
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.

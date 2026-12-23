@@ -1,0 +1,2927 @@
+# WP-LAYER: lớp `Primitive::Layer`, opacity nhóm, target tạm, hạ ngân sách sau OOM thật (kế hoạch, BƯỚC 0)
+
+Nguồn: ADR 0019 (QĐ-3, QĐ-4, QĐ-8, QĐ-9, QĐ-10, QĐ-12, 4.3, 4.5, mục 6, mục 7, X1–X21, 8.1 ĐO-OOM, 8.2, mục 9, Q24),
+ADR 0015 (QĐ-3, QĐ-4, QĐ-7, QĐ-10, QĐ-11, QĐ-12, QĐ-14, QĐ-15), ADR 0017 (QĐ-8 "Lớp và hiệu ứng", `0017:447-450`),
+ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) hàng WP-LAYER (`:140`), mục 6 (cổng chung), chỉ đạo 2026-12-14
+(`:287-289`); `changes/WP-MSAA.md` (C-13, 3.9, 7.3), `changes/WP-PATH.md` (mục 9, A.12, bài học b9 trên nhánh
+`feat/wp-path-b9`), `changes/WP-GRAD.md` (G-9), `changes/WP-SHADOW.md`, `changes/WP-RT1.md` (mẫu cấu trúc, kit đột biến,
+A/B 82 ca). Nhánh `docs/wp-layer-plan` từ `origin/main` `adea5f5`.
+
+**Trạng thái (2026-12-22): kế hoạch đã merge (PR #173). Mã đã merge: b1 (PR #186, chỉ test), b2 (PR #183, #185), b3
+(PR #187); bộ vẽ trên `main` chưa vẽ lớp. b4 (PR #199) chưa merge. Hồ sơ chưa có kết quả b0.** Mọi câu hỏi 8.2 đã quyết (2026-12-20: Q-L1–Q-L4, Q-L11 chủ dự án; Q-L5–Q-L10 PM theo
+khuyến nghị). Điều kiện bắt đầu implementation: 5.1. Khi viết kế hoạch chưa chạy
+cargo nào: máy dev không chạy cargo,
+home1 lúc đó đang dùng cho PR khác và không được đo hiệu năng lúc này (đề bài). Mọi số cần GPU hay cần chạy Rust ghi
+"chưa đo: cần home1" và nằm ở bước ghi trong 2.3 (b0 chỉ đo baseline trên `main`; số sau thay đổi đo ở b2–b4).
+
+**Nhãn nguồn.** "suy ra từ mã" = đọc mã, chưa chạy. "tính" = số học hoặc mô hình Python cục bộ (lệnh ở phụ lục A).
+"đếm từ tệp" = đọc tệp trong repo. "chưa đo: cần home1" = bước ghi trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run`
+(nợ #116). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` đọc ở `adea5f5`.
+
+## 0. Quyết định đã có, không đổi trong WP này
+
+- ADR 0019, ADR 0013, ADR 0015 đã được chủ dự án duyệt. API công khai của WP này **chỉ** gồm mục của ADR 0019 4.3, 4.5,
+  QĐ-9, QĐ-10. Mục `pub` từng là câu hỏi đã quyết ở 8.2 (Q-L3: `Effect` hoãn sang WP-BLUR; Q-L4: `layer_depth()`
+  `pub(crate)`; Q-L5).
+- Chỉ đạo 2026-12-14 (`ENGINE-FX-PLAN.md:287-289`; ADR 0019 8.2, `0019:745-843`): "Hạ ngân sách sau GPU OOM thật: GHI VÀO
+  WP-LAYER/WP-BLUR". Cơ chế `B_eff` ở `FramePlan` là **phạm vi** và **điều kiện nghiệm thu** của WP này (3.11, 5, 6.7).
+  ADR 0015 không sửa. Chủ dự án chấp nhận cơ chế; hệ số `α` chỉ có hiệu lực sau khi nghiệm thu thực tế (ĐO-OOM).
+- Quyết định 2026-12-20 (bảng 8.2 là nguồn): chủ dự án duyệt Q-L1 (A) cho V1, Q-L2 (a), Q-L3 hoãn `Effect` sang
+  WP-BLUR, Q-L4 `pub(crate)`, Q-L11 oracle khoảng độc lập và giữ ≤ 3/255 cho golden; PM quyết Q-L5–Q-L10 theo khuyến
+  nghị. Không bỏ nợ kỹ thuật sau merge: mỗi khoản có issue hoặc được nêu để tạo issue (8.4).
+- Q1 (`ENGINE-FX-PLAN.md:289`): MSAA/PATH đi trước WP-LAYER/WP-BLUR. WP-MSAA đã merge (b0–b8). Mã path (WP-PATH b0–b8)
+  có trên `main`. WP-PATH b9 (PR #171, chỉ công cụ đo) chưa merge; WP này không phụ thuộc mã của b9, chỉ dùng lại bài học
+  thiết kế bộ đo của nó (7.3).
+- WebGPU Core, không xin thêm feature, không compute shader (ADR 0015 Q11).
+- Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `rust-toolchain.toml`, `.github`, ADR. Sửa ADR 0019 theo Q-L1 và
+  Q-L11 (tiêu chí bộ nhớ, oracle khoảng của X5) đi PR tài liệu riêng `docs/adr-layer-decisions`, chủ dự án xem; PR mã
+  của WP không đổi ADR. Không mở rộng phạm vi sang Blur/Glass (chỉ đạo 2026-12-20). Không đổi shader **có sẵn**.
+  Shader **mới** (`gpu/layer.wgsl`, ghép có mặt nạ) chỉ từ bước b5.
+- Không thêm phụ thuộc. PRNG trong test tự viết, seed cố định.
+- Test GPU mới của WP là **unit test của crate** trong `src/offscreen/layer*_tests.rs` (tiền lệ:
+  `src/offscreen/msaa_random_tests.rs`, `shadow_random_tests.rs`), kể cả bộ ngẫu nhiên b11. Lý do (review r3): chúng cần
+  API lớp `pub(crate)` (tới cuối b8), móc `#[cfg(test)]`, `TargetPool::book` (`pub(crate)`) và oracle
+  `graphics/layer_ref.rs` (`cfg(test)`); test tích hợp dưới `tests/` là crate riêng, chỉ thấy API công khai và không biên
+  dịch module `cfg(test)` của thư viện. Không mở API sản phẩm, không thêm feature Cargo để chia sẻ oracle. Vì vậy
+  **không** thêm dòng `GPU_TESTS` và không chạm `.github` (như WP-PATH). Cổng chung 6 của kế hoạch FX ("một dòng
+  `GPU_TESTS`") không áp; ghi trong mô tả PR.
+- ADR 0019 mục 9 (`0019:851`): không công khai kiểu mà engine chưa vẽ được, trừ khi phương án lùi của nó đã cài và có test.
+
+## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
+
+| # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
+|---|---|---|---|
+| C-L1 | `ENGINE-FX-PLAN.md:140`, ADR 0019 mục 6 (`0019:670`): "đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`)" | Mô hình pass hiện có (suy ra từ mã): pass của con chạy trước, pass cha đọc **mọi** con trong một pass (`gpu/draw.rs:986-1068`, như viewport). Mọi target lớp anh em vì vậy sống tới pass cha. Với 20 lớp cùng cấp, đỉnh là Σ của 20 lớp, không phải Σ một chuỗi lồng. Muốn đạt "chuỗi sâu nhất" phải tách pass cha thành đoạn (Load/Store giữa hai lần ghép) để dùng lại target. Cách đó tăng số pass, và trái K13 khi pass cha 4 mẫu (attachment `Discard`, cấm `Load`) | V1 dùng (A): một pass mỗi lớp, thứ tự hậu tố. Đỉnh = Σ target sống cùng lúc theo `Lifetimes::peak_bytes`, và bằng **đúng** mô hình CPU độc lập (I-L6a). Ví dụ S20 (20 lớp 400×300 dp ở 1,5x, bố trí 7.2, mọi lớp trong đích): 20 × 600 × 450 × 4 = 21.600.000 B ≈ 20,6 MiB (tính). Phương án (B) tách pass là việc sau V1. Theo tiêu chí cũ, S20 (anh em, không lồng) chỉ được 1.080.000 B: (A) gấp 20 lần. **Q-L1 đã quyết (chủ dự án, 2026-12-20): duyệt (A) cho V1.** Tiêu chí bộ nhớ của V1 = đỉnh Σ target sống cùng lúc theo mô hình; chênh 20 lần so tiêu chí cũ (1.080.000 B so 21.600.000 B ở S20) được ghi nhận, không phải đạt tiêu chí cũ. Tối ưu tái sử dụng target sau V1: issue #174. N-4 là tiêu chí xác định (7.1) |
+| C-L2 | ADR 0019 QĐ-8 (`0019:250`), bảng 2 (a)/(b) (`0019:276-277`), 8.2 "Phục hồi" (`0019:817-822`) | Phục hồi `B_eff` và thử lại phần tử lùi dựa vào ADR 0015 QĐ-15: `deficient`, `quality_used`, `budget_generation`, `T_RETRY`, khung `RedrawReason::QualityRetry`. **Không có trong mã**: grep `deficient`, `quality_used`, `QualityRetry`, `RedrawReason`, `budget_generation`, `T_RETRY` dưới `src/` đều rỗng. WP-GRAD đã gặp cùng chỗ hở (G-9) và lùi bằng `drop_mark` (damage toàn khung khung sau, `gpu/context.rs:903`). Cách đó không có hạn đánh thức, nên cửa sổ đứng yên không bao giờ thử lại | **Q-L2 đã quyết (chủ dự án, 2026-12-20): chọn (a).** WP-LAYER cài QĐ-15 **tối thiểu** ở bước riêng b9 (3.12), cùng điểm tiêm OOM (C-L3), đủ cho X15 và X18; b10 (`B_eff`) đi sau b9. QĐ-15 đầy đủ thuộc WP sau (3.12, 8.4) |
+| C-L3 | ADR 0019 X15, X18: "điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin)" | Không có điểm tiêm OOM cấp khung. Test hiện có chỉ dựng tay `DrawReport` (`gpu/frame.rs:285`, `:311`, `:321`). Đường thật: `out_of_memory` (`gpu/frame.rs:91`, `:112`), scope (`gpu/scope.rs:8`, `:22`), offscreen (`offscreen.rs:490`) | Thêm móc `#[cfg(test)]` thay kết quả scope của khung (một lần hoặc kéo dài). Không đổi API (b9) |
+| C-L4 | ADR 0015 QĐ-3, QĐ-4: một sổ duy nhất, loại `EffectTransient` | `ResourceLedger` có `ResourceKind::EffectTransient` (`resource/ledger.rs:155`), nhưng chỉ kho texture của ứng dụng dùng sổ này (`gpu/textures.rs:79`). Pool target (viewport, attachment, `R`) đi đường cũ: `Demand` (`resource/mod.rs:279`) so `ResourceBudget`, cộng hạn mức `GpuLayer` của `MemoryLedger` (`gpu/targets.rs:163`) | Target lớp đi **đường của viewport hôm nay**: `Demand`, thang thả mục rảnh, `TargetKind::Layer` mới (`gpu/targets/book.rs:182` đã ghi "WP sau thêm `EffectTransient`, `Layer`"). `B_eff` áp ở `FramePlan` **trước** `Demand` (8.2). Chuyển pool sang `ResourceLedger` ngoài phạm vi. Ghi để PM biết |
+| C-L5 | ADR 0019 QĐ-12, X14(e): một hàm chung `effect_chain_bounds` | Hàm hiện có chỉ cho bóng của rect: `effect_chain_bounds(rect, scale, outer)` (`gpu/shadow.rs:325-337`). Chưa có chuỗi `Effect` | V1 không có `Effect` (C-L6), nên lề hiệu ứng của lớp = 0. Biên lớp = hợp biên `paint` của nội dung (bóng của rect vẫn đi qua `effect_chain_bounds` có sẵn). WP-BLUR tổng quát hoá hàm cho danh sách `Effect` (mục 9) |
+| C-L6 | ADR 0019 4.3 (`with_effects`, `effects()`), mục 9 (`0019:851`) | 4.3 đặt `with_effects`/`effects()` trên `LayerPrimitive`, nhận `Effect` (4.4, sáu biến thể). Mục 9 vừa đề xuất "WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi…" vừa cấm công khai kiểu chưa vẽ được, trừ khi phương án lùi đã cài và có test. Công khai `Effect` ở đây buộc WP này cài và test phương án lùi của cả sáu hàng QĐ-8 (X4 mỗi hàng), gồm `Backdrop` (màu lùi trong hình) | **Q-L3 đã quyết (chủ dự án, 2026-12-20): hoãn sang WP-BLUR.** V1 **không** công khai `Effect`, `with_effects`, `effects()`; WP-BLUR thêm cùng lúc vẽ được `Blur`. Bên trong vẫn để chỗ cho danh sách hiệu ứng (3.3) |
+| C-L7 | ADR 0019 QĐ-3 (`0019:147-165`), Q24 | Mã chỉ có một tầng con: `LayerBuild.children` phẳng, comment "Chỉ lớp chính có (viewport không lồng)" (`gpu/draw.rs:128-158`). Viewport trong viewport bị bỏ (`display_list.rs:15`; `viewports_skipped`). ADR cho lớp lồng tới `MAX_LAYER_DEPTH` = 8 và lớp trong nội dung viewport (`0019:165`). Viewport **trong** lớp: ADR không nói | Cây target trải theo thứ tự hậu tố (3.5). Viewport trong lớp được vẽ. Tầng viewport tính theo đường đi, lớp không tính: viewport trong viewport vẫn bị bỏ như hôm nay, kể cả khi có lớp xen giữa. Q-L7: PM quyết 2026-12-20 theo khuyến nghị |
+| C-L8 | ADR 0019 QĐ-3: "Toạ độ nội dung là toạ độ của cha" (`0019:120`) | Mọi shader lá tính NDC từ toạ độ pixel và cỡ đích trong instance: `rect.wgsl:7`, `:29-30`; `paint_rect.wgsl:36-37` (`:108-110` ghi rõ "Thêm viewport/offset… phải xem lại"); `text.wgsl:7`, `:28`; `shadow.wgsl:38`, `:137`. `path.wgsl:13`, `:26` nhận NDC tính sẵn. Viewport tránh được vì nội dung có toạ độ riêng. Target lớp nhỏ hơn đích nên phải trừ **gốc của lớp** ở mọi instance. Không dùng `set_viewport`: theo hiểu biết của người viết, WebGPU kiểm viewport nằm trong attachment (chưa kiểm) | Gốc nguyên pixel, trừ lúc ghi instance (3.6). Shader có sẵn không đổi |
+| C-L9 | ADR 0019 QĐ-3 (`0019:143`): vùng target = biên `paint` ∩ (clip tổ tiên ∩ đích) | Biên phải biết **trước** khi cấp target và ghi instance, nhưng `build_layer` (`gpu/draw.rs:1211`) ghi byte ngay trong một lượt, và chữ cần layout mới biết biên | Một lượt tính biên bảo thủ trên CPU đi trước. Nếu lúc dựng thấy mực tràn biên, dựng lại một lần (3.6). Chi phí lượt biên: chưa đo: cần home1 (b3 riêng, b4 trong khung) |
+| C-L10 | `ENGINE-FX-PLAN.md:140`, X5: khớp tham chiếu CPU ≤ 3/255 | Target lớp là sRGB 8 bit, alpha lưu 8 bit tuyến tính. Mô hình khoảng làm tròn (tính, A.1): 20.000 ca màu và alpha ngẫu nhiên cho bề rộng khoảng p50 1, p99 3, lớn nhất 5 mã (kết quả tìm kiếm, không phải cận); 0,03 % ca vượt 3. Nguồn là các lần ghi trung gian nằm gần điểm hoà, nhất là alpha gần 1 trên nền sáng. Bằng chứng tách theo ngưỡng (layerplan-fix5, review r5): **±1**: ≥ 1 % ca bề rộng ≥ 3 (p99), nên **một** tham chiếu ±1 (phủ 3 mã) không phủ được cả hai đầu khoảng: so với một giá trị ±1 không khả thi (cùng loại C-13 của WP-MSAA). **±3**: bề rộng lớn nhất 5 **không** bác ngưỡng 3: khoảng `[153, 158]` của ca tệ nhất (A.1) vẫn có tham chiếu 155 hoặc 156 cách mọi đầu ≤ 3. Phản ví dụ trực tiếp cho ±3 chỉ có khi tham chiếu là lý tưởng `f64`: ca `k = 50` (A.10 (1b)) cho khoảng `[0, 0]`, lý tưởng 4 (suy ra từ mô hình bằng `Fraction`, chưa đo GPU). Với tham chiếu là điểm giữa khoảng 8 bit: chưa có phản ví dụ, cũng chưa có cận | Oracle là **khoảng** (6.1): GPU phải nằm trong `[lo − 1, hi + 1]` ở mọi pixel. Golden dùng cảnh "chắc" (bề rộng 0): ở đó ≤ 3/255 khả thi, kỳ vọng ≤ 1. So với lý tưởng `f64` chỉ ở pixel golden; nơi khác lý tưởng là số đo, không cổng (6.1). **Q-L11 đã quyết (chủ dự án, 2026-12-20): duyệt oracle khoảng độc lập.** Tiêu chí ≤ 3/255 của `ENGINE-FX-PLAN` giữ cho golden (G-L1, G-L3: lý tưởng = `lo = hi`); mọi pixel khác dùng khoảng (G-L2); sai lệch với `f64` lý tưởng được ghi nhận (phản ví dụ `k = 1`, `k = 20`, `k = 50`), ĐO-L3 chỉ là số đo. ADR 0019 X5 cập nhật ở PR tài liệu riêng (mục 0) |
+| C-L11 | ADR 0019 mục 6, `ENGINE-FX-PLAN.md:140` "lavapipe + RTX" | Ngân sách ms (20 lớp ≤ 0,3 ms ở 1080p) chỉ nghiệm thu được trên RTX (nợ #116) | Merge với nhãn "ngân sách chưa nghiệm thu" (FX mục 6 cổng 4) nếu chưa có số RTX |
+| C-L12 | ADR 0019 8.1 ĐO-OOM, 8.2 điều kiện (3) | OOM thật cần GPU thật (RTX qua `gpu-run`, lịch Q7). Tạo OOM trên llvmpipe ở home1 sẽ ép RAM của một máy dùng chung | WP-LAYER có thể merge mã (PM lập lịch, `0019:843`) nhưng **chưa nghiệm thu** tới khi ĐO-OOM có số. Không chạy ĐO-OOM trên home1 |
+| C-L13 | ADR 0019 QĐ-3 (`0019:146`) và QĐ-10 (`0019:292`) | QĐ-3 nói `layers_culled` cho lớp rỗng hoặc ngoài đích. QĐ-10 ghi `layers_culled` (rỗng/ngoài đích/`opacity == 0`). ADR không nói lớp **lùi** được đếm ở bộ đếm nào | Đếm theo QĐ-10. Đề xuất phân hoạch (3.13): mỗi lớp được gặp rơi vào đúng một trong `layers`, `layers_flattened`, `layers_culled`, hoặc "lùi" (chỉ đếm `effects_skipped`). Q-L6: PM quyết 2026-12-20 theo khuyến nghị |
+| C-L14 | ADR 0019 QĐ-3 (`0019:146`): "Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng" | Câu này đúng vì `Backdrop`. Ở V1 không có `Backdrop`: lớp có hình, không nội dung, cho `out = B` (công thức `0019:134` với `C' = 0`, `N := B`), không có gì để vẽ | V1 đếm `layers_culled`, không target. Ghi trong rustdoc. WP-BACKDROP đổi khi có `Backdrop`. Q-L6: PM quyết 2026-12-20 theo khuyến nghị |
+| C-L15 | ADR 0015 QĐ-4 bước 5 "hạ chất lượng" | Lớp không hiệu ứng không có bậc hạ (QĐ-8 chỉ cho blur/backdrop bậc độ phân giải) | Thiếu chỗ ⇒ lùi cả lớp (QĐ-8 hàng `Layer`). `effects_degraded` không tăng vì lớp |
+| C-L16 | ADR 0019 X2 dùng `layer_depth()` | 4.3 không liệt kê `DisplayList::layer_depth()`; `depth()` thì đang công khai (`display_list.rs:911`) | **Q-L4 đã quyết (chủ dự án, 2026-12-20): `layer_depth()` giữ `pub(crate)`** (test X2 nằm trong crate); không công khai trong WP này |
+| C-L17 | `ENGINE-FX-PLAN.md:140`: tệp chạm `display_list.rs`, `gpu/plan.rs`, `gpu/draw.rs`; ước lượng 2,5 (2–4) V | Thêm `gpu/targets/book.rs`, `gpu/targets.rs`, `profile.rs`, `resource/mod.rs`, `error.rs`, `offscreen.rs`, `gpu/frame.rs`, `gpu/scope.rs`, shader mới `gpu/layer.wgsl`, mô hình CPU mới, và (Q-L2 (a), b9) vòng lặp `platform`/`headless` cho khung `QualityRetry`. Ước lượng 2,5 V có thể thấp | PM xem lại ước lượng sau b0 (Q-L10, PM quyết 2026-12-20) |
+| C-L18 | ADR 0017 QĐ-8 "Lớp và hiệu ứng" (`0017:447-450`), X10 "WP-LAYER sau E-D3" | Đường P hôm nay vẽ cả đích: `RenderPath::RetainedPartial => PlanPath::Partial(PixelRect::full(physical))` (`gpu/draw.rs:437`). E-D3b chưa có | Damage của lớp được **ghi** (khối nguyên, cũ ∪ mới) và kiểm qua bộ đếm damage và oracle CPU. Ảnh P bằng F bằng D được kiểm (X10 vế ảnh). Phần "P chỉ vẽ vùng hỏng" chờ E-D3b (mục 9) |
+
+## 2. Hiện trạng thật của mã (`adea5f5`)
+
+### 2.1 Bảng hiện trạng (suy ra từ mã)
+
+| Hạng mục | Có gì | Thiếu gì cho WP-LAYER |
+|---|---|---|
+| `Primitive` | `display_list.rs:689-703`: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`. `#[non_exhaustive]` | `Layer`. Thêm biến thể là cộng thêm |
+| Lồng và độ sâu | `nested` (`:707`), `nesting` (`:718`), `limit_content` (`:734`); `DisplayList { depth (:767), too_deep (:770) }`; `Drop` lặp (`:773`), `PartialEq` (`:797`), `push` kẹp (`:859`), `depth()` công khai (`:911`), `too_deep` (`:916`), `limit_depth` (`:924`), `max_clip_depth` (`:949`), `has_text` (`:965`), `iter_flat` (`:1025`). `MAX_CLIP_DEPTH` = 16 (`:36`), `MAX_SEGMENT_DEPTH` = 64 (`:75`). Hook đột biến `DEPTH_MUTATION`/`MutationGuard` (khoảng `:1591`) | `layer_depth`, `MAX_LAYER_DEPTH`, nhánh `Layer` trong mọi hàm trên |
+| Kiểu lớp | `SegmentKey(pub u64)` (`:563`), `SegmentPrimitive::new` (`:628`), `ClipGroup::new` (`:520`), `ViewportPrimitive::new` (`:479`) | `LayerPrimitive`, `LayerShape`, `CacheHint`, `push_layer` |
+| Hiệu ứng | `graphics/effect.rs`: `MAX_EFFECT_SIGMA_DP` (`:15`), `SIGMA_IDENTITY_PX` (`:26`), `BoxShadow` (`:87`) | `Effect` và tham số (hoãn sang WP-BLUR, C-L6, Q-L3) |
+| Lỗi | `Error` `#[non_exhaustive]`, có `InvalidClip`, `InvalidGradient` | `Error::InvalidEffect(String)` |
+| Biên hiệu ứng | `reach_px` = ⌈3σ⌉ (`gpu/shadow.rs:292`), `EffectBounds` (`:303-321`), `effect_chain_bounds` cho bóng rect (`:325-337`), `clip_quad` (`:341`) | Biên nội dung của cả một `DisplayList` (lượt biên, 3.6) |
+| Kế hoạch khung | `gpu/plan.rs`: `TargetRef{Surface, Transient, Persistent}`, `Load`, `Store{Store, Discard}`, `LayerIndex(u32)` ("lớp chính hoặc một viewport"), `PassWork{Draw, Copy}` (comment "WP sau thêm Downsample, Blur, Composite (C-8)"), `PassGroup{Scene, Viewport}` (`COUNT` = 2), `PassDesc` (`:85-95`), `PlanErrorKind` K1–K13, `MAX_TRANSIENTS` = 1 << 16, `Lifetimes{spans, peak_bytes}` (`span()` ghi "Người nhận: WP-BLUR"), `FramePlan::{declare, push, viewport (:306-325), draw_last_through, root_samples, root (:354-400), validate (:407)}` | Nút lớp trong kế hoạch (pass vẽ vào target lớp, `Clear` trong suốt). Có thể thêm `PassGroup::Layer` (3.5) |
+| Pool target | `TargetPool::{acquire (targets.rs:196), ensure_scene, release_idle, release_next_idle, end_frame, attach (:163)}`; `TargetKind{Viewport, Scene, MsaaAttachment}` (`targets/book.rs:184`); `FramePins` | `TargetKind::Layer` |
+| Dựng lớp | `LayerBuild` (`gpu/draw.rs:128-158`): byte rect/paint/bóng/glyph/màu/blit, đỉnh/chỉ số path, `children: Vec<ChildLayer>` phẳng, `allow_viewports`, `records_damage`, `scene_live`. `add_list` (`:1495-1712`): nhánh viewport (`:1558-1682`) xin `Demand`, thang `release_idle_attachments` → `release_idle_viewports`, thiếu ⇒ `viewports_skipped` + `over_budget`, `acquire(TargetKind::Viewport)`, `build_layer(.., false, ..)`, ghi instance blit, `BatchKind::Viewport`, `record_leaf(quad)`. `layer_flags` (`:968`), `frame_plan` (`:986-1068`), `inject_plan_fault` (`:1101`), `encode_plan` (`:1127`), `build_layer` (`:1211`), `encode_pass` (`:1265`), `record_leaf` (`:1485`). `BLIT_TINT` = [1; 4] (`:92`) | Cây lớp lồng, gốc toạ độ, hệ số opacity cho phương án lùi |
+| Ghép | `gpu/blit.wgsl`: tint thẳng đổi sang premultiplied rồi nhân cả RGBA; pipeline blend premultiplied | Opacity nhóm **không hình** dùng lại được: tint (1, 1, 1, o) cho `o · C'` premultiplied, tức `(o · C') over B` (suy ra từ mã). Mặt nạ SDF cần shader mới |
+| Bộ đếm khung | `profile.rs`: `passes` (`:252`), `effects_skipped` (`:266`), `effects_degraded` (`:270`), `shadows` (`:274`), `targets_created` (`:346`, doc ghi viewport/attachment/`R`), `transient_peak_bytes` (`:351`, doc ghi "`R` không tính"), `pinned_over_quota_bytes` (`:357`) | `layers`, `layers_flattened`, `layers_culled`, `effect_budget_bytes`, `effect_budget_probe`; sửa doc của `targets_created`, `transient_peak_bytes` |
+| Chẩn đoán | `resource/mod.rs`: `over_budget` (`:131`), `nested_too_deep` (`:136`), `effects_skipped` (`:143`), `effects_degraded` (`:149`), `paths_dropped` (`:155`), `paths_deferred` (`:159`). `ResourceBudget::default()` = 1 GiB / 1 GiB (`:97-100`) | Bốn bộ đếm `effect_budget_*` |
+| Ngân sách khung | `gpu/context.rs`: `note_transient_peak` (`:440`), `targets_created` = `created − mark` (`:501`), `drop_mark` (`:903`) | `B_eff`, bản ghi `U_k`, nhãn khung (3.11) |
+| Kết quả khung | `gpu/frame.rs:91` `out_of_memory`; `:112` (`out_of_memory || held_over_budget` ⇒ `ResourceExhausted`); `offscreen.rs:490` (OOM ⇒ `Err(Error::Budget("GPU out of memory: …"))`); `offscreen.rs:580` `set_budget` | Điểm tiêm OOM (C-L3); nối kết quả vào `B_eff` |
+| Thời gian | `time.rs`: `trait Clock` (`:23`), `SystemClock`, `ManualClock` (`:66`); `Context::request_redraw_after` (`runtime/context.rs:79`); hạn đánh thức của vòng lặp (`platform/mod.rs:476`, `runtime/scheduler.rs:78`) | Lịch `T_RETRY`, khung `QualityRetry` (C-L2) |
+| Mẫu MSAA | `samples.rs:66` `choose_samples`; `single_sample_plan` khi attachment hỏng | Số mẫu theo pass của lớp (3.9) |
+
+### 2.2 Golden và tham chiếu CPU hiện có (đếm từ tệp)
+
+- `tests/golden/`: 17 ảnh GPU (chữ, hình, viewport) cộng thư mục `cpu/`. Không ảnh nào có lớp.
+- `tests/golden/cpu/`: 21 tệp, tổng 84.000 B. Trần của test là < 100 KiB = 102.400 B (`graphics/golden_cpu.rs:832`),
+  nên còn 18.400 B (tính).
+- `graphics/golden_cpu.rs`: `CPU_TOLERANCE` = 1, `OUTLIER_LIMIT` = 64, mã hoá sRGB, tham chiếu 4 mẫu. `graphics/path_ref.rs`
+  (`compare`, `compare_masked`), `graphics/shadow_ref.rs`.
+- **Chưa có tham chiếu CPU cho ghép lớp, opacity nhóm hay mặt nạ SDF của lớp: cần mới** (b1).
+- A/B: `tests/offscreen/rt1_ab.rs` có 82 ca (58 ca `rt1_ab_images` cộng `short_pool`), chạy `--ignored`, so sha256.
+
+### 2.3 Số chưa có (chưa đo: cần home1)
+
+b0 chạy trên `main` trước mọi thay đổi, nên chỉ đo được **baseline**. Số cần mã của WP đo ở bước đầu tiên có mã đó.
+
+| Số | Bước | Ghi chú |
+|---|---|---|
+| `ε_q` của kênh alpha khi ghi target `*Srgb`, llvmpipe/WARP (kênh màu đã có 0,3997 trên llvmpipe home1, WP-PATH A.12) | b0 | Không cần lớp: bench tạm ghi rect vào target |
+| `render`, `encode_ns` và biến thiên của **S20-thẳng** (cùng nội dung S20 đặt thẳng, không `Layer`) | b0 | Baseline và độ phân giải đo, để đặt số vòng ABBA |
+| 82 sha256 của `rt1_ab` và bộ đếm có sẵn (trường tất định) của từng ca | b0 | Gốc cho I-L1 (6.3: `rt1_ab` hôm nay chỉ ghi ảnh) |
+| `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` **trước** | b0 | |
+| `size_of::<Primitive>()` **sau** khi thêm `Layer` | b2 | b2 thêm biến thể; tăng so với b0 thì nêu trong PR b2 (có thể `Box` nội dung lớp, Q cho chủ dự án) |
+| Chi phí `content_bounds` (µs mỗi lớp, mỗi lá) trên S20 | b3 | b3 thêm hàm; bench `cfg(test)` CPU |
+| `render`, `encode_ns` của S20 so S20-phẳng (`o = 1`, làm phẳng), 3 lượt × 200 khung; chi phí lượt biên trong khung | b4 | Bước đầu tiên vẽ được lớp |
+
+## 3. Thiết kế
+
+### 3.1 API công khai (chỉ mục ADR 0019 đã duyệt)
+
+**Phác thảo chữ ký, không biên dịch nguyên văn:** thân hàm lược thành `;`, thiếu `///` và `use`. Derive ghi đủ vì là
+một phần API (`Default` cần cho `#[default]`; `Copy` cần vì `cache_hint` trả theo giá trị; `Rect`, `SegmentKey` đều
+`Copy`, `geometry.rs:22`, `display_list.rs:562`). `LayerShape` KHÔNG `Copy` (#243, sửa 2026-12-22): hình path sẽ giữ
+`Arc`, bỏ `Copy` sau khi công khai là phá API.
+
+```rust
+// display_list.rs
+pub const MAX_LAYER_DEPTH: usize = 8;                 // đề xuất, Q17; chốt ở WP (không freeze)
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive] pub enum LayerShape { #[non_exhaustive] RoundedRect { rect: Rect, radius: f32 } }
+impl LayerShape { pub fn rounded_rect(rect: Rect, radius: f32) -> Result<Self, Error>; }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive] pub enum CacheHint { #[default] None, Retain(SegmentKey) }
+#[derive(Debug, Clone)]   // PartialEq viết tay như SegmentPrimitive (display_list.rs:649): Arc::ptr_eq trước, rồi so sâu
+pub struct LayerPrimitive { /* riêng tư */ }
+impl LayerPrimitive {
+    pub fn new(content: impl Into<Arc<DisplayList>>) -> Result<Self, Error>;   // vượt MAX_LAYER_DEPTH ⇒ InvalidEffect
+    #[must_use] pub fn with_shape(self, shape: LayerShape) -> Self;
+    #[must_use] pub fn with_opacity(self, opacity: f32) -> Self;                 // kẹp [0, 1], NaN ⇒ 0
+    #[must_use] pub fn with_cache_hint(self, hint: CacheHint) -> Self;
+    pub fn content(&self) -> &Arc<DisplayList>;
+    pub fn shape(&self) -> Option<&LayerShape>;
+    pub fn opacity(&self) -> f32;
+    pub fn cache_hint(&self) -> CacheHint;
+}
+// enum Primitive { …, Layer(LayerPrimitive) }
+impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
+// error.rs: Error::InvalidEffect(String)
+// profile.rs FrameStats: layers, layers_flattened, layers_culled: u32; effect_budget_bytes: Option<u64>;
+//                        effect_budget_probe: bool
+// resource/mod.rs Diagnostics: effect_budget_lowerings, effect_budget_restores,
+//                              effect_budget_probe_failures, effect_budget_floor_hits: u64
+```
+
+- Kiểu số của ba bộ đếm lớp (`u32` hay `u64`) theo tiền lệ `shadows: u32` (`profile.rs:274`); chọn ở b4.
+- **Đã quyết (mục `pub` ngoài 4.3 hoặc chưa rõ WP nào; 8.2, 2026-12-20):** `with_effects`, `effects()`, `Effect`:
+  **hoãn sang WP-BLUR** (Q-L3, chủ dự án); `DisplayList::layer_depth()`: **`pub(crate)`** (Q-L4, chủ dự án);
+  `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15, ADR 0019 QĐ-10): thêm ở b9 cùng QĐ-15 tối thiểu
+  (Q-L2 (a); Q-L5, PM); `effect_passes` (ADR 0015 QĐ-12; V1 không có pass hiệu ứng): WP-BLUR thêm (Q-L5, PM); "target
+  tái dùng" (không ADR nào có): bộ đếm `pub(crate)` cho test, không công khai (Q-L5, PM).
+- **Mục công khai sau b8** (ngoài đợt cuối b8 dưới): `effects_deficient`, `effects_retried` công khai ở b9 (bộ đếm của
+  QĐ-15 tối thiểu); `effect_budget_bytes`, `effect_budget_probe`, `Diagnostics::effect_budget_*` công khai ở b10 cùng
+  `B_eff`. Cả hai là trường cộng thêm của struct `#[non_exhaustive]` có trong ADR 0019 QĐ-10, 4.5.
+- `iter_flat` trả `Primitive::Layer` như một nút đục, không đi vào nội dung (ADR 0019 mục 7 (1), M-10).
+- Thứ tự công khai: kiểu và hàm dựng ở b2 là `pub(crate)`; mỗi mục đổi sang `pub` **cùng lúc** engine vẽ được nó **và**
+  phương án lùi của nó có test (bài học G-3 của WP-GRAD; ADR 0019 mục 9, mục 0 ở trên). Nguyên tắc áp cho **mọi tổ hợp
+  mà ứng dụng dựng được** bằng API đó, không chỉ cho từng kiểu riêng lẻ.
+  - **Một đợt, cuối b8** (layerplan-fix2 thay hai đợt b4/b5 của fix1): `MAX_LAYER_DEPTH`, `LayerPrimitive` (gồm
+    `with_shape`/`shape`), `LayerShape`, `CacheHint`, `push_layer`, ba bộ đếm lớp của `FrameStats`; cùng `SDK.md`,
+    `RELEASE_NOTES.md`, CODEMAP. b2–b8 giữ mọi mục này `pub(crate)` (trừ `Error::InvalidEffect`, b2).
+  - **Lý do.** `LayerPrimitive::new(content)` nhận một `DisplayList` bất kỳ, nên ngay khi công khai, ứng dụng dựng được:
+    lớp trong lớp tới 8 tầng, viewport trong lớp, lớp trong viewport, path trong lớp (MSAA theo pass), lớp lùi chứa lớp con
+    có target, và lớp trong khung retained (`OffscreenConfig::with_retained_target`, công khai). Hành vi và test của các tổ
+    hợp đó có ở b6 (lồng, viewport, MSAA theo pass, `layer_rebuild_keeps_child_target`), b7 (lùi lồng,
+    `fallback_parent_half_child_target_half`) và b8 (damage của lớp; đường C "chỉ chép `R`" có thật,
+    `gpu/retained/policy.rs:510`, nên damage thiếu ⇒ ảnh cũ). Công khai ở b4 như fix1 là công khai các tổ hợp chưa xác định
+    hành vi: cùng lý do fix1 đã dùng để hoãn `LayerShape` sang b5, nay áp rộng hơn. Phương án khác (đưa vẽ lồng, viewport,
+    MSAA theo pass, lùi lồng và damage tối thiểu vào b4) làm b4 (đã L) gộp b6–b8; bác bỏ.
+  - **Giá:** `macon-ui` dùng được lớp từ b8 thay vì b4. Mã b4–b7 vẫn merge được (nhãn "chưa nghiệm thu", Q-L9), có test
+    trong crate qua API `pub(crate)`.
+  - Lùi của lớp không hình cài ở b4 cho mọi loại **lá** của V1 (`alpha_scale` qua rect, viền, bóng, gradient, path, chữ),
+    test `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`
+    (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); tint viewport và tint ghép lớp con trong lớp lùi ở b6, cùng
+    lúc viewport trong lớp và lớp lồng vẽ được (`fallback_b6_viewport_and_child_scaled`); lùi lồng ở b7. b4–b5 chưa vẽ
+    `Viewport` hay `Layer` trong nội dung lớp (b4 vẽ một tầng): mọi phần tử như vậy trong nội dung lớp (dù lớp có target,
+    làm phẳng hay lùi) bị bỏ và đếm ở bộ đếm `pub(crate)` `nested_in_layer_skipped` (như viewport trong viewport hôm nay,
+    `gpu/draw.rs:1559-1563`); test `layer_b4_skips_nested_content`; b6 bỏ hạn chế, bộ đếm và test này. Khi công khai ở b8,
+    mọi đường lùi đã có test.
+
+### 3.2 Phạm vi V1 và những gì KHÔNG làm
+
+Làm: `Primitive::Layer`; nhóm vẽ vào target tạm và ghép một lần với opacity; biên nội dung; clip của lớp (giao clip cha,
+scissor nguyên pixel); hình `RoundedRect` có mặt nạ SDF; lớp làm phẳng; lớp rỗng, ngoài đích, `opacity == 0` không tạo
+target; lồng tới `MAX_LAYER_DEPTH`; lớp trong viewport và viewport trong lớp; MSAA theo pass; damage khối nguyên; ngân
+sách và thang từ chối; phương án lùi; `B_eff`; bộ đếm; `CacheHint` lưu mà không dùng.
+
+KHÔNG làm ở V1:
+- Mọi `Effect` (`Blur`, `DropShadow`, `ColorMatrix`, `Noise`, `Backdrop`, `Refraction`), `with_effects`, `effects()`
+  và pass hiệu ứng: **hoãn sang WP-BLUR** (Q-L3, chủ dự án 2026-12-20). Không mở rộng phạm vi sang Blur/Glass.
+- Dùng `CacheHint` (WP-FXCACHE). `LayerCache` không có mục nào; bước 2 của thang từ chối không có gì để đuổi.
+- Hình khác `RoundedRect` (path, squircle), clip path.
+- Biến đổi (transform), chế độ trộn khác src-over.
+- Tách pass cha để đỉnh bộ nhớ chỉ bằng chuỗi sâu nhất (C-L1 (B); tái sử dụng target sau V1, #174).
+- Target `Rgba16Float`.
+- Giữ nội dung target lớp qua khung (pool chỉ dùng lại **texture**, không dùng lại nội dung).
+- Đường P chỉ vẽ vùng hỏng (E-D3b).
+- Web: chạy trên trình duyệt, thứ tự kết quả đảo (X15 (d), X18 (6)) chờ E-W1b. V1 chỉ giữ biên dịch `wasm32`.
+- Số ms trên RTX (#116), chốt `α` (WP-BLUR chốt nếu WP-LAYER chỉ báo số).
+- Chuyển pool target sang `ResourceLedger` (C-L4). Viewport trong viewport (C-L7).
+
+### 3.3 Mô hình dữ liệu và độ sâu (X2)
+
+- `LayerPrimitive { content: Arc<DisplayList>, shape: Option<LayerShape>, opacity: f32, cache_hint: CacheHint,
+  depth: usize }`. Dự trữ trường `effects` riêng tư, rỗng, để WP-BLUR thêm mà không đổi bố cục `Primitive` (`Effect`
+  hoãn sang WP-BLUR, Q-L3).
+- `DisplayList` thêm `layer_depth` (`pub(crate)`, Q-L4; số lớp lồng lớn nhất trên một đường, xuyên `Clip`, `Segment`, `Viewport`), cập nhật
+  trong `push` cùng chỗ với `depth`, tính lại khi `limit_content` kẹp bỏ lệnh.
+- `DisplayList` thêm `layer_count: u32` (số primitive `Layer` trong cây, đệ quy qua `Clip`, `Segment`, `Viewport`,
+  `Layer`), cập nhật trong `push` cùng chỗ với `layer_depth` (nội dung viewport gán thẳng: tính ở `push`), tính lại khi
+  `limit_content` kẹp. Chỉ dùng cho danh tính lớp của R-L (3.12); `pub(crate)`. **Tràn (layerplan-fix5, review r5):**
+  mọi phép cộng là `saturating_add` (lớp: `1 + content.layer_count`; `Clip`, `Segment`, `Viewport`: `content.layer_count`),
+  nên `layer_count = min(số Layer thật, u32::MAX)` (bất biến "đúng hoặc bão hoà": tổng của các số đúng-hoặc-bão-hoà có
+  một số hạng bão hoà thì bão hoà, ngược lại đúng). Tràn đạt được rẻ nhờ `Arc` dùng chung: 16 lần `push_layer` cùng một
+  `Arc` mỗi tầng, 8 tầng (128 primitive) cho `Σ 16^k` (k = 1..8) = 4.581.298.448 > `u32::MAX` (tính); 7 tầng cho
+  286.331.152 (đúng). Test b2 `layer_count_saturates_shared_arc` khẳng định cả hai số (kể cả sau `limit_content`).
+- `LayerPrimitive::new`: `content.layer_depth() + 1 > MAX_LAYER_DEPTH` ⇒ `Error::InvalidEffect`, list không đổi.
+- `Primitive::nesting` của `Layer` = `1 + content.depth`; `limit_content` kẹp nội dung bằng `Arc::make_mut`; `nested()`
+  trả nội dung lớp (cho `has_text`, `Drop` lặp, `Debug`, `==`, `Clone`); `max_clip_depth` đi xuyên lớp.
+- `ViewportPrimitive.content` công khai: độ sâu lớp của viewport tính ở `push`, từ `content.layer_depth()` lúc đó (ca gán
+  thẳng trước `push_viewport` trong X2).
+- `LayerShape::rounded_rect`: rect không hữu hạn hoặc rộng/cao `<= 0` ⇒ `InvalidEffect`; bán kính NaN ⇒ 0, kẹp
+  `[0, min(w, h)/2]`.
+- Hook `DEPTH_MUTATION` của E-D1 thêm năm biến thể của X2 (6.5).
+
+### 3.4 Quyết định cho mỗi lớp lúc vẽ: bảng D-L (nguồn duy nhất)
+
+layerplan-fix3 thay văn xuôi của bản trước (bước 1–5 ở đây, cộng các câu lặp lại ở 3.6, 3.8, 3.10, 3.13, 3.14, I-L3)
+bằng **một** bảng. Ba vòng review (r1–r3) mỗi vòng lộ thêm một ca văn xuôi không phủ hoặc cho hai kết quả; mục khác chỉ
+tham chiếu dòng của bảng này, không nhắc lại điều kiện.
+
+**Ký hiệu.** Lớp `L` có cha `P` (gốc, viewport hay lớp khác), clip tổ tiên `K` (pixel, đã giao), đích `D`, scale `s`.
+Mọi biên là hộp pixel, làm tròn ra ngoài, toạ độ khung.
+
+- `o`: opacity đã kẹp lại lúc vẽ, ba lớp giá trị `o == 0`, `0 < o < 1`, `o == 1`.
+- Hình: không hình; "rect lưới" (`RoundedRect` bán kính đã kẹp đúng 0, bốn cạnh nhân `s` là số nguyên chính xác); hình
+  khác. `S` = hộp pixel của hình (không hình ⇒ cả mặt phẳng). `SKD = S ∩ K ∩ D`.
+- `F` (làm phẳng được) := `o == 1`, không hiệu ứng, và (không hình hoặc rect lưới).
+- `E_p`, `E_t`, `có chữ`: kết quả của lượt biên (3.6), kiểu `ContentBounds` dưới. `V_p = E_p ∩ SKD`, `V_t = E_t ∩ SKD`.
+- `V` := hộp bao của `V_p ∪ V_t` (rỗng khi và chỉ khi cả hai rỗng). **Không** lấy `(E_p ∪ E_t) ∩ SKD` như bản trước: hộp
+  bao của hợp phủ cả khe giữa hai phần, nên có thể khác rỗng khi cả hai phần đều nằm ngoài `SKD` (mô hình A.7 tìm ra; test
+  `layer_bounds_union_of_clipped_parts`, PL-50).
+- `I`: mực thật sau dựng, giao `SKD` (3.6 "Mực có hiệu lực"). `V' = (V ∪ I) ∩ SKD`.
+- `pre_ok` := `kiểm(V)` ở 3.6 (i); `fin_ok` := `kiểm(c)` ngay trước `acquire` ở (iii)/(iv), `c` = cỡ target cuối (`V`
+  hoặc `V'`). `kiểm` là **một** hàm, định nghĩa duy nhất ở 3.8 (thang đủ bước T, 0–4, gồm thả mục rảnh và bỏ `R`; không
+  `acquire`). Bản fix3 ghi `pre_ok` là "bước 0–1 cộng `TooLarge`", trái 3.8 (review r4). `V = ∅` ⇒ không kiểm trước (cỡ 0
+  luôn vừa).
+- Ô rảnh cùng mô tả trong pool, tràn lần hai (`I₂ ⊄ V'`): chỉ đổi bộ đếm phụ, không đổi kết cục.
+
+**Kiểu dữ liệu và hàm thuần.** Module mới `gpu/layer_decide.rs` (thuần dữ liệu, không wgpu, `pub(crate)`):
+
+```rust
+pub(crate) struct ContentBounds {          // giai đoạn A, từ content_bounds (3.6), trước mọi lần dựng
+    pub(crate) proven: Option<PixelBox>,          // E_p
+    pub(crate) text_estimate: Option<PixelBox>,   // E_t
+    pub(crate) has_text: bool,                    // có lá chữ có glyph (đệ quy qua Clip, Segment, Layer; không qua Viewport)
+}
+pub(crate) enum Ink { NotBuilt, Built(Option<PixelBox>) }   // giai đoạn B/C, từ LayerBuild.ink giao SKD
+pub(crate) struct LayerFacts { bounds: ContentBounds, ink: Ink, /* o, hình, SKD, pre_ok, fin_ok, đã dựng lại */ }
+pub(crate) enum Step { Cull, Flatten, Fallback, Build { v: Option<PixelBox> }, Acquire { rect: PixelBox },
+                       Rebuild { v2: PixelBox } }
+pub(crate) fn decide(facts: &LayerFacts) -> Step;
+```
+
+Giai đoạn xác định mực (dựng nội dung, đọc `ink`) tách khỏi quyết định cấp target: `decide` gọi lần một với
+`Ink::NotBuilt` (giai đoạn A, trả `Cull`/`Flatten`/`Fallback`/`Build`), sau khi dựng gọi lại với `Ink::Built` (giai đoạn
+B, trả `Cull`/`Acquire`/`Fallback`/`Rebuild`), sau khi dựng lại gọi lần ba (giai đoạn C, trả `Acquire`/`Fallback`). Mã
+vẽ không tự quyết ngoài `decide`.
+
+**Bảng D-L.** Đặt `G` := `o > 0`, `SKD ≠ ∅`, (`V_p ≠ ∅` hoặc có chữ), không `F` (lớp cần target). Điều kiện các dòng loại
+trừ nhau từng đôi (không dựa vào thứ tự đọc).
+
+| Dòng | Giai đoạn | Điều kiện | Kết cục | Số lần dựng | Target | Bộ đếm | Lá damage (3.14) | Test |
+|---|---|---|---|---|---|---|---|---|
+| L1 | A | `o == 0` | cull | 0 | — | `layers_culled` | `None` | `layer_cull_opacity_zero` (b4) |
+| L2 | A | `o > 0`, `SKD = ∅` | cull | 0 | — | `layers_culled` | `None` | `layer_cull_outside_clip` (b4; ca có hình ở b5) |
+| L3 | A | `o > 0`, `SKD ≠ ∅`, `V_p = ∅`, không chữ | cull | 0 | — | `layers_culled` | `None` | `layer_cull_empty_content` (b4; hình không nội dung, C-L14, ở b5) |
+| L4 | A | `o > 0`, `SKD ≠ ∅`, (`V_p ≠ ∅` hoặc có chữ), `F` | làm phẳng: nội dung vẽ thẳng vào `P` như `ClipGroup` (scissor = hộp hình nếu có) | 1 (vào `P`) | — | `layers_flattened` | `ink ∩ S ∩ K` | `layer_flatten_matches_direct` (I-L2, b4), `layer_text_estimate_outside_clip_flattened` (b4) |
+| L5 | A | `G`, `V ≠ ∅`, `pre_ok` sai | lùi trước dựng (3.10) | 1 (vào `P`, `alpha_scale`) | — | `effects_skipped`; `layer_denials` (i) | `ink ∩ S ∩ K` | `fallback_b4_real_budget_denied`, `fallback_b4_budget_denied_matches_scaled_direct` |
+| L6 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I = ∅` | cull sau dựng: bỏ byte instance | 1 (bỏ) | — | `layers_culled` | `None` | `layer_text_estimate_outside_clip_not_culled` (ca phụ, `V = ∅`), `layer_text_estimate_inside_clip_ink_outside_culled` (`V ≠ ∅`) |
+| L7 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊆ V`, `fin_ok` | `acquire` cỡ `V` | 1 | `V` | `layers`, `passes` +1, `targets_created` +1 nếu không có ô rảnh | `V` | golden `layer_opacity_*` (X5), `layer_texel_edges_exact`, `layer_bounds_union_of_clipped_parts`, `layer_content_larger_than_shape` (b5; `layer_rebuilds == 0`) |
+| L8 | B | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊆ V`, `fin_ok` sai | lùi sau dựng: lá riêng phát lại vào `P` | 1 + phát lại | — | `effects_skipped`; `layer_denials` (iii) | `ink ∩ S ∩ K` | `fallback_after_build_denied` (b4), biến thể (iii) của `msaa_flag_follows_fallback_child` (b6) |
+| L9 | C | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊄ V`, `fin_ok` (cỡ `V'`) | dựng lại một lần rồi `acquire` cỡ `V'` | 2 | `V'` | `layers`, `passes` +1, `layer_rebuilds` +1, `layer_overflow_after_rebuild` +1 nếu tràn lần hai, `targets_created` như L7 | `V'` | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target`, `layer_text_estimate_outside_clip_not_culled` (ca chính); `layer_content_larger_than_shape` đi dòng này **chỉ** khi áp đột biến PL-24/PL-40 (ca chuẩn là L7) |
+| L10 | C | `G`, (`V = ∅` hoặc `pre_ok`), `I ≠ ∅`, `I ⊄ V`, `fin_ok` sai | dựng lại một lần rồi lùi | 2 + phát lại | — | `effects_skipped`; `layer_rebuilds` +1; `layer_denials` (iv) | `ink ∩ S ∩ K` | `layer_rebuild_budget_fits_v_only` |
+
+Ràng buộc của đầu vào hợp lệ (dùng khi đếm tổ hợp, không dùng trong điều kiện dòng): không chữ ⇒ `E_t = ∅`; `SKD = ∅` ⇒
+`V_p = V_t = ∅`; `I = ∅` ⇒ `I ⊆ V`; `V = ∅` và `I ≠ ∅` ⇒ `I ⊄ V`; không chữ ⇒ `I ⊆ V_p` (biên đã chứng minh bảo thủ).
+Nếu ràng buộc cuối bị vi phạm (lỗi của lượt biên), bảng vẫn cho đúng một dòng (L9 hoặc L10: dựng lại).
+
+**Kiểm bảng (tính, A.7).** Mô hình Python vét cạn 12 đầu vào (3 × 3 × 2^10 = 9.216 tổ hợp thô, 2.448 hợp lệ): mọi tổ hợp,
+kể cả 6.768 tổ hợp vi phạm ràng buộc, khớp **đúng một** dòng; mọi dòng có tổ hợp. Cài đặt thứ hai, viết độc lập theo thủ
+tục của 3.6 với hình học hộp nguyên (không đi qua đầu vào bool), so trên 100.000 ca ngẫu nhiên: 0 ca lệch (kết cục, số lần
+dựng, hộp target). Cùng 100.000 ca chạy với văn xuôi r2 nguyên văn: 8.796 ca khác bảng, ba nhóm: (a) `V = ∅`, có chữ, `F`
+(văn xuôi r2 cho cull/`acquire`/lùi theo bước 3, bảng cho làm phẳng; review r3), (b) `V ≠ ∅`, `I = ∅` (văn xuôi r2
+đi tiếp tới `acquire` hoặc lùi thay vì cull; review r3), (c) cùng kết cục nhưng target hoặc kết quả ngân sách khác do `V` lấy hộp bao của
+`E_p ∪ E_t` trước khi giao (mới, fix3).
+
+**Bỏ hai mâu thuẫn r3.** Làm phẳng (L4) quyết ở giai đoạn A, trước khi biết mực: lớp `F` không có target nên không có gì
+để tràn; mực ngoài clip bị scissor của `P` cắt. Vì vậy lớp `o == 1` không hình mà ước lượng chữ nằm ngoài clip được làm
+phẳng (`layers_flattened == 1`), không dựng thử. `I = ∅` được kiểm **trước** `I ⊆ V` (L6 trước L7), nên lớp có
+`V ≠ ∅` mà mực thật rỗng cũng bị cull sau dựng.
+
+`K` của lớp con = `K` của cha ∩ hộp hình `S` của cha (nếu có) ∩ clip trong nội dung cha, toạ độ khung. `K` của con
+**không** giao `V` của cha, nên quyết định của con không phụ thuộc `V` hay gốc `g` của cha (cần cho dựng lại, 3.6).
+
+Mọi đầu vào của D-L chỉ phụ thuộc list, scale, clip, đích, trạng thái ngân sách và mực thật sau dựng, đều tất định; tập
+lớp có target và cỡ của chúng dự đoán được (I-L6a). `targets_created` còn phụ thuộc ô rảnh của pool đầu khung (I-L6b).
+Test CPU `layer_decision_table_exhaustive` (b3, trên `gpu/layer_decide.rs`) là bản Rust của A.7: vét cạn mọi tổ hợp,
+khẳng định đúng một dòng và bằng một cài đặt thủ tục viết riêng trong test.
+
+### 3.5 Cây target, thứ tự pass, gốc kế hoạch
+
+- `LayerBuild.children` đổi thành cây nút `Viewport | Layer`. Mỗi nút có `LayerBuild` riêng. Trải phẳng theo thứ tự
+  **hậu tố** vào danh sách lớp đã dựng: con trước cha, anh em theo thứ tự trong list.
+- `frame_plan` (`gpu/draw.rs:986-1068`): mỗi nút có target sinh một pass `Draw` vào target của nó, `Load::Clear`
+  (trong suốt), `Store::Store`, rồi pass của cha, rồi gốc. Ghép là một lệnh vẽ trong pass của cha (như blit viewport),
+  không có pass `Composite` riêng ở V1. Mỗi lớp có target thêm đúng 1 pass (`passes`).
+- `PassGroup`: thêm `Layer` để nhóm timestamp (ADR 0015 QĐ-12) không trộn pass lớp vào `Viewport`. `COUNT` thành 3; số
+  query theo nhóm có trần (`gpu_passes_untimed`) nên cần kiểm ở b3 (chưa kiểm).
+- `LayerIndex` vẫn là chỉ số trong danh sách hậu tố; comment "lớp chính hoặc một viewport" sửa thành "lớp chính, một
+  viewport hoặc một lớp". Chỉ lớp có target có `LayerIndex`, nên nó **không** là danh tính của lịch thử lại (3.12 dùng
+  `LayerOrdinal`).
+- `validate` (K1–K13) không đổi luật. Thêm ca test: target lớp đọc sau lần ghi cuối, không pass nào đọc và ghi cùng
+  target.
+- `Lifetimes::peak_bytes` tính cả target lớp ⇒ `transient_peak_bytes`. Mô hình CPU độc lập (6.4) tính đỉnh từ **cây**
+  (không gọi `Lifetimes`).
+
+### 3.6 Gốc toạ độ và lượt biên
+
+- **Hộp dựng** `W` của một lần dựng: `W = V` khi `V ≠ ∅`; `W = SKD` khi `V = ∅` (chỉ xảy ra khi có chữ; `SKD ≠ ∅` vì lớp
+  thuộc `G` của D-L), nên `W` không bao giờ rỗng (review r4: bản trước cho cỡ đích = cỡ `V` = 0 ở lần dựng đầu); lần dựng
+  lại dùng `W = V'`. `W` chỉ là khung toạ độ của lần dựng, không cấp target: target cuối vẫn cỡ `T_L` (`V` hoặc `V'`, D-L, 3.7).
+  **Gốc** `g` = góc trên-trái của `W`, số nguyên pixel. Mọi lá trong nội dung lớp được ghi với toạ độ pixel trừ `g`
+  **sau** khi nhân scale. Cỡ đích trong instance (NDC) = cỡ `W`; scissor kẹp vào `W`.
+- **Miền và điều kiện chính xác của phép trừ** (bản trước ghi "chính xác khi toạ độ < 2^24": quá rộng, ví dụ
+  `0,25 − 8.388.608 = −8.388.607,75` không biểu diễn được trong `f32`). Miền: `V ⊆ D` và cạnh đích ≤
+  `max_texture_dimension_2d` (`offscreen.rs:683`; mặc định WebGPU 8.192), nên `0 ≤ g ≤ 2^13` mỗi trục. Với `x` là `f32`,
+  `|x| < 2^24`, `g` nguyên trong miền đó:
+  - `x ≥ g`: `ulp(x) ≤ 1` nên `g` là bội của `ulp(x)`; hiệu là bội của `ulp(x)` và `0 ≤ x − g ≤ x`, nên biểu diễn được:
+    **chính xác**;
+  - `g/2 ≤ x < g`: bổ đề Sterbenz: **chính xác**;
+  - `x < g/2` (mép nằm trước gốc lớp hơn `g/2` px, kể cả toạ độ âm): **có thể làm tròn**, ví dụ `0,1 − 8.191` cần 13 bit
+    phần nguyên cộng phần lẻ của `0,1f32`. Sai số ≤ `ulp(x − g)/2`, ≤ 2^-10 px khi `|x − g| < 2^14`. Mép đó nằm ngoài
+    target hơn `g/2` px, nhưng shader rect tính tâm và nửa cỡ từ hai mép (`rect.wgsl:28-33`), nên sai số lan sang mép
+    thấy được cùng cỡ.
+  Điều kiện cần thật sự cho phép so **từng byte** giữa target lớp và vẽ thẳng là mạnh hơn: shader không bất biến tịnh tiến
+  chính xác ngay cả khi phép trừ chính xác (`rect.wgsl:28-33` nới 1 px, tính tâm `x + w/2` và `local = pos − tâm` theo toạ
+  độ tuyệt đối; NDC chia cho cỡ đích, khác giữa `D` và `V`), nên độ phủ mép có phần lẻ lệch cỡ `ulp` của toạ độ (≤ 2^-10
+  px trong miền), đủ lật một lần làm tròn 8 bit. Vì vậy: khẳng định từng byte **chỉ** cho mép nguyên pixel
+  (`layer_texel_edges_exact`, golden mép bội 2 dp, lùi với cha là gốc `g = 0`); mép có phần lẻ dùng mô hình khoảng (độ
+  phủ `f64`, `ε_q` của 6.1 hấp thụ lệch nhỏ) và chữ dùng `T_d` ± 1 (6.1, 6.4).
+- **Test** `layer_texel_edges_exact` (b4; bản trước chỉ nêu tên, không định nghĩa): canvas 64 × 32 dp nền trắng, scale 1,
+  lớp `o = 0,5` không hình chứa rect đục `(220, 40, 40)` [10, 6]–[30, 26] dp (mép nguyên pixel, `V` = [10, 6]–[30, 26]
+  px, `g` = (10, 6)). Kỳ vọng: target lớp (đọc qua móc) bằng **từng byte** vùng `V` của cùng rect vẽ thẳng trên nền
+  trong suốt (mép nguyên nên không có lệch tịnh tiến của 3.6); ảnh cuối theo G-L2 (bề rộng 0); hàng và cột biên trong `V`
+  đổi, hàng và cột ngay ngoài `V` không đổi (blit lấy đúng một texel, 3.7). Đột biến gốc lệch 1 pixel (PL-6: instance
+  trừ `g + (1, 0)`, nên mọi lá dời **sang trái** 1 px trong toạ độ target) làm cột trái của rect (x = 10 px) rơi ra ngoài
+  target (bị cắt) và cột biên **phải** của target (x = 29 px) trong suốt ⇒ đỏ (review r5: bản trước ghi ngược chiều).
+- **Test** `layer_fractional_coords` (b4): lớp `o = 0,5` không hình, oracle G-L2 và I-L5, bốn ca: (a) mép rect phân số
+  ngay ngoài clip nguyên (bản trước gọi "biên clip phân số" dù clip nguyên pixel; review r5): scale 1,25, `Clip`
+  [32, 8]–[64, 40] dp (= [40, 10]–[80, 50] px, nguyên), rect [31,9; 12,3]–[50,1; 30,7] dp (mép trái 39,875 px,
+  ngay ngoài clip, `g.x` = 40, `x ≥ g/2`); (b) gốc lớn: offscreen 8.192 × 64 px, scale 1, `Clip` [8.000, 0]–[8.192, 64]
+  dp chứa lớp với rect [8.003,25; 16,5]–[8.100,75; 40,25] dp (`E` làm tròn ra ngoài nên `g.x` = 8.003, `x ≥ g`); (c) toạ
+  độ âm và `x < g/2`: `Clip` [16, 0]–[48, 32] dp chứa lớp với rect [−10,75; 4,25]–[20,5; 30,75] dp (`g.x` = 16), và ca
+  gốc lớn của (b) với rect từ `x = 0,1` dp tới 8.100 dp (`g.x` = 8.000, phép trừ làm tròn, tính bằng `struct` trong
+  Python: `0,1f32 − 8.191` không biểu diễn được); (d) clip có cạnh phân số thật (layerplan-fix5): scale 1,25, `Clip` gốc
+  (32,3; 8,5) dp cỡ (31,7; 32,3) dp (= gốc (40,375; 10,625), cỡ (39,625; 40,375) px), rect [30, 6]–[70, 46] dp phủ quá
+  clip. `K` theo đúng quy tắc scissor có sẵn `PixelRect::from_clip` (`gpu/clip.rs:34-45`: gốc `round`, cỡ `ceil`): `K` =
+  [40, 11]–[80, 52] px (tính bằng `struct` `f32`; mọi giá trị cách điểm làm tròn ≥ 0,125 px), nên `V = K`, `g` =
+  (40, 11), target 40 × 41. Hàng 51 px nằm ngoài mép dưới thật của clip (40,8 dp = 51,0 px) nhưng trong `K`: được vẽ,
+  như `ClipGroup` hôm nay; hàng 52 không đổi. Mô hình CPU tính `K` bằng cài đặt riêng của cùng quy tắc.
+  Kỳ vọng mọi pixel trong khoảng, pixel ngoài `Out(L)` (ở đây `V`, L7) không đổi, `layer_overflow_after_rebuild == 0`, và
+  (không chữ: mực nằm trong `E_p`, D-L L7) `layer_rebuilds == 0` ở mọi ca. Ca (b) còn đọc `V` của giai đoạn A qua móc bản
+  ghi lớp và khẳng định `g.x == 8003` **trước** khi kiểm ảnh; ca (d) khẳng định `g == (40, 11)` và target 40 × 41 trước ảnh.
+  Đột biến làm tròn góc trên-trái của `E_p` vào trong (PL-43) cho `V.x0` = 8.004 ở ca (b); mực cột 8.003 (rect phủ 0,75)
+  khi đó nằm ngoài `V`, nên lớp đi L9 và dựng lại với `V'` (góc 8.003): ảnh cuối **có thể đúng** (review r4; bản trước
+  dự đoán "cột 8.003 mất" là sai). Đỏ vì `g.x == 8004` và `layer_rebuilds == 1`, không vì ảnh. Đột biến "`K` của lớp làm
+  tròn biên clip ra ngoài (`floor`/`ceil` từng cạnh) thay quy tắc scissor" (PL-56) cho ở ca (d) `K` = [40, 10]–[80, 51] px
+  (cạnh phải 80,0 và dưới 51,0 px chính xác trong `f32`, tính): cùng cỡ 40 × 41 nhưng `g.y` = 10 và hàng 51 không được
+  vẽ ⇒ đỏ. Đột biến gốc lệch 1 pixel (PL-6) làm mép lệch 1 px ở mọi ca ⇒ đỏ.
+- Gradient dùng `encode_translated` có sẵn (WP-PATH). Path: NDC tính với gốc và cỡ của target lớp. Scissor của clip
+  trong lớp trừ `g` rồi kẹp vào `W` (hộp dựng; bằng target ở lần dựng cuối). Bản ghi damage (nếu có) cộng lại `g` (3.14).
+- **Lượt biên** (mới, CPU, không wgpu): `content_bounds(list, s, K) -> ContentBounds` (kiểu ở 3.4: `E_p`, `E_t`, cờ có
+  chữ; mực thật `I` không thuộc lượt này mà đến từ lần dựng, `Ink` của 3.4). Bản trước trả `Option<PixelRect>`, một biên,
+  không phân biệt được hai trường hợp cùng `None` (review r3). Bảo thủ:
+  - rect: quad của hình hợp quad bóng từ `rect_shadow_bounds` (`gpu/effect_bounds.rs`, WP-BLUR bl2 chuyển từ `effect_chain_bounds` của `gpu/shadow.rs:325`), vào `E_p`; caller là `gpu/layer_bounds.rs`;
+  - path: hộp bao lưới, như WP-PATH mục 9, vào `E_p`;
+  - chữ: hộp layout (góc trên-trái = `TextPrimitive::origin`, `display_list.rs:419-420`) cộng lề 1 em (nhắm bảo thủ cho
+    dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vào `E_t` (**ước lượng**, không bao giờ tự nó gây cull: D-L chỉ cull
+    theo `V_p` khi không có chữ); đặt `has_text` nếu lá có glyph;
+  - viewport: rect của viewport, vào `E_p` (chữ trong viewport bị rect của viewport chặn, không đặt `has_text`);
+  - clip: giao `E_p` và `E_t` của nội dung với scissor của clip;
+  - segment: đệ quy;
+  - lớp lồng: `o_con == 0` góp rỗng; ngược lại đệ quy, `E_p(con) ∩ S(con)` vào `E_p`, `E_t(con) ∩ S(con)` vào `E_t`,
+    `has_text` hợp (bản trước ghi "lớp lồng dùng chính `V` của nó", nhưng `V` của con chỉ có sau quyết định của con).
+- **Mực của lá trong lớp (mới).** `LayerBuild` thêm `ink: Option<PixelBox>`: hợp biên pixel (toạ độ khung, qua
+  `quad_box`, đã cắt theo clip của lá) của mọi lá phát vào build này (kể cả lá của lớp con làm phẳng hoặc lùi), cộng quad
+  ghép (target cuối `T_L` của con, 3.7) của mỗi lớp con có target. Mực **không** cắt theo `W`: phép kẹp scissor vào `W` chỉ áp cho lệnh vẽ,
+  sau khi mực đã ghi. Cắt theo `W` thì `I ⊆ V` luôn đúng và tràn không bao giờ được phát hiện (PL-52). `I` giao `SKD`
+  ở bước sau, nên `W = SKD` của lần dựng đầu không làm mất phần mực có hiệu lực.
+  Tính **bất kể** `records_damage`: hôm nay `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ gọi closure `ink` khi
+  `records_damage`, mà nội dung lớp dựng với `records_damage = false` (3.14), nên không dùng lại nguyên trạng được.
+- **Mực có hiệu lực** `I = ink ∩ S ∩ K ∩ D`, `S` = hộp pixel của hình (làm tròn ra ngoài; không hình ⇒ `S` là cả mặt
+  phẳng). Mực ngoài `S` bị mặt nạ (hoặc scissor khi lùi) xoá, nên không làm lớp lớn ra. **Tràn** khi `I ⊄ V`; khi đó
+  `V' = (V ∪ I) ∩ S ∩ K ∩ D`. Hai vế của hợp đều đã nằm trong `S ∩ K ∩ D` (`V` theo định nghĩa ở 3.4); ghi đủ phép giao
+  để cài đặt không bỏ sót `S`.
+- **Trình tự cấp target của lớp** (khác viewport: viewport `acquire` trước khi dựng con, `gpu/draw.rs:1619`). Chỉ áp cho
+  lớp `G` của D-L (3.4); điều kiện rẽ nhánh ở mỗi bước là dòng của D-L, không lặp lại ở đây:
+  - (i) Kiểm trước (D-L L5) khi `V ≠ ∅`: `pre_ok = kiểm(V)` (3.8, đủ thang), **không** `acquire`, không pin gì. `V = ∅` (chỉ xảy ra khi có chữ): không kiểm; dựng với `W = SKD` (cỡ tạm khác 0, không cấp target).
+  - (ii) Dựng nội dung vào `LayerBuild` mới với gốc `g`. Lớp con gặp trong nội dung được quyết định và dựng **trọn** (kể cả
+    dựng lại và `acquire` của chính nó) trước khi trả về. `pending_instance` giữ byte đã dựng của cha trong lúc dựng con,
+    như nhánh viewport (`gpu/draw.rs:1633-1647`). Rồi đọc `I` và gọi `decide` giai đoạn B: L6 (`I = ∅`, cull, bỏ byte),
+    L7/L8 (`I ⊆ V`), hoặc (iv).
+  - (iii) L7/L8: `fin_ok = kiểm(V)` (con đã tiêu ngân sách trong (ii)) rồi `acquire(TargetKind::Layer)`. Đây là lần pin duy nhất của lớp.
+  - (iv) Tràn (L9/L10): dựng lại **một lần** với `V'`, gốc `g'`. **Không có target cũ** vì (i) không `acquire` (`FramePins` không có
+    thao tác bỏ pin: `gpu/targets/book.rs:221` chỉ có `insert`, nên target đã pin sẽ giữ chỗ tới hết khung). Byte instance
+    của lần một bị bỏ (vector CPU, chưa upload). Nút con đã dựng **giữ nguyên**: không dựng lại, không `acquire` lại,
+    không đếm lại; lần hai chỉ ghi lại instance ghép của chúng với gốc `g'`, theo thứ tự gặp. Lá riêng của lớp ghi lại ở
+    chế độ **phát lại**: bộ đếm đã cộng ở lần một (`primitives`, `nested_too_deep`, `over_budget` của chữ, đếm cache
+    layout) không cộng lần nữa; glyph đã vào atlas ở lần một nên không tải lại (suy ra từ mã, kiểm ở b4). Rồi `fin_ok =
+    kiểm(V')` (giai đoạn C) và `acquire`.
+  - (v) Kiểm ở (iii) hoặc (iv) thất bại (`B_eff`, `Demand`, `TooLarge`; L8, L10) ⇒ lùi (3.10): lá riêng phát lại vào cha với
+    `alpha_scale` (vẫn không đếm lại); nút con giữ target của nó và ghép vào cha với hệ số kế thừa (3.10). Lớp đếm là lùi,
+    không vào `layers`.
+  - (vi) Lần hai vẫn tràn: không xảy ra với cài đặt đúng (lá riêng tất định, con không đổi). Không `debug_assert` (panic
+    trong mã sản phẩm che oracle của kit, 6.5): bộ đếm `pub(crate)` `layer_overflow_after_rebuild` +1, cắt theo `V'`
+    (scissor = target), giống nhau ở debug và release. Helper test chung của mọi test lớp GPU khẳng định bộ đếm này bằng
+    0.
+- Bộ đếm `pub(crate)` `layer_rebuilds` (+1 mỗi lần (iv)); test khẳng định bằng 0 trên cảnh golden. `passes`,
+  `transient_peak_bytes` và số target logic chỉ thấy target cuối (mỗi lớp có target đúng một target; `targets_created`
+  cũng vậy khi pool rỗng, I-L6b), nên mô hình CPU (6.4) vẫn đúng khi được cho `V'`: ca ép dựng lại đưa `V'` cho mô hình qua móc test; ca ngẫu nhiên không chữ khẳng định
+  `layer_rebuilds == 0`. Móc `#[cfg(test)]` `BOUNDS_SHRINK_PX` thu `E_p` và `E_t` lại `k` px để ép tràn tất định (tham số: cạnh
+  bị thu, mặc định cạnh phải, hoặc cạnh trái và trên; bộ chọn lớp của 3.12, mặc định mọi lớp); móc
+  `#[cfg(test)]` `TEXT_BOUNDS_SHIFT_PX` dời riêng `E_t` (ước lượng chữ) để mô phỏng phông có mực ngoài ước lượng. Móc
+  `#[cfg(test)]` **bản ghi lớp**: mỗi lớp của khung ghi danh tính (3.12), con trỏ nội dung (`Arc::as_ptr`), dòng D-L,
+  `V`, target cuối `T_L` (3.7), quad ghép (toạ độ khung) và hộp dựng `W` của từng lần dựng, biên kết quả `Out(L)` (I-L5);
+  mọi test đọc `V`, `W`, `g`, target, quad hay `R'` qua móc này.
+- **Test dựng lại** (b4, trừ ca có hình ở b5 và ca có lớp con ở b6, khi lồng vẽ được). Mọi ca chạy trên offscreen mới, nội dung không viewport, không path,
+  `retained_target = false`, và khẳng định trước khung đo rằng pool không có ô rảnh (3.10, `fallback_b4_real_budget_denied`):
+  ngân sách tính tay chỉ có nghĩa khi thang thả không thu hồi được gì, và `targets_created` khi đó bằng số target logic
+  (I-L6b). "Byte đang giữ" = `held_without_scene` (`gpu/context.rs:686`).
+  - `layer_rebuild_once_on_overflow`: lớp `o = 0,5` không hình, móc thu `E` 8 px. Kỳ vọng `layer_rebuilds == 1`,
+    `layers == 1`, `targets_created == 1` với đúng cỡ `V'`, `passes` +1, `transient_peak_bytes == bytes(V')`, ảnh trong
+    khoảng của `layer_ref` (G-L2), quad ghép = `V'` (bản ghi lớp). Đột biến "mực cắt theo `W`" (PL-52) cho `I ⊆ V`,
+    `layer_rebuilds == 0`, 8 cột phải bị scissor cắt ⇒ đỏ. Đột biến "quad ghép theo `V` thay `T_L`" (PL-58) ghép quad cỡ
+    `V` với texture cỡ `V'`: 8 cột phải không được ghép và ảnh co ngang ⇒ đỏ ở quad và ảnh.
+  - `layer_rebuild_budget_fits_one_target`: GPU của `ResourceBudget` = byte đang giữ + `bytes(V')`: đủ đúng một target cỡ
+    `V'`, không đủ `bytes(V) + bytes(V')`. Kỳ vọng như ca trên, `over_budget` không đổi. Đột biến "`acquire` ở (i) như
+    viewport" làm target `V` bị pin, `V'` không vừa, lớp lùi, `layers == 0` ⇒ đỏ.
+  - `layer_rebuild_budget_fits_v_only`: ngân sách đủ `bytes(V)`, không đủ `bytes(V')`. Kỳ vọng lùi sau dựng lại:
+    `layers == 0`, `effects_skipped == 1`, `targets_created == 0`, `layer_denials` = 1 (`Demand`, ở (iv)), ảnh bằng tham
+    chiếu lùi, offscreen `Ok`.
+  - `layer_rebuild_keeps_child_target`: cha `o = 0,5` (rect đục riêng) bị ép tràn, có một lớp con `o = 0,5` có target
+    (rect đục mã nguyên, nằm sát góc trên-trái của nội dung cha); móc chỉ thu cha (theo `LayerOrdinal`). Hai ca. (a) Thu
+    cạnh phải 8 px: `g' = g` (góc trên-trái không đổi). (b) Thu cạnh trái và trên 8 px: `V` của cha bắt đầu muộn hơn 8 px
+    mỗi trục, quad ghép của con (trong mực của cha) nằm ngoài `V`, nên `V'` lấy lại góc thật: `g' = g − (8, 8) ≠ g`
+    (khẳng định qua móc bản ghi lớp trước khi kiểm ảnh; review r4: ca (a) không phân biệt được lỗi dùng lại gốc cũ). Kỳ
+    vọng ở cả hai: `targets_created == 2` (con một lần), `passes` +2, `primitives` bằng ca không ép (không đếm lại), ảnh
+    trong khoảng của `layer_ref` (G-L2) với con ghép tại `V_con − g'`. Đột biến "instance ghép của con giữ gốc `g` của lần
+    dựng đầu" (PL-53) dời con 8 px mỗi trục ở ca (b) ⇒ ảnh ngoài khoảng ⇒ đỏ.
+  - `layer_text_estimate_outside_clip_not_culled` (D-L L9 và L6): canvas 96 × 32 dp nền trắng, scale 1, `Clip`
+    [32, 0]–[64, 32] dp chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp; móc dời `E_t` −64 px theo
+    x, nên `E_t ∩ K = ∅`, `E_p = ∅`, `V = ∅`. Kỳ vọng `layers_culled == 0`, `layer_rebuilds == 1`, `layers == 1`, target
+    cỡ `I ∩ K ∩ D` (mực thật trong clip), lần dựng đầu có `W = SKD` = [32, 0]–[64, 32] px (móc bản ghi lớp), target cuối
+    `T_L = V'` khác rỗng và quad ghép = `T_L` (bản ghi lớp, review r5: `V = ∅` nên quad theo `V` sẽ rỗng), có pixel
+    trong clip khác ảnh không lớp, pixel đổi nằm trong `Out(L) = V'` (I-L5), ảnh theo oracle chữ (6.4). Ca phụ (L6,
+    `V = ∅`): chữ tại (0, 8) dp, mực nằm ngoài clip, cùng móc: `I = ∅` ⇒ `layers_culled == 1`, `layer_rebuilds == 0`,
+    không target, ảnh bằng ảnh không lớp từng byte. Đột biến "cull theo `E` gồm ước lượng chữ" (PL-36) làm ca chính mất
+    glyph ⇒ đỏ. Đột biến "quad ghép theo `V`" (PL-58) cho quad rỗng, glyph không được ghép ⇒ đỏ ở quad và ở "có pixel
+    trong clip khác ảnh không lớp".
+  - `layer_text_estimate_outside_clip_flattened` (L4): cùng cảnh và móc với ca chính ở trên nhưng `o = 1`. Kỳ vọng
+    `layers_flattened == 1`, `layers == 0`, `layers_culled == 0`, `layer_rebuilds == 0`, `targets_created == 0`, `passes`
+    bằng cảnh không lớp, ảnh bằng cùng chữ đặt thẳng trong cùng `Clip` từng byte. Đột biến "làm phẳng xét sau giai đoạn
+    mực" (PL-49, thứ tự của văn xuôi r2) cho `layers == 1` và một target ⇒ đỏ.
+  - `layer_text_estimate_inside_clip_ink_outside_culled` (L6, `V ≠ ∅`): `Clip` [32, 0]–[64, 32] dp, lớp `o = 0,5` với chữ
+    "Ag" tại (0, 8) dp (mực thật ngoài clip); móc dời `E_t` +40 px theo x nên `E_t ∩ K ≠ ∅`, `V ≠ ∅`. Kỳ vọng
+    `layers_culled == 1`, `layers == 0`, `layer_rebuilds == 0`, `targets_created == 0`, `passes` bằng cảnh không lớp, ảnh
+    bằng ảnh không lớp từng byte. Đột biến "bỏ kiểm `I = ∅` trước `I ⊆ V`" (PL-48, văn xuôi r2) `acquire` target cỡ `V`
+    rỗng mực ⇒ `targets_created == 1` ⇒ đỏ.
+  - `layer_bounds_union_of_clipped_parts` (L7, định nghĩa `V` của 3.4): canvas 128 × 32 dp, scale 1, `Clip`
+    [32, 0]–[64, 32] dp chứa lớp `o = 0,5` với rect đục [36, 4]–[44, 12] dp và chữ "Ag" tại (90, 8) dp (`E_t` bắt đầu
+    74 dp, ngoài clip). Kỳ vọng `V = V_p` = [36, 4]–[44, 12] px, `transient_peak_bytes == 8 × 8 × 4 = 256` B. Đột biến
+    "`V = (E_p ∪ E_t) ∩ SKD`" (PL-50) cho [36, 0]–[64, 32] px, 28 × 32 × 4 = 3.584 B ⇒ đỏ.
+  - `layer_content_larger_than_shape` (b5): hình `RoundedRect` [12, 8]–[84, 56] dp, nội dung rect [0, 0]–[96, 64] dp, 1x.
+    Kỳ vọng `layer_rebuilds == 0`, `layer_overflow_after_rebuild == 0`, target 72 × 48 px,
+    `transient_peak_bytes == 72 × 48 × 4 = 13.824` B. Hai đột biến, kỳ vọng tách theo công thức:
+    - bỏ `∩ S` **chỉ trong `I`** (PL-24): `I` = 96 × 64 ⊄ `V` ⇒ dựng lại, nhưng `V' = (V ∪ I) ∩ S ∩ K ∩ D` vẫn 72 × 48,
+      lần hai vẫn tràn. Đỏ vì `layer_rebuilds == 1` và `layer_overflow_after_rebuild == 1`; target vẫn 72 × 48, nên test
+      **không** dựa vào cỡ target ở đột biến này;
+    - bỏ `∩ S` **ở cả `I` và `V'`** (PL-40): dựng lại với `V'` = 96 × 64, target 96 × 64,
+      `transient_peak_bytes == 24.576` B ⇒ đỏ ở `layer_rebuilds` và ở cỡ target.
+- Chi phí lượt biên: chưa đo: cần home1 (b3 đo `content_bounds` riêng, b4 đo trong khung). Layout chữ dùng cache (`layout_cache_hits`) nên
+  lần dựng sau trúng cache (suy ra từ mã, chưa kiểm).
+- Phương án bác bỏ: (O1) target = `K ∩ D`: đúng nhưng tốn bộ nhớ (một danh sách cuộn trong lớp chiếm cả vùng clip); (O3)
+  luôn dựng hai lần: gấp đôi CPU; (O4) sửa byte instance sau khi dựng: cần mã sửa riêng cho từng định dạng instance, dễ
+  sót. (O5) thêm uniform gốc vào mọi shader: đổi shader có sẵn, rủi ro cho I-L1.
+
+### 3.7 Ghép
+
+- **Target cuối** `T_L` (layerplan-fix5, review r5; nguồn duy nhất cho phần ghép): `T_L := V` ở D-L L7, `T_L := V'` ở
+  L9 (cột "Target" của D-L). Texture cỡ `T_L`; lần dựng cuối có `W = T_L`, gốc `g_L` = góc trên-trái `T_L`, nên texel
+  `(i, j)` là pixel khung `g_L + (i, j)`. **Mọi** phép dưới dùng `T_L`, không dùng `V`: quad ghép, uv, toạ độ pixel của
+  mặt nạ, mực của cha (3.6), `Out(L)` (I-L5), byte (`transient_peak_bytes`) và kiểm biên. Bản trước ghi "quad = `V`":
+  sai ở L9, rõ nhất khi `V = ∅` mà `V' ≠ ∅` (`layer_text_estimate_outside_clip_not_culled`: quad rỗng dù đã dựng lại
+  thành công; PL-58).
+- **Không hình:** một instance blit trong pass của cha: quad = `T_L` trừ gốc của cha, uv phủ cả texture, tint `(1, 1, 1, o)`,
+  pipeline blit có sẵn (blend premultiplied). Kết quả `(o · C) over B`, đúng công thức `0019:134` khi `N := B`, `M = 1`.
+  Quad nguyên pixel và uv tại tâm texel nên mẫu lấy đúng một texel (suy ra; kiểm bằng test texel biên ở b4).
+  `BatchKind` mới `Layer` (hoặc dùng lại `Viewport`; chọn ở b4 theo cách đếm lượt vẽ).
+- **Có hình** (không làm phẳng được): shader mới `gpu/layer.wgsl` (b5): đọc texel `C`, tính `M` từ SDF hộp bo góc trong
+  pixel của cha, ghi `o · M · C` với blend premultiplied. Với `N := B` công thức `0019:134` rút về `(o · M · C) over B`.
+  `M(p) = clamp(d_px(p) + 0,5, 0, 1)`, `d_px` = khoảng cách có dấu (dương bên trong) từ tâm pixel tới mép, SDF hộp bo góc
+  dạng giải tích. Biến thể pipeline theo `PerSamples`.
+- **Clip tổ tiên:** scissor của lệnh ghép = scissor hiện hành của cha (không lấy theo `T_L`). `T_L ⊆ S ∩ K ∩ D` (`V` theo
+  định nghĩa ở 3.4, `V'` giao `S ∩ K ∩ D` ở 3.6), nên ghép không ghi ra ngoài `K`; mô hình 6.4 kiểm độc lập
+  `Out(L) ⊆ S ∩ K ∩ D`.
+- **Lớp lồng:** lớp con ghép vào target của lớp cha với gốc của cha.
+- Mặt nạ không lưu target riêng, không pass riêng (ADR `0019:125`).
+
+### 3.8 Ngân sách bộ nhớ và thang từ chối (ADR 0015 QĐ-4)
+
+- Byte của một target lớp = `w × h × bpp` của định dạng đích (`output_format`, `gpu/targets.rs:32`). Lớp mà pass nội dung
+  4 mẫu thêm một attachment (`TargetKind::MsaaAttachment`, đường có sẵn).
+- **Hàm `kiểm(c)`** (định nghĩa duy nhất; lúc dựng, CPU, trước khi tạo tài nguyên GPU): `pre_ok = kiểm(V)` ở 3.6 (i),
+  `fin_ok = kiểm(V hoặc V')` ở (iii)/(iv) (D-L, 3.4). Chạy các bước dưới theo thứ tự, dừng ở bước đầu tiên kết luận;
+  không `acquire`, không pin; kết quả là `pre_ok`/`fin_ok`, không tự quyết kết cục của lớp. Tác dụng phụ (thả mục rảnh ở
+  bước 1, bỏ `R` ở bước 3) xảy ra ở **cả** hai lần gọi, như nhánh viewport hôm nay (`gpu/draw.rs:1587-1602`: thả
+  attachment rảnh, viewport rảnh, rồi `admit` bỏ `R`, `gpu/context.rs:591`), kể cả khi lớp sau đó vẫn lùi. Móc
+  `DENY_LAYER_TARGETS` thay kết quả của `kiểm` mà không chạy thang. Byte của bước 0 gồm target lớp đã `acquire` trong
+  khung, kể cả lớp con vừa `acquire` trong (ii):
+  T. `TooLarge`: một cạnh của `c` vượt giới hạn mà `acquire` dùng (`max_texture_dimension_2d`) ⇒ sai, nguyên nhân
+     `TooLarge`, không tác dụng phụ. `V ⊆ D` nên chỉ xảy ra khi đích cũng quá cỡ.
+  0. `B_eff` (3.11): byte target lớp đã cấp trong khung + byte lớp này > `B_k` ⇒ sai, nguyên nhân `B_eff`; bước 1–4
+     không chạy (`0019:771`). Trước b10, `B_k = ∞`.
+  1. `Demand { gpu: byte }` như viewport. Thiếu ⇒ thả mục rảnh: attachment, rồi viewport, rồi target lớp rảnh (thứ tự cũ
+     giữ nguyên, thêm loại mới ở cuối; loại mới từ b7).
+  2. `LayerCache`: rỗng ở V1, không có gì để đuổi.
+  3. `R`: quy tắc có sẵn qua `admit` ("chỉ vừa khi bỏ `R` ⇒ `R` bị bỏ TRƯỚC", SDK mục **Bộ nhớ**).
+  4. Bảo trì: theo đường có sẵn của pool (chưa kiểm pool có bảo trì riêng; đọc lại ở b7).
+  5. Lớp không có bậc hạ (C-L15). Còn thiếu ⇒ sai, nguyên nhân `Demand`.
+- Kết cục khi `kiểm` sai: lùi cả lớp (D-L L5, L8, L10; 3.10). Không cộng `over_budget`, offscreen trả `Ok` (`0019:268`).
+- `acquire(TargetKind::Layer)` sau `fin_ok` đúng không trả `TooLarge` (cùng giới hạn với bước T); nếu vẫn trả (lỗi), xử như
+  `fin_ok` sai.
+- **Test** `layer_budget_fits_only_after_dropping_retained` (b7, review r4): offscreen mới với `R`
+  (`with_retained_target`), khung khởi động vẽ cảnh không lớp nên `scene_bytes() > 0`, pool không ô rảnh (khẳng định
+  qua `TargetPool::book`). GPU của `ResourceBudget` = `held_without_scene` + `bytes(V)`: đủ cho target chỉ khi bỏ `R`.
+  Khung đo thêm một lớp `o = 0,5` không hình (rect đục mã nguyên). Kỳ vọng: `pre_ok` và `fin_ok` đúng, `layers == 1`,
+  `layer_denials == 0`, `targets_created == 1`, ảnh trong khoảng (G-L2), offscreen `Ok`; trạng thái retained:
+  `scene_bytes() == 0` ngay sau khung (`R` bị bỏ **trước** khi cấp target) và khung đó không đi đường C. Đột biến "`kiểm`
+  dừng sau bước 1, không bỏ `R`" (PL-54, định nghĩa `pre_ok` của fix3) cho `pre_ok` sai ⇒ lớp lùi (L5), `layers == 0`,
+  `layer_denials` = 1 (`Demand`, ở (i)) ⇒ đỏ.
+- Target lớp là nhóm Khung khi đang dùng, bị pin cả khung (`FramePins`, ADR 0015 QĐ-14). Sau khung, texture rảnh về pool
+  (nhóm Giữ lại, cache `"macon.viewport_pool"`, hạn mức `GpuLayer`), thả theo luật mục rảnh hiện có (2 khung, 1 giây).
+- Dùng lại: `acquire` dùng lại ô rảnh cùng mô tả (cỡ, định dạng, mẫu), kể cả ô do loại khác để lại (`book.rs:524-538`
+  không lọc theo `kind`). Đếm "tạo mới" qua `targets_created`, "dùng lại" qua bộ đếm `pub(crate)` (Q-L5). Vì vậy
+  `targets_created` phụ thuộc trạng thái pool đầu khung, không chỉ cây (I-L6b); số target **logic** thì không (I-L6a).
+- **Test** `layer_target_reuse_frames` (b4): offscreen mới (pool rỗng, khẳng định qua `TargetPool::book`), cảnh ba lớp
+  `o = 0,5`, hai lớp cùng cỡ, ngân sách mặc định. Khung 1: `targets_created == 3`, dùng lại 0. Khung 2 cùng cảnh:
+  `targets_created == 0`, dùng lại 3, `layers`, `passes`, `transient_peak_bytes` bằng khung 1 (I-L6a không đổi theo pool).
+  Khung 3 đổi cỡ một lớp: `targets_created == 1`. Khung 4: một lớp thay bằng viewport cùng cỡ ở khung trước rồi đổi lại:
+  ô viewport rảnh được lớp dùng lại (`targets_created` theo I-L6b). Đột biến "`acquire` không dùng lại ô rảnh" (PL-39)
+  cho khung 2 bằng 3 ⇒ đỏ.
+
+### 3.9 Tương tác MSAA
+
+- Cờ "có path" tính **theo pass thực sự nhận lệnh vẽ path, sau mọi quyết định của 3.4 và 3.6**, không theo vị trí của path
+  trong list. Hôm nay cờ đọc `child.built.plan.has_path()` của từng lớp đã dựng (`gpu/draw.rs:699-705`, sao chép ở
+  `layer_flags`, `:968`), tức của `LayerBuild` đã **nhận** instance path; giữ đúng nguồn đó:
+  - lớp có target: path trong nội dung bật 4 mẫu cho pass của **lớp** ở `Auto`/`X4`; cờ không lan lên cha (WP-PATH mục 9:
+    "cờ lan vào target lớp");
+  - lớp **làm phẳng** (D-L L4) hoặc **lùi** (L5, L8, L10; 3.10): path phát vào `LayerBuild` của cha, nên cờ thuộc pass của **cha**
+    (cha là gốc, viewport hay lớp có target gần nhất trên đường);
+  - lùi sau khi đã dựng (3.6 (v)): `LayerBuild` tạm của lớp bị bỏ cùng cờ của nó; chỉ lần phát lại vào cha đặt cờ. Không
+    pass, không attachment nào được khai cho lớp không có target.
+  Attachment của pass cha (cỡ cha) vì vậy có thể xuất hiện do lớp con lùi; nó đi đường cấp chung `msaa_attachments`
+  (`gpu/draw.rs:673-720`), thiếu chỗ thì hạ 1 mẫu như WP-MSAA.
+- **Test** (b6, `Auto`, cha là gốc không có path riêng, một lớp con chứa một path tam giác):
+  `msaa_flag_follows_flattened_child` (con `o = 1` không hình ⇒ làm phẳng): pass gốc 4 mẫu, có một attachment cỡ đích,
+  không pass lớp; `msaa_flag_follows_fallback_child` (con `o = 0,5`, móc `DENY_LAYER_TARGETS` ⇒ lùi sau kiểm trước, và
+  biến thể lùi sau dựng ở (iii)): pass gốc 4 mẫu, không attachment cỡ `V` của con; `msaa_flag_stays_in_child_target` (con
+  có target): pass lớp 4 mẫu, pass gốc 1 mẫu. Số mẫu đọc từ kế hoạch của khung (móc test như WP-PATH b5) và từ số
+  attachment (`targets_created`, bộ đếm của WP-MSAA). Đột biến "cờ theo lớp chứa path trong list" (PL-38) cho pass gốc 1
+  mẫu ở hai ca đầu ⇒ đỏ.
+- Target lớp luôn 1 mẫu. Pass 4 mẫu của lớp vẽ vào attachment rồi resolve vào target lớp (`Store::Discard` + resolve, K13).
+- Ghép trong pass cha có thể là 4 mẫu (cha có path). Quad ghép nguyên pixel nên **độ phủ của quad** như nhau ở cả bốn
+  mẫu; ghép có hình: fragment chạy một lần mỗi pixel, mặt nạ tính trong shader. Điều đó chỉ cho "ảnh như 1 mẫu" khi **nền**
+  `B` của bốn mẫu như nhau. Ở pixel mép path của cha, bốn mẫu có nền khác nhau (path phủ một phần mẫu), và chính path
+  đã vẽ khác giữa 1 và 4 mẫu, nên không có khẳng định "lệch 0" ở đó. Hai test b6:
+  - `layer_parent_four_samples_equal_one`: cha có path đặt **tách** khỏi quad ghép (hộp bao path nới 1 px không giao `V`).
+    So 1 và 4 mẫu chỉ trên pixel ngoài hộp bao path nới 1 px: bằng từng byte. Pixel trong hộp đó không so ở test này.
+  - `layer_over_path_edge_four_samples`: quad ghép `o = 0,5` (nội dung đục mã nguyên) phủ mép path của cha, 4 mẫu. Oracle
+    riêng: độ phủ từng mẫu của path lấy từ tham chiếu 4 mẫu có sẵn (`graphics/golden_cpu.rs:508-525`, vị trí chuẩn; tiền
+    đề `standard_positions_match` như WP-PATH 3.14, trượt thì test báo `SKIPPED-CAPABILITY` theo WP-MSAA 3.9); mỗi mẫu
+    nền `B_s` = màu path hoặc nền, ghi 8 bit sRGB với tập làm tròn của 6.1, ghép `over(o · C, B_s)` mỗi mẫu; resolve lấy
+    **cả hai** cách (trung bình tuyến tính và trung bình mã sRGB, vì cách resolve của định dạng `*Srgb` chưa kiểm, 8.3);
+    khoảng = bao của mọi tổ hợp; cổng G-L2 `[lo − 1, hi + 1]`. Pixel không ở mép path trong cảnh này vẫn phải bằng ảnh
+    1 mẫu từng byte như test trên.
+- Không cấp được attachment cho pass lớp ⇒ hạ pass đó về 1 mẫu (`single_sample_plan` theo pass), `effects_degraded` như
+  WP-MSAA.
+- Lỗi scissor của llvmpipe cũ (WP-MSAA 3.9, `msaa-scissor-leak`) áp cho clip trong lớp ở 4 mẫu: dùng cùng quy tắc bỏ
+  qua.
+
+### 3.10 Phương án lùi (QĐ-8 hàng `Layer`)
+
+- Nội dung vẽ thẳng vào cha. `opacity` nhân vào **từng** primitive: `LayerBuild` mang hệ số `alpha_scale` (tích opacity
+  của mọi lớp lùi trên đường), nhân vào màu premultiplied lúc ghi instance của: rect (nền, viền), bóng, chữ, path, màu
+  stop gradient (bản ghi paint riêng mỗi primitive; cách dùng chung bản ghi giữa các primitive: chưa kiểm), tint blit của
+  viewport, tint ghép của lớp con có target.
+- **Phạm vi của `alpha_scale` (áp đúng một lần).** Hệ số thuộc về **một** `LayerBuild` (một target đích: gốc, viewport hay
+  lớp). `LayerBuild` mới của một target luôn bắt đầu với `alpha_scale = 1`: nội dung của viewport con hay lớp con có
+  target **không** kế thừa hệ số của cha. Hệ số kế thừa `a` của cha áp **một lần**, lúc ghi instance ghép của con vào
+  build của cha: tint `(1, 1, 1, o_con · a)` cho lớp con, `(1, 1, 1, a)` cho viewport. Lớp con **lùi** thì không có target
+  mới: nó vẽ vào cùng build của cha với `alpha_scale = a · o_con` trong phạm vi nội dung của nó, rồi trả lại `a` khi ra.
+- **Ca kiểm** `fallback_parent_half_child_target_half` (CPU b1, GPU b7): cha lùi `o = 0,5` (ép sổ từ chối cho cha), con có
+  target `o = 0,5` chứa rect đỏ đục `(220, 40, 40)`, nền khung trong suốt, scale 1. Pixel giữa rect theo mô hình A.1
+  (tính, A.3): đúng (hệ số `0,25` áp một lần) `[117, 16, 16, 64]`, bề rộng 0. Áp hai lần (nội dung con nhân `a` rồi ghép
+  nhân `a` nữa, `0,125`) cho `[84, 9, 9, 32]`; quên hệ số kế thừa (`0,5`) cho `[161, 26, 26, 128]`; cả hai lệch ≥ 32 mã
+  kênh alpha ⇒ đỏ. Oracle CPU (`layer_ref.rs`) mô hình hoá đúng quy tắc trên: mỗi target một bộ đệm với hệ số 1, hệ số
+  kế thừa nhân vào phép ghép; test b1 `layer_ref_fallback_scale_once` khẳng định ba giá trị trên.
+- Hình bo góc ⇒ scissor theo hộp bao của hình (`0019:235`).
+- `effects_skipped += 1` mỗi lớp lùi (V1 không có hiệu ứng nên không có +1 thêm). Phần tử `deficient` (3.12).
+- Sai ở chỗ chồng nhau: có tài liệu (rustdoc, SDK).
+- Khung `Ok`, offscreen `Ok`, không cộng `over_budget`.
+- Lớp con của lớp lùi vẫn có thể có target (quyết định riêng cho từng lớp theo 3.4).
+- Hệ số `alpha_scale` = 1 ở mọi khung không lùi. I-L1 bắt buộc: nhân với 1,0 phải cho **cùng byte** (phép nhân `f32`
+  với 1,0 là chính xác; test A/B kiểm).
+- **Test lùi trước khi công khai** (oracle từng byte so ảnh GPU vẽ thẳng; **không** chạy G-L2, xem danh sách ở 6.1): với `o = 0,5` (lũy thừa của 2), nhân
+  `alpha_scale` và tự nhân alpha của từng màu với 0,5 cho cùng số `f32` (nhân với lũy thừa của 2 là chính xác, và giao
+  hoán chính xác với nội suy tuyến tính của stop gradient khi không có số dưới chuẩn).
+  - **Vì sao không ép bằng ngân sách tính tay khi pool có mục rảnh.** Thang 3.8 bước 1 thả attachment rảnh, viewport rảnh
+    rồi target lớp rảnh, và `admit` bỏ `R`, **trước** khi kết luận thiếu (nhánh viewport `gpu/draw.rs:1587-1612`).
+    `held_without_scene` (`gpu/context.rs:686`) tính cả ô tạm rảnh của pool (`targets.bytes_transient()`), nên ngân sách
+    "byte đang giữ + `bytes(V)` − 1" không bảo đảm thiếu: sau khung khởi động có viewport và path, ô viewport và attachment
+    rảnh được thả và lớp vừa. Hai test dưới tách hai việc: ảnh lùi (móc từ chối) và nhánh từ chối thật (pool không còn gì
+    thu hồi). Bộ đếm `pub(crate)` `layer_denials` (+1 mỗi lần kiểm của 3.6 (i), (iii), (iv) kết luận thiếu, tách theo
+    nguyên nhân `B_eff` / `Demand` / `TooLarge`) cho biết nhánh nào đã chạy.
+  - `fallback_b4_budget_denied_matches_scaled_direct` (b4, `src/offscreen/layer_tests.rs`): lớp `o = 0,5` không hình chứa
+    một lá mỗi loại **lá** của V1 (rect có viền, rect có bóng, rect gradient tuyến tính, path, một dòng chữ; viewport và
+    lớp con ở b6, xem dưới). D-L L5. Ép lùi bằng móc `#[cfg(test)]` `DENY_LAYER_TARGETS` (tham số: lần kiểm bị từ chối,
+    (i), (iii) hoặc (iv); nguyên nhân báo, `Demand` mặc định hoặc `TooLarge` cho R-D D9; bộ chọn lớp của 3.12, mặc định
+    mọi lớp): kiểm trước (i) kết luận thiếu (`Demand`) **không** chạy thang thả, nên pool giữ nguyên. Khung
+    khởi động vẽ tham chiếu để pool có sẵn ô attachment của path. Tham chiếu: cùng nội dung vẽ thẳng, không lớp, alpha của
+    mọi màu (nền, viền, bóng, stop, paint của path, chữ) tự nhân 0,5. Kỳ vọng ảnh bằng tham chiếu **từng byte**,
+    `layer_denials` = 1 (`Demand`, ở (i)), `layers == 0`, `effects_skipped == 1`, `targets_created` bằng của khung tham
+    chiếu thứ hai (0: attachment dùng lại), `over_budget` không đổi, offscreen `Ok`.
+  - `fallback_b4_real_budget_denied` (b4): nhánh `Demand` thật. Offscreen mới, `retained_target = false` (mặc định,
+    `offscreen.rs:144`), nội dung không viewport, không path (rect có viền, rect gradient, một dòng chữ): không có ô nào
+    thả được. Khung khởi động vẽ cùng nội dung không lớp (atlas có glyph, không ô pool nào được tạo). Điều kiện đầu, khẳng
+    định trước khung đo: pool không có ô rảnh (`TargetPool::book`, `gpu/targets.rs:496`), `scene_bytes() == 0`. GPU của
+    `ResourceBudget` = `held_without_scene` + `bytes(V)` − 1. Kỳ vọng: `layer_denials` = 1 (`Demand`, ở (i)), thang thả
+    trả 0 byte, ảnh bằng tham chiếu tự nhân 0,5 từng byte, `layers == 0`, `targets_created == 0`, offscreen `Ok`. Đột biến
+    "kiểm trước bỏ `Demand`" (PL-37) vẫn lùi ở (iii) nhưng `layer_denials` ghi ở (iii) và có byte instance của lớp đã dựng
+    ⇒ đỏ ở khẳng định "(i)".
+  - `fallback_after_build_denied` (b4, D-L L8): cùng cảnh và tham chiếu như test đầu, móc từ chối ở (iii). Kỳ vọng ảnh
+    bằng tham chiếu từng byte, `layer_denials` = 1 (`Demand`, ở (iii)), `layer_rebuilds == 0`, `layers == 0`,
+    `effects_skipped == 1`, `primitives` bằng khung không ép (lá riêng phát lại, không đếm lại), offscreen `Ok`.
+  - `fallback_shape_scissors_bbox` (b5): như trên, lớp có `RoundedRect` bán kính 8 dp. Tham chiếu: nội dung tự nhân 0,5
+    đặt trong `ClipGroup` bằng hộp bao của hình. Ảnh bằng từng byte.
+  - `fallback_b6_viewport_and_child_scaled` (b6): lớp `o = 0,5` lùi (móc ở (i)) chứa một viewport và một lớp con
+    `o = 0,5` có target (rect đục mã nguyên). Tham chiếu: viewport đặt thẳng với tint 0,5 qua `set_test_blit_tint`
+    (`gpu/draw.rs:101`), lớp con đặt thẳng với `o = 0,25` (cùng nội dung target, tint ghép `(1, 1, 1, 0,25)` như nhau). Ảnh
+    bằng từng byte; `effects_skipped == 1`, `layers == 1` (lớp con).
+  - `layer_b4_skips_nested_content` (b4, chỉ b4–b5): lớp `o = 0,5` chứa một rect, một viewport và một lớp con. Kỳ vọng
+    `nested_in_layer_skipped == 2`, ảnh bằng cảnh chỉ có lớp chứa rect; test và bộ đếm bị xoá ở b6.
+
+### 3.11 `B_eff`: hạ ngân sách sau OOM thật (ADR 0019 8.2, phạm vi và nghiệm thu)
+
+- Module thuần dữ liệu mới `gpu/effect_budget.rs` (không wgpu): máy trạng thái **đúng** bảng `0019:781-792`, quy tắc nhãn
+  và T1–T9 (`0019:794-813`), sàn `P_sạch`, ngăn xếp `S`, `n`, `p`, `g_B`, `h_B`, `e_D`, lịch `T_RETRY(n + 1) =
+  min(0,5 s × 2^n, 8 s)`, `N_RETRY_MAX = 6`, `α = 0,75` là hằng `pub(crate)` (chưa nghiệm thu).
+- Giao diện `pub(crate)`: lập kế hoạch nhận nhãn `(h_k, p_k, B_k, e_k)` theo đồng hồ; kết quả khung (`Clean{u}`,
+  `Oom{u}`, `Validation`) kèm nhãn; mất device; `budget_generation` đổi; hỏi `due(now)` và `next_retry_at`.
+- `U_k` = byte target lớp nhóm Khung của khung k lúc submit, lấy từ bản ghi khung (cùng nguồn với `transient_peak_bytes`).
+- Kích hoạt chỉ khi: OOM của scope khung (`gpu/frame.rs:91`; offscreen `offscreen.rs:490`), `U_k > 0`, OOM không cũ.
+  **Không** kích hoạt: `held_over_budget` (`gpu/frame.rs:112`), `Error::Budget` vì primitive bị bỏ, từ chối của pool,
+  validation, mất device.
+- Áp ở bước 0 của 3.8. Không thu hồi target đang pin; không đổi `max_gpu_bytes`; không kiểm `B_eff` trong `try_reserve`
+  (ba điều cấm `0019:831`).
+- Offscreen nhận `Clock`: mặc định `SystemClock` qua `crate::time`; test thay bằng `ManualClock` qua móc `#[cfg(test)]`.
+  Không thêm API công khai. Test X18 offscreen vì vậy nằm trong `src/offscreen/*_tests.rs`.
+- Bộ đếm `FrameStats::effect_budget_bytes`/`effect_budget_probe`, `Diagnostics::effect_budget_*` (`0019:835-839`).
+
+### 3.12 QĐ-15 tối thiểu (b9; Q-L2 chọn (a), chủ dự án 2026-12-20)
+
+layerplan-fix3 viết lại mục này thành **bảng chuyển trạng thái R-L** (nguồn duy nhất), như D-L ở 3.4: văn xuôi bốn quy
+tắc của bản trước để hở ca sau khi hết lượt (`max` với `None`, `n = 7`) và cho cảnh động đặt lại `n` mãi (review r3).
+
+- **Phần tử và danh tính.** Bản ghi khung lưu tập phần tử `deficient` `R` của khung: lớp lùi do ngân sách (D-L L5, L8,
+  L10), lớp có pass hạ 1 mẫu, mọi lớp có target của khung OOM (bảng 2 (b)). **Danh tính** = `LayerOrdinal(u32)`: chỉ số
+  tiền tố của primitive `Layer` trong cây của list khung, đếm **mọi** `Layer` (đi qua `Clip`, `Segment`, `Viewport` và
+  nội dung lớp). Ở mọi chỗ bộ vẽ không duyệt một nội dung (D-L L1–L3 cull ở giai đoạn A; viewport trong viewport bị bỏ;
+  `nested_in_layer_skipped` của b4–b5), bộ đếm tiến thêm `layer_count` của nội dung đó (3.3). Bộ đếm `next: u32` của
+  khung cộng bằng `saturating_add` (mỗi lớp gặp: lấy `LayerOrdinal(next)` rồi `+1`; bỏ qua nội dung: `+ layer_count`), nên
+  `next = min(chỉ số tiền tố thật, u32::MAX)` (cùng lập luận "đúng hoặc bão hoà" của 3.3). **Tràn có kết quả xác định**
+  (layerplan-fix5, review r5): mọi danh tính `< u32::MAX` là chỉ số tiền tố đúng, nên duy nhất; mọi lớp có chỉ số tiền tố
+  thật `≥ u32::MAX` nhận chung `LayerOrdinal::OVERFLOW = LayerOrdinal(u32::MAX)`. Lịch coi `OVERFLOW` là **một** phần tử:
+  các lớp đó được thử cùng nhau (lịch vốn chung cho cả tập), và một lớp thiếu mới sau ngưỡng khi `OVERFLOW` đã ở `seen`
+  không gây K2 (suy giảm có chặn, ghi trong rustdoc). Biên vẽ lại khi đến hạn lấy từ bản ghi lớp của khung, không từ danh
+  tính, nên không mất vùng. Không dùng `wrapping_add` (chỉ số quay vòng trùng danh tính nhỏ: PL-57). Vì vậy mọi lớp được xét có
+  danh tính, kể cả lớp lùi, làm phẳng hay cull, và danh tính chỉ là hàm của cấu trúc list: đổi target ↔ lùi, đổi ngân
+  sách, đổi opacity của lớp đứng trước không đổi nó. Bản fix3 dùng `LayerIndex` của target (chỉ số hậu tố của 3.5), mà
+  lớp lùi (L5, L8, L10) không có target nên không có danh tính (review r4); `LayerIndex` nay chỉ là chỉ số pass của kế
+  hoạch. Danh tính **không** gồm biên `paint` (bản r2 gồm biên: lớp di chuyển thành danh tính mới mỗi khung, đặt lại `n`
+  mãi, `seen` lớn không chặn). Biên chỉ dùng để vẽ lại: đến hạn ⇒ biên của các phần tử trong bản ghi **khung gần nhất**
+  vào damage. Không có `LayerId` (ADR Q18): chỉ số đổi khi cấu trúc cây đổi (thêm/bớt lớp phía trước), khi đó phần tử có
+  thể bị coi là mới; số lần như vậy bị chặn bởi `SEEN_MAX`.
+- **Test danh tính** (b9, `src/offscreen/layer_retry_tests.rs`; `R'` đọc qua móc bản ghi khung). **Bộ chọn lớp** của
+  các móc `DENY_LAYER_TARGETS` và `BOUNDS_SHRINK_PX`: tập `LayerOrdinal` **hoặc** tập con trỏ nội dung (`Arc::as_ptr` của
+  `content`), mặc định mọi lớp. Test danh tính chọn lớp bị từ chối theo **con trỏ nội dung** (mỗi lớp một `Arc` riêng),
+  để cách chọn lớp tiêm lỗi không phụ thuộc chính danh tính đang kiểm (review r5: chọn theo `LayerOrdinal` thì đột biến
+  PL-51 đổi danh tính của B nên móc không còn từ chối B, và dự đoán `R' == {1}` không đứng). Cây: lớp A (`o = 0,5`,
+  danh tính 0) chứa lớp con C (`o = 0,5`, danh tính 1); lớp B (`o = 0,5`, danh tính 2); mỗi lớp một rect đục. Mỗi khung
+  còn khẳng định trực tiếp danh tính của B trong bản ghi lớp (tìm theo con trỏ nội dung) bằng 2.
+  - `retry_identity_two_fallback_layers`: từ chối A và B ở (i) ⇒ cả hai lùi (L5), C có target; `R' == {0, 2}`.
+  - `retry_identity_stable_across_modes`: cùng cây, năm khung: từ chối {A, B} ⇒ `{0, 2}`; {B} ⇒ `{2}`; không từ chối ⇒
+    `∅`; {A} ⇒ `{0}`; khung 5 đổi A thành `o = 0` (L1, nội dung không duyệt) và từ chối B ⇒ `{2}`. Đột biến "không cộng
+    `layer_count` khi bỏ qua nội dung" (PL-51): khung 1–4 không bỏ qua nội dung nào nên không đổi; ở khung 5 móc vẫn từ
+    chối B (chọn theo con trỏ), B lùi với danh tính 1: bản ghi lớp của B ghi 1 thay 2 và `R' == {1}` thay `{2}` ⇒ đỏ ở
+    cả hai khẳng định.
+  - `retry_identity_overflow_saturates` (tràn, dữ liệu giả lập bằng `Arc` dùng chung): `C_7` = nội dung 7 tầng của
+    `layer_count_saturates_shared_arc` (3.3; `layer_count` 286.331.152). List khung = `m` lớp `o = 0` (L1, không duyệt)
+    cùng nội dung `Arc` `C_7`, rồi lớp B (`o = 0,5`, rect), rồi lớp B2 (`o = 0,5`, rect); từ chối B và B2 theo con trỏ.
+    Danh tính của B = `m × 286.331.153` (tính). (a) `m = 14`: 4.008.636.142, B2 = 4.008.636.143, `R'` = hai phần tử đó;
+    (b) `m = 16`: chỉ số thật 4.581.298.448 ≥ `u32::MAX` ⇒ B và B2 đều `OVERFLOW`, `R' == {u32::MAX}` (`|R'| = 1`);
+    (c) `m = 15`: chỉ số thật của B đúng bằng 4.294.967.295 = `u32::MAX` ⇒ `OVERFLOW` (biên). Đột biến "`wrapping_add`
+    thay `saturating_add`" (PL-57) cho ca (b) B = 4.581.298.448 − 2^32 = 286.331.152 ⇒ đỏ. Khung không duyệt hàng tỉ
+    lớp: mọi lớp `o = 0` bị cull ở giai đoạn A (L1), khung chỉ vẽ B và B2 (lùi).
+- **Một lịch cho cả tập**, không một lịch mỗi phần tử (khác QĐ-15 (b); đơn giản hoá ghi trong mô tả PR). Module thuần dữ
+  liệu mới `gpu/retry.rs` (không wgpu). Trạng thái `(n, d, seen, gs, last, R)`:
+  - `n ∈ 0..=N_RETRY_MAX`: số lần thử theo hạn thất bại từ lần đặt lại cuối; `d`: `next_retry_at` (`Option`);
+  - `seen`: tập danh tính đã thiếu trong đợt hiện tại, `|seen| ≤ SEEN_MAX = 64` (mảng `u32` sắp xếp, ≤ 256 B); vòng đời:
+    xoá ở K1 (tập rỗng) và E4 (mất device), không tồn tại qua đợt;
+  - `gs`: `budget_generation` đã xử lý; `last`: thời điểm lần thử gần nhất (giữ qua đợt, để khoảng tối thiểu là toàn cục);
+  - `R`: tập của khung trước (cần cho E3). Bản trước chỉ có `(n, d, seen)`: thiếu `gs`, `last` thì không định nghĩa được
+    lần thử (a) và khoảng 0,5 s của nó.
+- `T(k) = min(0,5 s × 2^(k−1), 8 s)`, `T_MIN = T(1) = 0,5 s`, `N_RETRY_MAX = 6`. `t` = `Clock::now()` đọc **một lần** lúc
+  lập kế hoạch khung, lưu trong bản ghi khung và dùng lại khi xử lý kết quả của chính khung đó (bản trước lấy lúc nhận kết
+  quả; với `ManualClock` hai cách bằng nhau). `g` = `budget_generation` hiện tại.
+
+**Bảng R-L.** Mỗi khung qua hai pha: lập kế hoạch (P, chọn đúng một trong P1–P4) rồi kết quả (K, chọn đúng một trong
+K1–K5); sự kiện ngoài khung là E1–E4. Điều kiện trong mỗi nhóm loại trừ nhau từng đôi.
+
+| Dòng | Sự kiện | Điều kiện | Chuyển trạng thái | Test |
+|---|---|---|---|---|
+| P1 | Lập kế hoạch khung tại `t` | `d ≠ None`, `t ≥ d` | khung thử theo hạn (`QualityRetry`): biên của `R` vào damage; `last = t`, `gs = g` | `retry_schedule_steps_through_deadlines`, `retry_schedule_odd_steps` |
+| P2 | 〃 | không P1; `seen ≠ ∅`, `g ≠ gs`, (`last = None` hoặc `t ≥ last + T_MIN`) | khung thử theo (a) (QĐ-15 (a)); `last = t`, `gs = g` | `retry_schedule_generation_after_stop` |
+| P3 | 〃 | không P1; `seen ≠ ∅`, `g ≠ gs`, `last ≠ None`, `t < last + T_MIN` | khung thường; `gs` giữ (lần thử (a) chờ tới `last + T_MIN`) | `retry_schedule_generation_after_stop`, `retry_schedule_wake_only_after_p3` |
+| P4 | 〃 | không P1; `seen = ∅` hoặc `g = gs` | khung thường; `gs = g` | mọi test có khung thường |
+| K1 | Kết quả khung, tập `R'` | `R' = ∅` | `n = 0`, `d = None`, `seen = ∅`, `gs = g`, `R = ∅`; `last` giữ | `retry_schedule_two_elements_staggered` |
+| K2 | 〃 | `R' ≠ ∅`, `R' ∖ seen ≠ ∅`, `|seen| < SEEN_MAX` | thêm phần tử mới vào `seen` theo chỉ số tăng, cắt ở `SEEN_MAX`; `n = 0`; `d = max(min(d_c, t + T(1)), last + T_MIN)` (bỏ vế `last` khi `last = None`), `d_c` = `d` nếu `d ≠ None` và `d > t`, ngược lại `+∞`; `R = R'` | `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_seen_capped` |
+| K3 | 〃 | `R' ≠ ∅`, không K2, khung là P1 | `n += 1`; `d = t + T(n + 1)` nếu `n < N_RETRY_MAX`, `d = None` nếu `n == N_RETRY_MAX`; `R = R'` | bốn test I-L10, `retry_schedule_moving_layer_no_reset` |
+| K4 | 〃 | `R' ≠ ∅`, không K2, khung là P2 | `n` giữ; `d = None` nếu `d = None`, ngược lại `d = max(d, t + T_MIN)`; `R = R'` | `retry_schedule_generation_after_stop` |
+| K5 | 〃 | `R' ≠ ∅`, không K2, khung là P3 hoặc P4 | giữ `n`, `d`, `seen`; `R = R'` | `retry_schedule_oscillating_set_bounded` |
+| E1 | `budget_generation` tăng (`set_budget`, thả do bảo trì, `R` về/đi, đổi cỡ) | — | máy không đổi; vòng lặp xin một khung (P2 hoặc P3 xử lý) | `retry_schedule_generation_after_stop`, `retry_schedule_wake_only_after_p3` |
+| E2 | Đồng hồ qua hạn đánh thức mà không có khung (cửa sổ ẩn, vòng lặp bận) | — | không đổi; khung kế gặp P1 hoặc P2 | `retry_schedule_overdue_jump` |
+| E3 | Khung không có kết quả (lỗi validation, khung bỏ trước submit) | — | áp K1–K5 với `R' = R`: khung P1 vẫn tiêu một lượt, nên lỗi lặp lại không sinh lần thử liên tục | `retry_schedule_validation_counts_as_attempt` |
+| E4 | Mất device | — | như K1 (`last` giữ) | `retry_schedule_device_lost_clears` |
+
+Hạn đánh thức báo cho vòng lặp: `min(d, last + T_MIN)`, vế sau chỉ khi `seen ≠ ∅`, `g ≠ gs` và `last ≠ None` (đúng
+`wake()` của A.8; `last = None` thì P2 chạy ngay ở khung E1 xin, không cần hạn).
+
+**Bất biến** (A.8 kiểm sau **mọi** sự kiện: khung, E1, E2, E4):
+1. `n ≤ N_RETRY_MAX`, và `d ≠ None ⇒ n < N_RETRY_MAX`. Không còn `n = 7`: K4 không đổi `n`, `max` với `None` cho `None`,
+   nên sau khi hết lượt chỉ (a) (P2) hoặc phần tử mới (K2) gây thử.
+2. `|seen| ≤ SEEN_MAX`; `seen = ∅ ⇒ n = 0 ∧ d = None`.
+3. `d = None` hoặc `d > t` của khung vừa xử lý (không thử lại trong cùng thời điểm), và `d ≥ last + T_MIN`.
+4. Hai lần thử bất kỳ (P1 hoặc P2) cách nhau ≥ `T_MIN`: tối đa 2 lần thử mỗi giây, không livelock.
+5. Trong một đợt (từ khi `seen` khác rỗng tới K1/E4): số lần K2 ≤ `SEEN_MAX`; số khung P1 ≤
+   `(N_RETRY_MAX + 1) × số lần K2 + N_RETRY_MAX`; số khung P2 ≤ số lần `budget_generation` tăng. Với nội dung tĩnh và lỗi
+   kéo dài, khung OOM đầu đưa mọi lớp vào `seen` cùng lúc (một lần K2), nên đúng `N_RETRY_MAX` khung P1 (I-L10).
+6. Mỗi cặp (trạng thái, sự kiện) khớp đúng một dòng của nhóm tương ứng; không có trạng thái ngoài bảng.
+
+**Kiểm (tính, A.8; chạy lại ở layerplan-fix5).** 100.000 chuỗi ngẫu nhiên, 20–80 sự kiện mỗi chuỗi (khung với tập ngẫu
+nhiên trên 4, 8 hoặc 80 danh tính, khung không kết quả, `set_budget`, mất device, đồng hồ bước 16/17/33 ms, nhảy tới hạn
+đánh thức ±1–7 ms, nhảy xa tới 30 s, hạn tới mà không có khung): 4.225.638 khung (337.466 không kết quả, E3), 249.885
+E1, 469.344 E2, 49.604 E4; bất biến 1–6 kiểm sau **mọi** sự kiện, 4.994.471 lần kiểm, 0 vi phạm; 1.247.927 lần thử
+(1.171.321 P1, 76.606 P2), mỗi lần thử `assert` cách lần trước ≥ 500 ms (bất biến 4), `|seen|` lớn nhất 64; bất biến 5
+kiểm bộ đếm của đợt **trước** khi xoá ở 1.069.155 lần đóng đợt (K1, E4). Bản fix4 chỉ đếm vi phạm bất biến 4 (không
+`assert`) mà vẫn in "0 (assert)", và xoá bộ đếm đợt ở K1 **trước** khi kiểm, nên lần thử của khung đóng đợt (P1/P2 thành
+công) không bao giờ được kiểm (review r5); A.8 thêm hai ca cố định "đợt đóng bằng P1/P2 thành công" (bộ đếm lúc kiểm
+`dl = 6` và `p2 = 1`), và mọi ca cố định của test b9 nay `assert` đúng số trong kế hoạch. Số liệu không đổi (cùng seed,
+cùng thứ tự gọi `random`). Bản fix3 chỉ kiểm sau khung
+có kết quả (E1, E2, mất device `continue` trước khối `assert`), không đặt lại bộ đếm đợt khi mất device và không kiểm vế
+P2 của bất biến 5 (review r4); số lần thử không đổi vì cùng seed và cùng thứ tự gọi `random`. Cài đặt thứ hai viết theo văn xuôi 3.12 r2 với các sửa tối thiểu
+(danh tính chỉ số, `max(None, x) = None`, khoảng cho (a), chặn `seen`, E3) cho đúng cùng trạng thái sau mọi sự kiện. Văn
+xuôi r2 nguyên văn trên cùng chuỗi (danh tính gồm biên, 30 % chuỗi có lớp di chuyển, `max(None, x) = x`): 1.592 bước có
+trạng thái ngoài bảng (`n > 6`, hoặc `n = 6` mà có hạn), `|seen|` tới 280.
+
+- Lịch thử nâng `B_eff` (3.11, ADR 0019 8.2) là máy trạng thái **riêng** của `gpu/effect_budget.rs`, không gộp vào R-L:
+  renderer báo cho vòng lặp `min` của hai hạn; một khung `QualityRetry` do hạn của `B_eff` chỉ là P1 của R-L khi cũng có
+  `t ≥ d`, ngược lại là P2–P4.
+- **Test lịch** (b9, CPU trên `gpu/retry.rs`, thời gian ms; mọi thời điểm tính bằng A.8):
+  - `retry_schedule_two_elements_staggered`: A thiếu ở t = 0 (K2, `d` = 500); thử ở 500 thất bại (K3, `n` = 1, `d` =
+    1.500); B bắt đầu thiếu ở khung thường t = 1.200 (K2, `n` = 0, `d = min(1.500, 1.700)` = 1.500); thử ở 1.500: A phục
+    hồi, B thất bại (K3, `n` = 1, `d` = 2.500); thử ở 2.500: B phục hồi (K1) ⇒ `d = None`. Kỳ vọng khung thử đúng ở 500;
+    1.500; 2.500. Đột biến: không đặt lại khi có phần tử mới (PL-35) cho 500; 1.500; 3.500; đặt `d = t + T(1)` bỏ `min`
+    cho 500; 1.700; 2.700; xoá lịch khi một phần tử phục hồi cho 500; 1.500 rồi B không bao giờ được thử ⇒ đỏ cả ba.
+  - `retry_schedule_new_element_after_stop`: A thiếu kéo dài từ t = 0, sáu lần thử tới 23.500, `d = None`; B bắt đầu
+    thiếu ở t = 30.000 (K2) ⇒ `d` = 30.500; khung thử ở 30.500 (B thất bại, K3, `n` = 1, `d` = 31.500).
+  - `retry_schedule_oscillating_set_bounded`: A thiếu ở t = 0; sau mỗi lần thử tập luân phiên `{A, B}` / `{A}`, 120 s
+    đồng hồ giả. B đặt lại lịch đúng một lần (lần đầu vào `seen`); kỳ vọng đúng 7 khung thử ở 500; 1.000; 2.000; 4.000;
+    8.000; 16.000; 24.000. Đột biến "`seen` = tập trước `R`" (PL-41: B tính là mới mỗi lần quay lại) thử mãi mỗi 0,5–1 s
+    ⇒ đỏ.
+  - `retry_schedule_moving_layer_no_reset`: A (danh tính 0) thiếu ở mọi khung, khung mỗi 16 ms, biên dời 1 px mỗi khung, 60 s.
+    Kỳ vọng đúng 6 khung thử ở 512; 1.520; 3.520; 7.520; 15.520; 23.520, `|seen| == 1`. Đột biến "danh tính gồm biên"
+    (PL-44) cho 7 khung ở 512; 1.024; 2.032; 4.032; 8.032; 16.032; 24.032 (đặt lại mỗi khung tới khi `seen` đầy) ⇒ đỏ.
+  - `retry_schedule_seen_capped`: khung k (t = 16k ms, k = 0..3.750) có tập `{0, …, k}`. Kỳ vọng `|seen| == 64` từ khung 63
+    trở đi, đúng 7 khung thử ở 512; 1.024; 2.032; 4.032; 8.032; 16.032; 24.032, khoảng nhỏ nhất 512 ms. Đột biến "`seen`
+    không chặn" (PL-45) đặt lại mỗi khung: 117 khung thử, mỗi 512 ms, `|seen|` = 3.751 ⇒ đỏ.
+  - `retry_schedule_generation_after_stop`: lỗi kéo dài, khung mỗi 10 ms. Sáu khung P1 tới 23.500, `d = None`.
+    `set_budget` ở 60.000 ⇒ khung P2 ở 60.000, thất bại (K4): `n == 6`, `d == None`. `set_budget` ở 60.200 ⇒ P3 (chờ),
+    khung P2 ở 60.500. Từ 60.510 tới 120.000: 0 khung thử. Đột biến "K4 đặt `d = t + T_MIN` khi `d = None`" (PL-46, văn xuôi
+    r2) biến khung 60.500 thành P1 và cho `n == 7` ⇒ đỏ; đột biến "P2 bỏ khoảng `T_MIN`" (PL-47) thử ở 60.200 ⇒ đỏ. Test
+    này cấp khung mỗi 10 ms, nên khung 60.500 có sẵn dù hạn đánh thức của P3 bị thiếu (review r4); test dưới kiểm hạn đó.
+  - `retry_schedule_wake_only_after_p3`: lỗi kéo dài; vòng lặp mô phỏng **chỉ** sinh khung ở hạn `wake()` (dòng "Hạn
+    đánh thức" dưới bảng) hoặc khi được xin (E1 xin một khung; ứng dụng chỉ có khung t = 0). `set_budget` ở 60.000 và
+    60.200. Kỳ vọng (tính, A.8 `drive`) khung đúng ở 0; 500; 1.500; 3.500; 7.500; 15.500; 23.500; 60.000 (E1, P2); 60.200
+    (E1, P3); 60.500 (từ hạn `last + T_MIN`, P2), không khung nào khác tới 120.000; lần thử đúng một ở 60.500. Đột biến
+    "hạn đánh thức bỏ vế `last + T_MIN`" (PL-55) không có khung 60.500, lần thử cuối ở 60.000 ⇒ đỏ. Bản headless
+    `retry_headless_wake_after_p3` (b9; `HeadlessRunner` với đồng hồ giả, ứng dụng không xin vẽ sau khung đầu; cách đưa
+    `ManualClock` vào headless chưa kiểm, đọc ở b9): cùng danh sách khung, đếm qua bộ đếm lần submit.
+  - `retry_schedule_validation_counts_as_attempt` (E3): A thiếu ở 0; thử ở 500 thất bại; khung P1 ở 1.500 lỗi validation
+    (không kết quả) ⇒ `n == 2`, `d == 3.500`; khung thường ở 1.516 không thử.
+  - `retry_schedule_device_lost_clears` (E4): A thiếu, thử ở 500 thất bại; mất device ở 800 ⇒ `seen = ∅`, `d = None`;
+    khung ở 1.000 có `{A}` ⇒ K2, `d` = 1.500.
+- Cửa sổ: renderer báo `next_retry_at` cho vòng lặp; vòng lặp hợp nó vào hạn đánh thức (`platform/mod.rs:476`), tới hạn
+  sinh đúng một khung `QualityRetry`. Cửa sổ ẩn: không thử theo hạn. Headless: cùng đường của scheduler. Ranh giới:
+  `runtime/` không import `gpu` (`check_boundaries.py`), nên hạn đi qua kiểu dữ liệu trung tính của kết quả khung (chi
+  tiết ở b9; chưa thiết kế xong).
+- `FrameStats::effects_deficient`, `effects_retried` (ADR 0015 QĐ-15) thêm và công khai ở b9 (Q-L5, PM quyết
+  2026-12-20; 3.1).
+- Đơn giản hoá so với QĐ-15: một lịch cho cả tập (R-L), không một lịch mỗi phần tử; đến hạn thì **mọi** phần tử còn
+  thiếu cùng được thử (biên của chúng vào damage). Ghi trong mô tả PR; QĐ-15 đầy đủ thuộc WP sau (WP-FXCACHE cần
+  `quality_used` theo khoá).
+
+### 3.13 Bộ đếm
+
+| Bộ đếm | Ý nghĩa ở V1 |
+|---|---|
+| `layers` | lớp ghép qua target (D-L L7, L9) |
+| `layers_flattened` | D-L L4 |
+| `layers_culled` | D-L L1, L2, L3 (gồm C-L14), L6 |
+| lùi | D-L L5, L8, L10: không vào ba bộ đếm trên; +1 `effects_skipped` (Q-L6) |
+| `passes` | +1 mỗi lớp có target |
+| `targets_created` | +1 mỗi target lớp tạo mới (không tính ô dùng lại); doc sửa |
+| `transient_peak_bytes` | gồm target lớp và attachment của pass lớp; doc sửa |
+| `effects_skipped` / `effects_degraded` | lớp lùi / pass lớp hạ 1 mẫu |
+| `effect_budget_bytes`, `effect_budget_probe` | `B_k` của lần thử (`None` = ∞), cờ khung thử |
+| `Diagnostics::effect_budget_*` | bốn bộ đếm của 8.2 |
+
+Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lùi` = số lớp được gặp trong phần vẽ (I-L9).
+
+### 3.14 Retained `R` và damage (ADR 0017 QĐ-8)
+
+- Lớp là khối nguyên: nội dung dựng với `records_damage = false`. Lớp ghi **một** lá (`damage.leaf`) vào phần rời của mức
+  chứa nó, toạ độ khung.
+- **Biên damage tách khỏi quyết định vẽ.** Biên của lá là vùng pixel lớp có thể đổi trong khung này, đọc từ **kết quả**
+  của 3.4 sau khi quyết định xong; nó không phải đầu vào của quyết định, và không lượt nào duyệt nội dung chỉ để lấy biên
+  damage (D-L L1 giữ nguyên: `o == 0` không duyệt nội dung). Cột "Lá damage" của D-L là nguồn; tóm tắt:
+  - culled (L1, L2, L3, L6): `None`, như lá
+    không phủ pixel nào hôm nay (`damage.rs:661-664`);
+  - có target (L7, L9): target cuối `T_L` (`V` hoặc `V'`, 3.7; quad ghép, đã nằm trong `K ∩ D`);
+  - làm phẳng hoặc lùi (L4, L5, L8, L10): `ink ∩ S ∩ K` của 3.6 (hợp mực đã phát vào cha).
+- Lớp không đổi khi `Arc::ptr_eq(content)` (hoặc `==` sâu) và `opacity`, `shape`, `cache_hint` bằng nhau. Đổi ⇒ phần rời
+  của mức khác khung trước ⇒ damage = biên cũ ∪ biên mới của phần rời (`damage.rs:15-16`). Biên cũ của lớp lấy từ bản ghi
+  khung trước, biên mới theo quy tắc trên. Lớp **không** đổi và không lùi/hạ vì ngân sách ở cả hai khung (R-D D1) ⇒ phần
+  rời bằng nhau, lớp góp **∅** (dùng lại bản ghi), không góp biên cũ ∪ mới (I-L8 (c)).
+- Chuyển đổi opacity (cùng nội dung; ở `0,5` lớp có target):
+
+  | Khung trước → khung này | Biên cũ | Biên mới | Lớp góp vào damage | Pixel đổi do lớp |
+  |---|---|---|---|---|
+  | `0 → 0,5` | `None` | `V_mới` | `V_mới` | ⊆ `V_mới` |
+  | `0,5 → 0` | `V_cũ` | `None` | `V_cũ` | ⊆ `V_cũ` |
+  | `0 → 0`, nội dung đổi | `None` | `None` | ∅ | ∅ |
+  | `0 → 0`, nội dung không đổi | (phần rời bằng nhau) | | ∅ | ∅ |
+
+- Test b8 (`damage_layer_opacity_0_to_half`, `damage_layer_opacity_half_to_0`, `damage_layer_opacity_0_to_0`): lớp là lá
+  rời duy nhất của một segment trên nền đục. Kỳ vọng: biên lá khung sau đúng cột "Biên mới"; damage của khung sau chứa mọi
+  pixel khác nhau giữa hai ảnh F của hai khung (so từng pixel, I-L8 (b)); ca `0 → 0` nội dung đổi có `damage_px` của segment
+  bằng 0 (suy ra từ `damage.rs:15-20`, kiểm ở b8).
+- Lớp trong segment không đổi: dùng lại bản ghi của segment như hôm nay.
+- `R`: khung có lớp đi F/P/D bình thường. Ảnh P == F == D từng byte (X10 vế ảnh, I-L8 (a)). P thật sự (vẽ vùng hỏng) chờ
+  E-D3b (C-L18).
+- **Kết quả vẽ đổi giữa target và lùi (bảng R-D).** Cùng `Arc`, opacity, hình, hint và clip, lớp vẫn đổi giữa target
+  (D-L L7, L9) và lùi (L5, L8, L10) khi chỉ ngân sách đổi; vùng chồng lệch tới 48 mã (6.1), nên điều kiện "lớp không đổi"
+  ở trên không đủ: bản ghi retained của khung trước sai, và đường C "chỉ chép `R`" (`gpu/retained/policy.rs:508-513`, chạy
+  khi damage rỗng) sẽ giữ ảnh cũ. Cơ chế: mỗi lớp lùi vì ngân sách (`B_eff`, `Demand`) và mỗi pass lớp hạ 1 mẫu vì thiếu
+  attachment cộng bộ đếm `pub(crate)` `layer_budget_fallbacks`, góp vào `drop_mark` (`gpu/context.rs:903-915`), như lùi
+  vì ngân sách của bóng hôm nay. `drop_mark` đổi trong khung ⇒ `FrameEvents::dropped` ⇒ damage toàn khung
+  (`FullReason::Dropped`, `damage.rs:768`), và bản ghi khung mang cờ `dropped` nên khung **sau** cũng toàn khung
+  (`FullReason::PreviousDropped`, `damage.rs:767`). Hai chiều vì vậy đều vẽ lại toàn khung; không thêm trường so sánh vào
+  bản ghi của lớp. Lùi vì `TooLarge` không góp: tất định theo device và `V`, như viewport quá cỡ (`gpu/context.rs:900-902`).
+  Lớp lùi và khung OOM còn là phần tử `deficient` cho lịch thử lại (3.12, b9); hai cơ chế độc lập.
+
+  | Dòng | Khung trước | Khung này | Damage do lớp | Đường `R` | Test (b8) |
+  |---|---|---|---|---|---|
+  | D1 | không lùi/hạ vì ngân sách | không lùi/hạ; lớp không đổi | ∅ (dùng lại bản ghi) | C được nếu cả khung damage rỗng | `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers` |
+  | D2 | không lùi/hạ | không lùi/hạ; lớp đổi (nội dung, opacity, hình, hint, clip) | cũ ∪ mới (bảng opacity ở trên) | F/P | `changed_layer_damages_old_and_new`, ba test `damage_layer_opacity_*` |
+  | D3 | lớp có target | cùng lớp lùi vì ngân sách | toàn khung (`Dropped`) | F | `retained_layer_target_to_fallback_same_arc` |
+  | D4 | lớp lùi vì ngân sách | cùng lớp có target | toàn khung (`PreviousDropped`) | F | `retained_layer_fallback_to_target_same_arc` |
+  | D5 | lùi vì ngân sách | vẫn lùi | toàn khung (cả hai lý do; giá: ngân sách thiếu kéo dài thì mọi khung vẽ toàn khung, như bóng hôm nay) | F | `retained_layer_fallback_persists_full` |
+  | D6 | lớp con có target dưới cha không đổi | lớp con lùi (hoặc ngược lại) | toàn khung (bộ đếm theo khung, không theo lớp) | F | `retained_child_mode_toggle_full` |
+  | D7 | pass lớp 4 mẫu | pass lớp hạ 1 mẫu vì thiếu attachment (hoặc ngược lại) | toàn khung | F | `retained_layer_pass_degraded_full` |
+  | D8 | lớp có target, `R` hợp lệ | `set_budget` hạ ngân sách GPU, cùng `Arc` (E1 của R-L từ b9; test b8 chạy trước b9) | theo ca D8a–D8d dưới bảng | theo ca | `retained_layer_set_budget_toggle` (bốn ca) |
+  | D9 | — | lùi vì `TooLarge` | không góp `drop_mark`; theo D1/D2 | như D1/D2 | `retained_layer_too_large_not_dropped` (móc từ chối với nguyên nhân `TooLarge`) |
+  | D10 | — | cull, làm phẳng, target `V` hay `V'` | tất định theo list, scale, clip, mực (D-L); theo D1/D2 | như D1/D2 | `retained_equals_direct_with_layers` |
+  | D11 | — | khung OOM (`Err`) | theo đường có sẵn của khung lỗi (WP này không đổi; chưa kiểm cách bản ghi damage xử lý khung `Err`, đọc ở b8) | — | X15 (c) |
+
+  Test D3/D4 (cùng `Arc` qua ba khung): cảnh golden `layer_opacity_1x` ô trắng (vùng chồng lệch 48 mã giữa nhóm và từng
+  hình), `R` bật, khả năng `copy_only` bật và `partial` tắt (cấu hình như `offscreen/msaa_scene_tests.rs:471`). Khung 1
+  ngân sách rộng (target); khung 2 móc `DENY_LAYER_TARGETS` (không đổi `budget_generation`) ⇒ lùi; khung 3 bỏ móc ⇒
+  target. Mỗi khung: ảnh của đường retained bằng ảnh D cùng khung từng byte, `damage` toàn khung ở khung 2 và 3. Đột biến
+  "lùi của lớp không góp `drop_mark`" (PL-42): khung 2 có damage rỗng, đường C chép `R` của khung 1 ⇒ vùng chồng lệch tới
+  48 mã ⇒ đỏ.
+
+  Test D1 `unchanged_layer_arc_skips_compare` (I-L8 (c), review r5): cùng cấu hình, hai khung cùng `Arc`, opacity, hình,
+  hint, clip, ngân sách rộng, không gì khác đổi. Khung 2: `damage_rects == 0`, `damage_px == 0`, `render_path ==
+  Some(RetainedCopyOnly)` (đường C, `gpu/retained/policy.rs:508-513`), ảnh bằng khung 1 từng byte, bản ghi segment chứa
+  lớp được dùng lại không so sâu (`Arc::ptr_eq`; đếm phép so qua móc test). Đột biến PL-27 ngược chiều ("lớp không đổi
+  vẫn góp biên mới") không có trong kit; test này là oracle của D1.
+
+  **D8 (`set_budget`, review r5: bản trước chỉ ghi "lặp lại D3/D4 bằng `set_budget`", không có ngân sách, trạng thái pool
+  hay `R`).** Mã hôm nay: `set_budget` chỉ đổi `ResourceBudget` (`offscreen.rs:580-582`); đầu khung `R` không bị bỏ vì
+  ngân sách (`Retained::frame_events` chỉ ghi khoá ngân sách, `gpu/retained.rs:217-235`); dựng (cả `kiểm` của lớp) chạy
+  **trước** khi chọn đường (`gpu/draw.rs:597` rồi `:844`), nên khung có damage rỗng vẫn chạy `kiểm`. Phép nhận chỗ
+  (`gpu/admit.rs:220-251`, `resource/mod.rs:321-338`) bỏ `R` ở `FitsAfterShed` **và** ở `NoFit { scene_short: true }`:
+  thiếu GPU tới mức lớp lùi thì `R` luôn bị bỏ trước (tiền lệ `retained_target_is_shed_before_a_viewport_is_denied`,
+  `offscreen/retained_tests.rs:1183-1231`). Vì vậy không có ca "lùi vì thiếu GPU mà giữ `R`"; bốn ca dưới phân biệt theo
+  phán quyết của thang 3.8.
+  - **Tiền điều kiện chung.** Offscreen mới, `R` bật, `copy_only` bật, `partial` tắt; cảnh: ô trắng của `layer_opacity_1x`
+    (một lớp `o = 0,5`, không path nên không attachment; `b = bytes(V)` = 48 × 48 × 4 = 9.216 B ở 1x). Khung 1–3 ngân
+    sách mặc định, cùng `Arc`. Khẳng định trạng thái đầu khung 2 bằng đầu khung 3 (ổn định): `TargetPool::book` có đúng
+    một ô rảnh cỡ `V` (target của khung trước), `held_without_scene` bằng nhau, `r = scene_bytes() > 0`; khung 3 đi C.
+    Từ nhật ký nhận chỗ của khung 3 (`admit_log`; mỗi bước ghi tổng GPU thật gồm phần giữ, `R`, instance và nhu cầu,
+    `gpu/admit.rs:253-260`; `Item::Layer` mới ở b7) đọc `u_i`, `u_iii`: tổng của bước nhận chỗ cho lớp ở lần kiểm (i) và
+    (iii) (3.6). Khẳng định `δ = u_iii − u_i < min(b, r)` (instance của hai rect, vài trăm byte), để bốn ngưỡng dưới cách
+    nhau. Khung 4 (đo): `set_budget` GPU `X`, CPU giữ mặc định, cùng `Arc`. Mỗi ca một offscreen mới chạy lại khung 1–3.
+  - **D8a, giữ `R`, giữ target, không thả gì:** `X = u_iii`. Cả hai lần kiểm `Fits`. Kỳ vọng `layers == 1`,
+    `targets_created == 0`, nhật ký không `Shed`, `scene_bytes() == r` sau khung; lớp không đổi, không lùi ⇒ D1:
+    damage rỗng, đường C, ảnh bằng ảnh D.
+  - **D8b, giữ `R`, thả ô rảnh rồi tạo lại target:** `X = u_iii − b`. (i): `u_i > X` ⇒ bước 1 thả ô rảnh cỡ `V` (`b`
+    byte) ⇒ `Fits`; (iii) `Fits`. Kỳ vọng `layers == 1`, `targets_created == 1`, không `Shed`, `scene_bytes() == r`;
+    không lùi ⇒ D1 (đường C, ảnh bằng ảnh D).
+  - **D8c, bỏ `R`, giữ target:** `X = u_iii − b − r`. (i): sau khi thả ô, còn thiếu khi tính `R` (`u_i − b > X` vì
+    `δ < r`), vừa khi bỏ `R` ⇒ `FitsAfterShed`: nhật ký `Shed` trước lần nhận chỗ của lớp; (iii) vừa (không còn `R`).
+    Kỳ vọng `layers == 1`, `layer_denials == 0`, `scene_bytes() == 0` ngay sau bước, khung không đi C, ảnh bằng ảnh D
+    từng byte (đường đọc qua `render_path`, báo, không đoán: `R` có thể được cấp lại sau dựng, tiền lệ trên).
+  - **D8d, bỏ `R` và lùi:** `X = u_i − b − r − 1`. (i): `NoFit { scene_short: true }` ⇒ `Shed` trước `Deny` của lớp, lớp
+    lùi (L5), `layer_denials` = 1 (`Demand`, ở (i)), `drop_mark` đổi ⇒ damage toàn khung (`Dropped`), `scene_target !=
+    Valid`, ảnh bằng ảnh D từng byte, offscreen `Ok`, `render_path` chỉ báo. Khung 5 ngân sách mặc định: lớp có target,
+    damage toàn khung (`PreviousDropped`), ảnh bằng ảnh D.
+  Mỗi ca khẳng định chuỗi bước của nhật ký (không `Shed` / thả ô rồi nhận / `Shed` rồi nhận / `Shed` rồi `Deny`)
+  **trước** khi kiểm ảnh: sai số học về ô rảnh hay instance làm đỏ tiền điều kiện, không cho kết luận sai. D8 không khai
+  là oracle của PL-42 (D3 đã bắt): ở D8d đột biến đó chỉ đỏ nếu `R` được cấp lại ngay ở khung 4 (khung 5 khi đó đi C với
+  ảnh lùi), điều chưa kiểm.
+
+### 3.15 Offscreen, headless, web
+
+- Offscreen: lùi ⇒ `Ok`; OOM ⇒ `Err(Error::Budget)` và hạ `B_eff` cho `render` sau.
+- Headless: như cửa sổ (vòng lặp riêng, `HeadlessRunner`).
+- Web: không `Instant::now`, `std::thread`, `pollster`; đồng hồ qua `crate::time`. Chỉ kiểm biên dịch `wasm32`.
+
+## 4. Bất biến
+
+| # | Bất biến | Kiểm bằng |
+|---|---|---|
+| I-L1 | Khung **không** có lớp: ảnh từng byte và mọi bộ đếm có sẵn bằng `main`; bộ đếm mới bằng 0/`None`/`false` | A/B 82/82 (6.3) |
+| I-L2 | Lớp làm phẳng: ảnh bằng cùng nội dung đặt thẳng (từng byte), `targets_created`, `passes` không đổi | A/B cảnh cặp (6.3) |
+| I-L3 | Lớp rơi vào D-L L1, L2, L3 hoặc L6: ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng. Ước lượng chữ không bao giờ tự nó gây cull (D-L không dùng `V_t` để cull); lớp `F` (L4) không bao giờ bị cull theo mực | `layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_inside_clip_ink_outside_culled` (b4) |
+| I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi (G-L2 với đầu vào lùi của 6.1), khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
+| I-L5 | Pixel đổi do lớp `L` nằm trong **biên kết quả** `Out(L)` = cột "Lá damage" của D-L: `V` (L7), `V'` (L9), `ink ∩ S ∩ K` (L4, L5, L8, L10), ∅ (L1–L3, L6); mọi `Out(L) ⊆ K ∩ D`. Bản trước ghi "ngoài `V`": sai khi `V = ∅` mà lớp dựng lại thành target `V'` (L9, `layer_text_estimate_outside_clip_not_culled`; review r4) | oracle biên (6.4) |
+| I-L6a | Đại lượng logic, không phụ thuộc pool: tập lớp có target và cỡ của chúng, `layers`, `passes`, `transient_peak_bytes` (từ `Lifetimes` của kế hoạch) bằng mô hình CPU của cây | 6.4 CPU (b3), 6.4 GPU (iii) |
+| I-L6b | `targets_created` (tạo mới) = Σ theo mô tả `max(0, cần(desc) − rảnh(desc))`, với `rảnh` = ô rảnh của pool đầu khung cùng mô tả **bất kể loại** (`book.rs:524-538` lọc theo `desc`, không theo `kind`: ô viewport rảnh cùng cỡ dùng được cho lớp), khi không bước thang nào thả ô giữa khung (ngân sách rộng). Pool rỗng ⇒ bằng số target logic | `layer_target_reuse_frames` (3.8), 6.4 GPU (iii) |
+| I-L7 | Tổng byte không vượt `ResourceBudget`; khung lập sau lần hạ có byte target lớp ≤ `B_k` | X18, ngẫu nhiên b10 |
+| I-L8 | Retained (3.14, R-D). (a) P == F == D từng byte với lớp, và ảnh retained = ảnh D ở mọi chuyển target ↔ lùi. (b) Lớp **đổi** (R-D D2) hoặc khung bị vô hiệu (D3–D7, D8d: toàn khung): damage ⊇ biên cũ ∪ biên mới của lớp, và ⊇ mọi pixel khác nhau giữa hai ảnh F. (c) Lớp **không đổi** và không lùi/hạ vì ngân sách ở cả hai khung (D1, kể cả D8a–D8c; ở D8c khung vẫn vẽ toàn bộ vì `R` bị bỏ, không vì lớp): lớp góp damage ∅ (không phải biên cũ ∪ mới; bản trước ghi (b) không điều kiện, trái D1, review r5) | (a) X10 vế ảnh, bảng R-D (b8); (b) `changed_layer_damages_old_and_new`, ba test `damage_layer_opacity_*`, D3–D7, D8d; (c) `unchanged_layer_arc_skips_compare`, D8a–D8c (`retained_layer_set_budget_toggle`) |
+| I-L9 | Bất biến đếm 3.13; mọi bộ đếm tất định với cùng đầu vào và đồng hồ giả (K11) | X7, 6.4 |
+| I-L10 | Không vòng OOM: lỗi tiêm kéo dài, đồng hồ giả **tiến qua từng hạn** trong 60 s mô phỏng ⇒ đúng 6 khung `QualityRetry` ở các thời điểm của lịch, không khung nào ngoài hạn, dừng sau lần 6 (thoả trần `≤ N_RETRY_MAX + 1` của X15 (b)) | `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump` (dưới), X15 (b), X18 (2) |
+
+**Test I-L10** (b9 mức hàm và headless; b10 lặp lại cho lần thử nâng `B_eff` của X18 (2)). Đồng hồ đứng yên không đủ: hạn
+không bao giờ tới nên test xanh cả khi không có lần thử nào. Lịch: `T_RETRY(n + 1) = min(0,5 s × 2^n, 8 s)`, khoảng
+0,5; 1; 2; 4; 8; 8 s, nên thời điểm thử (tính từ khung OOM đầu ở t = 0) là 0,5; 1,5; 3,5; 7,5; 15,5; 23,5 s (tổng 23,5 s,
+khớp ADR 0015 QĐ-15).
+
+- `retry_schedule_steps_through_deadlines`: `ManualClock` tại t = 0, khung 0 OOM, lỗi tiêm kéo dài. Với k = 1..6: đọc
+  `next_retry_at` = `d_k`, khẳng định `d_k − d_{k−1}` đúng khoảng của lịch (`d_0` = 0). Đặt đồng hồ `d_k − 1 ns` ⇒ `due`
+  sai, vòng lặp không sinh khung, hạn đánh thức bằng `d_k`. Đặt đồng hồ `d_k` ⇒ đúng một khung `QualityRetry`; khung đó
+  OOM (lần thử bắt buộc đã chạy: bộ đếm lần submit tăng 1), `n` tăng. Sau lần 6: `next_retry_at == None`. Tiến đồng hồ
+  theo bước 10 ms từ 23,5 s tới 60 s (3.650 bước) ⇒ 0 khung. `set_budget` ở t = 60 s ⇒ đúng một khung thử (R-L P2, cách
+  lần trước ≥ 0,5 s, QĐ-15 (a)), thất bại (K4): `n` vẫn 6, `next_retry_at` vẫn `None`. Rồi tiến đồng hồ bước 10 ms từ
+  60 s tới 120 s ⇒ 0 khung (PL-46 cho thêm một khung P1 ở 60,5 s và `n == 7`).
+- `retry_schedule_fixed_steps`: cùng ca, đồng hồ tiến đều 10 ms từ 0 tới 60 s (6.000 bước, không nhảy). Kỳ vọng đúng 6
+  khung, mỗi khung là bước đầu tiên có `now ≥ d_k`, danh sách thời điểm như trên. Cả sáu hạn là bội của 10 ms, nên test
+  này (như test trên) luôn **gặp đúng hạn**: đột biến `now == deadline` thay `now >= deadline` vẫn xanh ở cả hai. Hai test
+  dưới bắt nó.
+- `retry_schedule_odd_steps`: cùng ca, bước 17 ms từ 0 tới 60 s (3.529 bước); không hạn nào là bội của 17 ms. Hạn tính từ
+  thời điểm thử thật (R-L K3), nên kỳ vọng đúng 6 khung ở 510; 1.513; 3.519; 7.531; 15.538; 23.545 ms (tính, A.8), mỗi khung là bước đầu tiên có `now ≥ d_k`, đúng một lần thử mỗi hạn. Đột biến
+  `now == deadline` (PL-33) cho 0 khung; đột biến "hạn tính từ hạn cũ" (đuổi kịp lịch, PL-34) cho 510; 1.513; 3.502;
+  7.514; 15.504; 23.511 ⇒ đỏ cả hai.
+- `retry_schedule_overdue_jump`: cùng ca. Với k = 1..6, tiến đồng hồ tới `d_k + 1 ns` (không bao giờ đúng hạn) ⇒ đúng một
+  khung, `d_{k+1} = d_k + 1 ns + T(k + 1)`. Riêng k = 3: nhảy tới `d_3 + 5 s` (quá hạn xa) ⇒ đúng **một** khung; hỏi lại
+  `due` ở cùng thời điểm, không tiến đồng hồ ⇒ sai, 0 khung thêm; `next_retry_at = d_3 + 5 s + 4 s`. Đột biến PL-33 cho 0
+  khung; PL-34 đặt hạn kế `d_3 + 4 s`, đã qua, nên sinh khung thứ hai ngay ⇒ đỏ.
+- Đột biến của lịch, đều trong bảng kit 6.5: không thử lại (0 khung, PL-29), thử mỗi khung (PL-30), không dừng sau
+  `N_RETRY_MAX` (khung thứ 7 ở 31,5 s, PL-31), khoảng không gấp đôi (mọi lần cách 0,5 s, PL-32), `now == deadline` (PL-33),
+  đuổi kịp lịch (PL-34), phần tử mới không đặt lại lịch (PL-35), `seen` = tập trước (PL-41), danh tính gồm biên (PL-44),
+  `seen` không chặn (PL-45), K4 tạo hạn khi `d = None` (PL-46), P2 bỏ khoảng `T_MIN` (PL-47), hạn đánh thức thiếu vế
+  `last + T_MIN` (PL-55) ⇒ mỗi đột biến làm danh sách
+  thời điểm hoặc trạng thái sai ⇒ đỏ.
+
+## 5. Các bước (PR nhỏ, tuần tự)
+
+Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bước** (khi home1 rảnh): lệnh CI của CLAUDE.md mục 2
+trên home1 qua `remote-check.sh`, cộng `RUSTDOCFLAGS="-D warnings" cargo doc`, `generate_codemap --check`,
+`check_boundaries.py`, `cargo check --target wasm32-unknown-unknown`, 0 dòng `SKIPPED:`, `SKIPPED-CAPABILITY:` chỉ theo
+WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, một tiến trình GPU một lúc.
+
+| Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
+|---|---|---|---|---|
+| **b0** | **Dò/đo trên home1, không đổi sản phẩm, không commit mã thăm dò.** (1) `ε_q` alpha: bench tạm ghi rect alpha `k/255 ± δ` vào target `Rgba8UnormSrgb`, đọc lại, tìm ngưỡng làm tròn của alpha và màu (llvmpipe; WARP nếu có). (2) `render` và `encode_ns` của S20-thẳng (nội dung S20, 7.2, đặt thẳng, không `Layer`: chạy được trên `main`) để biết độ phân giải và biến thiên đo, 3 lượt × 200 khung. (3) `rt1_ab --ignored` trên `main`: lưu 82 sha256 gốc **và** bộ đếm có sẵn của từng ca (6.3: bản thăm dò ghi `<ca>.stats`; bản vá thăm dò lưu nguyên văn trong mục 10 để b4 commit đúng nó). (4) `size_of::<Primitive>()`, `size_of::<RectPrimitive>()` trước thay đổi. **Chỉ baseline**: số cần mã của WP (lượt biên, S20 có lớp, kích thước sau) đo ở b2–b4 (2.3). **Không** thử OOM trên home1 (C-L12) | — | Số ghi vào mục 10; thay các hàng b0 của 2.3 | S |
+| **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1: hộp mã bằng quét dày, đoạn `M` ở lần ghi trung gian chứa quét dày), `layer_cpu_goldens_match_stored_images` (thêm ở b1: PNG đã lưu, alpha thẳng 6.2) | Trần golden CPU < 100 KiB | M |
+| **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ trừ các ca lỗi của `with_effects` (bộ lọc nội dung, `Backdrop`, `Refraction`: hoãn sang WP-BLUR cùng API, Q-L3; các ca độ sâu lớp, clip, segment, viewport và stack ở đây) (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`), `layer_count_saturates_shared_arc` (3.3) | Đo `size_of::<Primitive>()` sau (2.3) | M |
+| **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`, PNG alpha thẳng 6.2), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
+| **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
+| **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
+| **b9** | QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
+| **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
+| **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
+| **b13** | Commit 1: quy tắc đo và bộ đo `changes/WP-LAYER-perf/` (parser có bảng khoá, ràng buộc chéo, mô hình tham chiếu ngẫu nhiên, 7.3), chế độ `layers` của `examples/frame_report.rs`, **đăng ký trước** khi đo. Commit 2+: đo trên home1, kết quả vào mục 10. ĐO-OOM và ms RTX chạy qua `gpu-run` khi chủ dự án xếp lịch | test của parser | Mục 7 | M |
+
+**Thứ tự và phương án lùi.** b0, b1 vô hại khi dừng. b2–b7 không công khai gì ngoài `Error::InvalidEffect`: dừng ở bất
+kỳ bước nào trong đó chỉ để lại mã `pub(crate)` có test. Cuối b8 công khai một đợt, khi mọi tổ hợp ứng dụng dựng được
+(lồng, viewport, path, hình, lùi lồng, retained) đã có hành vi và test (3.1). b9 thuộc WP này (Q-L2 (a)); b10 cần b9
+(phục hồi `B_eff` dùng lịch QĐ-15 tối thiểu, C-L2). Q-L1 (A) đã duyệt nên b3 cài cây hậu tố, một pass mỗi lớp, không
+chờ quyết định nào nữa. Nghiệm thu WP-LAYER cần b10 xanh **và** ĐO-OOM có số (ADR 0019 8.2 điều kiện (1)–(3); 6.7);
+merge mã từ b4 trở đi là việc PM lập lịch, nhãn "chưa nghiệm thu" tới lúc đó (Q-L9, PM quyết 2026-12-20).
+
+### 5.1 Điều kiện bắt đầu implementation
+
+Chỉ đạo 2026-12-20: hoàn thiện kế hoạch và chuẩn bị implementation **sau khi** quyết định được ghi đủ, review và CI đạt.
+
+1. **Quyết định đã ghi:** Q-L1–Q-L11 ghi ở 8.2 (ngày, người quyết) và trong thân kế hoạch (bản layerplan-decisions).
+   Phần của ADR 0019 (tiêu chí bộ nhớ Q-L1, oracle khoảng của X5 Q-L11) ở PR tài liệu riêng `docs/adr-layer-decisions`,
+   chủ dự án xem và merge.
+2. **Review:** PR #173 (kế hoạch) qua review độc lập sau bản này, không còn mục chặn; mục "nên sửa" đã sửa hoặc bác có lý
+   do trong nhật ký.
+3. **CI:** PR #173 xanh mọi job của `.github/workflows/ci.yml` (`check`, `wasm`, `deny`, `boundaries`, `gpu-linux`)
+   trên commit cuối.
+4. **Thứ tự:** b0 (đo baseline, không đổi sản phẩm) bắt đầu khi 1–3 đạt. PR b1 (oracle theo Q-L11) và PR b3 (kiến trúc
+   pass theo Q-L1) không merge trước khi PR ADR ở (1) được chủ dự án merge, để mã không đi trước chữ của ADR.
+5. Không mở rộng phạm vi sang Blur/Glass; `Effect` thuộc WP-BLUR (Q-L3).
+
+### 5.2 Giao việc
+
+- **Thực hiện b1–b13:** Codex `main` nếu còn credit; nếu không, Claude (tài khoản Phước). Mỗi bước một PR, theo thứ tự
+  mục 5. b0 (đo baseline trên home1): PM xếp lịch home1 và chọn người làm.
+- **Review:** reviewer độc lập với người thực hiện bước đó.
+- **Đo ngoài CI:** ms RTX và ĐO-OOM qua `gpu-run` khi chủ dự án xếp lịch (8.4).
+
+## 6. Kiểm chứng
+
+### 6.1 Dung sai ≤ 3/255 và cách chứng minh khả thi (C-L10)
+
+Mô hình (tính, A.1): target `*Srgb` 8 bit, màu lưu `round(255 · enc(c))` với `c` tuyến tính premultiplied, alpha lưu
+`round(255 · a)`; blend premultiplied trong tuyến tính; GPU được phép làm tròn lệch một mã khi giá trị trước làm tròn nằm
+trong `ε_q` của điểm hoà (`ε_q = 0,4`, giá trị đo của kênh màu ở WP-PATH A.12; alpha chưa đo, b0). `layer_ref` nhận
+`ε_q` làm **tham số** (layerplan-fix5, review r5): hằng `EPS_Q_HIST = 0,4` cho các test hồi quy của mô hình lịch sử (ba
+ca `ideal_deviation_counterexample_*` dưới, chúng chỉ đúng khi `ε_q ≤ 0,41`), và `EPS_Q` hiệu chuẩn (b0; tới lúc đó
+0,4) cho mọi cổng (G-L2, G-L3) và số đo.
+
+- **Mô hình khoảng:** mỗi lần ghi trung gian (target lớp) có tập mã có thể (một hoặc hai mã mỗi kênh; với đoạn `M` của
+  mặt nạ: bao theo kênh, dưới); khoảng đầu ra `[lo, hi]` là min/max trên mọi tổ hợp của các tập đó (có đoạn `M` thì
+  là khoảng bao bảo thủ, không luôn là cực trị chính xác của các trạng thái thực), đầu ra làm tròn đúng. 20.000 ca
+  màu, alpha, opacity, nền ngẫu nhiên (1–3 hình): bề rộng p50 1, p90 2, p99 3, lớn nhất 5 mã; 16,8 % ca bề rộng 0;
+  0,03 % ca bề rộng > 3 (tính).
+- **Cảnh thiết kế** (nội dung đục, màu là mã sRGB nguyên, `o = 0,5`): bề rộng 0 ở cả ba nền trắng, tối 0,1, trong suốt.
+  Vùng chồng của nhóm khác hẳn vùng chồng khi opacity từng hình, ví dụ nền trắng: nhóm `[189, 191, 230, 255]`, từng hình
+  `[176–177, 143–144, 194–195, 255]`, lệch tới 48 mã (tính).
+- **Lồng hai tầng**, nội dung đục mã nguyên, opacity ngẫu nhiên: 5.000 ca, bề rộng lớn nhất 1 (tính).
+
+Cổng:
+- **Tập đầu vào theo loại lá.** Mô hình khoảng nhận cho mỗi lá một **tập** giá trị nội dung, không một giá trị, để sai số
+  đã biết của từng loại lá nằm **trong** `[lo, hi]` thay vì thành ngoại lệ của cổng:
+  - rect, viền, bóng, path màu mã nguyên: giá trị tính `f64` (độ phủ mép tính `f64`; lệch `f32` của shader nằm trong
+    `ε_q` của lần ghi);
+  - gradient: mã nội dung mỗi kênh màu ∈ `[sample − 3, sample + 3]`, `sample` từ `LinearGradient::sample` (3 là cổng lấy
+    mẫu ≤ 3/255 của WP-GRAD); stop đục nên alpha đúng;
+  - chữ: tại pixel glyph, trạng thái target của **cả lớp** ∈ `T_d` ± 1 mỗi kênh (`T_d` vẽ thẳng toàn bộ nội dung lớp,
+    thay chuỗi lá của lớp đó tại pixel, 6.4; ±1 vì shader không bất biến tịnh tiến chính xác, 3.6); chữ trong lớp
+    **lùi**: oracle chữ khi lùi (`T_f`, 6.4), cùng nguyên tắc thay chuỗi lá;
+  - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
+    `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
+    **trước** khi chạy test GPU có hình.
+  Cách lấy khoảng đầu ra tuỳ **dạng** tập (b1 sửa; bản trước cho rằng đầu mút của mọi tập là đủ, kể cả `M`: sai):
+  - Tập là **tích theo kênh** (hộp mã gradient `sample ± 3`, hộp trạng thái `T_d ± 1`, giá trị đơn): mỗi bước (ghép
+    `over`, nhân `o`, làm tròn) đơn điệu theo **từng** mã đầu vào khi giữ các mã khác (màu nội dung tăng, alpha nội dung
+    giảm kênh màu và tăng kênh alpha), nên min/max trên các đỉnh của hộp là đủ.
+  - Mặt nạ `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`: đầu mút **không** đủ. `M` là một số vô hướng nhân **cả** bốn kênh của nội
+    dung khi ghép (`C' = M · C`, 3.7). Khi lớp có mặt nạ ghép vào target của một lớp khác (lần ghi **trung gian**),
+    `M` đẩy cả mã màu lẫn mã alpha của bộ đệm đó; ở lần ghép sau, màu của bộ đệm cộng vào đầu ra còn alpha của nó che
+    nền (ngược chiều), và hai kênh làm tròn lệch bậc nhau, nên cực trị của đầu ra có thể ở **giữa** đoạn. Phản ví dụ (b1, quét dày): lớp con có mặt nạ (đoạn `M`) ghép vào target của lớp cha: hai đầu mút của `M` cho
+    kênh G tối đa 175, một `M` ở giữa đoạn cho 176.
+  - Mô hình (`graphics/layer_ref.rs`, `step`): xét `M` **liên tục** trong mỗi lần ghi. Giá trị tuyến tính mỗi kênh bậc
+    nhất theo `M`, nên giá trị trước làm tròn (sau mã hoá sRGB) đơn điệu theo `M`; mỗi kênh lấy mọi mã từ mã thấp nhất
+    tới mã cao nhất được phép ở hai đầu, gồm mã kề của `ε_q` (**bao theo từng kênh**), rồi tổ hợp các kênh như mọi lần
+    ghi trung gian. Bao chứa mọi `M` của đoạn (an toàn, có thể rộng hơn thật). `M` một giá trị thì bao trùng mô hình
+    cũ, nên mọi số của 6.1, 6.2, phụ lục A và golden không đổi. Lần ghi **cuối** vào gốc làm tròn đúng, mỗi kênh đơn
+    điệu theo `M`, nên hai đầu đoạn đủ và bằng quét dày.
+  - Test b1 `interval_endpoints_match_dense_sweep` (tên giữ từ bản trước; nghĩa nay: mô hình so với quét dày), 360 ca:
+    hộp mã với đoạn `M` ở lần ghi cuối (gradient, `T_d ± 1`) và lồng với `M` con một giá trị: mô hình **bằng** quét
+    dày (mọi mã của hộp; 11 giá trị rời của `M`, ca lồng một giá trị) ở 360/360 ca; lồng với đoạn `M` con (lần ghi
+    trung gian): mô hình **chứa** quét dày 13 giá trị ở 120/120 ca, 22 ca rộng hơn (số in của test, báo cáo b1).
+  Pixel có nhiều loại lá chồng (trong một lớp hay qua nhiều tầng lớp) lan tập đầu vào của **mọi** lá phủ nó qua cùng mô
+  hình; không chọn một loại "trội". Ngoại lệ duy nhất là pixel glyph của lớp có chữ: `T_d` đã gồm mọi lá của lớp đó, nên
+  tập `T_d ± 1` thay chuỗi lá của lớp đó (không lan thêm), còn các tầng lớp cha vẫn lan như thường.
+- **G-L1 (golden, X5):** pixel golden ngoài dải mặt nạ có bề rộng 0 ở mô hình. `|GPU − ref| ≤ 3/255` mỗi kênh (cổng của
+  kế hoạch FX); kỳ vọng ≤ 1. Pixel dải mặt nạ có bề rộng do `ε_M` (không có lần ghi trung gian: nội dung đục mã nguyên,
+  mặt nạ tính trong shader, `M` chỉ ở lần ghi cuối nên hai đầu đoạn đủ); b5 báo bề rộng lớn nhất ở dải; G-L1 so với
+  khoảng đó nới 3 mã.
+- **G-L2 (mọi test GPU có oracle là mô hình CPU `layer_ref`, một cổng):** mọi pixel `GPU ∈ [lo − 1, hi + 1]` (1 cho làm tròn của đầu ra), `[lo, hi]` tính với
+  tập đầu vào ở trên, không ngoại lệ, không cổng ±3 riêng cho gradient. Báo bề rộng lớn nhất và tỉ lệ pixel bề rộng > 3,
+  riêng theo loại lá.
+- **Thứ tự áp cổng:** không cổng nào thay cổng nào; pixel phải qua **mọi** cổng áp cho nó. Golden: G-L2 và G-L1 (ngoài dải
+  mặt nạ G-L2 chặt hơn: bề rộng 0 cho `[ref − 1, ref + 1]`; G-L1 vẫn chạy để báo số theo cổng của kế hoạch FX). Test GPU
+  khác có oracle CPU: G-L2, cộng oracle riêng của test (I-L5, bộ đếm). G-L3 là test CPU ở b1, chạy trước mọi test GPU;
+  trượt G-L3 thì mô hình sai và mọi kết quả G-L2 không có giá trị.
+- **Test có oracle từng byte không chạy G-L2** (layerplan-fix4, review r4: 3.10 và G-L2 trước đây chỉ dẫn khác nhau).
+  Oracle là phép so từng byte với một ảnh GPU tham chiếu vẽ thẳng, không qua target lớp; nó chặt hơn khoảng, nên thêm
+  G-L2 không bắt thêm lỗi nào mà phải mô hình hoá thêm đường lùi từng lá. Danh sách đóng: test lùi của 3.10
+  (`fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`,
+  `fallback_shape_scissors_bbox`, `fallback_b6_viewport_and_child_scaled`, `layer_b4_skips_nested_content`), I-L2
+  (`layer_flatten_matches_direct`, `layer_text_estimate_outside_clip_flattened`, cặp cảnh 6.3), I-L3 (ảnh bằng cảnh không
+  lớp), `layer_parent_four_samples_equal_one`, P == F == D và ảnh retained = ảnh D (b8, R-D).
+  Các test này vẫn chạy I-L5 và bộ đếm. Test khác (gồm X4 hàng `Layer` ở b7, có oracle CPU theo ADR X4) chạy G-L2.
+- **Đầu vào mô hình khi lùi (X4 b7, b11).** Lá của lớp lùi vào mô hình với màu premultiplied nhân hệ số `alpha_scale`
+  (tích opacity các lớp lùi trên đường, 3.10) và ghi thẳng vào bộ đệm của target gần nhất trên đường (gốc, viewport hay
+  lớp có target): lớp lùi không có lần ghi trung gian riêng. Lớp con có target của lớp lùi có lần ghi trung gian như
+  thường và ghép với `o_con · a` (3.10). Tập đầu vào theo loại lá (ở trên) áp cho giá trị trước khi nhân hệ số. Ngoại lệ:
+  lá **chữ** của lớp lùi không có `T_d` (lớp không có target), nên dùng oracle chữ khi lùi `T_f` của 6.4 (layerplan-fix5,
+  review r5): tại pixel glyph, tập `T_f(p)` (hoặc `T_f(p) ± 1`) thay chuỗi lá của **target gần nhất** tại `p`. b11 không
+  ép lùi (ngân sách mặc định, 6.4), nên ở V1 chỉ b7 dùng nó (`fallback_text_in_target_parent`, X4).
+- **Lý tưởng `f64` là số đo, không là cổng (layerplan-fix4).** *`f64` lý tưởng* = mọi phép tính trong `f64`, **không**
+  lượng tử hoá trung gian: nội dung lớp hợp trong tuyến tính premultiplied `f64`, không làm tròn 8 bit của target lớp;
+  nền `B` là mã đã lưu (nền thật là target 8 bit); chỉ đầu ra làm tròn **một** lần, `floor(255 · enc(x) + 0,5)` (alpha
+  `floor(255 · a + 0,5)`). Khoảng `[lo, hi]` là oracle của GPU (G-L2); lý tưởng chỉ để báo độ lệch.
+  - **Vì sao bỏ cổng G-L3a.** Ba bản trước đặt cổng so lý tưởng với khoảng rồi nới hoặc thu hẹp khi có phản ví dụ: bản
+    đầu "lý tưởng ∈ `[lo, hi]`" (A.5: 131/20.000 ca ngoài 1 mã), fix1 "lý tưởng ∈ `[lo − 1, hi + 1]` ở mọi ca CPU" (r3:
+    `k = 20`, A.6), fix3 cùng cổng trên "miền `k ≤ 3`" dựa trên tìm kiếm ngẫu nhiên (A.6). Review r4 bác miền `k ≤ 3` bằng một ca `k = 1`, kiểm **chính xác**
+    bằng `fractions.Fraction` (A.10): primitive đen alpha `254,91/255`, `o = 1 − 0,035/255`, nền trắng, `ε_q = 0,4`.
+    Alpha trước làm tròn `254,91`, phần lẻ cách 0,5 là `0,41 ≥ ε_q`, nên mô hình chỉ cho mã 255 và RGB của target bằng 0;
+    RGB đầu ra trước làm tròn `255 × 12,92 × 0,035/255 = 0,4522` ⇒ `[lo, hi] = [0, 0]`; lý tưởng
+    `255 × 12,92 × (1 − o · a) = 1,6148404` ⇒ 2 (bản trước thừa `/255`; A.10 tính `pre_id = 255 · enc_q(1 − o · a)`,
+    review r5); alpha 255 ở cả hai. Cơ chế (suy dẫn, không tìm kiếm): lần ghi có giá
+    trị ngoài vùng hoà chỉ có một mã, sai số của nó tới `0,5 − ε_q = 0,1` mã đi tiếp sang đầu ra; ở kênh màu, sai số alpha
+    của target nhân với độ dốc sRGB tại đầu ra, tới 12,92 ở nhánh tuyến tính (giá trị tuyến tính ≤ 0,0031308), nên
+    `0,1` mã alpha thành tới `1,292` mã màu trước làm tròn ngay ở `k = 1`, và hai phép làm tròn cho lệch 2 mã. Không có
+    miền `k ≥ 1` nào mà ±1 đúng cho kênh màu; thu hẹp thêm chỉ chờ phản ví dụ kế. Lệch này là hành vi **đúng** của target
+    8 bit (GPU cũng lưu mã 255), không phải lỗi của oracle.
+  - **G-L3 (cổng CPU, b1, chỉ pixel golden):** mọi pixel cảnh golden ngoài dải mặt nạ có bề rộng 0 và lý tưởng = `lo =
+    hi` (bằng đúng). Đây là phép kiểm trên **đúng** các pixel đó (hữu hạn), không phải cận chung. Mép mọi hình ở bội
+    2 dp nên ở 1x, 1,5x, 2x mỗi pixel ngoài dải mặt nạ thuộc đúng một **loại** (cùng chồng lá, cùng nền); bản trước chỉ
+    kiểm vùng chồng của golden opacity và ba loại của ô trái golden lồng (review r5). Danh sách đủ, 34 loại, A.10 (3):
+    `layer_opacity_*` 3 nền × {ngoài `V`, trong `V` không rect, chỉ đỏ, chỉ xanh, chồng} = 15; `layer_nested_1x` ô trái
+    {ngoài `V`, trong `V` không nội dung, chỉ đỏ, chỉ xanh, xanh trên đỏ} = 5 và ô phải (làm phẳng, `o = 1`) {nền, chỉ đỏ,
+    chỉ xanh, xanh trên đỏ} = 4; `layer_shape_*` {nền trắng, nền đen} và 2 lớp × 2 nền × `M ∈ {0, 1}` (góc hộp hình
+    ngoài hình bo có `M = 0`) = 10. Mọi loại `assert` lý tưởng = `lo = hi`. Test b1 `design_scenes_interval_equals_ideal`
+    `assert` cùng 34 loại, rồi **duyệt toàn bộ** ảnh golden CPU: mỗi pixel ngoài dải mặt nạ phải phân loại được (theo hình
+    học của cảnh) vào đúng một loại và bằng giá trị của loại đó; pixel không phân loại được ⇒ đỏ.
+  - **ĐO-L3 (số đo, không cổng):** b1 `ideal_deviation_report` in khoảng cách lớn nhất từ lý tưởng tới `[lo, hi]` và phân
+    bố, theo `k` và riêng kênh màu/alpha, trên bộ ca của A.1, lồng hai tầng và bộ đối nghịch của A.10; b11 in
+    `|GPU − lý tưởng|` lớn nhất theo loại lá. Không ngưỡng pass/fail. Số hiện có (tính): A.5 131/20.000 ca và 58/5.000 ca
+    lồng lệch 1 mã; A.10 đối nghịch lệch màu lớn nhất 2 mã ở `k = 1` và `k = 2` (kết quả tìm kiếm, không phải cận); ca
+    dựng `k = 50` lệch 4 mã ở alpha (A.10 (1b), suy dẫn chính xác bằng `Fraction`, không phải tìm kiếm).
+  - **Test hồi quy b1** (mô hình lịch sử, `ε_q = EPS_Q_HIST = 0,4` cố định trong test, không đọc `EPS_Q`):
+    `ideal_deviation_counterexample_k1` (ca r4: khẳng định RGB `[lo, hi] = [0, 0]`, alpha `[255, 255]`, lý tưởng RGB 2,
+    alpha 255: khoảng **không** chứa 2, và đó là hành vi đúng), `ideal_deviation_counterexample_k20` (ca r3, kênh alpha:
+    khoảng `[0, 0]`, lý tưởng 2) và `ideal_deviation_counterexample_k50` (review r5: 50 lá đen alpha `0,09/255`,
+    `o = 0,99`, nền trong suốt; mỗi lần ghi alpha `0,09` chỉ cho mã 0 nên alpha lưu 0, khoảng `[0, 0]`; lý tưởng
+    `255 × 0,99 × (1 − (1 − 0,09/255)^50) = 4,4167` ⇒ 4, lệch 4 > 3; A.10 (1b) **suy ra từ mô hình** bằng `Fraction`,
+    chưa phải số đo GPU). Mô hình đổi làm một trong ba ca vào khoảng ⇒ test đỏ: mô hình đã thôi mô tả làm tròn 8 bit của
+    target, phải xem lại trước khi dùng cho G-L2.
+  - **Test tham số hiệu chuẩn b1** `interval_monotone_in_eps`: với `ε₂ ≥ ε₁`, khoảng ở `ε₂` chứa khoảng ở `ε₁` (bộ ca A.1
+    và ba ca hồi quy); in khoảng và lý tưởng của ba ca ở `EPS_Q` (ĐO-L3). Ba ca hồi quy **phụ thuộc** `ε_q`: ở `ε_q = 0,42`
+    phần lẻ 0,91 và 0,09 vào vùng hoà, khoảng thành `[0, 13]` (k1, RGB), `[0, 20]` (k20, alpha), `[0, 29]` (k50, alpha) và
+    chứa lý tưởng (tính, A.10 (1c)); vì vậy chúng không chạy với `EPS_Q`.
+- **Hệ quả cho tiêu chí ≤ 3/255 (`ENGINE-FX-PLAN.md:140`, X5).** So với lý tưởng chỉ còn ở pixel mà lý tưởng bằng khoảng
+  đã được kiểm: pixel golden ngoài dải mặt nạ (G-L3: tham chiếu = lý tưởng = `lo = hi`; G-L1 `|GPU − ref| ≤ 3`; G-L2 cho
+  ≤ 1). Lớp làm phẳng và lùi (không lần ghi trung gian của chính lớp) dùng oracle từng byte so ảnh vẽ thẳng (I-L2, 3.10),
+  không cần lý tưởng. Mọi pixel khác có ít nhất một lần ghi vào target lớp (ngẫu nhiên b11, gradient, chữ, dải mặt nạ,
+  `layer_fractional_coords`, `layer_over_path_edge_four_samples`, test dựng lại, lớp con trong X4 b7): tiêu chí là
+  `GPU ∈ [lo − 1, hi + 1]` (G-L2); độ lệch so với lý tưởng chỉ báo (ĐO-L3). Bằng chứng tách theo ngưỡng (C-L10): so
+  với **một** tham chiếu ±1 bị bác (bề rộng ≥ 3 ở ≥ 1 % ca; lý tưởng lệch 2 mã ở `k = 1`); ±3 so với **lý tưởng** bị bác
+  bằng ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 so với điểm giữa khoảng 8 bit **không** bị bác bởi bằng
+  chứng hiện có (bề rộng lớn nhất 5 ≤ 6) và cũng chưa có cận.
+- **Quyết định Q-L11 (chủ dự án, 2026-12-20): duyệt oracle khoảng độc lập.** Cổng: G-L1 (golden, `|GPU − ref| ≤ 3/255`),
+  G-L2 (khoảng `[lo − 1, hi + 1]` ở mọi pixel có oracle CPU) và G-L3 (golden: lý tưởng = `lo = hi`, test CPU b1).
+  ĐO-L3 chỉ là số đo, không ngưỡng. Tiêu chí ≤ 3/255 của `ENGINE-FX-PLAN` giữ cho golden; mọi pixel khác dùng khoảng;
+  sai lệch với `f64` lý tưởng được ghi nhận (phản ví dụ `k = 1`: lệch 2 mã RGB; `k = 20`: lệch 2 mã alpha; `k = 50`:
+  lệch 4 mã alpha; ba test hồi quy b1). Không phải kết luận "≤ 3/255 bất khả thi", không nới tiêu chí golden. ADR 0019
+  X5 cập nhật theo quyết định này (PR tài liệu riêng, mục 0).
+- **`ε_q` hiệu chuẩn (b0) khác 0,4** ⇒ trước b1: đặt `EPS_Q`, chạy lại A.1, A.4, A.5, A.9 và A.10 (2), (3) với số đo, cập
+  nhật số trong 6.1, 6.2, C-L10; G-L3 trượt ở số đo thì đổi cảnh golden (như đổi opacity của `layer_nested_1x`, 6.2) trước
+  b1. A.6 và A.10 (1), (1b) là mô hình lịch sử: giữ `EPS = 0,4`, thêm một dòng như (1c) với số đo. b1 đã làm trước b0
+  với `EPS_Q = 0,4` (mục 10): thủ tục này chạy khi b0 có số, trước mọi test GPU dùng G-L1 hay G-L2; golden đổi thì PM
+  duyệt lại ảnh.
+
+### 6.2 Golden mới (PM duyệt từng ảnh; không chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt)
+
+Ảnh CPU trong `tests/golden/cpu/` (đích của GPU, sinh bằng `layer_ref.rs`), mép hình ở bội 2 dp để trùng lưới ở 1x và 1,5x.
+Tổng phải < 18.400 B còn lại. b1 đếm từ tệp: 325–2.470 B mỗi ảnh (`layer_shape_2x` 2.470 B, vượt ước "dưới 2 KiB" của
+bản trước), tổng 5.036 B.
+
+| Tên | Cỡ (dp) | Scale | Nội dung |
+|---|---|---|---|
+| `layer_opacity_1x`, `layer_opacity_1_5x` | 192 × 64 | 1; 1,5 | Ba ô 64 × 64: nền trắng, nền tối 0,1, trong suốt. Mỗi ô: lớp `o = 0,5` chứa rect đỏ `(220, 40, 40)` [8, 8]–[40, 48] và xanh `(30, 60, 200)` [24, 16]–[56, 56] chồng nhau (màu là mã sRGB) |
+| `layer_shape_1x`, `layer_shape_2x` | 96 × 64 | 1; 2 | **Hai lớp**, mỗi lớp một opacity (API chỉ có một `o` cho một lớp; bản trước mô tả một lớp với hai opacity, không dựng được). Nền kẻ ô 8 dp: ô `[8i, 8j]–[8i + 8, 8j + 8]` đen `(0, 0, 0)` khi `i + j` chẵn, trắng `(255, 255, 255)` khi lẻ. Lớp trái: hình `RoundedRect` [4, 8]–[44, 56] bán kính 12 dp, `o = 1` (bán kính khác 0 nên không làm phẳng: target và mặt nạ, D-L L7), nội dung rect đục `(40, 160, 60)` [0, 0]–[48, 64]. Lớp phải: hình [52, 8]–[92, 56] bán kính 12 dp, `o = 0,75`, nội dung rect cùng màu [48, 0]–[96, 64]. Nội dung lớn hơn hình nên `V` = hộp hình, không dựng lại. Pixel trong hình, ngoài dải mặt nạ (tính, A.9, bề rộng 0): lớp trái `[40, 160, 60, 255]`; lớp phải trên ô trắng `[141, 190, 145, 255]`, trên ô đen `[34, 140, 52, 255]`. Ngoài hai hình: bằng nền. Dải mặt nạ: khoảng theo `ε_M` (G-L1) |
+| `layer_nested_1x` | 96 × 64 | 1 | Nền trắng. Ô trái [0, 0]–[48, 64]: lớp ngoài `o = 0,75` chứa rect đỏ `(220, 40, 40)` [4, 8]–[28, 40] rồi lớp con `o = 0,75` chứa rect xanh `(30, 60, 200)` [16, 24]–[44, 56]. Ô phải: cùng nội dung dời +48 dp, cả hai lớp `o = 1` (làm phẳng) để so. Pixel ô trái (tính, A.4, bề rộng 0): chỉ đỏ `[229, 141, 141, 255]`, chỉ xanh `[178, 181, 226, 255]`, xanh trên đỏ `[168, 144, 200, 255]` |
+
+Không thêm ảnh GPU vào `tests/golden/` (GPU so với ảnh CPU).
+
+- **Quy ước alpha của PNG (b1; b4 và b5 so theo quy ước này).** Ảnh golden lưu theo hợp đồng của `offscreen::Image`
+  (sRGB 8 bit, alpha **thẳng**; `layer_ref::straight`, cùng phép đổi với `straight_channel` của `offscreen.rs` nhưng tính
+  `f64`), để so trực tiếp với ảnh GPU đọc về. Giá trị trong 6.1, 6.2, A.4, A.9, A.10 và G-L3 là **mã target**
+  (premultiplied); hai cách trùng nhau ở mọi pixel đục. Ô trong suốt của `layer_opacity_*` khác: chỉ đỏ là mã target
+  `[161, 26, 26, 128]`, trong PNG `[219, 39, 39, 128]`; chỉ xanh và chồng là `[19, 41, 146, 128]`, trong PNG
+  `[30, 59, 199, 128]` (test b1 `layer_ref_matches_hand_cases` khẳng định cả hai phép đổi).
+
+- `layer_nested_1x` đổi opacity từ `0,5`/`0,5` (bản đầu) sang `0,75`/`0,75`: với `0,5`/`0,5`, vùng xanh trên đỏ có bề rộng 1
+  ở kênh đỏ (`[215–216, 190, 211, 255]`), trái G-L1 (golden chỉ dùng pixel bề rộng 0). Quét 9 cặp opacity
+  `{0,25; 0,5; 0,75}²` chỉ ba cặp cho bề rộng 0 ở cả ba loại pixel (A.4).
+- Gradient và chữ **không** vào golden: màu gradient không phải mã nguyên và mép glyph có độ phủ phần lẻ, nên bề rộng
+  khoảng không bằng 0 (G-L1 không áp được). Hai loại lá này có test riêng với oracle xác định (6.4).
+
+### 6.3 A/B từng byte
+
+- **I-L1:** `rt1_ab --ignored` trên nhánh và trên `main` (b0 (3)): 82/82 sha256 bằng nhau, và mọi bộ đếm có sẵn bằng nhau.
+  Chạy ở b4, b7, b10 (các bước chạm đường vẽ chung). **Baseline bộ đếm (layerplan-fix5, review r5).** `rt1_ab` hôm nay
+  chỉ ghi ảnh hoặc lỗi (`tests/offscreen/rt1_ab.rs:48-64`); `FrameStats` đưa vào sink bị bỏ (`:318`, `:497`), nên 82
+  sha256 không đủ cho vế bộ đếm. b0 chạy trên `main` một bản thăm dò (không commit) của `rt1_ab.rs` ghi thêm
+  `<ca>.stats` cho mỗi ca: mỗi dòng `tên=giá trị` theo **danh sách tên cố định** gồm mọi trường của `FrameStats`
+  (`profile.rs`) **trừ** trường thời gian không tất định (`frame_ns`, `encode_ns`, `upload_ns`, `acquire_ns`, `present_ns`,
+  `present_interval_ns`, `gpu`, `gpu_samples_dropped`), cộng `ResourceStats::diagnostics` sau ca. Lưu 82 tệp `.stats` và
+  sha256 của chúng cùng 82 sha256 ảnh; bản vá thăm dò lưu nguyên văn trong mục 10. b4 commit đúng bản vá đó (chỉ test),
+  nên nhánh sinh cùng định dạng; trường **mới** của WP (`layers`, …) không nằm trong danh sách cố định mà được khẳng
+  định riêng bằng 0/`None`/`false` (I-L1 vế sau). Trường bị loại được liệt kê trong mô tả PR b4.
+- **I-L2:** cặp cảnh mới (lớp `o = 1` không hình; lớp có hình rect bán kính 0 trùng lưới; lớp lồng toàn làm phẳng) so với
+  cùng nội dung đặt thẳng: ảnh bằng nhau từng byte, `targets_created` và `passes` bằng nhau.
+
+### 6.4 Ngẫu nhiên có oracle độc lập
+
+- **CPU (b3):** ≥ 10.000 cây lớp ngẫu nhiên (độ sâu ≤ 8, ≤ 24 lớp, xen `Clip`, `Segment`, `Viewport`, opacity gồm 0 và 1,
+  hình gồm bán kính 0 trùng và lệch lưới). Mô hình riêng tính tập lớp có target, `passes`, `transient_peak_bytes` (thứ tự
+  hậu tố, đời sống từ pass ghi đầu tới pass đọc cuối), phân hoạch đếm 3.13: các đại lượng logic của I-L6a. Test CPU này
+  không có pool nên không nói gì về `targets_created` (I-L6b). Mô hình **không** gọi `FramePlan`,
+  `Lifetimes` hay `content_bounds`.
+- **GPU (b11, `src/offscreen/layer_random_tests.rs`):** ≥ 2.000 ca, ảnh 96 × 64 dp, scale ∈ {1; 1,25; 1,5; 2}. Nội dung: rect đục màu mã nguyên, rect alpha
+  `k/4`, path đơn giản, rect gradient tuyến tính (2–4 stop mã nguyên đục, hướng ngẫu nhiên; ≥ 25 % ca), một dòng chữ
+  (≥ 25 % ca; phông test của repo). Oracle: (i) ảnh ∈ khoảng của `layer_ref.rs` (G-L2); (ii) pixel đổi so với ảnh không
+  lớp nằm trong hợp `Out(L)` (I-L5), đọc qua móc bản ghi lớp (3.6) và kiểm độc lập với mô hình: `Out(L) ⊆ S ∩ K ∩ D`, và
+  `Out(L) = V` của mô hình CPU ở lớp L7; (iii) bộ đếm bằng mô hình CPU (I-L6a; `targets_created` theo I-L6b với trạng thái pool đầu
+  khung: trước mỗi ca đọc đa tập mô tả ô rảnh của pool qua `TargetPool::book` (`gpu/targets.rs:496`) làm đầu vào của mô
+  hình; ngân sách mặc định nên không thả giữa khung, khẳng định thang thả trả 0). Báo tỉ lệ pixel bề rộng > 3 và
+  `|GPU − lý tưởng|` lớn nhất (ĐO-L3, không cổng), riêng theo loại lá. Tham chiếu tính từ list bằng mã riêng (không dùng mã vẽ của
+  engine, chỉ dùng hàm sRGB `f64` độc lập), trừ hai loại dưới. Hai loại này chỉ đổi **tập đầu vào** của mô hình (6.1),
+  cổng vẫn là G-L2:
+  - **Gradient:** màu nội dung tại tâm pixel lấy từ `LinearGradient::sample` (tham chiếu CPU của WP-GRAD, dùng ở
+    `tests/offscreen/paint_random.rs`), toạ độ **khung**; tập đầu vào `[sample − 3, sample + 3]` mỗi kênh màu (6.1), rồi
+    mô hình khoảng như trên.
+  - **Chữ:** oracle vi sai. Mỗi ca có chữ thêm một `render` **toàn bộ** nội dung của lớp (mọi lá, đúng thứ tự), đặt
+    thẳng, không lớp, trên nền trong suốt, cùng scale, trong cùng clip tổ tiên: ảnh đó là `T_d`. Áp ở pixel `p` nằm trong
+    hộp glyph nới 1 px của một lá chữ của lớp **và** trong target cuối `T_L` của lớp (3.7: `V` ở L7, `V'` ở L9; đọc qua
+    móc bản ghi lớp; với `V = ∅` chỉ có `V'`, review r4). Tại `p`, `T_d(p) ± 1` mỗi kênh là tập của **toàn bộ trạng thái target** của lớp
+    (đã gồm mọi lá chồng ở `p`: rect, gradient, path, chữ): mô hình **thay** chuỗi lá của lớp đó tại `p` bằng tập này,
+    không lan thêm tập của từng lá của chính lớp đó (lan thêm thì gradient hay rect dưới chữ bị tính hai lần; review r4).
+    Từ tập đó mô hình đi tiếp như mọi lớp: ghép `o`, `M`, lên nền, và lên các tầng lớp cha nếu có. ±1 vì shader không bất
+    biến tịnh tiến chính xác (3.6); không coi `T_d` bằng target từng byte. Pixel khác của lớp dùng tập theo loại lá như
+    (i). Bộ sinh chỉ đặt chữ ở lớp **lá** (nội dung không có lớp con), để `T_d` vẽ thẳng không đi qua mã lớp.
+  - **Chữ trong lớp lùi (layerplan-fix5, review r5).** Lớp lùi `F` (D-L L5, L8, L10) không có target nên không có `T_d`;
+    lá của nó ghi thẳng vào **target gần nhất** `T*` trên đường (gốc, viewport hoặc lớp có target), nhân `a` = tích
+    opacity các lớp lùi trên đường (3.10). Tiền điều kiện (cảnh test đặt, bộ sinh nếu sau này ép lùi phải giữ): `a` là
+    lũy thừa của 2 (tự nhân alpha bằng đúng `alpha_scale`, 3.10), và nội dung của `T*` không có lớp nào có target hay
+    viewport (mọi lớp khác trong `T*` cũng lùi hoặc làm phẳng), để ảnh tham chiếu không đi qua mã lớp. `T_f` = render
+    thẳng **toàn bộ** nội dung của `T*` (mọi lá, đúng thứ tự, trước, trong và sau `F`), mỗi lớp lùi thay bằng nội dung của
+    nó với alpha của mọi màu tự nhân hệ số của nó, cùng scale và clip, trên trạng thái đầu của `T*` (trong suốt với target
+    lớp hay viewport; màu nền khung với gốc). Tại pixel `p` trong hộp glyph nới 1 px của một lá chữ của `F` và trong
+    target của `T*`: (α) `T*` là gốc ⇒ ảnh tại `p` ∈ `{T_f(p)}` (cùng toạ độ, không tịnh tiến: oracle từng byte như 3.10);
+    (β) `T*` là target lớp ⇒ trạng thái target của `T*` tại `p` ∈ `T_f(p) ± 1` mỗi kênh (tịnh tiến gốc `g`, 3.6). Tập đó
+    **thay** chuỗi lá của `T*` tại `p` (gradient, rect dưới chữ, lá sau chữ, kể cả trạng thái đầu): không lan thêm tập
+    của từng lá đó, vì `T_f` đã chứa chúng (tránh tính hai lần, như `T_d`). Từ tập đó mô hình đi tiếp: ghép `o` của `T*`,
+    `M`, lên nền và các tầng cha.
+- **Test cố định (b4)**, để PL-5 và đột biến gốc của chữ có test xác định, không phụ thuộc bộ sinh ngẫu nhiên:
+  - `layer_gradient_origin`: canvas 96 × 64 dp nền trắng, scale 1 và 1,5. Lớp `o = 0,5`, không hình, chứa rect
+    [32, 16]–[96, 64] dp tô gradient tuyến tính từ (32, 0) dp đen `(0, 0, 0)` tới (96, 0) dp trắng `(255, 255, 255)`. Gốc
+    `g = (32, 16)` dp. Oracle như ca gradient ở trên. Bỏ trừ gốc ở bản ghi gradient (PL-5) dời `t` đi `32 / 64 = 0,5`, kênh
+    lệch hàng chục mã ⇒ đỏ.
+  - `layer_text_matches_direct`: canvas 96 × 32 dp nền trắng, scale 1 và 1,5. `Clip` [32, 0]–[96, 32] dp (`ClipGroup`, neo
+    cạnh trái và trên của `V`) chứa lớp `o = 0,5` không hình với chữ "Ag" đen cỡ 16 dp tại (40, 8) dp. **Gốc dự kiến tính
+    độc lập** trước khi kiểm ảnh: `E_t` = hộp layout (góc trên-trái = `origin` = (40, 8) dp, `display_list.rs:419-420`)
+    nới 1 em = 16 dp, nên bắt đầu tại (24, −8) dp; `E_p = ∅`; `V = V_t = E_t ∩ K ∩ D` bắt đầu tại
+    (max(24, 32), max(−8, 0)) = (32, 0) dp, tức `g` = (32, 0) px ở 1x và (48, 0) px ở 1,5x. Cả hai thành phần của `g` do
+    clip quyết định nên không phụ thuộc số đo phông (bản trước không có `Clip`: khi đó `g.x` = 24 dp, không phải 32, và API
+    lớp không có tham số đặt biên). Cạnh phải và dưới của `V` phụ thuộc layout: test đọc, không kỳ vọng số. Test đọc `V`
+    thực tế qua móc `#[cfg(test)]` (bản ghi `V` của từng lớp trong khung), khẳng định `g` bằng giá trị dự kiến, `I ⊆ V` và
+    `layer_rebuilds == 0` **trước** khi kiểm ảnh; rồi oracle vi sai như ca chữ ở trên. Bỏ trừ gốc ở instance glyph (PL-28)
+    vẽ glyph tại x = 40 dp trong toạ độ target thay vì 8 dp, trong target rộng `V.x1 − 32` dp: glyph lệch 32 dp, phần lớn
+    bị cắt ⇒ đỏ.
+  - `layer_text_over_gradient` (chữ chồng gradient trong cùng lớp lá, review r4): cùng canvas, scale, `Clip` và lớp như
+    test trên, nội dung là rect [32, 0]–[96, 32] dp tô gradient tuyến tính ngang từ đỏ `(220, 40, 40)` tới xanh
+    `(30, 60, 200)` (stop đục mã nguyên) rồi chữ "Ag" đen tại (40, 8) dp **trên** gradient. `V` = `K ∩ D` (do `E_p` của
+    gradient), `g` = (32, 0) dp; khẳng định `layer_rebuilds == 0` trước khi kiểm ảnh. Oracle: pixel glyph theo `T_d ± 1`
+    (thay chuỗi lá, `T_d` đã chứa gradient dưới chữ), pixel khác theo tập gradient `sample ± 3`; G-L2. Đột biến opacity
+    từng hình (PL-3) cho ở lõi glyph `0,5 · đen over (0,5 · gradient over trắng)` thay `0,5 · đen + 0,5 · trắng`, lệch
+    hàng chục mã ⇒ đỏ.
+- **Test cố định cho chữ trong lớp lùi (b7, X4)** `fallback_text_in_target_parent` (layerplan-fix5, review r5): cùng
+  canvas, scale 1, `Clip` như `layer_text_over_gradient`. Lớp cha P `o = 0,5` không hình chứa rect gradient
+  [32, 0]–[96, 32] dp (như trên) rồi lớp con F `o = 0,5` không hình chứa chữ "Ag" đen tại (40, 8) dp. Móc
+  `DENY_LAYER_TARGETS` từ chối F ở (i), chọn theo con trỏ nội dung (3.12) ⇒ F lùi (L5), P có target (L7). Khẳng định
+  trước ảnh (bản ghi lớp): dòng D-L của F là L5, của P là L7, `g` của P = (32, 0) dp, `layer_rebuilds == 0`,
+  `effects_skipped == 1`, `layers == 1`. Oracle: `T_f` = nội dung của P vẽ thẳng (gradient, rồi chữ alpha tự nhân 0,5),
+  nền trong suốt, cùng `Clip`; pixel glyph của F theo (β) của 6.4 (`T_f ± 1` thay chuỗi gradient + chữ), pixel khác theo
+  tập gradient `sample ± 3`; ghép `o = 0,5` lên trắng; G-L2. PL-18 (lùi không nhân `alpha_scale` vào chữ) cho lõi glyph
+  của target P là đen đục thay `0,5 · đen over gradient`: sau ghép, `0,5 · đen + 0,5 · trắng` thay
+  `0,5 · (0,5 · đen over gradient) + 0,5 · trắng`: lõi glyph (độ phủ 1) ra `[188, 188, 188]` thay `[196–212, 189,
+  189–200]`, lệch 8–24 mã ở kênh đỏ với `t` của gradient trong [0,125; 0,5] (tính, nội suy sRGB hoặc tuyến tính đều vậy),
+  vượt xa `T_f ± 1` ⇒ đỏ. PL-26 (target con kế thừa `alpha_scale`)
+  không áp: F không có target.
+- **Mô hình `B_eff` (b10, X18 (8)):** chuỗi ngẫu nhiên OOM/sạch/validation/mất device/`set_budget`/damage/thời gian
+  (native: kết quả tới trước lần lập kế hoạch kế), so mọi trạng thái và bộ đếm sau mỗi sự kiện. Thứ tự tới đảo (web) chạy
+  trên mô hình, chưa trên cài đặt.
+
+### 6.5 Kit đột biến (≥ 15; dự kiến 58)
+
+Kit `changes/WP-LAYER-mutations/run.py` theo kit RT1: chạy trên home1, cây không có `.git`, vá trong bộ nhớ, khớp đúng một
+lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout; `KILLED` chỉ khi panic ở dòng `assert*!`
+của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
+
+| # | Đột biến | Test phải đỏ |
+|---|---|---|
+| PL-1 | Tint ghép `(o, o, o, 1)` (quên nhân alpha) | X5 golden `layer_opacity_*` ô trong suốt |
+| PL-2 | Ghép `o²` (nhân opacity hai lần) | X5 |
+| PL-3 | Opacity áp từng hình thay vì nhóm (vẽ thẳng có `alpha_scale` khi cấp được target) | X5 vùng chồng, `layer_text_over_gradient` (lõi glyph) |
+| PL-4 | Bỏ trừ gốc `g` ở instance rect | X5, I-L5 |
+| PL-5 | Bỏ trừ gốc ở bản ghi gradient | `layer_gradient_origin` (b4); 6.4 GPU ca gradient |
+| PL-6 | Instance trừ `g + (1, 0)` thay `g` (gốc lệch 1 pixel; target và `V` giữ nguyên; lá dời sang **trái** 1 px trong target). Bản trước ghi "làm tròn xuống thay ra ngoài": ở góc trên-trái làm tròn ra ngoài chính là `floor`, đột biến không đổi gì | `layer_texel_edges_exact` (cột trái của rect bị cắt, cột biên phải của target trong suốt), `layer_fractional_coords` |
+| PL-7 | Làm phẳng khi `o < 1` | X5, `layers_flattened` của X7 |
+| PL-8 | Không làm phẳng khi đủ điều kiện | I-L2 (`targets_created`) |
+| PL-9 | Cull `o == 0` bị bỏ (vẫn tạo target) | I-L3 (`targets_created`) |
+| PL-10 | Biên lớp không giao clip tổ tiên | mô hình 6.4 (đỉnh bộ nhớ), `transient_peak_bytes` |
+| PL-11 | `transient_peak_bytes` không tính target lớp | 6.4 CPU |
+| PL-12 | Thứ tự pass: cha trước con | `validate` K-luật, X5 (ảnh trống) |
+| PL-13 | Mặt nạ theo dấu `d` (mép cứng) | X21 (a), golden `layer_shape_*` |
+| PL-14 | Mặt nạ `clamp(d_px, 0, 1)` (dải lệch 0,5 px) | X21 (a) |
+| PL-15 | Ghép có hình không nhân `o` | golden `layer_shape_*` lớp phải (`o = 0,75`) |
+| PL-16 | `nesting` không đếm `Layer` | X2 |
+| PL-17 | `layer_depth` đặt lại ở `Viewport` | X2 ca `Layer → Viewport → Layer` |
+| PL-18 | Lùi không nhân `alpha_scale` vào chữ | `fallback_b4_budget_denied_matches_scaled_direct` (dòng chữ, oracle từng byte: lõi glyph đen đục thay đen alpha 0,5), `fallback_text_in_target_parent` (b7, X4, oracle chữ khi lùi 6.4: lõi glyph lệch 8–24 mã) |
+| PL-19 | Lùi không đếm `effects_skipped` | `fallback_counts_one_skip_per_layer` |
+| PL-20 | Lùi cộng `over_budget` (offscreen trả `Err`) | `fallback_offscreen_is_ok` |
+| PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
+| PL-22 | `B_eff` bỏ sàn `P_sạch` | X18 (2) |
+| PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
+| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi) |
+| PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
+| PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
+| PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
+| PL-28 | Bỏ trừ gốc ở instance glyph | `layer_text_matches_direct` (b4); 6.4 GPU ca chữ |
+| PL-29 | Không thử lại theo hạn | `retry_schedule_steps_through_deadlines` (0 khung) |
+| PL-30 | Thử mỗi khung | `retry_schedule_fixed_steps` (khung ngoài hạn) |
+| PL-31 | Không dừng sau `N_RETRY_MAX` | `retry_schedule_steps_through_deadlines` (khung thứ 7 ở 31,5 s) |
+| PL-32 | Khoảng không gấp đôi (mọi lần 0,5 s) | `retry_schedule_steps_through_deadlines` (khoảng `d_k − d_{k−1}`) |
+| PL-33 | `due`: `now == deadline` thay `now >= deadline` | `retry_schedule_odd_steps` (0 khung), `retry_schedule_overdue_jump` |
+| PL-34 | Hạn kế tính từ hạn cũ (đuổi kịp lịch) thay từ thời điểm thử | `retry_schedule_odd_steps` (thời điểm), `retry_schedule_overdue_jump` (khung thứ hai ngay) |
+| PL-35 | Phần tử mới không đặt lại lịch (R-L K2) | `retry_schedule_two_elements_staggered` (3.500 thay 2.500) |
+| PL-36 | Cull theo `E` gồm ước lượng chữ (D-L chỉ cull theo `V_p`) | `layer_text_estimate_outside_clip_not_culled` |
+| PL-37 | Kiểm trước (3.6 (i)) bỏ `Demand` | `fallback_b4_real_budget_denied` (`layer_denials` ở (iii) thay (i)) |
+| PL-38 | Cờ path theo lớp chứa path trong list, không theo pass nhận lệnh vẽ (3.9) | `msaa_flag_follows_flattened_child`, `msaa_flag_follows_fallback_child` |
+| PL-39 | `acquire` không dùng lại ô rảnh | `layer_target_reuse_frames` (khung 2) |
+| PL-40 | Bỏ `∩ S` ở cả `I` và `V'` (3.6) | `layer_content_larger_than_shape` (target 96 × 64, 24.576 B) |
+| PL-41 | `seen` của lịch = tập `deficient` trước (3.12) | `retry_schedule_oscillating_set_bounded` |
+| PL-42 | Lùi của lớp vì ngân sách không góp `drop_mark` (3.14, R-D) | `retained_layer_target_to_fallback_same_arc` (đường C chép `R` cũ) |
+| PL-43 | Góc trên-trái của `E_p` làm tròn vào trong (`ceil`) | `layer_fractional_coords` ca (b) (`g.x` = 8.004 thay 8.003 ở `V` giai đoạn A, `layer_rebuilds == 1` thay 0; ảnh cuối có thể đúng nhờ dựng lại) |
+| PL-44 | Danh tính phần tử `deficient` gồm biên `paint` (R-L, văn xuôi r2) | `retry_schedule_moving_layer_no_reset` (7 khung thay 6) |
+| PL-45 | `seen` không chặn ở `SEEN_MAX` (R-L K2) | `retry_schedule_seen_capped` (117 khung, `|seen|` = 3.751) |
+| PL-46 | K4 đặt `d = t + T_MIN` khi `d = None` (văn xuôi r2 `max(None, x) = x`) | `retry_schedule_generation_after_stop` (`n == 7`), `retry_schedule_steps_through_deadlines` (khung P1 ở 60,5 s) |
+| PL-47 | P2 bỏ khoảng `T_MIN` (R-L) | `retry_schedule_generation_after_stop` (khung thử ở 60,2 s) |
+| PL-48 | Bỏ kiểm `I = ∅` trước `I ⊆ V` (D-L L6, văn xuôi r2) | `layer_text_estimate_inside_clip_ink_outside_culled` (`targets_created == 1`) |
+| PL-49 | Làm phẳng xét sau giai đoạn mực (D-L L4, thứ tự văn xuôi r2) | `layer_text_estimate_outside_clip_flattened` (`layers == 1`) |
+| PL-50 | `V = (E_p ∪ E_t) ∩ SKD` thay hộp bao của `V_p ∪ V_t` (3.4) | `layer_bounds_union_of_clipped_parts` (3.584 B thay 256 B) |
+| PL-51 | Danh tính lớp không cộng `layer_count` khi bỏ qua nội dung (3.12) | `retry_identity_stable_across_modes` (móc chọn B theo con trỏ nội dung; khung 5 bản ghi B danh tính 1 và `R' == {1}` thay `{2}`) |
+| PL-52 | Mực của lá cắt theo hộp dựng `W` (3.6) | `layer_rebuild_once_on_overflow` (`layer_rebuilds == 0`, mép phải mất) |
+| PL-53 | Dựng lại ghi instance ghép của lớp con với gốc `g` cũ thay `g'` (3.6 (iv)) | `layer_rebuild_keeps_child_target` ca (b) (con lệch 8 px) |
+| PL-54 | `kiểm` dừng sau bước 1, không bỏ `R` (3.8; `pre_ok` của fix3) | `layer_budget_fits_only_after_dropping_retained` (`layers == 0`) |
+| PL-55 | Hạn đánh thức bỏ vế `last + T_MIN` (3.12) | `retry_schedule_wake_only_after_p3`, `retry_headless_wake_after_p3` (không khung 60.500) |
+| PL-56 | `K` của lớp làm tròn biên clip ra ngoài (`floor`/`ceil` từng cạnh) thay quy tắc scissor `PixelRect::from_clip` (3.6) | `layer_fractional_coords` ca (d) (`g.y` = 10 thay 11, hàng 51 không vẽ) |
+| PL-57 | Bộ đếm danh tính cộng `wrapping_add` thay `saturating_add` (3.12) | `retry_identity_overflow_saturates` ca (b) (`{286.331.152}` thay `{u32::MAX}`) |
+| PL-58 | Quad ghép theo `V` thay target cuối `T_L` (3.7) | `layer_text_estimate_outside_clip_not_culled` (quad rỗng, glyph mất), `layer_rebuild_once_on_overflow` (8 cột phải không ghép) |
+
+Thêm các đột biến bắt buộc của X2, X18 (9) (ghi trong mô tả PR theo ADR); kit chỉ cần ≥ 15 trong bảng trên KILLED.
+
+### 6.6 Adapter
+
+llvmpipe home1 (CI linux dùng lavapipe/llvmpipe). CI windows chạy `cargo test --workspace --locked` trong ma trận `check`; adapter thật của nó (WARP hay khác) và việc bắt buộc có GPU (`MACON_REQUIRE_GPU` chỉ đặt ở job `gpu-linux`, `.github/workflows/ci.yml`) CHƯA được xác nhận: b0 ghi adapter in ra ở log CI windows trước khi viết giả định `max_texture_dimension_2d`/`ε_q` cho Windows (Codex layerplan-r6). RTX: ms và ĐO-OOM, qua `gpu-run`, nợ #116. Lỗi
+scissor llvmpipe cũ: quy tắc của WP-MSAA 3.9.
+
+### 6.7 Điều kiện nghiệm thu (ADR 0019 8.2 cộng kế hoạch FX)
+
+(1) cơ chế `B_eff` có trong mã, target lớp đi qua nó; (2) X18 xanh với target lớp; (3) ĐO-OOM có số (WP-BLUR chốt `α`);
+(4) X2 (trừ ca `with_effects`, Q-L3), X5 (cách đọc đã duyệt ở Q-L11: G-L1, G-L2, G-L3; 6.1), X7, X14 (phần lớp), X15, X21 (a) xanh; (5) A/B 82/82; (6) kit ≥ 15 KILLED; (7) số RTX hoặc nhãn "ngân sách
+chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `transient_peak_bytes` của S20 bằng mô hình
+(tiêu chí Q-L1 đã duyệt 2026-12-20; chênh 20 lần so tiêu chí cũ ghi nhận, #174).
+
+## 7. Ngân sách hiệu năng
+
+### 7.1 Ngân sách đề xuất (mọi số đo: chưa đo)
+
+| # | Hạng mục | Đề xuất | Đo ở đâu |
+|---|---|---|---|
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
+| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
+| N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
+| N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
+| N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
+| ĐO-OOM | Hạ `B_eff` sau OOM thật, `α` ∈ {0,5; 0,75; 0,9} | Bảng số theo 8.1 | RTX, chưa đo: cần RTX |
+
+Số trên adapter phần mềm không phải số ms của GPU thật; N-3 không nghiệm thu trên home1.
+
+### 7.2 Cảnh đo
+
+S20: đích 1920 × 1080 px, scale 1,5 (1280 × 720 dp). 20 lớp 400 × 300 dp (600 × 450 px) xếp lưới 5 × 4; gốc lớp `(i, j)`
+tại `(220·i, 140·j)` dp = `(330·i, 210·j)` px, `i ∈ 0..5`, `j ∈ 0..4`. Lớp cuối [880, 420]–[1280, 720] dp chạm đúng mép
+đích. Chồng ngang 270 px (45 %), dọc 240 px (53,3 %), phủ 100 % đích; mọi toạ độ nguyên pixel ở 1,5x (tính, A.2). Mọi
+lớp nằm trọn trong đích nên `V` = ô của lớp. Mỗi lớp `o = 0,9`, chứa 30 rect và 1 dòng chữ: rect đầu là nền đục phủ đúng
+ô lớp, 29 rect nhỏ nằm trong ô, chữ "Lớp NN" cỡ 16 dp đặt tại (+24, +24) dp so gốc lớp (hộp layout cộng lề 1 em, 3.6, nằm
+trong ô). Vì vậy `E` = ô lớp = 600 × 450 px (tính; lề chữ kiểm bằng `content_bounds` ở b3). Toạ độ và biên của 20 lớp: A.2.
+Bố trí cũ (chồng 10 %, bước 540 × 405 px) cần 2.760 × 1.665 px: tràn đích, 8 lớp rỗng sau clip, Σ byte sau clip
+9.828.000 B (tính, A.2), không phải 21.600.000 B; bỏ.
+S20 có 20 lớp **anh em**, không lồng: chuỗi lồng sâu nhất có một lớp, nên theo tiêu chí cũ của C-L1 đỉnh là
+1.080.000 B; thiết kế (A) cho 21.600.000 B, gấp 20 lần (Q-L1: chủ dự án duyệt (A) cho V1, chênh lệch ghi nhận, tối ưu
+sau V1 ở #174; N-4).
+S20-phẳng: cùng nội dung, `o = 1` (làm phẳng). S20-thẳng (b0): cùng nội dung đặt thẳng, không `Layer`. S0: cảnh
+`viewports` của `frame_report` với M = 0 (khung không lớp, N-1).
+
+### 7.3 Quy tắc đo (đăng ký trước khi đo, dùng lại WP-MSAA 7.3)
+
+- ABBA 24 vòng, `NOISE = 0,03`, `LOAD = 1,0`, cột `tải_ngoài`; ngân sách so trên trung vị các vòng sạch.
+- "Đủ phân giải": ≥ 8 vòng sạch và IQR A/A' trong ±2 %; hai lượt.
+- Ba kết luận: KHÔNG ĐẠT / ĐẠT / CHƯA ĐỦ DỮ LIỆU; kết luận chung là mức xấu nhất. Bằng chứng tất định (A/B 82/82) không
+  thay số đo.
+- **Bộ đo thiết kế từ đầu** (bài học b9 của WP-PATH: ba vòng review cùng một lớp lỗi): `parse.py` có bảng khoá `KEYS`
+  (mỗi trường: kiểu, miền, bắt buộc), bảng ràng buộc chéo `CROSS_RULES` (mỗi ô một đột biến trong `test_parse.py`),
+  `test_property.py` với bộ sinh log hợp lệ biết trước đáp án, mô hình tham chiếu độc lập, đột biến tự động, quét có hệ
+  thống mọi trường; ba định luật: (a) log hỏng bị từ chối, (b) đột biến không cho kết luận tốt hơn gốc, (c) trường vô
+  nghĩa không đổi kết luận (danh sách `MEANINGLESS`, `LEGIT_BETTER`). Số học hữu tỉ chính xác. `prepare.sh` an toàn
+  symlink, không `rm -rf`. Dòng máy đọc `RUN_ELIGIBLE`, `OTHERS_START`, `OTHERS_END`.
+- Đổi quy tắc sau khi thấy số ⇒ lượt đo đó vô hiệu, đăng ký lại, đo lại.
+
+## 8. Rủi ro, câu hỏi, chưa kiểm
+
+### 8.1 Rủi ro
+
+| # | Rủi ro | Giảm |
+|---|---|---|
+| R-1 | Biên chữ bảo thủ sai với phông lạ ⇒ dựng lại nhiều, hoặc lớp bị cull oan | Không cull theo ước lượng chữ (D-L, `layer_text_estimate_outside_clip_not_culled`); dựng lại tối đa một lần, đếm `layer_rebuilds` (3.6); 6.4 GPU có ca chữ (≥ 25 % ca, oracle vi sai) và báo `layer_rebuilds` theo ca; `layer_text_matches_direct` |
+| R-2 | `alpha_scale` qua mọi loại lá làm đổi byte khung không lớp | Nhân với 1,0 chính xác; A/B 82/82 ở b4, b7 |
+| R-3 | QĐ-15 tối thiểu chạm `platform`/`headless`, vượt ranh giới `runtime/` | Kiểu trung tính trong kết quả khung; `check_boundaries.py` mỗi bước; Q-L2 |
+| R-4 | Không tạo được OOM thật ⇒ không nghiệm thu | PM quyết theo 8.1 ("không coi là đạt") |
+| R-5 | Đỉnh bộ nhớ Σ mọi lớp (C-L1) chạm hạn mức `GpuLayer` của pool khi giữ mục rảnh | Mục rảnh thả theo luật có sẵn; báo `pinned_over_quota_bytes` |
+| R-6 | `PassGroup::Layer` vượt trần query timestamp | `gpu_passes_untimed` đếm; kiểm ở b3 |
+| R-7 | Nhiều bước L (b3, b4, b9, b10, b11) khó review | Tách nhỏ hơn nếu reviewer yêu cầu; mỗi PR một ý |
+
+### 8.2 Câu hỏi và quyết định (đã quyết hết, 2026-12-20)
+
+Chủ dự án quyết Q-L1–Q-L4 và Q-L11 (bản ghi quyết định 2026-12-20 của PM). Q-L5–Q-L10 chủ dự án không nêu: PM quyết theo
+cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ chữ lúc hỏi; thân kế hoạch đã sửa theo cột "Quyết định".
+
+| # | Câu hỏi | Khuyến nghị | Quyết định |
+|---|---|---|---|
+| Q-L1 | Tiêu chí bộ nhớ "Σ biên lớp lồng sâu nhất" không đạt được với một pass mỗi lớp (C-L1): với S20 chênh 20 lần (1.080.000 B so 21.600.000 B, N-4). Đổi thành "đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố, bằng mô hình"? Phải chốt trước b3 (kiến trúc pass) | Đồng ý đổi cho V1; tách pass cha (B) là việc sau, có số đo | **Chủ dự án, 2026-12-20: duyệt (A) cho V1.** Tiêu chí bộ nhớ = đỉnh Σ target sống cùng lúc theo mô hình. Ghi rõ chênh 20 lần ở S20 so tiêu chí cũ (C-L1, N-4, 7.2). Tối ưu tái sử dụng target sau V1: #174. ADR 0019 mục 6 sửa ở PR tài liệu riêng |
+| Q-L2 | QĐ-15 chưa có (C-L2). (a) WP-LAYER cài tối thiểu (3.12, một lịch cho cả khung); (b) WP riêng trước b10; (c) chỉ `drop_mark` như G-9, không phục hồi theo hạn | (a). (c) không đủ cho X18 (khung thử theo hạn) | **Chủ dự án, 2026-12-20: chọn (a).** QĐ-15 tối thiểu và điểm tiêm OOM ở b9 (3.12, C-L3, mục 5) |
+| Q-L3 | Công khai `Effect`/`with_effects`/`effects()` ở WP-LAYER? (C-L6) | Hoãn sang WP-BLUR (mục 9 của ADR: không công khai thứ chưa vẽ được) | **Chủ dự án, 2026-12-20: hoãn sang WP-BLUR** (3.1, 3.2, 3.3, mục 9) |
+| Q-L4 | `DisplayList::layer_depth()` công khai? | `pub(crate)`; công khai sau nếu macon-ui cần | **Chủ dự án, 2026-12-20: giữ `pub(crate)`** (3.1, 3.3, C-L16) |
+| Q-L5 | `effects_deficient`, `effects_retried` (ADR 0015) ở WP-LAYER? `effect_passes` ở WP-LAYER hay WP-BLUR? Bộ đếm "target dùng lại" công khai? | Thêm hai trường đầu nếu Q-L2 (a); `effect_passes` ở WP-BLUR; "dùng lại" chỉ `pub(crate)` | **PM quyết 2026-12-20 theo khuyến nghị:** Q-L2 là (a) nên hai trường đầu thêm và công khai ở b9; `effect_passes` ở WP-BLUR; "dùng lại" `pub(crate)` (3.1, 3.12) |
+| Q-L6 | Phân hoạch đếm 3.13 (lớp lùi chỉ đếm `effects_skipped`); lớp có hình không nội dung ở V1 đếm `layers_culled` (C-L14) | Đồng ý cả hai | **PM quyết 2026-12-20 theo khuyến nghị:** đồng ý cả hai |
+| Q-L7 | Viewport trong lớp được vẽ; viewport trong viewport vẫn bỏ kể cả khi có lớp xen giữa (C-L7) | Đồng ý | **PM quyết 2026-12-20 theo khuyến nghị:** đồng ý |
+| Q-L8 | Ngân sách N-2 (+20 % CPU) chưa có cơ sở | Chốt sau b4, trước b13 | **PM quyết 2026-12-20 theo khuyến nghị:** chốt sau b4, trước b13 (N-2) |
+| Q-L9 | Merge từ b4 với nhãn "chưa nghiệm thu" trước khi có ĐO-OOM? | Có: mã có ích ngay; nghiệm thu khi đủ 6.7 | **PM quyết 2026-12-20 theo khuyến nghị:** có; nhãn "chưa nghiệm thu" tới khi đủ 6.7 |
+| Q-L10 | Ước lượng 2,5 V (C-L17) | PM xem lại sau b0 | **PM quyết 2026-12-20 theo khuyến nghị:** xem lại sau b0 |
+| Q-L11 | Đề xuất đổi tiêu chí (không phải kết luận bất khả thi; review r5). X5 "khớp tham chiếu CPU ≤ 3/255": đề xuất đọc là so với lý tưởng `f64` chỉ trên pixel golden bề rộng 0 (tham chiếu = lý tưởng = khoảng, G-L3); nơi khác cổng là khoảng 8 bit `[lo − 1, hi + 1]` (G-L2), độ lệch so với lý tưởng chỉ báo (ĐO-L3, 6.1). Bằng chứng theo ngưỡng (C-L10): ±1 với một tham chiếu bị bác; ±3 với tham chiếu = lý tưởng bị bác bởi ca `k = 50` (lệch 4, suy ra từ mô hình, chưa đo GPU); ±3 với tham chiếu = điểm giữa khoảng 8 bit chưa bị bác và chưa có cận | Đồng ý đổi: G-L2 bám đúng hành vi lượng tử hoá của target 8 bit và chặt hơn ±3 ở pixel bề rộng nhỏ; nếu chủ dự án muốn giữ chữ "≤ 3/255" theo nghĩa đen thì phương án thay là tham chiếu = điểm giữa khoảng, cần thêm một cận (chưa có) | **Chủ dự án, 2026-12-20: duyệt oracle khoảng độc lập, giữ tiêu chí golden ≤ 3/255.** Cổng: G-L1, G-L2 (khoảng), G-L3 (golden `lo = hi`); ĐO-L3 chỉ là số đo; sai lệch với `f64` lý tưởng ghi nhận (phản ví dụ `k = 1`, `k = 20`, `k = 50`; 6.1). Không chọn phương án "tham chiếu = điểm giữa khoảng". ADR 0019 X5 cập nhật ở PR tài liệu riêng |
+
+### 8.3 Chưa kiểm
+
+- `ε_q` của alpha; mô hình A.1 dùng `ε_q = 0,4` của kênh màu.
+- WebGPU có cấm viewport ra ngoài attachment không (C-L8): không dùng nên không chặn.
+- Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
+- Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
+- `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
+- Ảnh GPU đọc về là alpha thẳng (6.2) còn `[lo, hi]` của G-L2 là mã target premultiplied: ở pixel alpha < 255, b4 phải
+  đổi một phía sang quy ước của phía kia trước khi so (chưa chọn cách; kế hoạch chưa nói). `layer_ref::straight` tính
+  `f64`, `straight_channel` của `offscreen.rs` tính `f32`: có thể lệch 1 mã nếu giá trị sát điểm hoà; các giá trị golden
+  b1 đã kiểm đều cách điểm hoà ≥ 0,22 mã (báo cáo b1, chưa có test ghim).
+- `max_texture_dimension_2d` = 8.192 trên llvmpipe (WARP trên CI windows: chưa xác nhận, xem 6.x/b0) (miền `g` của 3.6, offscreen 8.192 px của `layer_fractional_coords`).
+- Lề 1 em có đủ cho mực của chữ (3.6).
+- Pool có bước bảo trì riêng không (3.8 bước 4).
+- Cách dùng chung bản ghi paint giữa primitive (3.10).
+- Trần query timestamp khi thêm `PassGroup::Layer`.
+- Cỡ PNG của golden mới: đã đếm ở b1 (6.2, tổng 5.036 B).
+- Sai số `f32` của SDF ở dải mặt nạ.
+- Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
+- Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
+- Cận trên của độ lệch lý tưởng–khoảng (ĐO-L3): không có, và không cần (lý tưởng không là cổng, 6.1). Số trong A.5, A.10
+  là kết quả tìm kiếm.
+- Cách bản ghi damage xử lý khung `Err` (OOM) khi `R` bật (R-D D11, 3.14): đọc ở b8.
+- `LayerOrdinal` (3.12) chỉ phụ thuộc cấu trúc list: suy ra từ định nghĩa (bỏ qua nội dung thì cộng `layer_count`), kiểm
+  ở b9 (`retry_identity_*`).
+- `drop_mark` hiện có đủ để vô hiệu bản ghi retained ở cả hai chiều target ↔ lùi (R-D; suy ra từ `damage.rs:757-770`).
+- Oracle vi sai của chữ (6.4): **tiêu chí** pass/fail là G-L2 với tập đầu vào `T_d ± 1` mỗi kênh (3.6, 6.1, 6.4), không
+  phải "target lớp bằng từng byte vùng `V` của `T_d`" (câu cũ ở đây, trái 3.6 và 6.4). **Phép đo** tách riêng, không là
+  tiêu chí: b4 báo độ lệch lớn nhất và tỉ lệ pixel lệch giữa target lớp (đọc qua móc test) và vùng target cuối `T_L`
+  (3.7) của `T_d`. Lệch
+  > 1 mã ở pixel nào đó nghĩa là `± 1` chưa đủ: ghi số, xem lại tập đầu vào trước khi tiếp tục b4.
+- `damage_px` của segment bằng 0 ở ca opacity `0 → 0` nội dung đổi (3.14): suy ra từ `damage.rs:15-20`, kiểm ở b8.
+- Oracle chữ của lớp lùi `T_f` (6.4, layerplan-fix5): điều kiện "a là lũy thừa của 2" và "trong `T*` không có target
+  khác" suy ra từ A.3 và 3.10, chưa chạy; số 8–24 mã của PL-18 ở `fallback_text_in_target_parent` là tính tay theo công
+  thức ghép, chưa có mô hình trong phụ lục. Kiểm ở b7.
+- R-D D8 (3.14, layerplan-fix5): `u_i`, `u_iii` và `scene_bytes` của bốn ca D8a–D8d đọc từ admit_log lúc chạy, không có
+  số trước; đường khi `R` được cấp lại ở khung sau D8c (frame 5) và ảnh hưởng của `budget_key` lên khoá bản ghi retained
+  chưa đọc hết mã. Kiểm ở b8.
+- Bộ đếm có sẵn trong b0 (6.3): danh sách trường tất định lấy từ `profile.rs` hiện tại; trường mới thêm sau `adea5f5` phải
+  xếp loại lại trước b4.
+- `LayerOrdinal::OVERFLOW` (3.12): ca `m = 16` dựng list có hơn 4,5 tỉ lớp ảo qua `Arc` dùng chung; giả định "lớp
+  `o = 0` cộng `layer_count` mà không duyệt nội dung" (L1) suy ra từ 3.4 và 3.12, chưa có mã. Kiểm ở b9.
+
+### 8.4 Nợ kỹ thuật sau V1
+
+Chỉ đạo 2026-12-20: không bỏ nợ kỹ thuật sau merge; mỗi khoản có issue. Bảng dưới là danh sách đóng các khoản V1 để lại;
+khoản chưa có issue được nêu để PM tạo issue (bản này không tạo issue), không phải bỏ qua.
+
+| Khoản | Nguồn trong kế hoạch | Issue |
+|---|---|---|
+| Tái sử dụng target sau V1 (tách pass cha, C-L1 (B)): S20 dùng 21.600.000 B, gấp 20 lần tiêu chí cũ 1.080.000 B | C-L1, N-4, Q-L1 | #174 |
+| Số đo nghiệm thu của ADR 0019: OOM thật (ĐO-OOM), hệ số hạ `α`, backdrop | C-L12, 6.7 (3), ĐO-OOM | #114 |
+| Số ms GPU trên RTX (N-3, 20 lớp ≤ 0,3 ms ở 1080p); đường đo RTX 5060 thật | C-L11, N-3, 6.6, 6.7 (7) | #116, #177 (đường đo, mở cho WP-PATH b9; WP-LAYER dùng lại) |
+| `Effect`, `with_effects`, `effects()`, pass hiệu ứng, `effect_passes`, `effect_chain_bounds` tổng quát | C-L5, C-L6, Q-L3, Q-L5, mục 9 | Thuộc phạm vi WP-BLUR (`ENGINE-FX-PLAN`), không phải nợ của V1; chưa có issue riêng |
+| QĐ-15 đầy đủ (lịch theo phần tử, `quality_used` theo khoá) thay một lịch cho cả tập | 3.12 | chưa có: PM tạo (hoặc ghi vào phạm vi WP-FXCACHE) |
+| Pool target chuyển sang `ResourceLedger` (`EffectTransient`) | C-L4, 3.2 | chưa có: PM tạo |
+| Đường P chỉ vẽ vùng hỏng; chạy lại P == F == D khi E-D3b merge | C-L18, 3.14, mục 9 | chưa có: PM tạo (hoặc ghi vào WP E-D3b) |
+| Web: thứ tự kết quả đảo (X15 (d), X18 (6)), chạy trên trình duyệt | 3.2, 6.4 | chưa có: PM tạo (hoặc ghi vào E-W1b) |
+
+## 9. WP-BLUR cần gì từ WP-LAYER; tương tác E-D3b/E-D4
+
+- **API hoãn từ WP-LAYER (Q-L3, chủ dự án 2026-12-20):** `Effect` (4.4 của ADR 0019), `LayerPrimitive::with_effects`,
+  `effects()`, công khai cùng lúc engine vẽ được `Blur` và phương án lùi của từng hàng QĐ-8 có test; trường `effects`
+  riêng tư đã dự trữ (3.3). Các ca lỗi của `with_effects` trong X2 (năm bộ lọc nội dung, hai `Backdrop`, hai
+  `Refraction`, `Refraction` không `Backdrop`, `Backdrop` trên lớp không hình) chạy cùng API ở WP-BLUR.
+- **WP-BLUR cần:** cây target hậu tố và `TargetKind::Layer` (ping-pong thêm loại `EffectTransient` của chính nó); `B_eff`
+  (target ping-pong đi qua cùng `B_eff`, X18 thêm ca `Blur`, chốt `α`); `Lifetimes::span` để dùng lại target giữa bước
+  blur; lượt biên và gốc toạ độ (lề hiệu ứng cộng vào `E` qua `effect_chain_bounds` tổng quát); chỗ dự trữ `effects` trong
+  `LayerPrimitive`; phương án lùi `alpha_scale`; pass `Composite` riêng (V1 ghép trong pass cha, WP-BLUR cần pass
+  `Downsample`, `Blur`, `Composite`, C-8 của `gpu/plan.rs`); bộ đếm `effect_passes`.
+- **E-D3b:** đường P thật sẽ vẽ vùng hỏng: lớp là khối nguyên nên vùng hỏng chứa cả `V` cũ ∪ mới; target lớp vẽ lại cả
+  lớp. Scissor của pass P giao `V`. Test P == F == D của b8 phải chạy lại khi E-D3b merge.
+- **E-D4:** ngưỡng gộp damage và trần vùng tính cả lá của lớp; `present_with_damage` không đổi vì lớp.
+- **WP-PATH:** path trong lớp bật 4 mẫu cho pass lớp (3.9); hộp bao lưới là biên nội dung.
+
+## 10. Lịch sử và kết quả
+
+- 2026-12-20: bản đầu (bước 0). Chưa chạy cargo; số đo ghi "chưa đo".
+- 2026-12-20: layerplan-fix1, sửa theo review Codex layerplan-r1 (12 mục, bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix2, sửa theo review Codex layerplan-r2 (12 mục, bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix3, thiết kế lại phần máy trạng thái (bảng D-L 3.4, R-L 3.12, R-D 3.14; mô hình A.7, A.8) và
+  sửa theo review Codex layerplan-r3 (bảng cuối tệp). Chưa chạy cargo.
+- 2026-12-20: layerplan-fix4, sửa theo review Codex layerplan-r4 (1 chặn, 10 "nên sửa", 2 "nhỏ"): bỏ cổng G-L3a, lý
+  tưởng thành số đo (6.1, A.10); bảng cuối tệp. Chưa chạy cargo cho thay đổi chỉ tài liệu.
+- 2026-12-20: layerplan-fix5, sửa theo review Codex layerplan-r5 (12 "nên sửa", 4 "nhỏ", không chặn): `T_L` (3.7),
+  `LayerOrdinal::OVERFLOW` (3.12), G-L3 34 loại pixel (A.10 (3)), ca `k = 50` và `EPS_Q_HIST` (6.1, A.10 (1b) (1c)),
+  oracle chữ lớp lùi `T_f` (6.4), assert trong A.8, D1/D8 của R-D (3.14); bảng cuối tệp. Chưa chạy cargo cho thay đổi
+  chỉ tài liệu.
+- 2026-12-20: layerplan-decisions, ghi quyết định Q-L1–Q-L11 (chủ dự án: Q-L1–Q-L4, Q-L11; PM: Q-L5–Q-L10) vào 8.2 và
+  thân kế hoạch; thêm 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1); bảng cuối tệp.
+  Chỉ tài liệu.
+- 2026-12-20: b2 (nhánh `feat/wp-layer-b2`), ghi chú thực thi bên dưới.
+- 2026-12-20: b1 (nhánh `feat/wp-layer-b1`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b2 (quyết định PM 2026-12-20, thực thi, không đổi phạm vi).** `Primitive` là enum công khai nên biến thể
+`Primitive::Layer(LayerPrimitive)` làm lộ kiểu; kế hoạch ghi `pub(crate)` cho kiểu lớp mà không nói điểm này. Cách làm:
+`LayerPrimitive`, `LayerShape`, `CacheHint` khai báo `pub` trong module `pub(crate)` `display_list::layer` và KHÔNG xuất lại
+(tránh `private_interfaces`/E0446 khi `-D warnings`); `Primitive::Layer` gắn `#[doc(hidden)]`; mọi hàm dựng/đọc và
+`MAX_LAYER_DEPTH` là `pub(crate)`; `LayerPrimitive` không có `Default`/`From`: ngoài crate không gọi được tên kiểu và không
+dựng được lớp. Xuất lại và tài liệu công khai một đợt ở cuối b8 (3.1). Ghi cả trong `//!` của `display_list/layer.rs`.
+Nhánh `Layer` ở mã vẽ trước b4 (tối thiểu cho `match` đầy đủ, không hành vi mới): `gpu/draw.rs` `add_list` bỏ qua cả lớp,
+ghi lá damage rỗng (như chữ không có `TextSystem`; cần cho `debug_assert` phần rời của gốc ở `damage.rs`), đếm ở bộ đếm
+chỉ test `Gpu::layers_not_drawn` (b4 thay bằng bộ đếm 3.13); mô hình damage CPU `gpu/damage_tests.rs` cùng cách. `gpu/plan.rs`,
+`frame_plan` không `match` trên `Primitive`: không đổi. Đột biến X2: 6 biến thể `DepthMutation` (vế "bỏ qua `Segment` hoặc
+đặt lại ở `Viewport`" tách hai). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ qua lớp) chờ bộ vẽ có lớp (b4, b6).
+`size_of` sau (2.3, b2; đo trên home1, x86-64 Linux, bản debug, test `primitive_size_after_layer_report`): `Primitive` 112 B;
+`RectPrimitive` 88, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24, `PathPrimitive` 56,
+`LayerPrimitive` 88 (gồm trường dự trữ `effects` 16 B). `Primitive` bằng biến thể lớn nhất (`Text`), `Layer` nhỏ hơn, nên
+(suy ra) thêm `Layer` không làm tăng cỡ; số trước của b0 chưa đo, PM xác nhận bằng cùng test trên `main` nếu cần.
+
+**Ghi chú thực thi b1.** (1) Giả thiết sai của 6.1 đã sửa: bản trước cho rằng đầu mút của mọi tập đầu vào là đủ; quét
+dày bác điều đó với đoạn `M ± ε_M` khi lớp có mặt nạ ghép vào target của lớp khác (phản ví dụ G 175 so với 176, 6.1).
+`graphics/layer_ref.rs` xét `M` liên tục, lấy bao theo từng kênh; mọi số của kế hoạch và golden không đổi. Đột biến tạm
+"chỉ lấy đầu mút `M`" bị `interval_endpoints_match_dense_sweep` bắt. (2) `EPS_Q` tạm bằng `EPS_Q_HIST = 0,4`, **chờ
+b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) Golden: năm PNG `tests/golden/cpu/layer_*.png`, tổng
+5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
+
+- 2026-12-20: b3 (nhánh `feat/wp-layer-b3`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b3 (thực thi, không đổi phạm vi; mọi mục mới `pub(crate)`, không vẽ lớp).**
+Cây: `frame_plan` dựng dãy nút hậu tố `TreeNode` (`gpu/plan.rs`; loại `Viewport | Layer`, số con trực tiếp) và gọi
+`FramePlan::tree`; cha của mỗi nút suy từ số con bằng ngăn xếp (`tree_parents`), `encode_plan` ghép blit theo cha. Nút bị
+bỏ thì cả cây con bị bỏ (con chưa có ai đọc); dựng thất bại ở chế độ không nghiêm cắt pass và transient của cả cây con.
+Ở b3 mọi nút vẫn là viewport con của gốc nên kế hoạch không đổi; `ChildLayer` mang `kind` và `children` cho b4.
+`PassGroup::Layer` (R-6, đã kiểm mã): trần timestamp `MAX_TIMED_PASSES` = 16 tính cho cả lần thử, không theo nhóm, nên
+nhóm thứ ba không đổi số query; `gpu_passes_untimed` vẫn đếm phần vượt.
+Lượt biên (`gpu/layer_bounds.rs`, quy tắc từng lá ở `//!`): rect lấy hộp phủ `[floor(x), ceil(x + w))`, không nới vòng
+khử răng cưa, để khớp số của kế hoạch (`V` = [10, 6]–[30, 26], ô S20 600 × 450). Hệ quả cho b4: mực sau dựng (`I`) phải
+tính cùng quy tắc, nếu không mọi lớp có rect lệch lưới sẽ vượt `E_p` và dựng lại. Viewport góp hộp ghép; chữ góp hộp bố
+cục ± 1 em vào `E_t` (lề này chỉ kiểm với phông BeVietnamPro của repo). Path dùng `PathRequest::conservative_box`, tách từ
+cull. `decide` (`gpu/layer_decide.rs`): bảng `ROWS` là nguồn duy nhất; giao thức gọi lại với `pre_ok`/`fin_ok` = false ghi
+ở `//!`.
+Phát hiện khi chạy `content_bounds_contains_ink` (đã kiểm với mã lyon_tessellation 1.0.23, `stroke.rs`): lyon chỉ coi
+nối Miter là vượt giới hạn khi `|normal| > 2 × miter_limit` (`miter_limit_is_exceeded`), nên mũi Miter chưa cắt cách điểm
+nối tới `miter_limit × w`, không phải `miter_limit × w/2` như lề cull của WP-PATH (209, 1709). Ca hỏng: nối ≈ 23°, `w` = 4
+px, mũi ≈ 9,9 px > lề 1 + 2 × 4 = 9 px. Lề cull cũ có thể cull nhầm path mà chỉ mũi Miter chạm scissor (mất pixel thấy được).
+Sửa ở `conservative_box`: tầm với `w × max(miter_limit, √2/2)`; test `sharp_miter_tip_stays_inside_the_conservative_box`;
+đối chứng của `stroke_width_in_pixels_is_checked_like_tessellation_before_culling` dời scissor ra [20, 100]². Comment ở
+`graphics/path_ref.rs:2537` (trước ghi "tới `miter_limit × w/2`") đã sửa thành `miter_limit × w` kể từ điểm nối (test oracle dùng `w × miter_limit`).
+Số đo (home1, x86-64 Linux, bản **debug**, test `content_bounds_cost_report`, S20 20 lớp × 31 lá, 50 vòng sau khởi động):
+p50 của cả lượt 334,1 µs và 496,3 µs ở hai lần chạy (16,7–24,8 µs mỗi lớp, 0,54–0,80 µs mỗi lá); dao động giữa lần chạy
+lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh em = 21.600.000 B, 21 pass (khớp N-4, A.2).
+`plan_tree_matches_model` (10.000 cây): 19.481 lớp, trong đó 3.816 có target, 2.013 phẳng, 12.167 cull, 1.485 fallback,
+314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
+2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
+
+## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
+
+### A.1 Mô hình khoảng làm tròn của ghép lớp (6.1, C-L10)
+
+Chạy bằng `PYTHONIOENCODING=utf-8 python -` (heredoc), Python 3.10, seed 20261220 và 7:
+
+```python
+import random, math, itertools
+def enc(x):
+    x=min(max(x,0.0),1.0)
+    return 12.92*x if x<=0.0031308 else 1.055*x**(1/2.4)-0.055
+def dec(v):
+    return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
+EPS=0.4
+q_col=lambda x:255*enc(x)
+q_a=lambda a:255*min(max(a,0),1)
+def rnd_opts(v):
+    f=v-math.floor(v)
+    if abs(f-0.5)<EPS: return {math.floor(v),math.floor(v)+1}
+    return {math.floor(v+0.5)}
+def load(c): return tuple(dec(c[i]/255) for i in range(3))+(c[3]/255,)
+def over(s,d): return tuple(s[i]+(1-s[3])*d[i] for i in range(4))
+def scale(p,o): return tuple(o*c for c in p)
+def codes(v): return [q_col(v[0]),q_col(v[1]),q_col(v[2]),q_a(v[3])]
+def interval(prims,o,bg):
+    states=[(0,0,0,0)]
+    for p in prims:
+        new=set()
+        for t in states:
+            for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+        states=list(new)
+    B=load([math.floor(x+0.5) for x in codes(bg)])
+    outs=[codes(over(scale(t,o),B)) for t in states]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    return lo,hi
+random.seed(20261220)
+wid=[];N=20000;worst=(0,None)
+for n in range(N):
+    prims=[]
+    for _ in range(random.choice([1,2,3])):
+        a=random.random(); c=[random.random() for _ in range(3)]
+        prims.append((c[0]*a,c[1]*a,c[2]*a,a))
+    o=random.random(); ba=random.choice([0,0.5,1.0,random.random()])
+    bg=tuple(random.random()*ba for _ in range(3))+(ba,)
+    lo,hi=interval(prims,o,bg); w=max(hi[i]-lo[i] for i in range(4)); wid.append(w)
+    if w>worst[0]: worst=(w,(prims,o,bg,lo,hi))
+wid.sort()
+print("ca",N,"bề rộng khoảng (mã): p50",wid[N//2],"p90",wid[int(N*.9)],"p99",wid[int(N*.99)],"max",worst[0],
+      "; tỉ lệ bề rộng 0:",sum(1 for w in wid if w==0)/N,"; >3:",sum(1 for w in wid if w>3)/N)
+print("tệ nhất",worst[1])
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0)
+for name,bg in {"trắng":(1,1,1,1),"tối 0,1":(0.1,0.1,0.1,1),"trong suốt":(0,0,0,0)}.items():
+    print(name,"chồng",interval([red,blue],0.5,bg),"đỏ",interval([red],0.5,bg),
+          "từng hình",interval([scale(red,0.5),scale(blue,0.5)],1.0,bg))
+random.seed(7); wid2=[]
+for n in range(5000):
+    c1=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    c2=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    o1=random.random(); o2=random.random()
+    states=set()
+    for c in itertools.product(*[rnd_opts(x) for x in codes(over(scale(c2,o2),c1))]): states.add(load(c))
+    bg=(ex(128),)*3+(1.0,)
+    outs=[codes(over(scale(t,o1),bg)) for t in states]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    wid2.append(max(hi[i]-lo[i] for i in range(4)))
+wid2.sort()
+print("lồng 2 tầng, nội dung đục mã nguyên: p50",wid2[2500],"p99",wid2[int(5000*.99)],"max",wid2[-1])
+```
+
+Kết quả:
+
+```
+ca 20000 bề rộng khoảng (mã): p50 1 p90 2 p99 3 max 5 ; tỉ lệ bề rộng 0: 0.1677 ; >3: 0.0003
+tệ nhất ([(0.6816551796383106, 0.25742680414462354, 0.23986551817198917, 0.9426557961912138),
+  (0.014546364777303322, 0.15100886791137047, 0.09828109320222674, 0.43565512739249945),
+  (0.03220739633116801, 0.020844134981465395, 0.017991205799587448, 0.035583961077848)], 0.9982263886084194,
+  (0.08055786650888036, 0.7069235778071337, 0.11410613320347533, 0.83876692133745), [172, 153, 135, 253], [174, 158, 138, 254])
+trắng chồng ([189, 191, 230, 255], [189, 191, 230, 255]) đỏ ([238, 189, 189, 255], [238, 189, 189, 255]) từng hình ([176, 143, 194, 255], [177, 144, 195, 255])
+tối 0,1 chồng ([67, 76, 157, 255], [67, 76, 157, 255]) đỏ ([171, 70, 70, 255], [171, 70, 70, 255]) từng hình ([126, 64, 153, 255], [127, 65, 154, 255])
+trong suốt chồng ([19, 41, 146, 128], [19, 41, 146, 128]) đỏ ([161, 26, 26, 128], [161, 26, 26, 128]) từng hình ([119, 46, 147, 191], [120, 47, 148, 192])
+lồng 2 tầng, nội dung đục mã nguyên: p50 1 p99 1 max 1
+```
+
+Ghi chú: "từng hình" trong mô hình cũng đi qua một target (`o = 1`), chỉ để minh hoạ độ lệch giữa nhóm và từng hình. Ca
+tệ nhất: nội dung gần đục (alpha 0,94) lên nền sáng xanh lá; độ lệch nằm ở kênh xanh lá (153–158).
+
+### A.2 Số học bộ nhớ và bố trí S20 (C-L1, N-4, 7.2)
+
+`400 × 1,5 = 600`, `300 × 1,5 = 450`; `600 × 450 × 4 = 1.080.000 B` mỗi lớp; `× 20 = 21.600.000 B ≈ 20,6 MiB`. Golden CPU:
+tổng 21 tệp = 84.000 B (đếm từ tệp), trần `100 × 1024 = 102.400 B`, còn 18.400 B.
+
+Bố trí S20 (layerplan-fix1), `PYTHONIOENCODING=utf-8 python -`, Python 3.10:
+
+```python
+S=1.5; W,H=1920,1080; lw,lh=round(400*S),round(300*S)
+sx,sy=(W-lw)//4,(H-lh)//3
+lay=[(sx*i,sy*j,sx*i+lw,sy*j+lh) for j in range(4) for i in range(5)]
+assert all(0<=x0 and x1<=W and 0<=y0 and y1<=H for x0,y0,x1,y1 in lay)
+print("bước px",sx,sy,"= dp",sx/S,sy/S,"; chồng ngang",lw-sx,"px",round((lw-sx)/lw*100,1),"%; dọc",lh-sy,"px",round((lh-sy)/lh*100,1),"%")
+for k,(x0,y0,x1,y1) in enumerate(lay): print(f"L{k:02d} px [{x0},{y0}]–[{x1},{y1}] dp [{x0/S:g},{y0/S:g}]–[{x1/S:g},{y1/S:g}]")
+per=lw*lh*4; print("mỗi lớp",lw,"x",lh,"x 4 =",per,"B; Σ 20 =",per*20,"B =",round(per*20/2**20,2),"MiB")
+cov=set()
+for x0,y0,x1,y1 in lay:
+    for y in range(y0,y1,10):
+        for x in range(x0,x1,10): cov.add((x,y))
+print("phủ đích (lưới 10 px):",round(len(cov)/((W//10)*(H//10))*100,1),"%")
+# bố trí cũ (chồng 10 %): diện tích sau clip
+old=[(540*i,405*j,540*i+600,405*j+450) for j in range(4) for i in range(5)]
+cl=[(max(0,x0),max(0,y0),min(W,x1),min(H,y1)) for x0,y0,x1,y1 in old]
+a=[max(0,x1-x0)*max(0,y1-y0) for x0,y0,x1,y1 in cl]
+print("bố trí cũ: lớp rỗng sau clip",sum(1 for v in a if v==0),"; Σ byte sau clip",sum(a)*4)
+```
+
+Kết quả (`V` của lớp `Lk` = ô của nó; biên nội dung `E` = ô, 7.2):
+
+```
+bước px 330 210 = dp 220.0 140.0 ; chồng ngang 270 px 45.0 %; dọc 240 px 53.3 %
+L00 px [0,0]–[600,450] dp [0,0]–[400,300]
+L01 px [330,0]–[930,450] dp [220,0]–[620,300]
+L02 px [660,0]–[1260,450] dp [440,0]–[840,300]
+L03 px [990,0]–[1590,450] dp [660,0]–[1060,300]
+L04 px [1320,0]–[1920,450] dp [880,0]–[1280,300]
+L05 px [0,210]–[600,660] dp [0,140]–[400,440]
+L06 px [330,210]–[930,660] dp [220,140]–[620,440]
+L07 px [660,210]–[1260,660] dp [440,140]–[840,440]
+L08 px [990,210]–[1590,660] dp [660,140]–[1060,440]
+L09 px [1320,210]–[1920,660] dp [880,140]–[1280,440]
+L10 px [0,420]–[600,870] dp [0,280]–[400,580]
+L11 px [330,420]–[930,870] dp [220,280]–[620,580]
+L12 px [660,420]–[1260,870] dp [440,280]–[840,580]
+L13 px [990,420]–[1590,870] dp [660,280]–[1060,580]
+L14 px [1320,420]–[1920,870] dp [880,280]–[1280,580]
+L15 px [0,630]–[600,1080] dp [0,420]–[400,720]
+L16 px [330,630]–[930,1080] dp [220,420]–[620,720]
+L17 px [660,630]–[1260,1080] dp [440,420]–[840,720]
+L18 px [990,630]–[1590,1080] dp [660,420]–[1060,720]
+L19 px [1320,630]–[1920,1080] dp [880,420]–[1280,720]
+mỗi lớp 600 x 450 x 4 = 1080000 B; Σ 20 = 21600000 B = 20.6 MiB
+phủ đích (lưới 10 px): 100.0 %
+bố trí cũ: lớp rỗng sau clip 8 ; Σ byte sau clip 9828000
+```
+
+### A.3 Hệ số `alpha_scale` của lớp con có target (3.10)
+
+Dùng các hàm `enc`, `dec`, `interval`, `scale` của A.1 (cùng phiên, `EPS = 0,4`):
+
+```python
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0)
+for name,k in {"đúng (0,5·0,5 một lần)":0.25,"áp hai lần":0.125,"quên hệ số kế thừa":0.5}.items():
+    print(name,interval([red],k,(0,0,0,0)))
+```
+
+Kết quả (`(lo, hi)`, bề rộng 0 cả ba):
+
+```
+đúng (0,5·0,5 một lần) ([117, 16, 16, 64], [117, 16, 16, 64])
+áp hai lần ([84, 9, 9, 32], [84, 9, 9, 32])
+quên hệ số kế thừa ([161, 26, 26, 128], [161, 26, 26, 128])
+```
+
+### A.4 Golden `layer_nested_1x` (6.2)
+
+Dùng các hàm của A.1 (`enc`, `dec`, `rnd_opts`, `load`, `over`, `scale`, `codes`, `EPS = 0,4`). Mỗi lần ghi vào target
+trung gian (con, rồi cha) cho tập mã có thể; ghép cha lên nền là lần ghi cuối, làm tròn đúng:
+
+```python
+R=lambda v:[math.floor(x+0.5) for x in v]
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1)
+def write(states,p):
+    new=set()
+    for t in states:
+        for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+    return new
+def nested(parent_prims, child_prims, oc, op, bg):
+    cs={(0,0,0,0)}
+    for p in child_prims: cs=write(cs,p)
+    ps={(0,0,0,0)}
+    for p in parent_prims: ps=write(ps,p)
+    ps2=set()
+    for t in ps:
+        for c in cs: ps2|=write({t},scale(c,oc))
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,op),B)) for t in ps2]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    return lo,hi
+for oc in (0.25,0.5,0.75):
+    for op in (0.25,0.5,0.75):
+        ws=[]
+        for pp,cp in [([red],[]),([],[blue]),([red],[blue])]:
+            lo,hi=nested(pp,cp,oc,op,W); ws.append(max(hi[i]-lo[i] for i in range(4)))
+        print("oc",oc,"op",op,"bề rộng",ws)
+for name,pp,cp in [("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])]:
+    print(name, nested(pp,cp,0.75,0.75,W), "| 0,5/0,5:", nested(pp,cp,0.5,0.5,W))
+```
+
+Kết quả (bề rộng theo thứ tự chỉ đỏ, chỉ xanh, xanh trên đỏ):
+
+```
+oc 0.25 op 0.25 bề rộng [0, 0, 1]
+oc 0.25 op 0.5 bề rộng [0, 0, 1]
+oc 0.25 op 0.75 bề rộng [0, 0, 0]
+oc 0.5 op 0.25 bề rộng [0, 0, 0]
+oc 0.5 op 0.5 bề rộng [0, 0, 1]
+oc 0.5 op 0.75 bề rộng [0, 1, 1]
+oc 0.75 op 0.25 bề rộng [0, 0, 1]
+oc 0.75 op 0.5 bề rộng [0, 1, 1]
+oc 0.75 op 0.75 bề rộng [0, 0, 0]
+chỉ đỏ ([229, 141, 141, 255], [229, 141, 141, 255]) | 0,5/0,5: ([238, 189, 189, 255], [238, 189, 189, 255])
+chỉ xanh ([178, 181, 226, 255], [178, 181, 226, 255]) | 0,5/0,5: ([225, 226, 243, 255], [225, 226, 243, 255])
+xanh trên đỏ ([168, 144, 200, 255], [168, 144, 200, 255]) | 0,5/0,5: ([215, 190, 211, 255], [216, 190, 211, 255])
+```
+
+### A.5 Lý tưởng so với khoảng: số đo ĐO-L3 và G-L3 của cảnh opacity (6.1)
+
+Dùng các hàm và bộ sinh của A.1 (cùng seed, cùng thứ tự gọi `random`, nên cùng 20.000 và 5.000 ca). `ideal` không lượng
+tử hoá trung gian; `outside` là khoảng cách (mã) từ lý tưởng tới `[lo, hi]`, lớn nhất trên bốn kênh:
+
+```python
+R=lambda v:[math.floor(x+0.5) for x in v]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    B=load(R(codes(bg)))
+    return R(codes(over(scale(t,o),B)))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+random.seed(20261220); exc=[0]*8
+for n in range(20000):
+    prims=[]
+    for _ in range(random.choice([1,2,3])):
+        a=random.random(); c=[random.random() for _ in range(3)]
+        prims.append((c[0]*a,c[1]*a,c[2]*a,a))
+    o=random.random(); ba=random.choice([0,0.5,1.0,random.random()])
+    bg=tuple(random.random()*ba for _ in range(3))+(ba,)
+    lo,hi=interval(prims,o,bg); exc[outside(lo,hi,ideal(prims,o,bg))]+=1
+print("ngẫu nhiên: trong [lo,hi]",exc[0],"/ 20000; ngoài 1 mã:",exc[1],"; ngoài 2+:",sum(exc[2:]))
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0)
+for name,bg in {"trắng":(1,1,1,1),"tối 0,1":(0.1,0.1,0.1,1),"trong suốt":(0,0,0,0)}.items():
+    print("cảnh thiết kế",name,interval([red,blue],0.5,bg),"lý tưởng",ideal([red,blue],0.5,bg))
+random.seed(7); e2=[0]*8
+for n in range(5000):
+    c1=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    c2=tuple(ex(random.randrange(256)) for _ in range(3))+(1.0,)
+    o1=random.random(); o2=random.random()
+    states=set()
+    for c in itertools.product(*[rnd_opts(x) for x in codes(over(scale(c2,o2),c1))]): states.add(load(c))
+    bg=(ex(128),)*3+(1.0,)
+    outs=[codes(over(scale(t,o1),bg)) for t in states]
+    lo=[min(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    hi=[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+    e2[outside(lo,hi,R(codes(over(scale(over(scale(c2,o2),c1),o1),bg))))]+=1
+print("lồng 2 tầng: trong",e2[0],"/ 5000; ngoài 1 mã:",e2[1],"; ngoài 2+:",sum(e2[2:]))
+```
+
+Kết quả:
+
+```
+ngẫu nhiên: trong [lo,hi] 19869 / 20000; ngoài 1 mã: 131 ; ngoài 2+: 0
+cảnh thiết kế trắng ([189, 191, 230, 255], [189, 191, 230, 255]) lý tưởng [189, 191, 230, 255]
+cảnh thiết kế tối 0,1 ([67, 76, 157, 255], [67, 76, 157, 255]) lý tưởng [67, 76, 157, 255]
+cảnh thiết kế trong suốt ([19, 41, 146, 128], [19, 41, 146, 128]) lý tưởng [19, 41, 146, 128]
+lồng 2 tầng: trong 4942 / 5000; ngoài 1 mã: 58 ; ngoài 2+: 0
+```
+
+Ba dòng "cảnh thiết kế" chỉ là pixel chồng của golden opacity. Nguồn kiểm G-L3 cho golden là A.10 (3) (đủ mọi loại pixel,
+`assert`; layerplan-fix5).
+
+### A.6 Phản ví dụ r3 và tìm kiếm đối nghịch của fix3 (số đo ĐO-L3, 6.1)
+
+`PYTHONIOENCODING=utf-8 python gl3a.py`, Python 3.10, seed 20261221, khoảng 2 phút. Hàm như A.1 (`EPS = 0,4`). Tìm kiếm
+đối nghịch đặt alpha và màu của từng lá sát ngưỡng làm tròn bị ép (phần lẻ 0,01–0,099 hoặc 0,901–0,99) hoặc ngẫu nhiên;
+với `k ≥ 4` một nửa số ca lặp cùng một lá `k` lần (dạng của phản ví dụ):
+
+```python
+import random, math, itertools
+def enc(x):
+    x=min(max(x,0.0),1.0)
+    return 12.92*x if x<=0.0031308 else 1.055*x**(1/2.4)-0.055
+def dec(v):
+    return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
+EPS=0.4
+q_col=lambda x:255*enc(x)
+q_a=lambda a:255*min(max(a,0),1)
+def rnd_opts(v):
+    f=v-math.floor(v)
+    if abs(f-0.5)<EPS: return {math.floor(v),math.floor(v)+1}
+    return {math.floor(v+0.5)}
+def load(c): return tuple(dec(c[i]/255) for i in range(3))+(c[3]/255,)
+def over(s,d): return tuple(s[i]+(1-s[3])*d[i] for i in range(4))
+def scale(p,o): return tuple(o*c for c in p)
+def codes(v): return [q_col(v[0]),q_col(v[1]),q_col(v[2]),q_a(v[3])]
+R=lambda v:[math.floor(x+0.5) for x in v]
+def interval(prims,o,bg):
+    states=[(0,0,0,0)]
+    for p in prims:
+        new=set()
+        for t in states:
+            for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+        states=list(new)
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,o),B)) for t in states]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    return R(codes(over(scale(t,o),load(R(codes(bg))))))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+# Phản ví dụ của review r3: 20 primitive đen alpha 0,09/255, o = 0,99, nền trong suốt.
+a=0.09/255; prims=[(0,0,0,a)]*20
+lo,hi=interval(prims,0.99,(0,0,0,0)); idl=ideal(prims,0.99,(0,0,0,0))
+print("phản ví dụ k=20: khoảng",lo,hi,"lý tưởng",idl,"ngoài",outside(lo,hi,idl),
+      "; alpha lý tưởng trước làm tròn",round(255*0.99*(1-(1-a)**20),3))
+# Tìm kiếm đối nghịch theo số lần ghi k: alpha và màu đặt sát ngưỡng làm tròn bắt buộc (phần lẻ < 0,5 − EPS).
+def adv_prim(rng):
+    if rng.random()<0.5:
+        a=(rng.randrange(0,255)+rng.choice([0.01,0.05,0.09,0.099,0.901,0.95,0.99]))/255
+    else: a=rng.random()
+    a=min(a,1.0)
+    c=[dec(min((rng.randrange(0,255)+rng.choice([0.05,0.09,0.95,0.5,rng.random()]))/255,1)) for _ in range(3)]
+    return (c[0]*a,c[1]*a,c[2]*a,a)
+rng=random.Random(20261221); worst={}
+for k in (1,2,3,4,6,10,20):
+    w=0; cases=4000 if k<=3 else 1500
+    for _ in range(cases):
+        prims=[adv_prim(rng) for _ in range(k)]
+        if k>=4 and rng.random()<0.5: prims=[prims[0]]*k     # cùng một lá lặp k lần (như phản ví dụ)
+        o=rng.choice([rng.random(),0.99,1.0,0.5])
+        ba=rng.choice([0,1.0,rng.random()]); bg=tuple(rng.random()*ba for _ in range(3))+(ba,)
+        lo,hi=interval(prims,o,bg); w=max(w,outside(lo,hi,ideal(prims,o,bg)))
+    worst[k]=(w,cases)
+print("ngoài [lo, hi] lớn nhất theo k (đối nghịch):",worst)
+```
+
+Kết quả (`(khoảng cách lớn nhất, số ca)` theo `k`):
+
+```
+phản ví dụ k=20: khoảng [0, 0, 0, 0] [0, 0, 0, 0] lý tưởng [0, 0, 0, 2] ngoài 2 ; alpha lý tưởng trước làm tròn 1.776
+ngoài [lo, hi] lớn nhất theo k (đối nghịch): {1: (1, 4000), 2: (1, 4000), 3: (1, 4000), 4: (1, 1500), 6: (1, 1500), 10: (1, 1500), 20: (1, 1500)}
+```
+
+Tìm kiếm ngẫu nhiên không gặp lại khoảng cách 2 ở `k = 20` (phản ví dụ cần cùng một lá rất nhạt lặp lại với phần lẻ
+nằm đúng trong vùng bị ép). fix3 coi kết quả này là bằng chứng cho miền `k ≤ 3`: **sai** (layerplan-fix4, review r4).
+Bộ sinh ở trên hiếm khi cho cùng lúc màu nội dung gần 0, alpha gần 1 với phần lẻ bị ép, `o` sát 1 (khác 1) và nền sáng,
+tức đúng chỗ độ dốc 12,92 của nhánh tuyến tính sRGB khuếch đại sai số alpha; A.10 có phản ví dụ `k = 1` kiểm chính xác.
+Khối này giữ lại làm số đo (ĐO-L3), không làm bằng chứng cho cổng nào. Mô hình lịch sử: chạy với `EPS = 0,4` cố định
+(`EPS_Q_HIST`, 6.1) kể cả khi b1 hiệu chỉnh `EPS_Q` khác; số ở đây không chạy lại khi `EPS_Q` đổi (layerplan-fix5).
+
+### A.7 Bảng D-L: vét cạn và so với cài đặt thủ tục (3.4)
+
+`PYTHONIOENCODING=utf-8 python decide.py`, Python 3.10, seed 20261220, chạy dưới 2 giây. Phần 1 vét cạn mọi tổ hợp của
+12 đầu vào (gồm hai đầu vào chỉ đổi bộ đếm phụ: ô rảnh, tràn lần hai) và khẳng định đúng một dòng khớp. Phần 2 sinh hình
+học ngẫu nhiên (hộp nguyên trên lưới 16 × 16: `S`, `K`, `E_p`, `E_t`, mực, ngân sách hai lần kiểm), tính đầu vào bool
+từ hình học, so dòng của bảng với một cài đặt thủ tục đi thẳng trên hình học (cùng thứ tự với 3.6), và với văn xuôi r2
+nguyên văn (`fixed=False`):
+
+```python
+import itertools, random
+# Bảng quyết định D-L (3.4). Đầu vào trừu tượng (bool) và đầu ra (kết cục, số lần dựng, target).
+O = ("0", "mid", "1")            # o == 0, 0 < o < 1, o == 1
+SH = ("none", "grid", "other")   # không hình; rect bán kính 0 trùng lưới; hình khác
+KEYS = ("o", "sh", "skd", "vp", "txt", "vt", "ie", "isub", "pre", "fin", "free", "ov2")
+def valid(c):
+    if not c["txt"] and c["vt"]: return False          # không chữ thì E_t rỗng
+    if not c["skd"] and (c["vp"] or c["vt"]): return False  # SKD rỗng thì mọi giao rỗng
+    v = c["vp"] or c["vt"]
+    if c["ie"] and not c["isub"]: return False         # I rỗng thì I ⊆ V
+    if not v and not c["ie"] and c["isub"]: return False  # V rỗng, I khác rỗng thì I ⊄ V
+    if not c["txt"] and not c["ie"] and not c["vp"]: return False  # không chữ: I ⊆ V_p (E_p bảo thủ)
+    if not c["txt"] and not c["isub"]: return False    # không chữ: I ⊆ V_p ⊆ V
+    return True
+def flat(c): return c["o"] == "1" and c["sh"] in ("none", "grid")
+def v(c): return c["vp"] or c["vt"]
+need = lambda c: c["o"] != "0" and c["skd"] and (c["vp"] or c["txt"]) and not flat(c)
+pre_pass = lambda c: (not v(c)) or c["pre"]
+# (mã dòng, điều kiện, kết cục, số lần dựng, target)
+ROWS = [
+ ("L1", lambda c: c["o"] == "0", "cull", 0, None),
+ ("L2", lambda c: c["o"] != "0" and not c["skd"], "cull", 0, None),
+ ("L3", lambda c: c["o"] != "0" and c["skd"] and not c["vp"] and not c["txt"], "cull", 0, None),
+ ("L4", lambda c: c["o"] != "0" and c["skd"] and (c["vp"] or c["txt"]) and flat(c), "flatten", 1, None),
+ ("L5", lambda c: need(c) and v(c) and not c["pre"], "fallback", 1, None),
+ ("L6", lambda c: need(c) and pre_pass(c) and c["ie"], "cull", 1, None),
+ ("L7", lambda c: need(c) and pre_pass(c) and not c["ie"] and c["isub"] and c["fin"], "acquire", 1, "V"),
+ ("L8", lambda c: need(c) and pre_pass(c) and not c["ie"] and c["isub"] and not c["fin"], "fallback", 1, None),
+ ("L9", lambda c: need(c) and pre_pass(c) and not c["ie"] and not c["isub"] and c["fin"], "acquire", 2, "V'"),
+ ("L10", lambda c: need(c) and pre_pass(c) and not c["ie"] and not c["isub"] and not c["fin"], "fallback", 2, None),
+]
+def table(c):
+    hits = [r for r in ROWS if r[1](c)]
+    assert len(hits) == 1, (c, [h[0] for h in hits])
+    return hits[0]
+# 1) Vét cạn: mọi tổ hợp hợp lệ khớp đúng một dòng; mọi dòng có tổ hợp.
+combos = []
+for vals in itertools.product(O, SH, *[(False, True)] * 10):
+    c = dict(zip(KEYS, vals))
+    if valid(c): combos.append(c)
+used = {}
+for c in combos: used[table(c)[0]] = used.get(table(c)[0], 0) + 1
+print("tổ hợp thô", 3 * 3 * 2 ** 10, "hợp lệ", len(combos), "; mỗi tổ hợp đúng 1 dòng; tổ hợp theo dòng", used)
+assert set(used) == {r[0] for r in ROWS}
+raw = [dict(zip(KEYS, vals)) for vals in itertools.product(O, SH, *[(False, True)] * 10)]
+for c in raw: table(c)                               # kể cả tổ hợp vi phạm ràng buộc: vẫn đúng một dòng
+print("tổ hợp thô cũng khớp đúng 1 dòng:", len(raw))
+# 2) Cài đặt thứ hai, thủ tục, theo hình học (hộp nguyên), viết theo văn xuôi 3.4/3.6 với hai sửa tối thiểu.
+def inter(a, b):
+    if a is None or b is None: return None
+    r = (max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+    return r if r[0] < r[2] and r[1] < r[3] else None
+def union(a, b):
+    if a is None: return b
+    if b is None: return a
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+def sub(a, b): return a is None or (b is not None and b[0] <= a[0] and b[1] <= a[1] and a[2] <= b[2] and a[3] <= b[3])
+area = lambda r: 0 if r is None else (r[2] - r[0]) * (r[3] - r[1])
+def proc(L, fixed=True):
+    """Trả (kết cục, số lần dựng, target). fixed=False: văn xuôi cũ nguyên văn (bước 3 trước bước 4, không kiểm I = ∅)."""
+    if L["o"] == "0": return ("cull", 0, None)
+    SKD = inter(inter(L["S"], L["K"]), L["D"])
+    if SKD is None: return ("cull", 0, None)
+    Vp, Vt = inter(L["Ep"], SKD), inter(L["Et"], SKD)
+    if Vp is None and not L["txt"]: return ("cull", 0, None)
+    flatten = L["o"] == "1" and L["sh"] in ("none", "grid")
+    # Sửa: V = hộp bao(V_p ∪ V_t); văn xuôi r2 lấy (E_p ∪ E_t) ∩ SKD, hộp bao của hợp có thể khác rỗng ở khe giữa.
+    V = union(Vp, Vt) if fixed else inter(union(L["Ep"], L["Et"]), SKD)
+    I = inter(L["ink"], SKD)
+    if fixed and flatten: return ("flatten", 1, None)
+    if not fixed:
+        # văn xuôi r2: bước 3 (V rỗng mà có chữ: dựng, I rỗng ⇒ cull, khác ⇒ dựng lại) chạy trước bước 4.
+        if V is None:
+            if I is None: return ("cull", 1, None)
+            Vn = inter(union(V, I), SKD)
+            return ("acquire", 2, Vn) if area(Vn) <= L["cap_fin"] else ("fallback", 2, None)
+        if flatten: return ("flatten", 1, None)
+    if V is not None and area(V) > L["cap_pre"]: return ("fallback", 1, None)
+    if fixed and I is None: return ("cull", 1, None)
+    if sub(I, V):
+        return ("acquire", 1, V) if area(V) <= L["cap_fin"] else ("fallback", 1, None)
+    Vn = inter(union(V, I), SKD)
+    return ("acquire", 2, Vn) if area(Vn) <= L["cap_fin"] else ("fallback", 2, None)
+def rbox(rng, p_none=0.15):
+    if rng.random() < p_none: return None
+    x0, y0 = rng.randrange(0, 15), rng.randrange(0, 15)
+    return (x0, y0, rng.randrange(x0 + 1, 17), rng.randrange(y0 + 1, 17))
+def subbox(rng, b):
+    if b is None or rng.random() < 0.2: return None
+    x0 = rng.randrange(b[0], b[2]); y0 = rng.randrange(b[1], b[3])
+    return (x0, y0, rng.randrange(x0 + 1, b[2] + 1), rng.randrange(y0 + 1, b[3] + 1))
+def gen(rng):
+    txt = rng.random() < 0.5
+    Ep = rbox(rng, 0.25)
+    Et = rbox(rng, 0.1) if txt else None
+    ink = subbox(rng, Ep)                       # mực của lá đã chứng minh nằm trong E_p
+    if txt: ink = union(ink, rbox(rng, 0.2))    # mực chữ có thể ra ngoài ước lượng E_t
+    sh = rng.choice(SH)
+    L = dict(o=rng.choices(O, (1, 6, 3))[0], sh=sh, S=(rbox(rng, 0.1) if sh != "none" else (-99, -99, 99, 99)),
+             K=rbox(rng, 0.1), D=(0, 0, 16, 16), Ep=Ep, Et=Et, ink=ink, txt=txt)
+    if L["S"] is None: L["S"] = (3, 3, 3, 3)    # hình suy biến: hộp rỗng
+    L["S"] = L["S"] if L["S"][0] < L["S"][2] else None
+    cap = rng.choice([0, 4, 16, 64, 1000]); L["cap_pre"] = cap; L["cap_fin"] = cap - rng.choice([0, 0, 2, 8, 64])
+    return L
+def abstract(L):
+    SKD = inter(inter(L["S"], L["K"]), L["D"])
+    Vp, Vt = inter(L["Ep"], SKD), inter(L["Et"], SKD)
+    V = union(Vp, Vt); I = inter(L["ink"], SKD)
+    Vn = inter(union(V, I), SKD)
+    fin_box = V if sub(I, V) else Vn
+    return dict(o=L["o"], sh=L["sh"], skd=SKD is not None, vp=Vp is not None, txt=L["txt"], vt=Vt is not None,
+                ie=I is None, isub=sub(I, V), pre=(V is None or area(V) <= L["cap_pre"]),
+                fin=area(fin_box) <= L["cap_fin"], free=False, ov2=False), V, Vn
+rng = random.Random(20261220); N = 100000; diff_fixed = 0; diff_old = {}; rows_hit = {}
+for _ in range(N):
+    L = gen(rng)
+    c, V, Vn = abstract(L)
+    assert valid(c), c
+    code, _, out, builds, tgt = table(c)
+    rows_hit[code] = rows_hit.get(code, 0) + 1
+    exp = (out, builds, {"V": V, "V'": Vn, None: None}[tgt])
+    if proc(L) != exp: diff_fixed += 1
+    o = proc(L, fixed=False)
+    if o != exp:
+        k = (code, o[0], out); diff_old[k] = diff_old.get(k, 0) + 1
+print("ca ngẫu nhiên", N, "; lệch với cài đặt thủ tục (đã sửa):", diff_fixed, "; dòng gặp", dict(sorted(rows_hit.items())))
+print("lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca", dict(sorted(diff_old.items())))
+```
+
+Kết quả:
+
+```
+tổ hợp thô 9216 hợp lệ 2448 ; mỗi tổ hợp đúng 1 dòng; tổ hợp theo dòng {'L1': 816, 'L2': 288, 'L3': 96, 'L10': 80, 'L9': 80, 'L6': 192, 'L5': 352, 'L8': 64, 'L7': 64, 'L4': 416}
+tổ hợp thô cũng khớp đúng 1 dòng: 9216
+ca ngẫu nhiên 100000 ; lệch với cài đặt thủ tục (đã sửa): 0 ; dòng gặp {'L1': 10169, 'L10': 1626, 'L2': 46493, 'L3': 16620, 'L4': 7411, 'L5': 3367, 'L6': 10302, 'L7': 1404, 'L8': 318, 'L9': 2290}
+lệch với văn xuôi r2 nguyên văn (dòng, văn xuôi cũ, bảng): số ca {('L10', 'fallback', 'fallback'): 487, ('L4', 'acquire', 'flatten'): 381, ('L4', 'cull', 'flatten'): 1974, ('L4', 'fallback', 'flatten'): 345, ('L6', 'acquire', 'cull'): 3567, ('L6', 'fallback', 'cull'): 1306, ('L7', 'acquire', 'acquire'): 74, ('L7', 'fallback', 'acquire'): 11, ('L9', 'acquire', 'acquire'): 606, ('L9', 'fallback', 'acquire'): 45}
+```
+
+### A.8 Bảng R-L: chuỗi sự kiện ngẫu nhiên và các ca cố định (3.12)
+
+`PYTHONIOENCODING=utf-8 python retry.py`, Python 3.10, seed 20261220, khoảng 1 phút (chạy lại ở layerplan-fix5).
+`do_plan`/`do_result` là bảng R-L (mỗi bước khẳng định đúng một dòng khớp); `Prose` là cài đặt thứ hai viết theo văn
+xuôi r2 có sửa tối thiểu, so trạng thái sau mỗi sự kiện; `Old` là văn xuôi r2 nguyên văn. `run_seq` kiểm bất biến 1–6 sau **mọi** sự kiện (khung, E1, E2, E4;
+E3 nằm trong khung) và đặt lại bộ đếm theo đợt ở K1 và E4 (layerplan-fix4: bản fix3 `continue` trước khối `assert` ở E1,
+E2, mất device, chỉ kiểm sau khung, không đặt lại bộ đếm đợt khi mất device, và không kiểm vế P2 của bất biến 5; chú
+thích E3/E4 trong mã bị đảo so với bảng). Phần cuối in thời điểm cho các test của 3.12 và I-L10; `drive` là vòng lặp
+chỉ sinh khung ở hạn `wake()` hoặc khi được xin (E1, khung của ứng dụng), không có khung thường.
+layerplan-fix5 (review r5): bất biến 4 (hai lần thử cách nhau ≥ 0,5 s) là `assert` sau mỗi lần thử, không còn chỉ đếm
+rồi in; bộ đếm theo đợt được kiểm (`ep_ok`, bất biến 5 và 6) **trước** khi xoá ở K1 và E4 (`end_ep`), số đợt đóng in ra;
+dòng tổng kết chỉ in sau mọi `assert`; mọi ca cố định `assert` giá trị mong đợi trước khi in; thêm hai ca đợt đóng bằng
+P1/P2 thành công đúng ở lần thử cuối của pha (`episode_ends`, ảnh chụp bộ đợt lúc kiểm). Số của chuỗi ngẫu nhiên không
+đổi so với fix4:
+
+```python
+import random
+# Lịch thử lại 3.12 (bảng R-L). Thời gian ms nguyên. Trạng thái (n, d, seen, gs, last, R).
+N, TMIN, SEEN_MAX, INF = 6, 500, 64, float("inf")
+T = lambda k: min(500 * 2 ** (k - 1), 8000)
+def fresh(g=0): return dict(n=0, d=None, seen=frozenset(), gs=g, last=None, R=frozenset())
+# Bảng: mỗi dòng (mã, sự kiện, điều kiện(s, ev), hành động(s, ev) -> (s', kind)).
+def plan_kind(s, t, g):
+    p1 = s["d"] is not None and t >= s["d"]
+    pend = bool(s["seen"]) and g != s["gs"]
+    spaced = s["last"] is None or t >= s["last"] + TMIN
+    return [("P1", p1), ("P2", not p1 and pend and spaced), ("P3", not p1 and pend and not spaced),
+            ("P4", not p1 and not pend)]
+def do_plan(s, t, g):
+    rows = [r for r, ok in plan_kind(s, t, g) if ok]
+    assert len(rows) == 1, rows
+    r = rows[0]; s = dict(s)
+    if r == "P1": s["last"], s["gs"], kind = t, g, "hạn"
+    elif r == "P2": s["last"], s["gs"], kind = t, g, "gen"
+    elif r == "P3": kind = "thường"
+    else: s["gs"], kind = g, "thường"
+    return s, kind, r
+def result_rows(s, kind, Rn):
+    new = Rn - s["seen"]
+    k2 = bool(Rn) and bool(new) and len(s["seen"]) < SEEN_MAX
+    return [("K1", not Rn), ("K2", k2), ("K3", bool(Rn) and not k2 and kind == "hạn"),
+            ("K4", bool(Rn) and not k2 and kind == "gen"), ("K5", bool(Rn) and not k2 and kind == "thường")]
+def do_result(s, t, g, kind, Rn):
+    rows = [r for r, ok in result_rows(s, kind, Rn) if ok]
+    assert len(rows) == 1, rows
+    r = rows[0]; s2last = s["last"]; s = dict(s); s["R"] = Rn
+    if r == "K1": s.update(fresh(g)); s["last"] = s2last  # `last` giữ qua đợt: khoảng 0,5 s là toàn cục
+    elif r == "K2":
+        room = SEEN_MAX - len(s["seen"])
+        s["seen"] = s["seen"] | frozenset(sorted(Rn - s["seen"])[:room])
+        s["n"] = 0
+        dc = s["d"] if (s["d"] is not None and s["d"] > t) else INF
+        d = min(dc, t + T(1))
+        if s["last"] is not None: d = max(d, s["last"] + TMIN)
+        s["d"] = d
+    elif r == "K3":
+        s["n"] += 1; s["d"] = t + T(s["n"] + 1) if s["n"] < N else None
+    elif r == "K4":
+        s["d"] = None if s["d"] is None else max(s["d"], t + TMIN)
+    return s, r
+def wake(s, g):
+    w = [s["d"]] if s["d"] is not None else []
+    if s["seen"] and g != s["gs"] and s["last"] is not None: w.append(s["last"] + TMIN)
+    return min(w) if w else None
+# Cài đặt thứ hai: viết lại theo văn xuôi 3.12 r2 (quy tắc 1–4, đoạn "đến hạn (a)"), sửa tối thiểu:
+# danh tính = LayerOrdinal (3.12), max với None = None, khoảng 0,5 s cho lần thử (a), seen chặn 64, khung không kết quả = R.
+class Prose:
+    def __init__(self): self.n, self.d, self.seen, self.gs, self.last, self.R = 0, None, set(), 0, None, set()
+    def frame(self, t, g, Rn):
+        due = self.d is not None and t >= self.d
+        gen = (not due) and len(self.seen) > 0 and g != self.gs and (self.last is None or t - self.last >= TMIN)
+        if due or gen: self.last = t
+        if due or gen or not self.seen or g == self.gs: self.gs = g
+        if Rn is None: Rn = set(self.R)            # khung không có kết quả: coi như tập trước
+        self.R = set(Rn)
+        if not Rn:                                  # quy tắc 1
+            self.n, self.d, self.seen, self.gs = 0, None, set(), g; return
+        fresh_ids = sorted(set(Rn) - self.seen)
+        if fresh_ids and len(self.seen) < SEEN_MAX:  # quy tắc 2
+            self.seen |= set(fresh_ids[:SEEN_MAX - len(self.seen)])
+            old = self.d if (self.d is not None and self.d > t) else None
+            cand = t + T(1) if old is None else min(old, t + T(1))
+            self.d = cand if self.last is None else max(cand, self.last + TMIN)
+            self.n = 0; return
+        if due:                                     # quy tắc 3
+            self.n += 1
+            self.d = None if self.n == N else t + T(self.n + 1); return
+        if gen and self.d is not None:              # (a): thất bại thì d = max(d, t + T(1))
+            self.d = max(self.d, t + TMIN)
+    def lost(self, g): last = self.last; self.__init__(); self.gs = g; self.last = last
+def state_of(p): return (p.n, p.d, frozenset(p.seen), p.gs, p.last, frozenset(p.R))
+def tup(s): return (s["n"], s["d"], s["seen"], s["gs"], s["last"], s["R"])
+# Văn xuôi r2 nguyên văn: danh tính (chỉ số, biên), max(None, x) = x, không khoảng cho (a), seen không chặn.
+class Old:
+    def __init__(self): self.n, self.d, self.seen, self.gs = 0, None, set(), 0
+    def frame(self, t, g, Rn):
+        due = self.d is not None and t >= self.d
+        gen = g != self.gs; self.gs = g
+        if not Rn: self.n, self.d, self.seen = 0, None, set(); return
+        if set(Rn) - self.seen:
+            self.seen |= set(Rn); dc = self.d if (self.d is not None and self.d > t) else INF
+            self.d = min(dc, t + T(1)); self.n = 0; return
+        if due:
+            self.n += 1; self.d = t + T(self.n + 1) if self.n < N else None; return
+        if gen: self.d = t + TMIN if self.d is None else max(self.d, t + TMIN)
+def ep_ok(ep):                                    # bất biến 5 trên bộ đếm của một đợt
+    return ep["res"] <= SEEN_MAX and ep["dl"] <= (N + 1) * ep["res"] + N and ep["p2"] <= ep["gch"]
+def run_seq(rng, L):
+    s, p, o, g, t = fresh(), Prose(), Old(), 0, 0
+    stats = dict(att=0, dl=0, gen=0, resets=0, gch=0, old_out=0, maxseen=0, old_seen=0,
+                 checks=0, ep_end=0, ev_e1=0, ev_e2=0, ev_e3=0, ev_e4=0, frames=0)
+    last_att, ids_pool, t_frame = None, rng.choice([4, 8, 80]), None
+    ep = dict(dl=0, res=0, p2=0, gch=0)          # bộ đếm theo đợt (bất biến 5): đặt lại ở K1 và E4
+    moving = rng.random() < 0.3
+    def end_ep():                                 # đợt kết thúc (K1, E4): kiểm bộ đếm của đợt TRƯỚC khi xoá (fix5)
+        assert ep_ok(ep), ep
+        stats["ep_end"] += 1
+        for k in ep: ep[k] = 0
+    def check():                                  # bất biến 1-5, chạy sau MỌI sự kiện (6: assert trong do_plan/do_result)
+        stats["checks"] += 1
+        assert s["n"] <= N and (s["d"] is None or s["n"] < N), s
+        assert len(s["seen"]) <= SEEN_MAX
+        assert s["seen"] or (s["n"] == 0 and s["d"] is None), s
+        assert s["d"] is None or t_frame is None or s["d"] > t_frame, (s, t_frame)
+        assert s["d"] is None or s["last"] is None or s["d"] >= s["last"] + TMIN, s
+        assert ep_ok(ep), ep
+        assert state_of(p) == tup(s), (state_of(p), tup(s))
+    for step in range(L):
+        r = rng.random()
+        if r < 0.05:                                                           # E1 set_budget
+            g += 1; stats["gch"] += 1; stats["ev_e1"] += 1
+            if s["seen"]: ep["gch"] += 1
+            check(); continue
+        if r < 0.06:                                                           # E4 mất device
+            s = dict(fresh(g), last=s["last"]); p.lost(g); o.__init__(); o.gs = g
+            end_ep()
+            stats["ev_e4"] += 1; check(); continue
+        w = wake(s, g)
+        jump = rng.random()
+        if w is not None and jump < 0.3: t = max(t, w + rng.choice([-1, 0, 0, 1, 7]))
+        elif jump < 0.8: t += rng.choice([16, 17, 33])
+        else: t += rng.choice([1, 250, 499, 500, 5000, 30000])
+        if rng.random() < 0.1: stats["ev_e2"] += 1; check(); continue        # E2 đồng hồ tiến, không khung
+        stats["frames"] += 1
+        s2, kind, prow = do_plan(s, t, g)
+        if kind != "thường":
+            stats["att"] += 1; stats["dl" if kind == "hạn" else "gen"] += 1
+            if kind == "hạn": ep["dl"] += 1
+            else: ep["p2"] += 1
+            assert last_att is None or t - last_att >= TMIN, (t, last_att)   # bất biến 4 (fix5: assert)
+            last_att = t
+        q = rng.random()
+        if q < 0.08: Rn = None; stats["ev_e3"] += 1                         # E3 khung không có kết quả
+        elif q < 0.3: Rn = frozenset()
+        elif q < 0.6 and s["R"]: Rn = s["R"]
+        else: Rn = frozenset(rng.sample(range(ids_pool), rng.randint(1, min(ids_pool, 12))))
+        Rv = s2["R"] if Rn is None else Rn
+        s3, krow = do_result(s2, t, g, kind, Rv)
+        if krow == "K2": stats["resets"] += 1; ep["res"] += 1
+        if krow == "K1": end_ep()                 # khung vừa đóng đợt đã cộng vào ep: kiểm rồi mới xoá
+        s, t_frame = s3, t
+        stats["maxseen"] = max(stats["maxseen"], len(s["seen"]))
+        p.frame(t, g, None if Rn is None else set(Rn))
+        check()
+        # bản cũ: danh tính gồm biên; lớp di chuyển ⇒ biên mới mỗi khung
+        Ro = set() if Rv == frozenset() else {(i, (t if moving else 0)) for i in Rv}
+        o.frame(t, g, Ro)
+        if o.n > N or (o.n == N and o.d is not None): stats["old_out"] += 1
+        stats["old_seen"] = max(stats["old_seen"], len(o.seen))
+    return stats
+rng = random.Random(20261220); S = 100000; agg = {}
+for i in range(S):
+    st = run_seq(rng, rng.randint(20, 80))
+    for k, v in st.items(): agg[k] = max(agg.get(k, 0), v) if k in ("maxseen", "old_seen") else agg.get(k, 0) + v
+# Tới đây mọi assert của 100.000 chuỗi đã chạy (bất biến 1-6, bất biến 4 ở mỗi lần thử, bất biến 5 trước mỗi lần xoá
+# bộ đếm đợt, lệch cài đặt thứ hai); chỉ in kết luận sau đó.
+assert agg["maxseen"] <= SEEN_MAX and agg["ep_end"] > 0
+print("chuỗi", S, "; khung", agg["frames"], "; E1", agg["ev_e1"], "E2", agg["ev_e2"], "E3", agg["ev_e3"], "E4", agg["ev_e4"],
+      "; lần kiểm bất biến", agg["checks"], "; đợt đóng (kiểm trước khi xoá)", agg["ep_end"], "; vi phạm bất biến 1-6: 0 (assert)")
+print("tổng lần thử", agg["att"], "(hạn", agg["dl"], ", (a)", agg["gen"], "); khoảng 0,5 s giữa hai lần thử: assert",
+      "; |seen| lớn nhất", agg["maxseen"], "; lệch cài đặt thứ hai: 0 (assert)")
+print("văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn):", agg["old_out"],
+      "; |seen| lớn nhất", agg["old_seen"])
+# Ca cố định cho test của kế hoạch.
+def scenario(events, g0=0):
+    s, g, out = fresh(g0), g0, []
+    for ev in events:
+        if ev[0] == "budget": g += 1; continue
+        _, t, Rn = ev
+        s2, kind, _ = do_plan(s, t, g)
+        if kind != "thường": out.append((t, kind))
+        s, _ = do_result(s2, t, g, kind, s2["R"] if Rn is None else frozenset(Rn))
+    return out, s
+A = {0}
+def steps(R_of_t, t_end, dt, extra=()):
+    ev = [("f", t, R_of_t(t)) for t in range(0, t_end + 1, dt)]
+    return sorted(ev + list(extra), key=lambda e: (e[1] if e[0] == "f" else e[1], 0 if e[0] == "budget" else 1))
+# I-L10: thời điểm theo hạn (đồng hồ nhảy đúng hạn)
+def jump_hits(R=lambda t: A):
+    s, g, out, t = fresh(), 0, [], 0
+    s, _ = do_result(do_plan(s, 0, g)[0], 0, g, "thường", frozenset(R(0)))
+    while s["d"] is not None:
+        t = s["d"]; s2, kind, _ = do_plan(s, t, g); out.append(t); s, _ = do_result(s2, t, g, kind, frozenset(R(t)))
+    return out, s
+HITS = [500, 1500, 3500, 7500, 15500, 23500]
+assert jump_hits()[0] == HITS; print("nhảy đúng hạn:", jump_hits()[0])
+EXP = {10: HITS, 16: [512, 1520, 3520, 7520, 15520, 23520], 17: [510, 1513, 3519, 7531, 15538, 23545]}
+for dt in (10, 16, 17):
+    out, _ = scenario([("f", t, A) for t in range(0, 60001, dt)])
+    assert [t for t, _ in out] == EXP[dt]; print("bước", dt, "ms:", [t for t, _ in out])
+# Sau khi hết lượt: set_budget ở 60.000 và 60.200, khung mỗi 10 ms tới 120.000
+ev = [("f", t, A) for t in range(0, 60000, 10)] + [("budget", 0, None), ("f", 60000, A)] + \
+     [("f", t, A) for t in range(60010, 60200, 10)] + [("budget", 0, None)] + [("f", t, A) for t in range(60200, 120001, 10)]
+out, s = scenario(ev)
+assert out == [(t, "hạn") for t in HITS] + [(60000, "gen"), (60500, "gen")] and (s["n"], s["d"]) == (6, None)
+print("sau khi hết lượt + set_budget 60.000, 60.200:", out, "; n", s["n"], "d", s["d"])
+# Lớp di chuyển (danh tính 0 không đổi), khung 16 ms
+out, s = scenario([("f", t, A) for t in range(0, 60001, 16)])
+assert [t for t, _ in out] == EXP[16] and len(s["seen"]) == 1
+print("lớp di chuyển 16 ms:", [t for t, _ in out], "; |seen|", len(s["seen"]))
+# seen bị chặn: khung k có tập {0..k}, 16 ms, 60 s
+out, s = scenario([("f", 16 * k, set(range(k + 1))) for k in range(3751)])
+ts = [t for t, _ in out]
+assert ts == [512, 1024, 2032, 4032, 8032, 16032, 24032] and len(s["seen"]) == 64
+print("seen chặn: số lần thử", len(ts), "đầu", ts[:4], "cuối", ts[-3:], "; |seen|", len(s["seen"]),
+      "; khoảng nhỏ nhất", min(b - a for a, b in zip(ts, ts[1:])))
+# Ba test lịch có sẵn
+B = {1}
+out, _ = scenario([("f", 0, A), ("f", 500, A), ("f", 1200, A | B), ("f", 1500, B), ("f", 2500, set())])
+assert [t for t, _ in out] == [500, 1500, 2500]; print("two_elements_staggered:", [t for t, _ in out])
+ev = [("f", 0, A)] + [("f", t, A) for t in (500, 1500, 3500, 7500, 15500, 23500)] + [("f", 30000, A | B), ("f", 30500, A | B), ("f", 31000, A | B)]
+out, s = scenario(ev)
+assert [t for t, _ in out] == HITS + [30500] and s["d"] == 31500
+print("new_element_after_stop:", [t for t, _ in out], "d", s["d"])
+s, g, out, cur = fresh(), 0, [], A
+s, _ = do_result(do_plan(s, 0, g)[0], 0, g, "thường", frozenset(A))
+flip = True
+while s["d"] is not None and s["d"] <= 120000:
+    t = s["d"]; s2, kind, _ = do_plan(s, t, g); out.append(t)
+    cur = (A | B) if flip else A; flip = not flip
+    s, _ = do_result(s2, t, g, kind, frozenset(cur))
+assert out == [500, 1000, 2000, 4000, 8000, 16000, 24000]; print("oscillating_set_bounded:", out)
+# Khung không có kết quả (validation) ở lần thử thứ 2
+out, s = scenario([("f", 0, A), ("f", 500, A), ("f", 1500, None), ("f", 1516, A), ("f", 3500, A)])
+assert out == [(500, "hạn"), (1500, "hạn"), (3500, "hạn")] and (s["n"], s["d"]) == (3, 7500)
+print("validation ở lần thử:", out, "; n", s["n"], "d", s["d"])
+# Vòng lặp chỉ sinh khung từ hạn đánh thức (`wake`) hoặc khi được xin (E1, khung của ứng dụng): không có khung thường.
+def drive(app, budgets, t_end, wake_fn=wake):
+    s, g, frames, att, t = fresh(), 0, [], [], 0
+    app, budgets, req = dict(app), sorted(budgets), set()
+    while True:
+        w = wake_fn(s, g)
+        cand = [x for x in list(app) + budgets + list(req) if x >= t] + ([max(w, t)] if w is not None else [])
+        if not cand or min(cand) > t_end: break
+        t = min(cand)
+        if t in budgets: budgets.remove(t); g += 1; req.add(t); continue     # E1: vòng lặp xin một khung
+        req.discard(t); Rn = app.pop(t, A)                                  # lỗi kéo dài: tập {A}
+        s2, kind, row = do_plan(s, t, g); frames.append(t)
+        if kind != "thường": att.append((t, row))
+        s, _ = do_result(s2, t, g, kind, frozenset(Rn)); t += 1
+    return frames, att, s
+def wake_no_tmin(s, g): return s["d"]                     # đột biến PL-55: hạn đánh thức bỏ vế last + T_MIN
+fr, at, s = drive({0: A}, [60000, 60200], 120000)
+assert fr == [0] + HITS + [60000, 60200, 60500] and [t for t, r in at if r == "P2"] == [60000, 60500]
+print("chỉ khung từ wake: khung", fr, "; lần thử", at, "; n", s["n"], "d", s["d"])
+fr, at, s = drive({0: A}, [60000, 60200], 120000, wake_no_tmin)
+assert 60500 not in fr and [t for t, _ in at][-1] == 60000
+print("đột biến PL-55: khung", fr, "; lần thử", [t for t, _ in at])
+# Bất biến 5 kiểm bộ đếm của đợt TRƯỚC khi xoá (fix5): đợt đóng bằng lần thử THÀNH CÔNG (K1) vẫn tính lần thử đó.
+def episode_ends(events):
+    s, g, ep, ends = fresh(), 0, dict(dl=0, res=0, p2=0, gch=0), []
+    for ev in events:
+        if ev[0] == "budget":
+            g += 1
+            if s["seen"]: ep["gch"] += 1
+            continue
+        _, t, Rn = ev
+        s2, kind, row = do_plan(s, t, g)
+        if row == "P1": ep["dl"] += 1
+        elif row == "P2": ep["p2"] += 1
+        s, krow = do_result(s2, t, g, kind, frozenset(Rn))
+        if krow == "K2": ep["res"] += 1
+        if krow == "K1": ends.append((t, row, dict(ep))); ep = dict.fromkeys(ep, 0)
+    return ends
+p1_last = [("f", 0, A)] + [("f", t, A) for t in HITS[:-1]] + [("f", 23500, set())]
+p2_last = [("f", 0, A)] + [("f", t, A) for t in HITS] + [("budget", 0, None), ("f", 60000, set())]
+for name, evs, exp in (("P1", p1_last, (23500, "P1", dict(dl=6, res=1, p2=0, gch=0))),
+                       ("P2", p2_last, (60000, "P2", dict(dl=6, res=1, p2=1, gch=1)))):
+    ends = episode_ends(evs)
+    assert ends == [exp], ends
+    assert ep_ok(ends[0][2])          # bộ đếm lúc kiểm GỒM lần thử thành công cuối (thứ tự fix4 kiểm toàn 0)
+    print("đợt đóng bằng", name, "thành công ở", ends[0][0], ": bộ đếm đợt lúc kiểm", ends[0][2])
+```
+
+Kết quả:
+
+```
+chuỗi 100000 ; khung 4225638 ; E1 249885 E2 469344 E3 337466 E4 49604 ; lần kiểm bất biến 4994471 ; đợt đóng (kiểm trước khi xoá) 1069155 ; vi phạm bất biến 1-6: 0 (assert)
+tổng lần thử 1247927 (hạn 1171321 , (a) 76606 ); khoảng 0,5 s giữa hai lần thử: assert ; |seen| lớn nhất 64 ; lệch cài đặt thứ hai: 0 (assert)
+văn xuôi r2 nguyên văn: số bước có trạng thái ngoài bảng (n > 6 hoặc n = 6 có hạn): 1592 ; |seen| lớn nhất 280
+nhảy đúng hạn: [500, 1500, 3500, 7500, 15500, 23500]
+bước 10 ms: [500, 1500, 3500, 7500, 15500, 23500]
+bước 16 ms: [512, 1520, 3520, 7520, 15520, 23520]
+bước 17 ms: [510, 1513, 3519, 7531, 15538, 23545]
+sau khi hết lượt + set_budget 60.000, 60.200: [(500, 'hạn'), (1500, 'hạn'), (3500, 'hạn'), (7500, 'hạn'), (15500, 'hạn'), (23500, 'hạn'), (60000, 'gen'), (60500, 'gen')] ; n 6 d None
+lớp di chuyển 16 ms: [512, 1520, 3520, 7520, 15520, 23520] ; |seen| 1
+seen chặn: số lần thử 7 đầu [512, 1024, 2032, 4032] cuối [8032, 16032, 24032] ; |seen| 64 ; khoảng nhỏ nhất 512
+two_elements_staggered: [500, 1500, 2500]
+new_element_after_stop: [500, 1500, 3500, 7500, 15500, 23500, 30500] d 31500
+oscillating_set_bounded: [500, 1000, 2000, 4000, 8000, 16000, 24000]
+validation ở lần thử: [(500, 'hạn'), (1500, 'hạn'), (3500, 'hạn')] ; n 3 d 7500
+chỉ khung từ wake: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200, 60500] ; lần thử [(500, 'P1'), (1500, 'P1'), (3500, 'P1'), (7500, 'P1'), (15500, 'P1'), (23500, 'P1'), (60000, 'P2'), (60500, 'P2')] ; n 6 d None
+đột biến PL-55: khung [0, 500, 1500, 3500, 7500, 15500, 23500, 60000, 60200] ; lần thử [500, 1500, 3500, 7500, 15500, 23500, 60000]
+đợt đóng bằng P1 thành công ở 23500 : bộ đếm đợt lúc kiểm {'dl': 6, 'res': 1, 'p2': 0, 'gch': 0}
+đợt đóng bằng P2 thành công ở 60000 : bộ đếm đợt lúc kiểm {'dl': 6, 'res': 1, 'p2': 1, 'gch': 1}
+```
+
+### A.9 Pixel của golden `layer_shape_*` (6.2)
+
+Nội dung đục mã nguyên ghi vào target một lần (mã nguyên nên không có tập làm tròn), ghép `o · C` lên nền ô, làm tròn một
+lần (hàm `enc`, `dec` như A.1):
+
+```python
+R=lambda x: math.floor(255*enc(x)+0.5)
+g=(40,160,60)
+for o in (1.0,0.75):
+  for name,B in (("trắng",1.0),("đen",0.0)):
+    print(o,name,[R(o*dec(c/255)+(1-o)*B) for c in g],255)
+```
+
+Kết quả:
+
+```
+1.0 trắng [40, 160, 60] 255
+1.0 đen [40, 160, 60] 255
+0.75 trắng [141, 190, 145] 255
+0.75 đen [34, 140, 52] 255
+```
+
+### A.10 Phản ví dụ r4 tính chính xác, số đo ĐO-L3 và G-L3 của mọi golden (6.1)
+
+`PYTHONIOENCODING=utf-8 python gl3.py`, Python 3.10, seed 20261222, dưới 5 giây. Phần (1) tính ca r4 bằng
+`fractions.Fraction` (không `float`): mọi giá trị tuyến tính của ca nằm ở nhánh `12,92 · x` của `enc` và mã nền/target là
+0 hoặc 255 (`dec(0) = 0`, `dec(1) = 1` chính xác), nên cả phép tính là hữu tỉ; rồi chạy lại cùng ca qua mô hình `float`
+nguyên văn của A.1 để chắc rằng test b1 (`f64`) thấy cùng kết quả. Phần (2) là số đo (không cổng): tìm kiếm đối nghịch
+quanh cơ chế của 6.1 (alpha gần 1 với phần lẻ bị ép, màu gần 0, `o` sát 1, nền sáng). Phần (3) kiểm G-L3 trên mọi pixel
+golden ngoài dải mặt nạ.
+layerplan-fix5 (review r5) thêm: (1b) ca `k = 50` suy ra chính xác bằng `Fraction` (kênh alpha tuyến tính, hữu tỉ) và
+chạy lại qua mô hình `float`; (1c) ba ca hồi quy với `ε_q = 0,4` và `0,42`: khoảng của cả ba đổi khi `ε_q` tăng, nên
+các test hồi quy ghim `EPS_Q_HIST = 0,4` (6.1); (3) viết lại: liệt kê đủ 34 loại pixel của ba họ golden (opacity 3 nền
+× 5 loại, lồng 5 + 4 ô phải, hình 10), mỗi loại `assert lý tưởng == lo == hi`, thay cho bản fix4 chỉ in một phần:
+
+```python
+import random, math, itertools
+from fractions import Fraction as F
+# --- Hàm A.1 (float), nguyên văn ---
+def enc(x):
+    x=min(max(x,0.0),1.0)
+    return 12.92*x if x<=0.0031308 else 1.055*x**(1/2.4)-0.055
+def dec(v):
+    return v/12.92 if v<=0.04045 else ((v+0.055)/1.055)**2.4
+EPS=0.4
+q_col=lambda x:255*enc(x)
+q_a=lambda a:255*min(max(a,0),1)
+def rnd_opts(v):
+    f=v-math.floor(v)
+    if abs(f-0.5)<EPS: return {math.floor(v),math.floor(v)+1}
+    return {math.floor(v+0.5)}
+def load(c): return tuple(dec(c[i]/255) for i in range(3))+(c[3]/255,)
+def over(s,d): return tuple(s[i]+(1-s[3])*d[i] for i in range(4))
+def scale(p,o): return tuple(o*c for c in p)
+def codes(v): return [q_col(v[0]),q_col(v[1]),q_col(v[2]),q_a(v[3])]
+R=lambda v:[math.floor(x+0.5) for x in v]
+def interval(prims,o,bg):
+    states=[(0,0,0,0)]
+    for p in prims:
+        new=set()
+        for t in states:
+            for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+        states=list(new)
+    B=load(R(codes(bg)))
+    outs=[codes(over(scale(t,o),B)) for t in states]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def ideal(prims,o,bg):
+    t=(0,0,0,0)
+    for p in prims: t=over(p,t)
+    return R(codes(over(scale(t,o),load(R(codes(bg))))))
+def outside(lo,hi,v): return max(max(lo[i]-v[i],v[i]-hi[i],0) for i in range(4))
+# --- (1) Phản ví dụ r4, chính xác bằng Fraction (mọi giá trị ở nhánh 12,92x; dec(0) = 0, dec(1) = 1 chính xác) ---
+TH=F(31308,10**7); FE=F(2,5); H=F(1,2)
+def enc_q(x):
+    assert 0<=x<=TH; return F(1292,100)*x
+def opts_q(v):
+    fl=math.floor(v); return {fl,fl+1} if abs(v-fl-H)<FE else {math.floor(v+H)}
+a=F(25491,100)/255; o=1-F(35,1000)/255
+A=opts_q(255*a)
+pre_iv=[255*enc_q(1-o*F(c,255)) for c in A]
+pre_id=255*enc_q(1-o*a)
+lo=min(math.floor(v+H) for v in pre_iv); hi=max(math.floor(v+H) for v in pre_iv)
+print("Fraction: alpha trước làm tròn",255*a,"tập mã",sorted(A),"; RGB khoảng trước làm tròn",[str(v) for v in pre_iv],
+      "=> [lo,hi]",[lo,hi],"; lý tưởng",pre_id,"=",float(pre_id),"=>",math.floor(pre_id+H))
+# cùng ca qua mô hình float của A.1
+af=254.91/255; of=1-0.035/255
+print("float A.1: khoảng",interval([(0,0,0,af)],of,(1,1,1,1)),"lý tưởng",ideal([(0,0,0,af)],of,(1,1,1,1)))
+# Cơ chế: sai số làm tròn bị ép của alpha lưu (< 0,5 − EPS = 0,1 mã) nhân độ dốc 12,92 của nhánh tuyến tính sRGB
+print("cận dưới của độ khuếch đại: 12,92 × 0,1 =",12.92*0.1,"mã trước làm tròn (k = 1)")
+# --- (1b) Ca k = 50 (review r5), chính xác bằng Fraction: 50 lá đen alpha 0,09/255, o = 0,99, nền trong suốt.
+# Kênh alpha tuyến tính (không enc) nên cả phép tính là hữu tỉ; RGB = 0 ở mọi bước (nội dung đen, nền trong suốt).
+a50=F(9,100)/255; o50=F(99,100); st=F(0)
+for _ in range(50):
+    v=255*(a50+(1-a50)*st/255)                    # alpha trước làm tròn của lần ghi: a + (1 − a)·t
+    A50=opts_q(v); assert A50=={0},(v,A50); st=F(0)   # phần lẻ 0,09: |0,09 − 0,5| = 0,41 ≥ ε_q ⇒ chỉ mã 0
+lo50=hi50=math.floor(255*o50*st/255+H)
+id50=255*o50*(1-(1-a50)**50)
+assert (lo50,hi50)==(0,0) and math.floor(id50+H)==4
+print("Fraction k=50: alpha mỗi lần ghi",float(255*a50),"tập mã {0}; [lo,hi] alpha",[lo50,hi50],"; lý tưởng",float(id50),"=>",math.floor(id50+H),
+      "; lệch",math.floor(id50+H)-hi50)
+l,h=interval([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0)); idl=ideal([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0))
+assert l==h==[0,0,0,0] and idl==[0,0,0,4]
+print("float A.1 k=50: khoảng",(l,h),"lý tưởng",idl)
+# --- (1c) Ba ca hồi quy phụ thuộc ε_q: với ε_q = 0,42 (> 0,41) phần lẻ 0,91 và 0,09 vào vùng hoà, khoảng đổi ---
+K1=([(0,0,0,254.91/255)],1-0.035/255,(1,1,1,1)); K20=([(0,0,0,0.09/255)]*20,0.99,(0,0,0,0)); K50=([(0,0,0,0.09/255)]*50,0.99,(0,0,0,0))
+for e in (0.4,0.42):
+    EPS=e
+    print("ε_q",e,{n:(interval(*c),ideal(*c)) for n,c in (("k1",K1),("k20",K20),("k50",K50))})
+EPS=0.4                                            # (2), (3) chạy với ε_q = 0,4
+# --- (2) Số đo (không cổng): độ lệch lý tưởng–khoảng theo k và kênh, tìm kiếm đối nghịch quanh cơ chế trên ---
+def adv(rng):
+    a=(rng.randrange(200,255)+rng.choice([0.901,0.91,0.95,0.99]))/255 if rng.random()<0.7 else rng.random()
+    a=min(a,1.0); c=[rng.choice([0.0,rng.random()*0.003,rng.random()]) for _ in range(3)]
+    return (c[0]*a,c[1]*a,c[2]*a,a)
+rng=random.Random(20261222); rep={}
+for k in (1,2,3):
+    m=[0,0]; n=6000
+    for _ in range(n):
+        prims=[adv(rng) for _ in range(k)]
+        o=rng.choice([1-rng.random()*0.001,1-rng.random()*0.05,rng.random()])
+        bg=rng.choice([(1,1,1,1),(0.9,0.9,0.9,1),(0,0,0,0)])
+        lo_,hi_=interval(prims,o,bg); v=ideal(prims,o,bg)
+        col=max(max(lo_[i]-v[i],v[i]-hi_[i],0) for i in range(3)); al=max(lo_[3]-v[3],v[3]-hi_[3],0)
+        m=[max(m[0],col),max(m[1],al)]
+    rep[k]=(m,n)
+print("số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch):",rep)
+# --- (3) G-L3 (golden): MỌI loại pixel của mọi golden ngoài dải mặt nạ, assert lý tưởng = lo = hi ---
+ex=lambda k:dec(k/255)
+red=(ex(220),ex(40),ex(40),1.0); blue=(ex(30),ex(60),ex(200),1.0); W=(1,1,1,1); BK=(0,0,0,1)
+def write(states,p):
+    new=set()
+    for t in states:
+        for c in itertools.product(*[rnd_opts(x) for x in codes(over(p,t))]): new.add(load(c))
+    return new
+def nested(pp,cp,oc,op,bg):
+    cs={(0,0,0,0)}
+    for p in cp: cs=write(cs,p)
+    ps={(0,0,0,0)}
+    for p in pp: ps=write(ps,p)
+    ps2=set()
+    for t in ps:
+        for c in cs: ps2|=write({t},scale(c,oc))
+    B=load(R(codes(bg))); outs=[codes(over(scale(t,op),B)) for t in ps2]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def nested_ideal(pp,cp,oc,op,bg):
+    c=(0,0,0,0)
+    for p in cp: c=over(p,c)
+    t=(0,0,0,0)
+    for p in pp: t=over(p,t)
+    t=over(scale(c,oc),t)
+    return R(codes(over(scale(t,op),load(R(codes(bg))))))
+def direct(prims,bg):                              # làm phẳng: lá ghi thẳng vào đích; lần ghi cuối làm tròn đúng
+    st={load(R(codes(bg)))}
+    for p in prims[:-1]: st=write(st,p)
+    outs=[codes(over(prims[-1],t)) for t in st] if prims else [codes(t) for t in st]
+    return [min(math.floor(x[i]+0.5) for x in outs) for i in range(4)],[max(math.floor(x[i]+0.5) for x in outs) for i in range(4)]
+def direct_ideal(prims,bg):
+    t=load(R(codes(bg)))
+    for p in prims: t=over(p,t)
+    return R(codes(t))
+untouched=lambda bg:(R(codes(load(R(codes(bg))))),)*2  # ngoài V (lớp không ghi): mã nền
+cls=[]
+for bn,bg in (("trắng",W),("tối 0,1",(0.1,0.1,0.1,1)),("trong suốt",(0,0,0,0))):   # layer_opacity_1x, _1_5x
+    cls.append(("opacity "+bn+" ngoài V",*untouched(bg),R(codes(load(R(codes(bg)))))))
+    for pn,pr in (("trong V trống",[]),("chỉ đỏ",[red]),("chỉ xanh",[blue]),("chồng",[red,blue])):
+        cls.append(("opacity "+bn+" "+pn,*interval(pr,0.5,bg),ideal(pr,0.5,bg)))
+cls.append(("lồng ngoài V",*untouched(W),R(codes(W))))                        # layer_nested_1x, ô trái (0,75/0,75)
+for pn,pp,cp in (("trong V trống",[],[]),("chỉ đỏ",[red],[]),("chỉ xanh",[],[blue]),("xanh trên đỏ",[red],[blue])):
+    cls.append(("lồng "+pn,*nested(pp,cp,0.75,0.75,W),nested_ideal(pp,cp,0.75,0.75,W)))
+for pn,pr in (("nền",[]),("chỉ đỏ",[red]),("chỉ xanh",[blue]),("xanh trên đỏ",[red,blue])):   # ô phải: o = 1, làm phẳng
+    cls.append(("lồng ô phải "+pn,*direct(pr,W),direct_ideal(pr,W)))
+g=(ex(40),ex(160),ex(60),1.0)                                                  # layer_shape_1x, _2x
+for bn,bg in (("trắng",W),("đen",BK)):
+    cls.append(("hình nền "+bn,*untouched(bg),R(codes(bg))))
+    for ln,o_ in (("trái",1.0),("phải",0.75)):
+        for mn,m in (("M=1",1.0),("M=0",0.0)):
+            cls.append(("hình "+ln+" "+mn+" trên "+bn,*interval([g],o_*m,bg),ideal([g],o_*m,bg)))
+for name,lo_,hi_,idl in cls:
+    assert lo_==hi_==idl,(name,lo_,hi_,idl)
+    print("G-L3",name,lo_)
+print("G-L3: số loại pixel",len(cls),"; mọi loại lý tưởng = lo = hi (assert)")
+```
+
+Kết quả:
+
+```
+Fraction: alpha trước làm tròn 25491/100 tập mã [255] ; RGB khoảng trước làm tròn ['2261/5000'] => [lo,hi] [0, 0] ; lý tưởng 4037101/2500000 = 1.6148404 => 2
+float A.1: khoảng ([0, 0, 0, 255], [0, 0, 0, 255]) lý tưởng [2, 2, 2, 255]
+cận dưới của độ khuếch đại: 12,92 × 0,1 = 1.292 mã trước làm tròn (k = 1)
+Fraction k=50: alpha mỗi lần ghi 0.09 tập mã {0}; [lo,hi] alpha [0, 0] ; lý tưởng 4.41669399336701 => 4 ; lệch 4
+float A.1 k=50: khoảng ([0, 0, 0, 0], [0, 0, 0, 0]) lý tưởng [0, 0, 0, 4]
+ε_q 0.4 {'k1': (([0, 0, 0, 255], [0, 0, 0, 255]), [2, 2, 2, 255]), 'k20': (([0, 0, 0, 0], [0, 0, 0, 0]), [0, 0, 0, 2]), 'k50': (([0, 0, 0, 0], [0, 0, 0, 0]), [0, 0, 0, 4])}
+ε_q 0.42 {'k1': (([0, 0, 0, 255], [13, 13, 13, 255]), [2, 2, 2, 255]), 'k20': (([0, 0, 0, 0], [0, 0, 0, 20]), [0, 0, 0, 2]), 'k50': (([0, 0, 0, 0], [0, 0, 0, 29]), [0, 0, 0, 4])}
+số đo: lệch lớn nhất [màu, alpha] theo k (đối nghịch): {1: ([2, 1], 6000), 2: ([2, 1], 6000), 3: ([1, 1], 6000)}
+G-L3 opacity trắng ngoài V [255, 255, 255, 255]
+G-L3 opacity trắng trong V trống [255, 255, 255, 255]
+G-L3 opacity trắng chỉ đỏ [238, 189, 189, 255]
+G-L3 opacity trắng chỉ xanh [189, 191, 230, 255]
+G-L3 opacity trắng chồng [189, 191, 230, 255]
+G-L3 opacity tối 0,1 ngoài V [89, 89, 89, 255]
+G-L3 opacity tối 0,1 trong V trống [89, 89, 89, 255]
+G-L3 opacity tối 0,1 chỉ đỏ [171, 70, 70, 255]
+G-L3 opacity tối 0,1 chỉ xanh [67, 76, 157, 255]
+G-L3 opacity tối 0,1 chồng [67, 76, 157, 255]
+G-L3 opacity trong suốt ngoài V [0, 0, 0, 0]
+G-L3 opacity trong suốt trong V trống [0, 0, 0, 0]
+G-L3 opacity trong suốt chỉ đỏ [161, 26, 26, 128]
+G-L3 opacity trong suốt chỉ xanh [19, 41, 146, 128]
+G-L3 opacity trong suốt chồng [19, 41, 146, 128]
+G-L3 lồng ngoài V [255, 255, 255, 255]
+G-L3 lồng trong V trống [255, 255, 255, 255]
+G-L3 lồng chỉ đỏ [229, 141, 141, 255]
+G-L3 lồng chỉ xanh [178, 181, 226, 255]
+G-L3 lồng xanh trên đỏ [168, 144, 200, 255]
+G-L3 lồng ô phải nền [255, 255, 255, 255]
+G-L3 lồng ô phải chỉ đỏ [220, 40, 40, 255]
+G-L3 lồng ô phải chỉ xanh [30, 60, 200, 255]
+G-L3 lồng ô phải xanh trên đỏ [30, 60, 200, 255]
+G-L3 hình nền trắng [255, 255, 255, 255]
+G-L3 hình trái M=1 trên trắng [40, 160, 60, 255]
+G-L3 hình trái M=0 trên trắng [255, 255, 255, 255]
+G-L3 hình phải M=1 trên trắng [141, 190, 145, 255]
+G-L3 hình phải M=0 trên trắng [255, 255, 255, 255]
+G-L3 hình nền đen [0, 0, 0, 255]
+G-L3 hình trái M=1 trên đen [40, 160, 60, 255]
+G-L3 hình trái M=0 trên đen [0, 0, 0, 255]
+G-L3 hình phải M=1 trên đen [34, 140, 52, 255]
+G-L3 hình phải M=0 trên đen [0, 0, 0, 255]
+G-L3: số loại pixel 34 ; mọi loại lý tưởng = lo = hi (assert)
+```
+
+Kết luận: phản ví dụ r4 **đúng** (`[lo, hi] = [0, 0]`, lý tưởng `4037101/2500000 = 1,6148404` ⇒ 2, ngoài `[−1, 1]`);
+ca `k = 50` lệch 4 mã so với lý tưởng (suy ra từ mô hình, chưa đo GPU), nên lý tưởng `f64` không là tham chiếu ±3 ngoài
+pixel golden (C-L10, Q-L11); G-L3 đúng trên đủ 34 loại pixel của ba họ golden (lý tưởng = `lo = hi`, assert).
+
+## Nhật ký sửa layerplan-fix1
+
+Nguồn: review Codex layerplan-r1 trên `b59de4f` (10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch và mã ở
+`adea5f5` (`gpu/draw.rs`, `gpu/targets.rs`, `gpu/targets/book.rs`, `gpu/plan.rs`, `display_list.rs`, `damage.rs`) hoặc
+bằng mô hình Python (A.2–A.5). Cả 12 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | `V'` của 3.6 thiếu giao với hộp hình | Đúng: 3.4 bước 2 giao `S`, `V'` thì không; nội dung lớn hơn hình sẽ gây dựng lại và target lớn hơn cần | 3.6: mực có hiệu lực `I = ink ∩ S ∩ K ∩ D`, `V' = (V ∪ I) ∩ S ∩ K ∩ D`; test `layer_content_larger_than_shape` (b5); PL-24 |
+| 2 | Dựng lại một lần chưa quy định target cũ, `B_eff`, con, bộ đếm, cấp lại thất bại | Đúng. Thêm: `record_leaf` (`gpu/draw.rs:1485-1489`) chỉ tính mực khi `records_damage`, mà nội dung lớp dựng với `false`, nên phép bảo vệ cũ không chạy; `FramePins` không bỏ pin được (`gpu/targets/book.rs:221`) | 3.4 bước 5, 3.6 trình tự (i)–(vi): kiểm trước không `acquire`, `acquire` sau khi nội dung xong (không có target cũ), kiểm lại `B_eff`/`Demand` cho `V'`, con giữ nguyên, phát lại không đếm lại, thất bại ⇒ lùi; 3.8; bốn test `layer_rebuild_*` gồm ngân sách chỉ đủ một target; PL-23, PL-25 |
+| 3 | `alpha_scale` có thể áp hai lần qua target con | Đúng: 3.10 không nói điểm đặt lại | 3.10: hệ số thuộc một `LayerBuild`, target mới bắt đầu 1, hệ số kế thừa áp một lần ở tint ghép; ca `fallback_parent_half_child_target_half` (CPU b1, GPU b7) đúng `[117, 16, 16, 64]`, áp hai lần `[84, 9, 9, 32]`, quên `[161, 26, 26, 128]` (A.3); PL-26 |
+| 4 | `o == 0` không duyệt nội dung nhưng 3.14 cần biên `paint` cho damage | Đúng: hai quy tắc mâu thuẫn | 3.14: biên lá damage đọc từ kết quả vẽ (culled `None`, target `V`, phẳng/lùi `ink ∩ S ∩ K`); bảng `0 → 0,5`, `0,5 → 0`, `0 → 0`; ba test `damage_layer_opacity_*` (b8); PL-27 |
+| 5 | Công khai API hình ở b4 khi lùi chưa có test | Đúng: test lùi ở b7, mặt nạ ở b5 | Chọn cả hai: b4 có lùi đủ mọi loại lá và test từng byte `fallback_b4_budget_denied_matches_scaled_direct` (lùi chạm được qua `ResourceBudget` công khai); `LayerShape`/`with_shape`/`shape` hoãn công khai tới b5 cùng mặt nạ và `fallback_shape_scissors_bbox`. Lý do: ADR 0019 mục 9 cấm công khai thứ chưa vẽ được; ở b4 lớp có hình chỉ có đường lùi; b4–b5 liền nhau (3.1, 3.10, mục 5) |
+| 6 | b0 đo những thứ chỉ có sau b2–b4 | Đúng: S20 có lớp, `content_bounds`, `size_of` sau không đo được trên `main` | 2.3 thành bảng số → bước; b0 chỉ baseline (gồm S20-thẳng); `size_of` sau ở b2, lượt biên ở b3, S20/S20-phẳng ở b4; C-L9, 3.6, N-2, N-5, Q-L8 |
+| 7 | Lưới 5 × 4 chồng 10 % của lớp 600 × 450 px không vừa 1920 × 1080 | Đúng: cần 2.760 × 1.665 px; tính lại: 8 lớp rỗng sau clip, Σ sau clip 9.828.000 B, nên số 21.600.000 B cũ sai với bố trí cũ | 7.2: bước (330, 210) px = (220, 140) dp, 20 lớp trọn trong đích, toạ độ từng lớp ở A.2; N-4 = 21.600.000 B ≈ 20,6 MiB (giờ đúng với bố trí); C-L1 |
+| 8 | PL-5 và R-1 dựa vào ca gradient/chữ không có | Đúng. Thêm: golden `layer_nested_1x` với `0,5`/`0,5` có bề rộng 1 ở vùng chồng, trái G-L1 | 6.4: ca gradient (oracle `LinearGradient::sample` + khoảng, ±3) và chữ (oracle vi sai), test cố định `layer_gradient_origin`, `layer_text_matches_direct` (b4); PL-5, PL-28, R-1; `layer_nested_1x` đổi `0,75`/`0,75`, toạ độ và màu cụ thể (A.4); gradient/chữ không vào golden (lý do ở 6.2) |
+| 9 | I-L10 xanh cả khi không thử lần nào (đồng hồ đứng yên) | Đúng | §4: `retry_schedule_steps_through_deadlines` (đồng hồ nhảy tới `d_k − 1 ns` rồi `d_k`, đúng 6 khung ở 0,5; 1,5; 3,5; 7,5; 15,5; 23,5 s, dừng sau lần 6, `set_budget` thử lại) và `retry_schedule_fixed_steps` (bước 10 ms); b9 |
+| 10 | G-L3 không định nghĩa `f64` lý tưởng, A.1 không kiểm containment | Đúng, và nặng hơn: phép kiểm (A.5) cho thấy G-L3 bản đầu **sai**: 131/20.000 ca ngẫu nhiên và 58/5.000 ca lồng có lý tưởng ngoài `[lo, hi]` đúng 1 mã | 6.1: định nghĩa (không lượng tử hoá trung gian, làm tròn một lần ở đầu ra); G-L3a lý tưởng ∈ `[lo − 1, hi + 1]`, G-L3b cảnh golden lý tưởng = `lo = hi`; test b1 đổi tên; A.5 |
+| 11 | Đoạn Rust 3.1 không biên dịch (`#[default]` thiếu derive, thân `;`) | Đúng | 3.1: ghi "phác thảo chữ ký", thêm derive (`Default`, `Copy` cho `CacheHint`; `PartialEq` của `LayerPrimitive` viết tay như `SegmentPrimitive`) |
+| 12 | 3.6 tham chiếu 3.12 cho damage | Đúng: damage ở 3.14 | Sửa thành 3.14 |
+
+## Nhật ký sửa layerplan-fix2
+
+Nguồn: review Codex layerplan-r2 trên `78df531` (0 chặn, 10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch
+và mã ở `adea5f5` (`origin/main`; nhánh chỉ thêm tệp này): `gpu/draw.rs`, `gpu/context.rs`, `gpu/targets.rs`,
+`gpu/targets/book.rs`, `gpu/rect.wgsl`, `gpu/retained/policy.rs`, `graphics/golden_cpu.rs`, `offscreen.rs`, `time.rs`, ADR
+0015 QĐ-15, hoặc bằng mô hình Python (lịch thử lại, phép trừ `f32`). Cả 12 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | G-L2 "mọi test GPU, không ngoại lệ" mâu thuẫn cổng gradient `[lo − 3, hi + 3]` | Đúng. Rà thêm: G-L1 ghi dải mặt nạ "bề rộng 0" nhưng sai số `f32` của SDF cũng là một ngoại lệ chưa nêu | 6.1: sai số đã biết của từng loại lá thành **tập đầu vào** của mô hình khoảng (gradient `sample ± 3`, chữ `T_d ± 1`, mặt nạ `M ± ε_M`), G-L2 là một cổng duy nhất, pixel nhiều loại lá lan mọi tập; thứ tự áp: mọi cổng áp cho pixel đều phải qua, G-L3 (CPU) chạy trước; test b1 `interval_endpoints_match_dense_sweep`; G-L1, G-L3b loại dải mặt nạ; 6.4 bỏ cổng ±3 riêng |
+| 2 | Cull sớm theo biên chữ ước lượng | Đúng: 3.4 bước 2–3 cull khi `E`/`V` rỗng, mà phần chữ của `E` chưa chứng minh; dựng lại chỉ chạy sau khi dựng | 3.4: `E = E_p ∪ E_t`; cull chỉ khi `S ∩ K ∩ D` rỗng hoặc `E_p` rỗng sau giao và không có chữ; lớp có chữ dựng thử, cull sau dựng nếu mực thật rỗng; móc `TEXT_BOUNDS_SHIFT_PX`; test `layer_text_estimate_outside_clip_not_culled` (b4); 3.13, 3.14, I-L3, R-1; PL-36 |
+| 3 | Test lùi b4 giả định ngân sách "byte đang giữ + `bytes(V)` − 1" chắc chắn thiếu | Đúng: thang viewport thả attachment, viewport rảnh và `R` trước khi kết luận (`gpu/draw.rs:1587-1612`); `held_without_scene` tính cả ô tạm rảnh (`gpu/context.rs:686`); nội dung test có viewport và path nên sau khung khởi động có ô rảnh để thả | 3.10: tách hai test: `fallback_b4_budget_denied_matches_scaled_direct` ép bằng móc `DENY_LAYER_TARGETS` (không chạy thang), `fallback_b4_real_budget_denied` với pool không ô rảnh, không `R`, nội dung không viewport/path (khẳng định trước khung); bộ đếm `pub(crate)` `layer_denials` theo nguyên nhân và lần kiểm; điều kiện đầu chung cho test ngân sách của 3.6; PL-37 |
+| 4 | Cờ path/MSAA khi lớp làm phẳng hoặc lùi | Đúng: 3.9 nói "không lan lên cha" nhưng làm phẳng/lùi phát path vào cha. Mã hôm nay đọc `has_path()` của build đã nhận instance (`gpu/draw.rs:699-705`) | 3.9: cờ theo pass thực sự nhận lệnh vẽ sau quyết định; build tạm của lớp lùi sau dựng bị bỏ cùng cờ; ba test `msaa_flag_*` (b6: làm phẳng, lùi trước/sau dựng, có target); PL-38 |
+| 5 | b6 "1 và 4 mẫu ở pass cha lệch 0" | Đúng: chỉ đúng khi nền bốn mẫu như nhau; ở mép path nền khác nhau và path tự nó đã khác giữa 1 và 4 mẫu | 3.9: `layer_parent_four_samples_equal_one` chỉ so pixel ngoài hộp bao path nới 1 px; thêm `layer_over_path_edge_four_samples` với oracle 4 mẫu từ `graphics/golden_cpu.rs:508-525`, bao cả hai cách resolve `*Srgb`; b6; 8.3 |
+| 6 | §3.12 vừa `min` hạn từng phần tử vừa "một lịch cho cả khung" | Đúng (ADR 0015 QĐ-15 (b) là theo phần tử) | 3.12: một lịch cho cả tập, trạng thái `(n, d, seen)`, bốn quy tắc chuyển khi tập đổi (rỗng, có phần tử mới, khung thử theo hạn, khung thường), hạn tính từ thời điểm thử thật, trần số khung; quan hệ với lịch `B_eff`; ba test (`two_elements_staggered`, `new_element_after_stop`, `oscillating_set_bounded`; số tính bằng mô hình Python); PL-35, PL-41 |
+| 7 | I-L10: bước 10 ms luôn gặp đúng hạn | Đúng: 500…23.500 ms đều bội của 10; đột biến `==` vẫn xanh | §4: `retry_schedule_odd_steps` (17 ms, thời điểm 510; 1.513; 3.519; 7.531; 15.538; 23.545 ms, tính) và `retry_schedule_overdue_jump` (`d_k + 1 ns`, nhảy quá hạn 5 s ⇒ đúng một khung); mọi đột biến lịch vào bảng kit: PL-29–PL-35; b9 |
+| 8 | `targets_created` của I-L6 phụ thuộc pool | Đúng: `acquire` dùng lại ô rảnh cùng `desc`, và sổ lọc theo `desc`, **không** theo `kind` (`gpu/targets/book.rs:524-538`), nên ô viewport rảnh cũng được lớp dùng lại | I-L6a (logic, theo cây) và I-L6b (`targets_created` theo ô rảnh đầu khung); 6.4 GPU nhận trạng thái pool làm đầu vào; 6.4 CPU chỉ I-L6a; test `layer_target_reuse_frames`; PL-39 |
+| 9 | b4 công khai `LayerPrimitive::new`/`push_layer` khi lồng/viewport chưa có hành vi | Đúng. Rà thêm: path trong lớp (MSAA theo pass, b6) và damage của lớp (b8) cũng chạm được; đường C "chỉ chép `R`" có thật (`gpu/retained/policy.rs:510`) và `with_retained_target` công khai, nên damage thiếu cho ảnh cũ; `layer_rebuild_keeps_child_target` (có lớp con) nằm ở b4 trước khi lồng vẽ được | Chọn hoãn: công khai toàn bộ API lớp một đợt cuối b8 (3.1, mục 5). Nhất quán với fix1: cùng nguyên tắc "không công khai thứ chưa vẽ được" đã hoãn `LayerShape`, nay áp cho mọi tổ hợp ứng dụng dựng được. Đưa lồng/viewport/MSAA/lùi lồng/damage vào b4 bị bác vì gộp b6–b8 vào một bước L. `layer_rebuild_keeps_child_target` sang b6 |
+| 10 | N-4 dùng Σ 20 target anh em trong khi tiêu chí hiện hành là chuỗi lồng sâu nhất | Đúng: S20 không lồng, tiêu chí hiện hành cho 1.080.000 B, (A) cho 21.600.000 B, gấp 20 | C-L1, 7.2, N-4 (tiêu chí có điều kiện, hai nhánh), Q-L1: chốt trước b3; 6.7 (9) |
+| 11 | PL-24 "bỏ `∩ S` trong `I`" không cho target 96 × 64 | Đúng: `V'` vẫn giao `S`. Rà thêm: lần hai vẫn tràn chạm `debug_assert` trong mã sản phẩm, panic ngoài dòng oracle nên kit không tính `KILLED` | 3.6 (vi): `debug_assert` thay bằng bộ đếm `layer_overflow_after_rebuild`, helper test khẳng định 0; PL-24 kỳ vọng `layer_rebuilds == 1` và bộ đếm tràn; PL-40 mới (bỏ ở cả hai chỗ ⇒ 96 × 64) |
+| 12 | "Phép trừ gốc nguyên trong `f32` giữ phần lẻ khi toạ độ < 2^24" quá rộng | Đúng (kiểm bằng `struct` trong Python: `0,25 − 8.388.608` và `0,1f32 − 8.191` đều không chính xác). Rà thêm: ngay cả khi trừ chính xác, `rect.wgsl:28-33` không bất biến tịnh tiến, nên "ghép với `o = 1` chỉ khác do lượng tử" cũng quá mạnh | 3.6: miền `0 ≤ g ≤ 2^13`, chính xác khi `x ≥ g/2` (chứng minh hai nhánh), sai số khi `x < g/2`; so từng byte chỉ cho mép nguyên pixel; chữ dùng `T_d ± 1`; test `layer_fractional_coords` (biên clip phân số, gốc lớn, toạ độ âm, `x < g/2`); 8.3 |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 12 mục, đã sửa): (a) G-L1 "dải mặt nạ bề rộng 0" so với sai số
+SDF `f32` (mục 1); (b) `layer_rebuild_keeps_child_target` ở b4 cần lớp lồng của b6 (mục 9); (c) `debug_assert` ở 3.6 (vi)
+che oracle của kit (mục 11); (d) 3.6 nói mô hình CPU khớp `targets_created`, trái I-L6b (sửa thành số target logic); (e)
+3.11 và 3.12 đều có `next_retry_at` mà không nói quan hệ (thêm: hai máy trạng thái riêng, vòng lặp lấy `min`, khung do hạn
+của `B_eff` chỉ là khung thử của lịch thiếu khi `t ≥ d`); (f) các đột biến lịch thử lại chỉ "ghi trong mô tả PR", ngoài
+bảng kit: nay là PL-29–PL-35, PL-41; bảng 6.5 có 41 dòng, tiêu đề "dự kiến 41", mọi `PL-n` trong tệp ≤ 41.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo; home1 chỉ chạy cổng CI). Thời điểm của lịch và ví dụ `f32` tính
+bằng Python cục bộ, không chạy trên mã Rust.
+
+## Nhật ký sửa layerplan-fix3
+
+Nguồn: review Codex layerplan-r3 trên `594d0bf` (0 chặn, 11 "nên sửa", 2 "nhỏ" theo bảng của review). Lớp lỗi lặp ba vòng
+(r1–r3) là quyết định cull/làm phẳng/dựng lại/lùi của lớp và lịch thử lại viết bằng văn xuôi, nên phần đó được **thiết
+kế lại** thay vì vá: bảng D-L (3.4), bảng R-L (3.12), bảng R-D (3.14). D-L và R-L có mô hình Python tham chiếu (A.7,
+A.8); R-D suy ra từ mã, không có mô hình; A.6 là phép kiểm của G-L3a (sửa ở layerplan-fix4, mục l: bản fix3 ghi "mỗi
+bảng có mô hình Python tham chiếu (A.6–A.8)").
+Mỗi mục được kiểm với văn bản kế hoạch, mã ở `adea5f5` (`display_list.rs`, `damage.rs`, `gpu/draw.rs`, `gpu/context.rs`,
+`gpu/retained/policy.rs`, danh sách `src/offscreen/*_tests.rs`, `tests/offscreen/`) hoặc mô hình Python. Cả 13 mục đúng;
+không mục nào bị bác bỏ.
+
+**Thiết kế lại (phần A).**
+
+| Bảng | Số liệu kiểm (tính) | Lỗi hoặc ca không phủ tìm thêm |
+|---|---|---|
+| D-L (3.4), 10 dòng, A.7 | 9.216 tổ hợp thô (2.448 hợp lệ): mỗi tổ hợp đúng một dòng, mọi dòng có tổ hợp; 100.000 ca hình học: 0 lệch với cài đặt thủ tục; văn xuôi r2: 8.796 ca khác | `V` lấy hộp bao của `E_p ∪ E_t` trước khi giao cho target lớn hơn hoặc khác rỗng ở khe giữa (mới; PL-50, `layer_bounds_union_of_clipped_parts`); lớp lồng trong lượt biên "dùng chính `V` của nó" là vòng (`V` của con có sau quyết định của con) |
+| R-L (3.12), 13 dòng P1–P4, K1–K5, E1–E4, A.8 | 100.000 chuỗi (20–80 sự kiện): 0 vi phạm bất biến, 0 lệch với cài đặt thứ hai, khoảng giữa hai lần thử ≥ 500 ms, `|seen|` ≤ 64; văn xuôi r2: 1.592 bước ngoài bảng, `|seen|` tới 280 | Bản nháp đầu của mô hình fix3 xoá `last` ở K1: 18.856 cặp lần thử cách < 0,5 s qua ranh giới hai đợt (A.8 bắt được; `last` nay giữ qua đợt); khung không có kết quả (validation) không được văn xuôi r2 nói tới: nếu bỏ qua, hạn ở quá khứ làm khung kế thử lại ngay (E3); `t` lấy lúc nhận kết quả hay lúc lập kế hoạch không rõ (chốt: đọc một lần lúc lập kế hoạch) |
+| R-D (3.14), 11 dòng | suy ra từ mã (`damage.rs:757-770`, `gpu/context.rs:903-915`, `gpu/retained/policy.rs:508-513`) | Phương án "chữ ký chế độ lớp trong bản ghi" bị bỏ: `drop_mark` có sẵn đã cho toàn khung ở khung lùi và khung sau, hai chiều, kể cả lớp con và pass hạ mẫu |
+
+**Từng mục của review.**
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | G-L3a "mọi ca CPU" có phản ví dụ (20 lá đen alpha `0,09/255`, `o = 0,99`) | Đúng: A.6 tái tạo (khoảng `[0, 0]`, lý tưởng 2) | 6.1: G-L3a chỉ cho miền `k ≤ 3` lần ghi trung gian (lập luận cho alpha, bằng chứng tìm kiếm cho màu: A.5, A.6 lớn nhất 1 mã); ngoài miền chỉ báo; test `ideal_outside_domain_counterexample`, `ideal_accumulated_error_report`; G-L2 không đổi |
+| 2 | `V ≠ ∅`, `I = ∅` vẫn `acquire` | Đúng (A.7 nhóm b) | D-L: L6 (`I = ∅`) loại trừ L7/L8; test `layer_text_estimate_inside_clip_ink_outside_culled`; PL-48 |
+| 3 | `V = ∅`, có chữ, `o = 1`: hai kết quả | Đúng (A.7 nhóm a) | D-L: làm phẳng ở giai đoạn A, trước mực (L4); test `layer_text_estimate_outside_clip_flattened`; PL-49; I-L3 viết lại |
+| 4 | `content_bounds -> Option<PixelRect>` không mang `E_p`, `E_t`, cờ chữ | Đúng | 3.4: `ContentBounds`, `Ink`, `LayerFacts`, hàm thuần `decide` (`gpu/layer_decide.rs`); 3.6 lượt biên trả `ContentBounds`; test `layer_decision_table_exhaustive` (b3) |
+| 5 | Sau sáu lần thất bại: `max` với `None`, `n = 7` | Đúng (A.8) | R-L: K4 giữ `n`, `None` giữ `None`; P2/P3 với khoảng `T_MIN`; bất biến 1; test `retry_schedule_generation_after_stop`, I-L10 thêm 60–120 s sau `set_budget`; PL-46, PL-47 |
+| 6 | Danh tính gồm biên `paint`: cảnh động đặt lại `n` mãi, `seen` không chặn | Đúng (A.8) | R-L: danh tính = `LayerIndex`, `SEEN_MAX = 64`, vòng đời `seen`; bất biến 2, 5; test `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`; PL-44, PL-45 |
+| 7 | Target ↔ lùi cùng `Arc` không vô hiệu bản ghi retained | Đúng: đường C chạy khi damage rỗng (`gpu/retained/policy.rs:508-513`) | 3.14: lùi vì ngân sách và pass hạ mẫu góp `drop_mark` (`layer_budget_fallbacks`); bảng R-D; bảy test b8 (hai chiều cùng `Arc`, đổi ngân sách bằng móc và `set_budget`, so ảnh retained với ảnh D); PL-42 |
+| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_in_layer_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
+| 9 | Test tích hợp không truy cập `layer_ref.rs` (`cfg(test)`) và mục `pub(crate)` | Đúng: `tests/` là crate riêng | Mục 0, b11, 6.4: mọi test GPU của WP là unit test trong `src/offscreen/layer*_tests.rs` (tiền lệ `msaa_random_tests.rs`); không mở API, không thêm feature |
+| 10 | Golden `layer_shape_*` một lớp hai opacity | Đúng: API một `o` mỗi lớp | 6.2: hai lớp, toạ độ, màu, nền kẻ ô, pixel kỳ vọng (A.9); PL-15 |
+| 11 | `layer_text_matches_direct`: `g.x = 32` không khớp layout (24 dp) | Đúng (`TextPrimitive::origin` là góc trên-trái hộp chữ, `display_list.rs:419-420`) | 6.4: thêm `Clip` [32, 0]–[96, 32] dp, `g` tính độc lập = (32, 0) dp, test đọc `V` thật và khẳng định `g`, `I ⊆ V` trước khi kiểm ảnh và PL-28 |
+| 12 | PL-6 "làm tròn xuống thay ra ngoài" không đổi góc trên-trái | Đúng | PL-6 = gốc `g + (1, 0)` (`layer_texel_edges_exact`); PL-43 = `ceil` góc trên-trái với `x0` phân số (`layer_fractional_coords` ca (b)) |
+| 13 | §8.3 còn "từng byte vùng `V`" cho chữ | Đúng | 8.3: tiêu chí G-L2 với `T_d ± 1`; phép đo độ lệch tách riêng, không là tiêu chí |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 13 mục, đã sửa): (a) 3.13, 3.14, I-L3 nhắc lại điều kiện cull
+với chữ khác nhau: nay chỉ tham chiếu dòng D-L; (b) I-L3 "mực thật rỗng ⇒ cull" trái làm phẳng không dựng thử: I-L3 loại
+lớp `F`; (c) mực của lớp cộng "quad ghép (`V`)" của lớp con, trong khi con dựng lại có quad `V'`; (d) 3.6 gán PL-6 cho
+`layer_fractional_coords`, bảng 6.5 gán cho `layer_texel_edges_exact`: nay PL-6 cả hai, PL-43 riêng ca (b); (e) bảng 6.5
+có 50 dòng PL-1–PL-50, tiêu đề "dự kiến 50", mọi `PL-n` trong tệp ≤ 50; (f) móc `DENY_LAYER_TARGETS` cần tham số lần kiểm
+(L5/L8) và nguyên nhân (R-D D9); (g) test lịch "B được thử đúng một khung ở 30.500" bỏ qua việc lịch mới của B tiếp tục
+(`d` = 31.500 sau đó).
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: đề bài không yêu cầu cổng cargo cho thay đổi chỉ tài liệu). Các
+mô hình Python chạy cục bộ (A.6–A.9), không chạy trên mã Rust. Kênh màu của G-L3a, cách damage xử lý khung `Err`,
+tính ổn định của chỉ số hậu tố: 8.3.
+
+## Nhật ký sửa layerplan-fix4
+
+Nguồn: review Codex layerplan-r4 trên `48e64fa` (1 chặn, 10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch,
+mã ở `adea5f5` (`gpu/draw.rs:1587-1602` thang của viewport, `gpu/context.rs:591` `admit` bỏ `R`, `gpu/plan.rs:52`
+`LayerIndex`, `runtime/scheduler.rs`, `platform/mod.rs:476-484` hạn đánh thức, ADR 0019 X4 `0019:709`) hoặc bằng mô hình
+Python (A.8 chạy lại, A.10 mới). Cả 13 mục đúng; không mục nào bị bác bỏ.
+
+**Chặn (lớp lỗi lặp ba vòng: r2 mục 10, r3 mục 1, r4).** Phản ví dụ r4 kiểm bằng `fractions.Fraction` theo A.1/A.5
+(A.10): **đúng**. Alpha `254,91` chỉ cho mã 255; RGB khoảng trước làm tròn `2261/5000 = 0,4522` ⇒ `[0, 0]`; lý tưởng
+`4037101/2500000 = 1,6148404` ⇒ 2; mô hình `float` của A.1 cho cùng kết quả. Quyết định: **thiết kế lại**, không thu hẹp
+miền. Lý tưởng `f64` không phải điều kiện đúng của một oracle lượng tử hoá: sai số của lần ghi bị ép (tới 0,1 mã) nhân
+độ dốc 12,92 của nhánh tuyến tính sRGB, nên không có miền `k ≥ 1` cho ±1 ở kênh màu (suy dẫn ở 6.1). G-L3a bị bỏ; cổng
+còn: G-L2 (GPU ∈ `[lo − 1, hi + 1]`) và G-L3 (bằng đúng trên mọi pixel golden ngoài dải mặt nạ; A.10 kiểm thêm golden
+lồng và golden hình, trước đây chỉ có golden opacity ở A.5). Lý tưởng thành số đo ĐO-L3 (b1 `ideal_deviation_report`, b11
+`|GPU − lý tưởng|`). Hai phản ví dụ thành test hồi quy b1 (`ideal_deviation_counterexample_k1`, `_k20`), khẳng định khoảng
+**không** chứa lý tưởng. Hệ quả cho ≤ 3/255 (X5): so với lý tưởng chỉ trên pixel golden; nơi khác cổng là khoảng; Q-L11
+mới cho PM. A.6 giữ làm số đo, ghi rõ kết luận "bằng chứng cho `k ≤ 3`" của fix3 là sai.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| a | Danh tính `deficient` = `LayerIndex` của target, mà L5/L8/L10 không có target | Đúng: `LayerIndex` (`gpu/plan.rs:52`) chỉ có cho pass của target | 3.12: danh tính `LayerOrdinal` = chỉ số tiền tố của mọi `Layer` trong list, bỏ qua nội dung thì cộng `layer_count` (3.3, mới), nên độc lập với quyết định vẽ; 3.5 ghi `LayerIndex` không là danh tính; test b9 `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`; móc `DENY_LAYER_TARGETS` nhận tập danh tính; b2 `layer_count_tracks_push_and_limit`; PL-51; 8.3 |
+| b | `layer_text_estimate_outside_clip_not_culled` có `V = ∅` nhưng I-L5 và oracle đòi pixel đổi trong `V` | Đúng | I-L5 dùng biên kết quả `Out(L)` = cột "Lá damage" của D-L (`V`, `V'`, `ink ∩ S ∩ K`, ∅); 6.4 (ii) đọc `Out(L)` qua móc bản ghi lớp mới (3.6) và kiểm độc lập với mô hình; oracle chữ và 8.3 dùng target cuối (`V` hoặc `V'`) |
+| c | Cỡ đích = cỡ `V` mà cho dựng khi `V = ∅` | Đúng | 3.6: hộp dựng `W` (`V`, hoặc `SKD` khi `V = ∅`, hoặc `V'`), NDC và scissor theo `W`, không cấp target; mực không cắt theo `W` (cắt thì tràn không bao giờ được thấy); PL-52 |
+| d | PL-43 dựng lại với `V'` nên ảnh có thể đúng; test không đòi `layer_rebuilds == 0` | Đúng: mực cột 8.003 ⊄ `V` ⇒ L9 | `layer_fractional_coords`: `layer_rebuilds == 0` mọi ca, ca (b) khẳng định `g.x == 8003` của `V` giai đoạn A trước ảnh; lý do bắt PL-43 sửa (đỏ ở `g.x` và `layer_rebuilds`, không ở ảnh) |
+| e | `BOUNDS_SHRINK_PX` chỉ thu cạnh phải nên `g' = g` | Đúng | Móc có tham số cạnh và tập danh tính; `layer_rebuild_keeps_child_target` thêm ca (b) thu trái/trên của cha: `g' = g − (8, 8)`, khẳng định trước ảnh, ảnh theo G-L2; PL-53 |
+| f | `pre_ok` (3.4: bước 0–1 + `TooLarge`) khác 3.8 (cả thang) | Đúng; mã viewport thật gồm bỏ `R` qua `admit` (`gpu/draw.rs:1587-1602`, `gpu/context.rs:591`) | 3.8: một hàm `kiểm(c)` (bước T, 0–4, tác dụng phụ ở cả hai lần gọi); 3.4, 3.6 (i)/(iii)/(iv) chỉ tham chiếu; `acquire` sau `fin_ok` không trả `TooLarge`; test b7 `layer_budget_fits_only_after_dropping_retained` (kiểm cấp phát và `scene_bytes() == 0`); PL-54. A.7 không đổi: `pre`/`fin` ở đó là bool trừu tượng, định nghĩa mới không đổi bảng |
+| g | 3.10 "oracle từng byte, không cần mô hình khoảng" vs G-L2 "mọi test GPU" | Đúng | 6.1: G-L2 cho test có oracle CPU; danh sách đóng các test có oracle từng byte không chạy G-L2 (vẫn chạy I-L5, bộ đếm); đầu vào mô hình khi lùi cho X4 b7 (ADR X4 đòi tham chiếu CPU) và b11; 3.10, I-L4 |
+| h | `T_d` chứa kết quả trộn của lá khác khi chữ chồng gradient/rect | Đúng: lan thêm tập từng lá thì tính hai lần | 6.4: `T_d` vẽ toàn bộ nội dung lớp; tại pixel glyph `T_d ± 1` **thay** chuỗi lá của lớp đó, tầng cha lan như thường; 6.1 nêu ngoại lệ; test b4 `layer_text_over_gradient` (PL-3 ở lõi glyph) |
+| i | A.8 `run_seq`: `continue` trước `assert`, mất device không đặt lại bộ đếm đợt | Đúng. Rà thêm: vế P2 của bất biến 5 chưa bao giờ được `assert`; chú thích E3/E4 trong mã đảo so với bảng | A.8: `check()` sau mọi sự kiện, đặt lại bộ đếm đợt ở K1 và E4, `assert` vế P2; chạy lại: 4.994.471 lần kiểm (4.225.638 khung, 249.885 E1, 469.344 E2, 49.604 E4), 0 vi phạm; số lần thử không đổi (1.247.927); 3.12 cập nhật |
+| j | Test P3 cấp khung mỗi 10 ms, không kiểm hạn đánh thức | Đúng | A.8 `drive` dùng `wake()` thật; test `retry_schedule_wake_only_after_p3` (khung chỉ ở hạn 0–23.500, rồi 60.000, 60.200, 60.500; đúng một lần thử ở 60.500) và bản headless; PL-55 (mô hình: không có khung 60.500); dòng "hạn đánh thức" thêm điều kiện `last ≠ None` như `wake()` |
+| k | D-L L9 liệt kê `layer_content_larger_than_shape` (ca chuẩn L7) | Đúng | Chuyển sang L7; L9 ghi "chỉ khi áp PL-24/PL-40" |
+| l | Nhật ký fix3 "mỗi bảng có mô hình Python (A.6–A.8)" | Đúng: A.6 là G-L3a, R-D không có mô hình | Sửa mô tả (D-L, R-L có A.7, A.8; R-D suy ra từ mã) ở nhật ký fix3 và mục 10; không thêm mô hình R-D (các dòng D8–D11 là nguyên nhân hoặc ghi chú, không phân hoạch, nên vét cạn cần viết lại bảng: ngoài phạm vi) |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 13 mục, đã sửa): (a) `layer_texel_edges_exact` được D-L L7,
+3.6, b4 và PL-6 tham chiếu nhưng không có định nghĩa: nay có cảnh, kỳ vọng (target từng byte, ảnh G-L2) và lý do bắt
+PL-6; (b) chú thích E3/E4 trong `run_seq` đảo so với bảng R-L; (c) vế P2 của bất biến 5 không được kiểm; (d) dòng "hạn
+đánh thức" thiếu `last ≠ None` so với `wake()`; (e) 3.5 không nói `LayerIndex` chỉ có cho lớp có target; (f) 6.7 (4) và
+6.4 chưa nói cách đọc ≤ 3/255 và ĐO-L3; (g) mục 10 ghi fix3 "mô hình A.6–A.8"; (h) bảng 6.5 có 55 dòng PL-1–PL-55, tiêu đề "dự kiến 55", mọi `PL-n` trong tệp ≤ 55.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu; home1 chỉ chạy cổng CI). Cách đưa đồng
+hồ giả vào `HeadlessRunner` (`retry_headless_wake_after_p3`), cách `R` xin lại chỗ ở khung sau khi bị bỏ
+(`layer_budget_fits_only_after_dropping_retained`), và cận trên của ĐO-L3 (không cần, vì không là cổng). Mô hình Python
+chạy cục bộ (A.8, A.10), không chạy trên mã Rust.
+
+## Nhật ký sửa layerplan-fix5
+
+Nguồn: review Codex layerplan-r5 trên `cc7687a` (0 chặn, 12 "nên sửa", 4 "nhỏ"; bảng của review có 12 dòng "nên sửa").
+Mỗi mục được kiểm với văn bản kế hoạch, mã ở `adea5f5` (`gpu/clip.rs:34-45` và `gpu/target.rs:6-9` làm tròn scissor,
+`gpu/admit.rs:100-260` phiên nhận chỗ, `resource/mod.rs:321-338` phán quyết, `gpu/draw.rs:597`, `:844`, `:1574-1612`,
+`gpu/retained.rs:217-235`, `gpu/retained/policy.rs:508-513`, `offscreen.rs:580-582`, `offscreen/retained_tests.rs:1183-1231`,
+`profile.rs` trường `FrameStats`, `tests/offscreen/rt1_ab.rs:48-64`, `:318`, `:497`) hoặc bằng mô hình Python (A.8,
+A.10 chạy lại; số trong tệp là đầu ra của chính khối mã đã dán). Cả 16 mục đúng; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kết luận | Sửa |
+|---|---|---|---|
+| 1 | 3.7 `quad = V` trừ gốc cha, mà L9 cấp target `V'` (`V = ∅` ở `layer_text_estimate_outside_clip_not_culled`) | Đúng: quad rỗng dù dựng lại thành công | 3.7: định nghĩa `T_L` (target cuối: `V` ở L7, `V'` ở L9) dùng cho quad, uv, mặt nạ, mực của cha, `Out(L)`, byte, kiểm biên; quad = `T_L` trừ gốc cha; scissor = scissor của cha, `T_L ⊆ S ∩ K ∩ D`. 3.6 móc bản ghi lớp lưu `T_L` và quad; `layer_rebuild_once_on_overflow` và `layer_text_estimate_outside_clip_not_culled` khẳng định quad = `T_L`; 3.14, 6.4, 8.3 dùng `T_L`; PL-58 (quad từ `V`) |
+| 2 | `layer_count` bão hoà còn `LayerOrdinal(u32)`: tràn không có kết quả xác định | Đúng | 3.3: bất biến "đúng hoặc bão hoà", ví dụ `Arc` dùng chung 16 nhánh × 8 tầng = 4.581.298.448 > `u32::MAX` (7 tầng 286.331.152), test b2 `layer_count_saturates_shared_arc`. 3.12: bộ đếm `saturating_add`, mọi chỉ số thật `≥ u32::MAX` nhận chung `LayerOrdinal::OVERFLOW`, lịch coi là một phần tử; test b9 `retry_identity_overflow_saturates` (`m` = 14, 15, 16 lớp `o = 0` cùng `Arc`); PL-57 (`wrapping_add`) |
+| 3 | PL-51: móc từ chối chọn B theo chính `LayerOrdinal` đang bị đột biến | Đúng | 3.12: bộ chọn lớp của móc `DENY_LAYER_TARGETS`/`BOUNDS_SHRINK_PX` = tập `LayerOrdinal` **hoặc** tập con trỏ nội dung; test danh tính chọn theo con trỏ và khẳng định trực tiếp danh tính của B = 2 mỗi khung; dự đoán PL-51 (khung 5: B mang 1, `R' == {1}`) nay đứng; 3.6, 3.10, 6.5 |
+| 4 | G-L3 khai "mọi pixel golden" mà A.10 chỉ kiểm vùng chồng (opacity) và ô trái (lồng) | Đúng | A.10 (3) viết lại: 34 loại pixel (opacity 15, lồng 5 + ô phải 4, hình 10), mỗi loại `assert lý tưởng == lo == hi`; 6.1 liệt kê; test b1 `design_scenes_interval_equals_ideal` kiểm 34 loại và duyệt toàn ảnh golden (pixel không phân loại được ⇒ đỏ); A.5 ghi nguồn G-L3 là A.10 (3) |
+| 5 | C-L10 dùng bề rộng 5 để bác ngưỡng 3 với một tham chiếu | Đúng: `[153, 158]` vẫn có tham chiếu 155/156 cách mọi đầu ≤ 3 | C-L10, 6.1 "Hệ quả", Q-L11: tách bằng chứng ±1 (bị bác) và ±3 (bị bác chỉ khi tham chiếu là lý tưởng, bằng ca `k = 50`; với điểm giữa khoảng chưa bác, chưa có cận); Q-L11 ghi là **đề xuất** đổi tiêu chí, kèm phương án thay |
+| 6 | Mô hình cho phản ví dụ `k = 50` lệch 4 | Đúng: alpha mỗi lần ghi `0,09` chỉ cho mã 0, lý tưởng `4,4167` ⇒ 4 | A.10 (1b) bằng `Fraction` và `float` (assert); test b1 `ideal_deviation_counterexample_k50`; ghi rõ "suy ra từ mô hình, chưa đo GPU" ở 6.1, C-L10, Q-L11 |
+| 7 | Test hồi quy `_k1`, `_k20` chỉ đúng khi `ε_q ≤ 0,41` mà b0 có thể tăng `ε_q` | Đúng: A.10 (1c) ở `ε_q = 0,42` cho khoảng `[0, 13]`, `[0, 20]`, `[0, 29]` | 6.1: ba test hồi quy ghim `EPS_Q_HIST = 0,4`; test riêng `interval_monotone_in_eps` cho `EPS_Q` hiệu chuẩn; thủ tục khi `EPS_Q ≠ 0,4` (chạy lại A.1, A.4, A.5, A.9, A.10 (2) (3); A.6, A.10 (1) (1b) giữ 0,4); ghi chú ở A.6 |
+| 8 | Oracle chữ `T_d ± 1` cần target của lớp; lớp lùi (L5, L8, L10) không có | Đúng | 6.4: oracle `T_f` cho chữ trong lớp lùi (`T*` = target gần nhất; `T_f` = vẽ thẳng toàn bộ nội dung `T*` với alpha của lớp lùi tự nhân; ở gốc tập `{T_f(p)}`, trong target `T_f(p) ± 1` **thay** chuỗi lá của `T*`, không tính hai lần); 6.1 nêu ngoại lệ; test b7 `fallback_text_in_target_parent` (chữ trên gradient trong cha có target, con lùi theo con trỏ); PL-18 thêm oracle này (lõi glyph lệch 8–24 mã khi quên `alpha_scale`) |
+| 9 | A.8 chỉ đếm vi phạm bất biến 4 mà dòng in ghi "(assert)" | Đúng | A.8: `assert t − last ≥ T_MIN` ở mỗi lần thử; dòng tổng kết in sau mọi `assert`; mọi ca cố định `assert` giá trị mong đợi trước khi in |
+| 10 | A.8 xoá bộ đếm đợt ở K1 trước `check()` | Đúng: khung đóng đợt được cộng rồi xoá trước khi kiểm | A.8: `end_ep` kiểm `ep_ok` (bất biến 5, 6) **trước** khi xoá ở K1 và E4 (1.069.155 lần đóng đợt); ca cố định P1 thành công ở lần thử thứ 6 (23.500: `dl 6, p2 0`) và P2 thành công ở lần thử (a) duy nhất (60.000: `p2 1, gch 1`), assert ảnh chụp bộ đợt; 3.12 cập nhật |
+| 11 | I-L8 `damage ⊇ cũ ∪ mới` không điều kiện, trái R-D D1 | Đúng | I-L8 tách (a) P == F == D, (b) lớp đổi hoặc khung bị vô hiệu (D2–D7, D8d), (c) lớp không đổi, không lùi vì ngân sách (D1, D8a–D8c): góp ∅; test D1 `unchanged_layer_arc_skips_compare` (damage rỗng, đường C, ảnh bằng khung 1, bản ghi dùng lại) |
+| 12 | D8 thiếu ngân sách, trạng thái pool, `scene_bytes()`, và có giữ được `R` không | Đúng. Thêm: `R` bị bỏ ở cả `FitsAfterShed` và `NoFit { scene_short }` (`gpu/admit.rs:225-229`), nên không có ca "lùi vì GPU mà giữ `R`" | 3.14: D8a–D8d với tiền điều kiện chung (ô trắng `layer_opacity_1x`, `b = 9.216 B`, pool một ô rảnh, `r = scene_bytes() > 0`, `u_i`/`u_iii` từ admit_log, `δ < min(b, r)`), ngưỡng `X` cụ thể, chuỗi bước nhật ký khẳng định trước ảnh; giữ `R` (D8a, D8b) và bỏ `R` (D8c, D8d) kiểm riêng; test `retained_layer_set_budget_toggle` |
+| 13 | PL-6 trừ `g + (1, 0)` dời lá sang trái mà 3.6 đoán cột trái trong suốt | Đúng | 3.6 và 6.5: cột trái của rect bị cắt, cột biên phải của target (x = 29) trong suốt |
+| 14 | `layer_fractional_coords` (a) gọi là "biên clip phân số" mà clip sau scale là số nguyên | Đúng | Đổi tên ca (a) (mép rect phân số ngay ngoài clip nguyên); thêm ca (d) clip phân số thật ở scale 1,25 (`K = [40, 11]–[80, 52]` px theo `round`/`ceil` của `PixelRect::from_clip`; hàng 51 có, hàng 52 không đổi); PL-56 (làm tròn ra ngoài `floor`/`ceil`: `K = [40, 10]–[80, 51]`, `g.y = 10` ⇒ đỏ) |
+| 15 | Công thức 6.1 thừa `/255` | Đúng | `255 × 12,92 × (1 − o · a) = 1,6148404` |
+| 16 | b0 chỉ lưu 82 sha256 mà I-L1 đòi bộ đếm bằng nhau | Đúng: `rt1_ab` chỉ ghi ảnh/lỗi, bỏ `FrameStats` | 2.3, b0 (3): lưu cả bộ đếm có sẵn từng ca qua bản thăm dò `<ca>.stats`; 6.3: danh sách trường tất định so sánh (trừ `frame_ns`, `encode_ns`, `upload_ns`, `acquire_ns`, `present_ns`, `present_interval_ns`, `gpu`, `gpu_samples_dropped`) và `Diagnostics`; b4 commit đúng bản vá thăm dò |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (ngoài 16 mục, đã sửa): (a) 3.6 (`W`), 6.4 (oracle chữ) và 8.3 (phép đo
+chữ) còn ghi "`V` hoặc `V'`" thay vì `T_L`; (b) cột test của I-L8 ghi "D3–D8" sau khi D8 tách thành D8a–D8d thuộc hai vế
+khác nhau; (c) A.5 được 6.1 coi là nguồn G-L3 của golden opacity nhưng chỉ in pixel chồng (nay ghi nguồn là A.10 (3));
+(d) mục 10 và nhật ký thiếu dòng fix5; (e) bảng 6.5 nay 58 dòng PL-1–PL-58, tiêu đề "dự kiến 58", mọi `PL-n` trong tệp
+≤ 58. Số học D8 đã kiểm lại với `gpu/admit.rs`: `kiểm` mở phiên mới mỗi lần (như viewport, `gpu/draw.rs:1587-1602`),
+ô rảnh nằm trong phần giữ và chỉ được thả bởi `reclaim`, nên bốn ngưỡng `X` cho đúng bốn chuỗi bước đã khai khi
+`δ < min(b, r)`.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu). Oracle `T_f` và số 8–24 mã của PL-18
+(tính tay, chưa có mô hình phụ lục); `u_i`, `u_iii`, `δ` của D8 (đọc lúc chạy, không có số trước) và đường khi `R` được
+cấp lại sau D8c; thời gian dựng list `m = 16` của `retry_identity_overflow_saturates` (mã chưa có). Mô hình Python chạy
+cục bộ (A.8 khoảng 1 phút, A.10 dưới 5 giây), không chạy trên mã Rust.
+
+## Nhật ký sửa layerplan-decisions
+
+Nguồn: quyết định của chủ dự án 2026-12-20 (Q-L1 duyệt (A) cho V1, ghi rõ chênh 20 lần, issue #174; Q-L2 (a); Q-L3 hoãn
+`Effect` sang WP-BLUR; Q-L4 `pub(crate)`; Q-L11 duyệt oracle khoảng độc lập, giữ golden ≤ 3/255, ghi nhận sai lệch với
+`f64`, cập nhật ADR; không mở rộng sang Blur/Glass; không bỏ nợ kỹ thuật) và PM quyết Q-L5–Q-L10 theo khuyến nghị. Chỉ
+tài liệu, không đổi thiết kế ngoài những chỗ các quyết định chạm tới. Issue #114, #116, #174, #177 kiểm là đang mở.
+
+| Quyết định | Sửa |
+|---|---|
+| Q-L1 | C-L1, N-4, 7.2, 6.7 (9), 3.2: tiêu chí V1 = đỉnh Σ target sống cùng lúc = mô hình; chênh 1.080.000 B so 21.600.000 B (gấp 20) ghi nhận, không coi là đạt tiêu chí cũ; #174; N-4 hết là tiêu chí có điều kiện |
+| Q-L2 | C-L2, C-L17, 3.12 (tiêu đề, bộ đếm), 3.14 (R-D, D8), mục 5 (b9 = QĐ-15 tối thiểu + điểm tiêm OOM + `effects_deficient`/`effects_retried`; bỏ nhánh "WP riêng"; b10 cần b9) |
+| Q-L3 | C-L6, 2.1, 3.1, 3.2, 3.3, mục 9 (dòng mới "API hoãn từ WP-LAYER"), 8.4 |
+| Q-L4 | C-L16, 3.1, 3.3 (`layer_depth` `pub(crate)`); không còn chỗ nào ngụ ý `pub` (grep `layer_depth`) |
+| Q-L5–Q-L10 | 3.1, 3.12, C-L7, C-L13, C-L14, C-L17, N-2, mục 5 "Thứ tự": ghi "PM quyết 2026-12-20" |
+| Q-L11 | C-L10, 6.1 (đoạn quyết định: cổng G-L1, G-L2, G-L3; ĐO-L3 số đo; ba phản ví dụ), 6.7 (4) |
+| Chung | Trạng thái đầu tệp, mục 0 (quyết định 2026-12-20; ADR sửa ở PR riêng), 8.2 (cột "Quyết định"), 5.1 (điều kiện bắt đầu implementation), 5.2 (giao việc), 8.4 (nợ kỹ thuật sau V1), mục 10 |
+
+**Mâu thuẫn nội bộ tìm thấy khi rà lại toàn tệp** (đã sửa): (a) 3.1 chỉ nói "công khai một đợt cuối b8" và mục 5 nói
+"b2–b7 không công khai gì", nhưng không nói khi nào `effects_deficient`/`effects_retried` (b9) và `effect_budget_*`
+(b10, ADR 0019 QĐ-10, 4.5) thành `pub`: thêm một dòng ở 3.1; (b) mục 5 còn nhánh "Nếu Q-L2 chọn WP riêng"; (c) R-D D8
+ghi "E1 của R-L nếu có b9" trong khi test D8 thuộc b8, chạy trước b9: ghi lại thứ tự; (d) b2 ghi "X2 đủ" và 6.7 (4)
+đòi X2 xanh, nhưng các ca đầu của ADR 0019 X2 kiểm lỗi của `with_effects`, API đã hoãn (Q-L3): b2 và 6.7 (4) trừ các ca
+đó, mục 9 ghi chúng chạy ở WP-BLUR. ADR 0019 X2 không sửa (ngoài phạm vi sửa ADR của bản này: chỉ Q-L1, Q-L11).
+
+**Rà, không thấy mâu thuẫn:** bảng 6.5 có 58 dòng PL-1–PL-58, tiêu đề "dự kiến 58", mọi `PL-n` trong tệp ≤ 58; bước
+b0–b13 liên tục, cỡ L của R-7 (b3, b4, b9, b10, b11) khớp bảng; mọi tên test trong bảng bước có trong thân hoặc thuộc
+nhóm được đếm (`damage_layer_opacity_*` ba test, `msaa_flag_*` ba test, `layer_rebuild_*` ba test một tầng, bảy test R-D
+D3–D9, chín test lịch R-L); G-L3 34 loại = 15 + 5 + 4 + 10; số tính lại bằng `fractions.Fraction`: `k = 1` lý tưởng
+`4037101/2500000 = 1,6148404` (khoảng trước làm tròn `0,4522`), `k = 20` alpha lý tưởng `1,776` ⇒ 2, `k = 50`
+`4,4167` ⇒ 4, S20 `600 × 450 × 4 = 1.080.000` B × 20 = 21.600.000 B ≈ 20,6 MiB.
+
+**Ghi nhận, không sửa:** tám test chỉ có tên trong bảng bước, không có mô tả riêng (`content_bounds_contains_ink`,
+`fallback_nested_multiplies_opacity`, `layer_in_viewport`, `layer_ref_matches_hand_cases`, `mask_band_values`,
+`plan_tree_matches_model`, `viewport_in_layer`, `x19_identity_filter_keeps_pixels`): có từ trước, tên và mục dẫn (X19,
+X21 (a), 6.4 CPU) đủ để viết ở bước tương ứng; không phải mâu thuẫn.
+
+**Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu). Bốn khoản nợ ở 8.4 chưa có issue (PM
+tạo). Văn bản ADR 0019 sau sửa nằm ở PR riêng, chưa được chủ dự án xem.

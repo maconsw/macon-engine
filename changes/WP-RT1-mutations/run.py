@@ -472,10 +472,10 @@ MUTANTS = [
         "        let _ = peak;")],
      [G_FIELDS]),
     ("M-58", "finish_scene không trả nợ hạn mức của R", [(CONTEXT,
-        "        retained.end_attempt(scope_error, pool);\n"
+        "        retained.end_attempt(failed, pool);\n"
         "        let (retained, pool) = self.scene_pool();\n"
         "        retained.fit_to_quota(pool);\n",
-        "        retained.end_attempt(scope_error, pool);\n")],
+        "        retained.end_attempt(failed, pool);\n")],
      [G_DEBT]),
     ("M-59", "vòng profiler không ghi nhóm của pass", [(FRAME_TIMER,
         "                set.groups[*used as usize] = group;",

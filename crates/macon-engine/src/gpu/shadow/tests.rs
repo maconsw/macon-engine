@@ -1,10 +1,12 @@
 //! Test CPU của bóng (chạy ở mọi job CI, không cần GPU): điều kiện bỏ, mã hoá instance theo byte, biên
-//! (`effect_chain_bounds`), chọn số đoạn cầu phương `SEGMENTS` bằng đo so với tham chiếu CPU
-//! (`graphics::shadow_ref`), kiểm chéo mô hình `f64` (`n = 4.096`) với tham chiếu, và mô hình `f32` của shader
-//! (đọc đúng byte instance) so với mô hình `f64` trên ca ngẫu nhiên.
+//! (`rect_shadow_bounds`, tức `effect_chain_bounds` của `gpu/effect_bounds.rs`), chọn số đoạn cầu phương
+//! `SEGMENTS` bằng đo so với tham chiếu CPU (`graphics::shadow_ref`), kiểm chéo mô hình `f64` (`n = 4.096`) với
+//! tham chiếu, và mô hình `f32` của shader (đọc đúng byte instance) so với mô hình `f64` trên ca ngẫu nhiên.
 
+use super::super::effect_bounds::rect_shadow_bounds;
 use super::model::{self, Real};
 use super::*;
+use crate::damage::{PixelBox, union_opt};
 use crate::display_list::RectPrimitive;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::BoxShadow;
@@ -767,7 +769,7 @@ fn effect_chain_bounds_by_hand() {
     ];
     for (scale, s, expected) in cases {
         let g = plan_shadow(&rect, &s, ShadowKind::Outer, scale).expect("vẽ");
-        let b = effect_chain_bounds(&rect, scale, Some(&g));
+        let b = rect_shadow_bounds(&rect, scale, Some(&g));
         let got = b.outer.expect("quad bóng");
         for (a, e) in got.iter().zip(expected) {
             assert!(
@@ -792,7 +794,7 @@ fn effect_chain_bounds_by_hand() {
         assert_eq!(Some(paint), union);
     }
     // Bóng trong: không lề thêm; không có bóng ngoài thì biên là quad hình.
-    let b = effect_chain_bounds(&rect, 1.0, None);
+    let b = rect_shadow_bounds(&rect, 1.0, None);
     assert_eq!(b.outer, None);
     assert_eq!(
         b.paint(everything),
@@ -836,7 +838,7 @@ fn shadow_outside_the_bounds_is_below_one_level() {
         let Ok(g) = plan_shadow(&rect, &s, ShadowKind::Outer, scale) else {
             continue;
         };
-        let quad = effect_chain_bounds(&rect, scale, Some(&g))
+        let quad = rect_shadow_bounds(&rect, scale, Some(&g))
             .outer
             .expect("quad");
         let pb = crate::damage::quad_box(quad, PixelBox::EVERYTHING).expect("biên");

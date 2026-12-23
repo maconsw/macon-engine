@@ -41,20 +41,20 @@
 //! có điều kiện này). Hình bao lớn sẽ bị ngưỡng `T_partial` của bộ chọn đường vẽ (QĐ-9.2, E-D4) đưa về vẽ
 //! toàn khung.
 //!
-//! Số mặc định (K, ngưỡng, trần) CHƯA CHỐT: chọn bằng bench CPU (`changes/E-D2.md`), E-D4 chốt cùng bench
-//! đường vẽ GPU.
+//! Số mặc định chọn bằng bench CPU (`changes/E-D2.md`). K = 8 và trần 32 vùng ĐÃ CHỐT (chủ dự án 2026-12-20,
+//! ADR 0017 QĐ-8); chỉ ngưỡng gộp 25 % còn TẠM, E-D4 chốt bằng benchmark RTX 5060 (issue #111).
 
 use super::PixelBox;
 #[cfg(test)]
 use super::{Mutation, mutated};
 
 /// Trần số hình đầu vào (hợp lệ sau kẹp, KHÁC NHAU: bản lặp không đếm) mà phép gộp tham lam xử lý;
-/// nhiều hơn thì gộp thô về hình bao của mọi hình đầu vào. Số đo được từ bench CPU, CHƯA CHỐT (E-D4 chốt
-/// cùng đường vẽ).
+/// nhiều hơn thì gộp thô về hình bao của mọi hình đầu vào. Chọn từ bench CPU, ĐÃ CHỐT (ADR 0017
+/// QĐ-8).
 pub(crate) const N_MAX_REGIONS: usize = 32;
 
-/// Tham số gộp vùng. Số mặc định ([`MergeConfig::DEFAULT`]) đo được từ bench CPU, CHƯA CHỐT: E-D4 chốt
-/// cùng bench đường vẽ GPU.
+/// Tham số gộp vùng. Số mặc định ([`MergeConfig::DEFAULT`]) chọn từ bench CPU: K đã chốt, ngưỡng còn tạm
+/// (ADR 0017 QĐ-8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MergeConfig {
     /// K: số hình đầu ra tối đa; 0 được coi như 1.
@@ -65,7 +65,7 @@ pub(crate) struct MergeConfig {
 }
 
 impl MergeConfig {
-    /// Mặc định: số đo được từ bench CPU, CHƯA CHỐT (E-D4 chốt cùng đường vẽ).
+    /// Mặc định: K = 8 ĐÃ CHỐT; ngưỡng 25 % còn TẠM, E-D4 chốt bằng benchmark RTX 5060 (issue #111).
     pub(crate) const DEFAULT: Self = Self {
         max_rects: 8,
         waste_pct: 25,

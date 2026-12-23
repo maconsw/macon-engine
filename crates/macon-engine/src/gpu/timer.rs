@@ -9,6 +9,8 @@
 
 use std::sync::mpsc;
 
+use crate::error::Error;
+
 /// Số pass tối đa được đo mỗi khung: trần query của một query set trong wgpu (`QUERY_SET_MAX_QUERIES`, 4.096)
 /// chia hai.
 pub(crate) const MAX_LEGACY_PASSES: u32 = wgpu::QUERY_SET_MAX_QUERIES / 2;
@@ -38,6 +40,10 @@ pub(crate) struct GpuTimer {
 /// Query set `2·pairs` query và hai buffer cỡ `pairs` cặp.
 fn sets(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, wgpu::Buffer) {
     let bytes = u64::from(pairs) * PAIR_BYTES;
+    let count = pairs * 2;
+    #[cfg(test)]
+    let count =
+        super::frame_fault::query_count(super::frame_fault::Stage::LegacyTimer, device, count);
     let buffer = |label, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -50,7 +56,7 @@ fn sets(device: &wgpu::Device, pairs: u32) -> (wgpu::QuerySet, wgpu::Buffer, wgp
         device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("gpu timer"),
             ty: wgpu::QueryType::Timestamp,
-            count: pairs * 2,
+            count,
         }),
         buffer(
             "gpu timer resolve",
@@ -102,6 +108,15 @@ impl GpuTimer {
         self.pending = 0;
     }
 
+    /// Lượt vẽ gặp lỗi GPU (issue #202): set có thể hỏng nên không được dùng nữa. Chỉ VÔ HIỆU HOÁ: query set và hai buffer
+    /// cũ còn được giữ tới khi `reserve` của khung sau thay chúng (hay timer bị huỷ). Không thả ngay vì chúng nhỏ (tối đa
+    /// `MAX_LEGACY_PASSES` cặp, 32 KiB mỗi buffer), không tính vào `gpu_bytes_held`, và chỉ có ở benchmark.
+    pub(crate) fn distrust(&mut self) {
+        self.capacity = 0;
+        self.used = 0;
+        self.pending = 0;
+    }
+
     /// Cặp query cho render pass kế tiếp của khung; `None` nếu đã hết chỗ (pass không được đo).
     pub(crate) fn next_pass(&mut self) -> Option<u32> {
         (self.used < self.capacity).then(|| {
@@ -147,8 +162,15 @@ impl GpuTimer {
     }
 
     /// Sau khi khung đã submit (offscreen gọi sau lần chờ đọc ảnh về, nên lần chờ ở đây không thêm thời gian
-    /// chờ): đọc các cặp đã resolve, cộng tổng (cuối − đầu) vào tổng. Lỗi đọc thì bỏ mẫu này.
-    pub(crate) fn collect(&mut self, device: &wgpu::Device) {
+    /// chờ): đọc các cặp đã resolve, cộng tổng (cuối − đầu) vào tổng. Lỗi chờ hay lỗi đọc thì bỏ mẫu này.
+    ///
+    /// `wait` là lần chờ GPU không hạn của người gọi: ở đường vẽ lỗi nó là lần chờ đầu tiên của khung, nên phải biến
+    /// mất device thành lỗi thay vì panic (issue #250). Mất device đó được lần kiểm cuối của `render` báo.
+    pub(crate) fn collect(
+        &mut self,
+        device: &wgpu::Device,
+        wait: impl FnOnce(&wgpu::Device) -> Result<(), Error>,
+    ) {
         let pairs = std::mem::take(&mut self.pending);
         if pairs == 0 {
             return;
@@ -160,7 +182,7 @@ impl GpuTimer {
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        if device.poll(wgpu::PollType::wait_indefinitely()).is_err() {
+        if wait(device).is_err() {
             return;
         }
         if !matches!(receiver.recv(), Ok(Ok(()))) {

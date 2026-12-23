@@ -1,10 +1,10 @@
 //! Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer
 //! không vượt giới hạn của device.
 
-use wgpu::util::DeviceExt;
-
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
+
+use crate::graphics::texture::{ImageSampling, TextureHandle};
 
 use super::clip::PixelRect;
 
@@ -23,6 +23,19 @@ pub(super) enum BatchKind {
     /// Lưới path (pipeline `path`, WP-PATH): `count` là số **chỉ số** (không phải instance), `first` là chỉ số đầu
     /// trong buffer chỉ số của lớp; vẽ bằng `draw_indexed`.
     Path,
+    /// Quad ảnh (instance 64 B của `gpu/image.rs`). Mang texture và cách lấy mẫu, nên phép so `kind` trong
+    /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả hai trùng (WP-IMG, B1).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "WP-IMG i1: `Primitive::Image` dựng lượt này từ i2, bước gỡ dòng này"
+        )
+    )]
+    Image {
+        texture: TextureHandle,
+        sampling: ImageSampling,
+    },
 }
 
 /// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
@@ -47,6 +60,7 @@ pub(super) struct BatchPlan {
     color_glyphs: u32,
     viewports: u32,
     path_indices: u32,
+    images: u32,
 }
 
 impl BatchPlan {
@@ -67,6 +81,7 @@ impl BatchPlan {
             BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
+            BatchKind::Image { .. } => &mut self.images,
         };
         let first = *total;
         *total += count;
@@ -118,6 +133,40 @@ pub(super) fn split_range(
     parts
 }
 
+/// Buffer `usage` chứa `contents` (không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không panic khi buffer
+/// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202).
+///
+/// Bỏ qua `Err` của `get_mapped_range_mut` không làm mất lỗi nào (đọc wgpu-core 31.0.1):
+/// - buffer không hợp lệ: `Device::create_buffer` đã báo lỗi vào error scope của khung, hoặc device đã mất (callback);
+/// - buffer đã bị huỷ: chỉ xảy ra khi device mất (callback);
+/// - mọi lỗi khác: buffer KHÔNG được `unmap` nên còn ở trạng thái map, và `submit` từ chối lệnh dùng nó
+///   (`QueueSubmitError::BufferStillMapped`, lỗi validation vào error scope). Vì vậy không gọi `unmap` ở nhánh lỗi: buffer
+///   toàn 0 sẽ được vẽ như thật (chặng `Mapping` của `offscreen/fault_tests.rs`).
+pub(super) fn filled_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let len = contents.len() as wgpu::BufferAddress;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
+        usage,
+        mapped_at_creation: true,
+    });
+    #[cfg(not(test))]
+    let mapped = true;
+    #[cfg(test)]
+    let mapped = !super::frame_fault::hit(super::frame_fault::Stage::Mapping, device);
+    if mapped && let Ok(mut view) = buffer.get_mapped_range_mut(..) {
+        view.slice(..contents.len()).copy_from_slice(contents);
+        drop(view);
+        buffer.unmap();
+    }
+    buffer
+}
+
 pub(super) struct InstanceBuffers {
     chunks: Vec<wgpu::Buffer>,
     per_chunk: u32,
@@ -137,15 +186,15 @@ impl InstanceBuffers {
             return None;
         }
         let per_chunk = instances_per_chunk_of(device.limits().max_buffer_size, stride);
+        let usage = wgpu::BufferUsages::VERTEX;
+        #[cfg(test)]
+        let usage =
+            super::frame_fault::buffer_usage(super::frame_fault::Stage::Instances, device, usage);
         let chunks = bytes
             .chunks(per_chunk as usize * stride)
             .map(|chunk| {
                 buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: chunk,
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
+                filled_buffer(device, label, chunk, usage)
             })
             .collect();
         Some(Self { chunks, per_chunk })
@@ -222,5 +271,57 @@ mod tests {
         plan.push(BatchKind::Viewport, 1, FULL);
         assert_eq!(plan.batches.len(), 2);
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+    }
+
+    /// B1: mọi dãy tới 4 lệnh trên 10 khoá, so với phép nhóm hiển nhiên (`check_batches` của
+    /// `changes/WP-IMG-model/model.py`).
+    #[test]
+    fn image_batches_merge_only_equal_neighbours() {
+        let inner = PixelRect::new(10, 10, 20, 20);
+        let mut keys = vec![(BatchKind::Rect, FULL), (BatchKind::Viewport, FULL)];
+        for texture in [TextureHandle::fake(0), TextureHandle::fake(1)] {
+            for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
+                for scissor in [FULL, inner] {
+                    keys.push((BatchKind::Image { texture, sampling }, scissor));
+                }
+            }
+        }
+        // Loại của lệnh: mỗi loại có buffer instance, tức dãy chỉ số, riêng.
+        let class = |kind: BatchKind| std::mem::discriminant(&kind);
+        let mut sequences = 0;
+        for len in 0..=4_u32 {
+            for code in 0..keys.len().pow(len) {
+                let commands: Vec<_> = (0..len)
+                    .map(|i| keys[code / keys.len().pow(i) % keys.len()])
+                    .collect();
+                let mut plan = BatchPlan::default();
+                for &(kind, scissor) in &commands {
+                    plan.push(kind, 1, scissor);
+                }
+                // Trải các lượt ra từng instance: đúng dãy lệnh, và instance thứ mấy của loại đó.
+                let drawn: Vec<_> = plan
+                    .batches
+                    .iter()
+                    .flat_map(|b| (b.first..b.first + b.count).map(|i| (b.kind, b.scissor, i)))
+                    .collect();
+                let ordered: Vec<_> = commands
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &(kind, scissor))| {
+                        let before = commands[..at].iter().filter(|c| class(c.0) == class(kind));
+                        (kind, scissor, before.count() as u32)
+                    })
+                    .collect();
+                assert_eq!(drawn, ordered);
+                let breaks = commands
+                    .windows(2)
+                    .filter(|w| w[0] != w[1] || w[0].0 == BatchKind::Viewport)
+                    .count();
+                let runs = breaks + usize::from(!commands.is_empty());
+                assert_eq!(plan.batches.len(), runs, "{commands:?}");
+                sequences += 1;
+            }
+        }
+        assert_eq!(sequences, 11_111);
     }
 }

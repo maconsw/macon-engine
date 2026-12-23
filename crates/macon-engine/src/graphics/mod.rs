@@ -11,7 +11,13 @@ pub mod path;
 pub mod texture;
 
 #[cfg(test)]
+pub(crate) mod blur_ref;
+#[cfg(test)]
+pub(crate) mod clip_ref;
+#[cfg(test)]
 pub(crate) mod golden_cpu;
+#[cfg(test)]
+pub(crate) mod layer_ref;
 #[cfg(test)]
 pub(crate) mod path_ref;
 #[cfg(test)]

@@ -703,9 +703,12 @@ pub(crate) enum Mutation {
     /// `OffscreenRenderer::render_attempt` không xử lý sự kiện đầu lần thử (`Gpu::scene_events`) trước các
     /// đường trả sớm; chỉ `draw_frame` xử lý (Codex ed3a-r4 #2).
     NoEventsBeforeEarlyReturn,
-    /// Khi device đã mất, `Gpu::choose_path` panic TRƯỚC bộ chọn với cùng thông điệp như panic wgpu đã biết
-    /// (issue #128): test mất device thật phải đỏ nhờ nhật ký bộ chọn, không nhờ thông điệp (Codex ed3a-r5).
-    PanicBeforeSelect,
+    /// `OffscreenRenderer::render_attempt` bỏ kiểm mất device (`Gpu::check_device`) đầu lần thử: `render` vẽ tiếp
+    /// trên device đã mất (issue #128).
+    NoDeviceCheck,
+    /// `OffscreenRenderer::render_attempt` kiểm mất device SAU `Gpu::begin_attempt` (thay vì trước): ở
+    /// `GpuTimings`, lần thử trên device đã mất tạo timer GPU trước khi trả `Error::DeviceLost` (fix128, Codex r1).
+    DeviceCheckAfterBeginAttempt,
 }
 
 #[cfg(test)]

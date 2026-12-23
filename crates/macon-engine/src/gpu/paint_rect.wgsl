@@ -1,5 +1,6 @@
 // Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại
-// `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi.
+// `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi
+// `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.
 //
 // Buffer paint (`gpu/paint.rs`): mảng u32, số thực là bit của f32. Header 4 từ (tuyến tính: Ax, Ay, t0, k
 // với t = (dot(p, A) + t0) * k; xuyên tâm: Cx, Cy, s, k với t = length(p * s - C) * k; `s`, `k` chia đều

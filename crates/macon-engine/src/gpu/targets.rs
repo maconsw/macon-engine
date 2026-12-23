@@ -207,12 +207,7 @@ impl TargetPool {
                 .slot(slot)
                 .map(book::Slot::serial)
                 .expect("ô vừa tạo có trong sổ");
-            let label = match kind {
-                TargetKind::Viewport => "viewport",
-                TargetKind::Scene => "scene target",
-                TargetKind::MsaaAttachment => "msaa attachment",
-            };
-            let target = self.create(device, desc, serial, label);
+            let target = self.create(device, desc, serial, kind);
             self.place(slot, target);
         }
         Ok(slot)
@@ -241,7 +236,7 @@ impl TargetPool {
                 .slot(slot)
                 .map(book::Slot::serial)
                 .expect("ô vừa tạo có trong sổ");
-            let target = self.create(device, desc, serial, "scene target");
+            let target = self.create(device, desc, serial, TargetKind::Scene);
             // Ô cũ (đổi cỡ) đã rời sổ: đối tượng của nó, kể cả nếu nằm ở chỉ số của ô mới, được thả ở đây.
             if let Some(stale) = self.gpu.get_mut(slot.0 as usize).and_then(Option::take) {
                 Self::drop_target(stale);
@@ -303,14 +298,20 @@ impl TargetPool {
         self.gpu[i] = Some(target);
     }
 
-    /// Texture, view và bind group (nếu `SAMPLED`) cho `desc`.
+    /// Texture, view và bind group (nếu `SAMPLED`) cho `desc`; `kind` cho nhãn debug (và chặng tiêm lỗi của test).
     fn create(
         &self,
         device: &wgpu::Device,
         desc: TargetDesc,
         serial: u64,
-        label: &str,
+        kind: TargetKind,
     ) -> GpuTarget {
+        let label = match kind {
+            TargetKind::Viewport => "viewport",
+            TargetKind::Scene => "scene target",
+            TargetKind::MsaaAttachment => "msaa attachment",
+            TargetKind::Layer => "layer",
+        };
         let mut usage = wgpu::TextureUsages::empty();
         for (flag, wgpu_flag) in [
             (
@@ -329,6 +330,21 @@ impl TargetPool {
                 usage |= wgpu_flag;
             }
         }
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut mips = 1;
+        #[cfg(test)]
+        {
+            use super::frame_fault::{Stage, texture_mips};
+            let stage = match kind {
+                TargetKind::Viewport => Some(Stage::Viewport),
+                TargetKind::Scene => Some(Stage::Scene),
+                TargetKind::MsaaAttachment => Some(Stage::Attachment),
+                TargetKind::Layer => None,
+            };
+            if let Some(stage) = stage {
+                mips = texture_mips(stage, device);
+            }
+        }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -336,7 +352,7 @@ impl TargetPool {
                 height: desc.size.1,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mips,
             sample_count: desc.samples,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,

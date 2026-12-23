@@ -1504,6 +1504,58 @@ fn shadow_then_paint_fallback_order_at_the_budget_edge() {
     }
 }
 
+/// Thiếu CPU cho gradient hoặc bóng nhưng quad vẫn vừa: lần thử cấu hình lớn không được thả `R`.
+#[test]
+fn cpu_short_rect_effect_keeps_retained_target() {
+    use crate::gpu::admit_log::Step;
+
+    let _watchdog = crate::gpu::test_watchdog();
+    for with_shadow in [false, true] {
+        let Some(mut r) = renderer_with(true) else {
+            return;
+        };
+        let size = Size::new(64.0, 40.0);
+        let (plain, shadowed) = shadowed_scene();
+        r.render(&single(plain.clone()), size, 1.0, BG, None)
+            .expect("render");
+        assert_eq!(r.scene_ledger(), (Some(PIXELS_64X40), true));
+        let held = r.resource_stats().gpu_bytes_held;
+        r.set_budget(ResourceBudget::new(
+            held + 2 * PIXELS_64X40 + 64,
+            PIXELS_64X40 + 64,
+        ));
+        let shape = if with_shadow {
+            shadowed
+        } else {
+            plain.with_paint(linear(4, 0))
+        };
+        let before = r.resource_stats().diagnostics;
+        let paint_before = r.gpu.paint_fallbacks(PaintFallback::Budget);
+        let shadow_before = r.gpu.shadow_budget_fallbacks();
+        admit_log::start();
+        let result = r.render(&single(shape), size, 1.0, BG, None);
+        let log = admit_log::take();
+        result.expect("quad vừa, hiệu ứng lùi");
+        assert!(
+            log.first(|s| s == Step::Shed).is_none(),
+            "không được thả R: {:?}",
+            log.steps
+        );
+        assert_eq!(r.scene_ledger().0, Some(PIXELS_64X40));
+        let after = r.resource_stats().diagnostics;
+        assert_eq!(after.rects_dropped - before.rects_dropped, 0);
+        assert_eq!(after.over_budget - before.over_budget, 0);
+        if with_shadow {
+            assert_eq!(r.gpu.shadow_budget_fallbacks() - shadow_before, 2);
+        } else {
+            assert_eq!(
+                r.gpu.paint_fallbacks(PaintFallback::Budget) - paint_before,
+                1
+            );
+        }
+    }
+}
+
 /// Codex shadow-r1 #3 (c): `R` bị thả trong phép nhận chỗ của bóng. Trần GPU = phần giữ (gồm `R`) + đích + buffer
 /// đọc về + 64 + 2 · 96 − 1 B: khi giữ `R` quad của hình vừa nhưng quad + hai bóng thì không; thả `R` (10.240 B)
 /// thì vừa. Phép nhận chỗ của hình có bóng thả `R` TRƯỚC (nhật ký: `Shed`, không `Deny(Rect)`, không bước nào

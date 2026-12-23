@@ -15,7 +15,7 @@ use crate::geometry::{Point, Rect};
 use crate::gpu::AdmitItem;
 use crate::gpu::admit_log::{self, Log, Step};
 use crate::gpu::scene_drop_log::{self, Op as DropOp};
-use crate::gpu::scene_select_log::{self, Entry as SelectEntry};
+use crate::gpu::scene_select_log;
 use crate::memory::{CacheKind, MemoryPressure};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 use crate::resource::ResourceStats;
@@ -650,12 +650,24 @@ fn ledger_scene_bytes(ledger: &MemoryLedger) -> Option<u64> {
         .map(|cache| cache.held)
 }
 
-/// Codex ed3a-r4 #1: mất device (móc ghi `GpuHealth` như callback của wgpu; device thật vẫn chạy, xem
-/// `retained_destroyed_device_never_reallocates` cho device hỏng thật) ⇒ `R` bị bỏ và trả sổ ở đầu lần thử kế,
-/// và KHÔNG được cấp lại: khung đó lẫn các khung sau đi D `Disabled`, `R` Vắng, sổ 0 byte,
-/// `scene_targets_created` không tăng. Ảnh vẫn bằng ảnh vẽ thẳng (device giả lập còn chạy).
+/// Lần `render` trả `Error::DeviceLost` có lý do (hợp đồng ở `docs/SDK.md`, issue #128); khác (kể cả `Ok`) ⇒ lỗi
+/// nêu `what`.
+fn device_error(result: Result<Image, Error>, what: &str) -> Result<(), String> {
+    match result {
+        Err(Error::DeviceLost(reason)) if !reason.is_empty() => Ok(()),
+        other => Err(format!(
+            "{what}: phải Error::DeviceLost(lý do), được {:?}",
+            other.map(|_| ())
+        )),
+    }
+}
+
+/// Codex ed3a-r4 #1, sửa theo issue #128: mất device (móc ghi `GpuHealth` như callback của wgpu; device thật vẫn
+/// chạy, xem `destroyed_device_render_returns_device_error` cho device hỏng thật) ⇒ `R` bị bỏ và trả sổ ở đầu lần
+/// thử kế, và mọi lần `render` từ đó trả `Error::DeviceLost` (lần thử `Failed`, không vẽ): `R` Vắng, sổ 0 byte,
+/// `scene_targets_created` không tăng.
 fn device_lost_scenario() -> Result<(), String> {
-    let Some((mut on, mut off)) = pair() else {
+    let Some(mut on) = renderer(true) else {
         return Ok(());
     };
     let err = |e: Error| e.to_string();
@@ -670,29 +682,28 @@ fn device_lost_scenario() -> Result<(), String> {
         "trước khi mất device: R Hợp lệ",
     )?;
     let created = on.resource_stats().scene_targets_created;
+    let buffers = on.resource_stats().buffers_created;
     on.simulate_device_lost();
     for frame in 0..3 {
-        let a = on
-            .render(&list, size, 1.0, Color::BLACK, None)
-            .map_err(err)?;
-        let b = off
-            .render(&list, size, 1.0, Color::BLACK, None)
-            .map_err(err)?;
-        check(
-            a.max_channel_diff(&b) == Some(0),
-            &format!("khung {frame} sau mất device: ảnh khác ảnh vẽ thẳng"),
+        device_error(
+            on.render(&list, size, 1.0, Color::BLACK, None),
+            &format!("khung {frame} sau mất device"),
         )?;
-        let got = frame_of(&on);
+        let last = on.last_frame_stats();
         check(
-            got == (
-                DIRECT,
-                Some(DirectReason::Disabled),
-                SceneTargetState::Absent,
-                0,
+            last.outcome == FrameAttemptOutcome::Failed
+                && last.scene_target == SceneTargetState::Absent
+                && last.scene_target_bytes == 0,
+            &format!(
+                "khung {frame} sau mất device: {:?}, {:?}, {} byte (phải Failed, Vắng, 0 byte)",
+                last.outcome, last.scene_target, last.scene_target_bytes
             ),
-            &format!("khung {frame} sau mất device: {got:?} (phải D Disabled, Vắng, 0 byte)"),
         )?;
         let stats = on.resource_stats();
+        check(
+            stats.buffers_created == buffers,
+            &format!("khung {frame}: vẽ trên device đã mất"),
+        )?;
         check(
             stats.scene_targets_created == created && stats.scene_target_bytes == 0,
             &format!(
@@ -717,136 +728,231 @@ fn retained_device_lost_drops_the_target() {
     device_lost_scenario().unwrap();
 }
 
-/// Đầu thông điệp panic của wgpu 31 khi `render` hợp lệ encode trên device đã huỷ (`util/device.rs`,
-/// `create_buffer_init`: `expect` trên buffer không hợp lệ; issue #128). `Cargo.lock` ghim wgpu nên chuỗi ổn
-/// định; nâng wgpu thì kiểm lại.
-const WGPU_DESTROYED_DEVICE_PANIC: &str =
-    "Failed to get mapped range for buffer created with mapped_at_creation";
-
-/// Thông điệp của một panic đã bắt (`panic!`/`expect` cho `String` hoặc `&str`).
-fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-        .unwrap_or_else(|| "<payload không phải chuỗi>".to_owned())
+/// Huỷ device THẬT của `on` (`device.destroy()`) rồi `poll` để wgpu gọi callback mất device (wgpu-core 31
+/// `Device::destroy` chỉ đánh dấu device không hợp lệ; callback chạy ở lần `maintain` kế, khi hàng đợi rỗng). Callback
+/// chưa ghi nhận mất device ⇒ lỗi nêu `at` kèm kết quả của `poll` (Ok/Err nguyên văn) để chẩn đoán.
+fn destroy_device(on: &OffscreenRenderer, at: &str) -> Result<(), String> {
+    let polled = {
+        let _gpu = lock_gpu();
+        on.gpu.core.device.destroy();
+        on.gpu.core.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+    };
+    check(
+        on.gpu.textures.device_lost(),
+        &format!("{at}: callback mất device của wgpu chưa chạy sau destroy (poll: {polled:?})"),
+    )
 }
 
-/// Codex ed3a-r4 #1, device hỏng THẬT: `device.destroy()` (như `offscreen_texture_device_loss_contract`) gọi
-/// callback mất device của wgpu. Rồi (1) một lần `render` trả lỗi trước khi vẽ (kích thước 0): sự kiện đầu lần
-/// thử thả `R`; (2) một lần `render` hợp lệ: bộ chọn chạy (sau dựng instance) mà không cấp lại `R`. Sau mỗi
-/// lần: Vắng, sổ 0 byte, không texture, `scene_targets_created` không tăng.
-///
-/// Giới hạn có sẵn (issue #128, cả khi cờ tắt; không sửa ở WP này): `render` hợp lệ trên device đã huỷ PANIC
-/// trong wgpu (`create_buffer_init` của buffer instance ở `encode_layer`, SAU bộ chọn), vì `render` chưa kiểm
-/// `GpuHealth` (E4.4). Lần (2) chạy trong `catch_unwind` và chấp nhận ĐÚNG MỘT kịch bản (Codex ed3a-r5):
-/// - nhật ký bộ chọn (`gpu::scene_select_log`, ghi trước khi encode) có đúng một lần chọn, là D `Disabled`, `R`
-///   Vắng, không texture; panic hay trả lỗi TRƯỚC bộ chọn để nhật ký rỗng ⇒ đỏ (đột biến `PanicBeforeSelect`);
-/// - rồi panic có thông điệp chứa [`WGPU_DESTROYED_DEVICE_PANIC`]. Panic khác ⇒ đỏ. Không panic (`Ok` hay
-///   `Err`) ⇒ đỏ: hành vi đã khác #128, cập nhật test. Giới hạn: chỉ kiểm thông điệp, không kiểm vị trí panic;
-///   panic cùng thông điệp từ một `create_buffer_init` khác sau bộ chọn cũng được nhận.
-fn destroyed_device_scenario() -> Result<(), String> {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-    let Some(mut on) = renderer(true) else {
-        return Ok(());
+/// Issue #128, device hỏng THẬT ở một cấu hình (`msaa`, cờ `R` là `retained`): `device.destroy()` (như
+/// `offscreen_texture_device_loss_contract`) rồi `poll` để wgpu gọi callback mất device (wgpu-core 31
+/// `Device::destroy` chỉ đánh dấu device không hợp lệ; callback chạy ở lần `maintain` kế, khi hàng đợi rỗng). Rồi
+/// HAI lần `render` hợp lệ: mỗi lần trả `Error::DeviceLost`, KHÔNG panic (không
+/// `catch_unwind`: panic là đỏ), bộ chọn không chạy (kiểm mất device trước mọi việc chạm device, nên nhật ký bộ chọn
+/// rỗng), lần thử `Failed` với `frame_attempt_id` tăng đúng một, `R` Vắng, sổ 0 byte, không texture,
+/// `scene_targets_created` không tăng. `Ok(false)`: adapter không có cấu hình này (in `SKIPPED`).
+fn destroyed_device_case(msaa: Msaa, retained: bool) -> Result<bool, String> {
+    let at = format!("{msaa:?}, cờ R {retained}");
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_retained_target(retained)
+        .with_msaa(msaa);
+    let mut on = match OffscreenRenderer::new(config) {
+        Ok(renderer) => renderer,
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED ({at}): {e}");
+            return Ok(false);
+        }
+        Err(e @ Error::Unsupported(_)) if msaa != Msaa::Off => {
+            eprintln!("SKIPPED ({at}): {e}");
+            return Ok(false);
+        }
+        Err(e) => return Err(format!("{at}: tạo bộ vẽ: {e}")),
     };
     let ledger = MemoryLedger::new();
-    on.attach_memory(&ledger).map_err(|e| format!("{e:?}"))?;
+    on.attach_memory(&ledger)
+        .map_err(|e| format!("{at}: {e:?}"))?;
     let size = Size::new(32.0, 16.0);
     let list = small_list();
     on.render(&list, size, 1.0, Color::BLACK, None)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{at}: trước destroy: {e}"))?;
+    let want = if retained {
+        SceneTargetState::Valid
+    } else {
+        SceneTargetState::Absent
+    };
     check(
-        frame_of(&on).2 == SceneTargetState::Valid,
-        "trước destroy: R Hợp lệ",
+        on.last_frame_stats().scene_target == want,
+        &format!("{at}: trước destroy: R phải {want:?}"),
     )?;
     let created = on.resource_stats().scene_targets_created;
-    {
-        let _gpu = lock_gpu();
-        on.gpu.core.device.destroy();
-        let _ = on.gpu.core.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(10)),
-        });
-    }
-    check(
-        on.gpu.textures.device_lost(),
-        "callback mất device của wgpu chưa chạy sau destroy",
-    )?;
-    let absent = |on: &OffscreenRenderer, what: &str| {
-        let stats = on.resource_stats();
+    destroy_device(&on, &at)?;
+    for attempt in 1..=2 {
+        let what = format!("{at}: lần render {attempt} sau destroy");
+        let before = on.last_frame_stats().frame_attempt_id;
+        scene_select_log::start();
+        let result = on.render(&list, size, 1.0, Color::BLACK, None);
+        let selected = scene_select_log::take();
+        device_error(result, &what)?;
         check(
-            stats.scene_targets_created == created
-                && stats.scene_target_bytes == 0
-                && on.scene_ledger() == (Some(0), false)
-                && ledger_scene_bytes(&ledger) == Some(0),
+            selected.is_empty(),
+            &format!("{what}: bộ chọn đã chạy ({selected:?}): render chạm device trước khi kiểm"),
+        )?;
+        let last = on.last_frame_stats();
+        check(
+            last.outcome == FrameAttemptOutcome::Failed
+                && last.frame_attempt_id == before + 1
+                && last.presented_frame_id.is_none()
+                && last.scene_target == SceneTargetState::Absent
+                && last.scene_target_bytes == 0,
+            &format!(
+                "{what}: FrameStats {:?}, id {} (trước {before}), present {:?}, R {:?} {} byte",
+                last.outcome,
+                last.frame_attempt_id,
+                last.presented_frame_id,
+                last.scene_target,
+                last.scene_target_bytes
+            ),
+        )?;
+        let stats = on.resource_stats();
+        // Cờ tắt: cache `R` chưa từng đăng ký trong sổ (`None`).
+        let books = if retained {
+            on.scene_ledger() == (Some(0), false) && ledger_scene_bytes(&ledger) == Some(0)
+        } else {
+            on.scene_ledger() == (None, false) && ledger_scene_bytes(&ledger).is_none()
+        };
+        check(
+            stats.scene_targets_created == created && stats.scene_target_bytes == 0 && books,
             &format!(
                 "{what}: R sau destroy: created {} (trước {created}), {} byte, {:?}",
                 stats.scene_targets_created,
                 stats.scene_target_bytes,
                 on.scene_ledger()
             ),
-        )
-    };
-    let early = on.render(&list, Size::new(0.0, 0.0), 1.0, Color::BLACK, None);
-    check(
-        matches!(early, Err(Error::InvalidSize(_))),
-        &format!("kích thước 0 sau destroy: {:?}", early.map(|_| ())),
-    )?;
-    absent(&on, "lần thử trả sớm")?;
-    scene_select_log::start();
-    let drawn = catch_unwind(AssertUnwindSafe(|| {
-        on.render(&list, size, 1.0, Color::BLACK, None).map(|_| ())
-    }));
-    let selected = scene_select_log::take();
-    // Bằng chứng bộ chọn đã chạy trong lần vẽ này (trước panic, nếu có) và không cấp lại `R`.
-    let expected = SelectEntry {
-        path: DIRECT,
-        reason: Some(DirectReason::Disabled),
-        copy: false,
-        state: SceneTargetState::Absent,
-        texture: false,
-    };
-    check(
-        selected == [expected],
-        &format!(
-            "bộ chọn trong lần vẽ hợp lệ sau destroy: {selected:?} (phải đúng một lần, D Disabled, Vắng, \
-             không texture; rỗng = panic/trả lỗi TRƯỚC bộ chọn)"
-        ),
-    )?;
-    match drawn {
-        Err(payload) => {
-            let text = panic_text(&*payload);
-            check(
-                text.contains(WGPU_DESTROYED_DEVICE_PANIC),
-                &format!("panic khác panic wgpu đã biết (issue #128): {text}"),
-            )?;
-        }
-        Ok(result) => {
-            return Err(format!(
-                "render hợp lệ sau destroy không panic ({result:?}): hành vi khác issue #128, cập nhật test"
-            ));
+        )?;
+    }
+    Ok(true)
+}
+
+/// [`destroyed_device_case`] ở `Msaa::Off` và `Msaa::X4` (nếu adapter có), mỗi mức với cờ `R` bật và tắt. Cả bốn
+/// đều phải chạy khi có adapter, trừ `X4` khi adapter không vẽ được 4 mẫu.
+fn destroyed_device_scenario() -> Result<(), String> {
+    for msaa in [Msaa::Off, Msaa::X4] {
+        for retained in [true, false] {
+            let ran = destroyed_device_case(msaa, retained)?;
+            if !ran && msaa == Msaa::Off {
+                return Ok(());
+            }
         }
     }
-    // Trạng thái sau panic: `R` vẫn Vắng, sổ 0 byte, không texture, `scene_targets_created` không tăng.
-    absent(&on, "sau panic của lần vẽ hợp lệ")
+    Ok(())
 }
 
 #[test]
-fn retained_destroyed_device_never_reallocates() {
+fn destroyed_device_render_returns_device_error() {
     let _watchdog = crate::gpu::test_watchdog();
     destroyed_device_scenario().unwrap();
+}
+
+/// Codex fix128-r1 #3: mức `GpuTimings` trên device huỷ THẬT. `Gpu::begin_attempt` tạo timer GPU (`FrameTimer::new`:
+/// query set, buffer) ở lần thử đầu có `GpuTimings`, nên kiểm mất device phải chạy TRƯỚC nó. Hai cách tới
+/// `GpuTimings` khi chưa có timer: `late` = bộ vẽ ở `Counters` vẽ một lần, device bị huỷ, RỒI mới bật `GpuTimings`;
+/// không `late` = bộ vẽ dựng ở `GpuTimings`, device bị huỷ trước lần vẽ đầu. Cả hai: hai lần `render` hợp lệ đều
+/// `Error::DeviceLost`, không panic, lần thử `Failed`, và bộ đếm `cfg(test)` `Gpu::frame_timer_inits` (số lần GỌI
+/// `FrameTimer::new`, đếm cả khi adapter không có `TIMESTAMP_QUERY`) vẫn 0, không có vòng timer
+/// (`frame_timer_pairs` là `None`). Quan sát trực tiếp lời gọi tạo timer, không phụ thuộc năng lực timestamp của
+/// adapter. `Ok(false)`: không có adapter (in `SKIPPED`).
+fn destroyed_device_timer_case(late: bool) -> Result<bool, String> {
+    let at = if late {
+        "Counters, GpuTimings bật sau destroy"
+    } else {
+        "dựng ở GpuTimings"
+    };
+    let level = if late {
+        ProfileLevel::Counters
+    } else {
+        ProfileLevel::GpuTimings
+    };
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(level);
+    let mut on = match OffscreenRenderer::new(config) {
+        Ok(renderer) => renderer,
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED ({at}): {e}");
+            return Ok(false);
+        }
+        Err(e) => return Err(format!("{at}: tạo bộ vẽ: {e}")),
+    };
+    let size = Size::new(32.0, 16.0);
+    let list = small_list();
+    if late {
+        on.render(&list, size, 1.0, Color::BLACK, None)
+            .map_err(|e| format!("{at}: trước destroy: {e}"))?;
+    }
+    check(
+        on.gpu.frame_timer_inits == 0 && on.gpu.frame_timer_pairs().is_none(),
+        &format!(
+            "{at}: trước destroy đã có timer GPU (frame_timer_inits {})",
+            on.gpu.frame_timer_inits
+        ),
+    )?;
+    destroy_device(&on, at)?;
+    if late {
+        on.set_profile_level(ProfileLevel::GpuTimings);
+    }
+    for attempt in 1..=2 {
+        let what = format!("{at}: lần render {attempt} sau destroy");
+        let before = on.last_frame_stats().frame_attempt_id;
+        device_error(on.render(&list, size, 1.0, Color::BLACK, None), &what)?;
+        check(
+            on.gpu.frame_timer_inits == 0 && on.gpu.frame_timer_pairs().is_none(),
+            &format!(
+                "{what}: render tạo timer GPU trên device đã mất (frame_timer_inits {})",
+                on.gpu.frame_timer_inits
+            ),
+        )?;
+        let last = on.last_frame_stats();
+        check(
+            last.outcome == FrameAttemptOutcome::Failed
+                && last.frame_attempt_id == before + 1
+                && last.presented_frame_id.is_none(),
+            &format!(
+                "{what}: FrameStats {:?}, id {} (trước {before}), present {:?}",
+                last.outcome, last.frame_attempt_id, last.presented_frame_id
+            ),
+        )?;
+    }
+    Ok(true)
+}
+
+/// [`destroyed_device_timer_case`] với cả hai cách tới `GpuTimings`.
+fn destroyed_device_timer_scenario() -> Result<(), String> {
+    for late in [true, false] {
+        if !destroyed_device_timer_case(late)? {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn destroyed_device_render_creates_no_gpu_timer() {
+    let _watchdog = crate::gpu::test_watchdog();
+    destroyed_device_timer_scenario().unwrap();
 }
 
 /// Codex ed3a-r4 #2: sự kiện đầu lần thử (hạn mức tụt, mất device) được xử lý cả khi `render` trả lỗi TRƯỚC
 /// khi vẽ: thiếu `TextSystem` (`Error::Font`), kích thước sai (`Error::InvalidSize`), thiếu ngân sách CPU
 /// (`Error::Budget`, nhánh không qua thang đuổi nên không gì khác thả `R`). Mỗi lần: đúng một lần [thả texture,
-/// trả byte], `R` Vắng, sổ 0 byte. Sau mất device, lần vẽ hợp lệ đi D `Disabled` và không cấp lại `R`.
+/// trả byte], `R` Vắng, sổ 0 byte. Mất device thắng lỗi ngân sách (issue #128: `Error::DeviceLost`, kiểm trước mọi việc
+/// chạm device), và mọi lần vẽ hợp lệ sau đó cũng trả `Error::DeviceLost` mà không cấp lại `R`.
 fn early_return_scenario() -> Result<(), String> {
-    let Some((mut on, mut off)) = pair() else {
+    let Some(mut on) = renderer(true) else {
         return Ok(());
     };
-    let err = |e: Error| e.to_string();
     let mut ledger = MemoryLedger::new();
     on.attach_memory(&ledger).map_err(|e| format!("{e:?}"))?;
     let size = Size::new(256.0, 256.0);
@@ -895,39 +1001,29 @@ fn early_return_scenario() -> Result<(), String> {
     // Mất device, rồi lần thử thiếu ngân sách CPU (GPU đủ nên thang đuổi không chạy).
     seed_scene(&mut on, size)?;
     let created = on.resource_stats().scene_targets_created;
+    let buffers = on.resource_stats().buffers_created;
     on.simulate_device_lost();
     on.set_budget(ResourceBudget::new(1 << 40, 1024));
     scene_drop_log::start();
-    let result = on.render(&list, size, 1.0, Color::BLACK, None);
-    check(
-        matches!(result, Err(Error::Budget(_))),
-        &format!(
-            "thiếu CPU: phải Error::Budget, được {:?}",
-            result.map(|_| ())
-        ),
+    device_error(
+        on.render(&list, size, 1.0, Color::BLACK, None),
+        "mất device + thiếu ngân sách CPU",
     )?;
     dropped(&on, &ledger, "mất device + thiếu ngân sách CPU")?;
     on.set_budget(ResourceBudget::default());
     for frame in 0..2 {
-        let a = on
-            .render(&list, size, 1.0, Color::BLACK, None)
-            .map_err(err)?;
-        let b = off
-            .render(&list, size, 1.0, Color::BLACK, None)
-            .map_err(err)?;
+        let what = format!("khung {frame} sau mất device");
+        device_error(on.render(&list, size, 1.0, Color::BLACK, None), &what)?;
         check(
-            a.max_channel_diff(&b) == Some(0),
-            &format!("khung {frame} sau mất device: ảnh khác ảnh vẽ thẳng"),
+            on.resource_stats().buffers_created == buffers,
+            &format!("{what}: vẽ trên device đã mất"),
         )?;
-        let got = frame_of(&on);
+        let last = on.last_frame_stats();
         check(
-            got == (
-                DIRECT,
-                Some(DirectReason::Disabled),
-                SceneTargetState::Absent,
-                0,
-            ) && on.resource_stats().scene_targets_created == created,
-            &format!("khung {frame} sau mất device: {got:?}, cấp lại R?"),
+            last.scene_target == SceneTargetState::Absent
+                && last.scene_target_bytes == 0
+                && on.resource_stats().scene_targets_created == created,
+            &format!("{what}: {:?}, cấp lại R?", last.scene_target),
         )?;
     }
     Ok(())
@@ -939,10 +1035,14 @@ fn retained_early_return_handles_frame_events() {
     early_return_scenario().unwrap();
 }
 
-/// Đột biến của vòng r4 trên bộ vẽ thật: cấp lại `R` sau mất device (`ReallocateAfterDeviceLost`) và bỏ xử
-/// lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`) phải làm kịch bản đỏ. Vòng r5:
-/// với device huỷ thật, cả panic giả TRƯỚC bộ chọn (`PanicBeforeSelect`, cùng thông điệp panic wgpu đã biết)
-/// lẫn cấp lại `R` phải bị nhật ký bộ chọn bắt (lỗi nhắc "bộ chọn"), không phải lọt qua nhờ `catch_unwind`.
+/// Đột biến trên bộ vẽ thật: bỏ xử lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`,
+/// Codex ed3a-r4) và bỏ kiểm mất device đầu lần thử (`NoDeviceCheck`, issue #128: `render` vẫn trả
+/// `Error::DeviceLost` nhờ lần kiểm ở cuối lần thử, issue #202, nhưng đã vẽ) phải làm kịch bản đỏ. `NoDeviceCheck` chỉ chạy với mất device giả lập: trên device huỷ thật, bỏ kiểm
+/// làm wgpu panic (đột biến tay, ghi ở `changes/fix128-device-lost.md`). Kiểm mất device SAU `begin_attempt`
+/// (`DeviceCheckAfterBeginAttempt`) chạy trên device huỷ thật ở `GpuTimings`: vẫn trả `Error::DeviceLost` nhưng đã gọi
+/// `FrameTimer::new`, bộ đếm `frame_timer_inits` phải bắt. `ReallocateAfterDeviceLost` không còn
+/// kiểm được qua `render`: sau mất device `render` trả lỗi trước bộ chọn; chốt "device mất" của máy trạng thái giữ
+/// test CPU (`gpu/retained/tests.rs`).
 #[test]
 fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
     use crate::gpu::{MUTATION, Mutation};
@@ -952,31 +1052,26 @@ fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
     }
     type Scenario = fn() -> Result<(), String>;
     // `(đột biến, kịch bản, chuỗi lỗi phải chứa)`; chuỗi rỗng: lỗi nào cũng được.
-    let cases: [(Mutation, Scenario, &str); 5] = [
+    let cases: [(Mutation, Scenario, &str); 4] = [
         (
-            Mutation::ReallocateAfterDeviceLost,
+            Mutation::NoDeviceCheck,
             device_lost_scenario,
-            "",
+            "vẽ trên device đã mất",
         ),
         (
-            Mutation::ReallocateAfterDeviceLost,
-            destroyed_device_scenario,
-            "bộ chọn",
-        ),
-        (
-            Mutation::PanicBeforeSelect,
-            destroyed_device_scenario,
-            "bộ chọn",
-        ),
-        (
-            Mutation::ReallocateAfterDeviceLost,
+            Mutation::NoDeviceCheck,
             early_return_scenario,
-            "",
+            "vẽ trên device đã mất",
         ),
         (
             Mutation::NoEventsBeforeEarlyReturn,
             early_return_scenario,
             "",
+        ),
+        (
+            Mutation::DeviceCheckAfterBeginAttempt,
+            destroyed_device_timer_scenario,
+            "render tạo timer GPU",
         ),
     ];
     for (m, scenario, needle) in cases {

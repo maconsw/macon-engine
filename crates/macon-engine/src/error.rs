@@ -21,6 +21,7 @@ pub(crate) const WEB_UNSUPPORTED: &str = "not supported on the web yet (ADR 0018
 ///         Error::Surface(_) => "surface",
 ///         Error::NoAdapter(_) => "adapter",
 ///         Error::Device(_) => "device",
+///         Error::DeviceLost(_) => "device lost",
 ///         Error::Font(_) => "font",
 ///         Error::InvalidSize(_) => "size",
 ///         Error::Image(_) => "image",
@@ -29,6 +30,7 @@ pub(crate) const WEB_UNSUPPORTED: &str = "not supported on the web yet (ADR 0018
 ///         Error::InvalidHandle(_) => "handle",
 ///         Error::InvalidPath(_) => "path",
 ///         Error::InvalidGradient(_) => "gradient",
+///         Error::InvalidEffect(_) => "effect",
 ///         Error::InvalidEvent(_) => "event",
 ///         Error::Unsupported(_) => "unsupported",
 ///     }
@@ -45,8 +47,12 @@ pub enum Error {
     Surface(String),
     /// Không có adapter GPU phù hợp.
     NoAdapter(String),
-    /// Không tạo được thiết bị GPU.
+    /// Không tạo được thiết bị GPU, hoặc GPU báo lỗi lúc chạy (vd. lỗi validation). Thiết bị đã mất là
+    /// [`Error::DeviceLost`].
     Device(String),
+    /// Thiết bị GPU đã tạo được rồi mất (driver reset, thiết bị bị huỷ). Chuỗi là lý do, chỉ để đọc. Lỗi này là vĩnh
+    /// viễn với bộ vẽ đó: engine không tạo lại thiết bị, muốn vẽ tiếp thì tạo bộ vẽ mới.
+    DeviceLost(String),
     /// Không nạp được font hệ thống.
     Font(String),
     /// Kích thước ảnh không hợp lệ (0 pixel).
@@ -63,6 +69,8 @@ pub enum Error {
     InvalidPath(String),
     /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
     InvalidGradient(String),
+    /// Lớp hoặc hiệu ứng không hợp lệ.
+    InvalidEffect(String),
     /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu, hoặc dữ liệu
     /// vi phạm hợp đồng của sự kiện, vd. `cursor` của `ImePreedit` sai).
     InvalidEvent(String),
@@ -79,6 +87,7 @@ impl fmt::Display for Error {
             Self::Surface(d) => ("surface", d),
             Self::NoAdapter(d) => ("no suitable GPU adapter", d),
             Self::Device(d) => ("GPU device", d),
+            Self::DeviceLost(d) => ("GPU device lost", d),
             Self::Font(d) => ("font", d),
             Self::InvalidSize(d) => ("invalid size", d),
             Self::Image(d) => ("image", d),
@@ -87,6 +96,7 @@ impl fmt::Display for Error {
             Self::InvalidHandle(d) => ("invalid handle", d),
             Self::InvalidPath(d) => ("invalid path", d),
             Self::InvalidGradient(d) => ("invalid gradient", d),
+            Self::InvalidEffect(d) => ("invalid effect", d),
             Self::InvalidEvent(d) => ("invalid event", d),
             Self::Unsupported(d) => ("not supported by the GPU adapter", d),
         };
@@ -104,5 +114,19 @@ mod tests {
     fn display_includes_kind_and_detail() {
         let e = Error::Window("boom".into());
         assert_eq!(e.to_string(), "window: boom");
+    }
+
+    /// W-11: mất device là loại riêng, chữ hiển thị nêu loại và lý do, không lẫn với `Error::Device`.
+    #[test]
+    fn device_lost_is_its_own_kind() {
+        let lost = Error::DeviceLost("driver reset".into());
+        assert_eq!(lost.to_string(), "GPU device lost: driver reset");
+        assert_ne!(lost, Error::Device("driver reset".into()));
+    }
+
+    #[test]
+    fn invalid_effect_display_includes_detail() {
+        let error = Error::InvalidEffect("layer depth".into());
+        assert_eq!(error.to_string(), "invalid effect: layer depth");
     }
 }

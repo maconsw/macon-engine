@@ -9,6 +9,7 @@ use cosmic_text::Buffer;
 
 use super::cache::{LAYOUT_CACHE_MAX_TEXT, LayoutKey};
 use super::report::{GlyphReport, report_of};
+use super::shaping::hard_lines;
 use super::style::{effective_size, line_height};
 use super::{FontMode, PlacedGlyph, TextStyle, TextSystem, caret};
 use crate::geometry::{Color, Size};
@@ -217,6 +218,18 @@ impl TextLayout {
     }
 }
 
+/// Kết quả của [`TextSystem::layout_extent`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct TextExtent {
+    /// Kích thước hộp chữ (dp).
+    pub(crate) size: Size,
+    /// Cỡ chữ hiệu lực lớn nhất của kiểu và các span (dp, đã kẹp `MAX_FONT_DP`).
+    pub(crate) em: f32,
+    /// Bố cục có ít nhất một glyph.
+    pub(crate) glyphs: bool,
+}
+
 /// Kiểm và sắp span; trả bản đã sắp.
 pub(super) fn checked_spans(text: &str, spans: &[Span]) -> Result<Vec<Span>, TextLayoutError> {
     let mut sorted = spans.to_vec();
@@ -272,6 +285,32 @@ impl TextSystem {
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
         self.build_layout(text, style, &[], 1.0)
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
+    }
+
+    /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
+    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
+    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ
+    /// không được vẽ).
+    // Người nhận: bộ vẽ lớp (WP-LAYER b4); b3 chỉ test gọi.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn layout_extent(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[Span],
+        scale: f32,
+    ) -> Option<TextExtent> {
+        let spans = spans_for_draw(text, spans);
+        let layout = self.build_layout(text, style, &spans, scale)?;
+        let em = spans
+            .iter()
+            .filter_map(|span| span.size.and_then(effective_size))
+            .fold(effective_size(style.size)?, f32::max);
+        Some(TextExtent {
+            size: layout.size(),
+            em,
+            glyphs: layout.report.glyphs > 0,
+        })
     }
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel. Đường vẽ dùng
@@ -363,12 +402,7 @@ impl TextSystem {
         } else {
             runs_height / scale
         };
-        let mut line_starts = Vec::with_capacity(buffer.lines.len());
-        let mut offset = 0;
-        for line in &buffer.lines {
-            line_starts.push(offset);
-            offset += line.text().len() + line.ending().as_str().len();
-        }
+        let line_starts: Arc<[usize]> = hard_lines(text).iter().map(|line| line.start).collect();
         Some(TextLayout {
             buffer: Arc::new(buffer),
             text: text.into(),
@@ -377,7 +411,7 @@ impl TextSystem {
             spans: spans.into(),
             placed: Arc::new(OnceLock::new()),
             lazy_built: None,
-            line_starts: line_starts.into(),
+            line_starts,
             scale,
             size: Size::new(width / scale, height),
             lines: lines.max(1),
@@ -387,6 +421,11 @@ impl TextSystem {
 
     /// Dựng bố cục của `text` với `spans` (cỡ/màu theo khoảng) MỘT lần; số đo và glyph vẽ lấy từ
     /// chính bố cục này. Dữ liệu sai bị từ chối ngay.
+    ///
+    /// Ngắt dòng cứng (chung cho `measure`, `layout_text` và vẽ, có span hay không): `\r\n` là một
+    /// ngắt; `\n`, `\r`, U+001C, U+001D, U+001E, U+0085 và U+2029 mỗi ký tự là một ngắt. Chuỗi kết
+    /// thúc bằng dấu ngắt có thêm một dòng trống cuối. Dòng trống cao theo span có cỡ cuối cùng chạm
+    /// cuối dòng trước hoặc dấu ngắt của nó, không có thì theo cỡ của `style`.
     pub fn layout_text(
         &mut self,
         text: &str,

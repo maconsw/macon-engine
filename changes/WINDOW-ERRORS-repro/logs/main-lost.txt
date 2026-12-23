@@ -1,0 +1,48 @@
+# cây: stage.sh 16a3008 <đích> lost
+# lệnh (home1): cargo fmt --check && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked window_lost_tests -- --test-threads=1 --nocapture
+# mã thoát: dòng REMOTE_EXIT cuối tệp
+
+warning: unused workspace dependency `macon-engine`
+  --> Cargo.toml:12:1
+   |
+12 | macon-engine = { path = "crates/macon-engine" }
+   | ^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `macon-engine`
+warning: workspace (manifest) generated 1 warning
+warning: field `queue` is never read
+  --> crates/macon-engine/src/gpu/window_lost_tests.rs:29:16
+   |
+27 | pub(super) struct Window {
+   |                   ------ field in this struct
+28 |     pub(super) device: wgpu::Device,
+29 |     pub(super) queue: wgpu::Queue,
+   |                ^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `macon-engine` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 52.21s
+     Running unittests src/lib.rs (target/debug/build/macon-engine/fe78108f0082b82d/out/macon_engine-fe78108f0082b82d)
+
+running 1 test
+test gpu::window_lost_tests::device_lost_mid_frame_is_reported_not_a_panic ...   adapter: llvmpipe (LLVM 15.0.7, 256 bits) | Vulkan | llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)
+
+thread 'gpu::window_lost_tests::device_lost_mid_frame_is_reported_not_a_panic' (912078) panicked at ~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu-31.0.1/src/util/device.rs:72:18:
+Failed to get mapped range for buffer created with mapped_at_creation: MapRangeError("Validation Error\n\nCaused by:\n  Buffer with 'rect instances' label is invalid\n")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'gpu::window_lost_tests::device_lost_mid_frame_is_reported_not_a_panic' (912078) panicked at crates/macon-engine/src/gpu/window_lost_tests.rs:180:13:
+W-1: khung PANIC khi device mất giữa khung
+FAILED
+
+failures:
+
+failures:
+    gpu::window_lost_tests::device_lost_mid_frame_is_reported_not_a_panic
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1314 filtered out; finished in 0.16s
+
+error: test failed, to rerun pass `-p macon-engine --lib`
+REMOTE_EXIT=101

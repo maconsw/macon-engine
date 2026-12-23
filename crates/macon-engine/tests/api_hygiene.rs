@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use macon_engine::ResourceBudget;
-use macon_engine::geometry::Size;
+use macon_engine::geometry::{Point, Size};
 use macon_engine::graphics::msaa::Msaa;
 use macon_engine::headless::{DEFAULT_MAX_EVENTS, HeadlessConfig, TimeMode};
 use macon_engine::input::PhysicalKey;
 use macon_engine::offscreen::OffscreenConfig;
-use macon_engine::platform::WindowConfig;
+use macon_engine::platform::{WindowCommand, WindowConfig, WindowFrame};
 use macon_engine::profile::ProfileLevel;
 
 const SIZE: Size = Size::new(320.0, 200.0);
@@ -181,6 +181,30 @@ fn window_config_new_and_setters() {
     assert_eq!(changed.title, "u");
     assert_eq!(changed.size, other);
     assert_eq!(changed.msaa, Msaa::Off, "setter khác không bật MSAA");
+    assert_eq!(
+        changed.frame,
+        WindowFrame::System,
+        "mặc định: khung hệ thống"
+    );
+}
+
+#[test]
+fn window_config_with_frame_changes_only_the_frame() {
+    let config = WindowConfig::new("t", SIZE).with_frame(WindowFrame::Custom);
+    assert_eq!(config.frame, WindowFrame::Custom);
+    assert_eq!(config.title, "t");
+    assert_eq!(config.size, SIZE);
+    assert_eq!(config.msaa, Msaa::Off);
+    assert_eq!(WindowFrame::default(), WindowFrame::System);
+}
+
+#[test]
+fn window_command_show_menu_keeps_the_position() {
+    const MENU: WindowCommand = WindowCommand::show_menu(Point::new(12.0, 8.0));
+    let WindowCommand::ShowMenu { position, .. } = MENU else {
+        panic!("{MENU:?}");
+    };
+    assert_eq!(position, Point::new(12.0, 8.0));
 }
 
 /// WP-MSAA b7 (Q-M11): `with_msaa` chỉ đổi trường `msaa`; đặt lại `Off` thì cấu hình như chưa đặt.

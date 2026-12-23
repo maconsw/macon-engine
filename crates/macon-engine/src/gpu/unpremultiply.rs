@@ -178,7 +178,9 @@ impl PostMultipliedOutput {
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
     /// có attachment nhiều mẫu rảnh (khung trước, `Msaa::X4`): thả chúng rồi kiểm lại (WP-MSAA 3.6, 3.7); ô rảnh khác
-    /// của pool giữ nguyên, như `Msaa::Off`. `None` nếu vẫn không vừa trần: không cấp phát gì.
+    /// của pool giữ nguyên, như `Msaa::Off`. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
+    /// (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa về (issue #281). `None` nếu
+    /// vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
         if let Some((texture, view)) = &self.staging
             && (texture.width(), texture.height()) == size
@@ -193,7 +195,10 @@ impl PostMultipliedOutput {
         };
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
         if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
-            return None;
+            gpu.textures.submit_release(&gpu.core.queue);
+            if over(gpu) {
+                return None;
+            }
         }
         #[cfg(test)]
         {
@@ -299,12 +304,12 @@ impl PostMultipliedOutput {
     }
 }
 
-/// Các hàm dựng cảnh, khung và đọc ảnh của `tests`, dùng lại ở `gpu::window_msaa_tests` (WP-MSAA b7). `tests` vẫn là
-/// `mod tests` riêng tư ở cuối tệp: các test quét mã (`gpu::non_test_lines`) dừng ở đó.
+/// Các hàm dựng cảnh, khung và đọc ảnh của `tests`, dùng lại ở `gpu::window_msaa_tests` (WP-MSAA b7) và
+/// `gpu::window_fault_tests`. `tests` vẫn là `mod tests` riêng tư ở cuối tệp: các test quét mã (`gpu::non_test_lines`) dừng ở đó.
 #[cfg(test)]
 pub(super) use tests::{
     FORMAT, assert_straight_pixels, frame, frame_with, half_green, pass_table, read_rgba,
-    rgba_bytes, software_device,
+    rgba_bytes, software_device, surface_stand_in,
 };
 
 #[cfg(test)]
