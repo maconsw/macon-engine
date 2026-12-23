@@ -25,7 +25,7 @@ Geometry is in dp (device-independent pixels); the renderer multiplies dp by the
 
 ## Status
 
-Developer Preview (`0.1.0-alpha.1`). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
+Preparing the Desktop Beta (`0.1.0-beta.1`): it has not been released, and some of its criteria are not met yet ([status table](docs/RELEASE_ALPHA_BETA.md), in Vietnamese). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
 
 ## Requirements
 
