@@ -203,7 +203,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Soak ngắn (60-322 s) trên cùng máy: RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên phẳng (`docs/research/stress-long-run.md`). Chưa chứng minh gì về chạy hàng giờ hay về GPU khác.
 
 **Vẽ 2D (E5) chưa hoàn tất**
-- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (hiện chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
+- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (sau alpha.1 cả ba đã vẽ được, xem "Chưa phát hành"; lúc alpha.1 chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
 - Clip mới có hình chữ nhật; clip bo góc/path chưa có.
 - **MSAA chưa có** (mọi pipeline dùng `sample_count = 1`); cạnh của clip và hình không khử răng cưa theo cách đó.
 - **Texture API công khai mới là spike**, chưa vào `main` (`docs/research/e4-texture-api-spike.md`: chỉ RGBA8, chỉ đường offscreen, chưa có đường cửa sổ). Chưa có `BufferHandle`, render target, mipmap.
