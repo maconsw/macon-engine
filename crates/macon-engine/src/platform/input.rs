@@ -91,7 +91,9 @@ pub(crate) fn map_key_event(
         key: map_key(logical_key),
         physical: map_physical(physical_key),
         state: map_state(state),
-        repeat,
+        // Lần nhả không bao giờ là lặp. winit 0.30 trên Windows tính cờ bằng XOR hai bit của
+        // `lParam` cả cho `WM_KEYUP`, nên có lần nhả tới với `repeat = true` (issue #346).
+        repeat: repeat && state == ElementState::Pressed,
         modifiers,
         // `keyboard_events` đặt chữ (sau `TextDedup`); riêng hàm này không biết lần gõ có chữ không.
         text: None,
@@ -608,6 +610,35 @@ mod tests {
 
     const DOWN: ElementState = ElementState::Pressed;
     const UP: ElementState = ElementState::Released;
+
+    #[test]
+    fn a_release_is_never_a_repeat() {
+        // winit 0.30 trên Windows tính `repeat` từ hai bit của `lParam`, cả cho `WM_KEYUP` (issue #346).
+        let input = KeyInput {
+            state: UP,
+            logical_key: &WinitKey::Character("a".into()),
+            physical_key: WinitPhysical::Code(KeyCode::KeyA),
+            text: None,
+            repeat: true,
+            is_synthetic: false,
+        };
+        let mut dedup = TextDedup::default();
+        let mut held = HeldKeys::new(true);
+        let (event, text) =
+            keyboard_events(input, Modifiers::default(), &mut dedup, &mut held).expect("lần nhả");
+        assert!(
+            matches!(
+                event,
+                PlatformEvent::Key {
+                    state: ButtonState::Released,
+                    repeat: false,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+        assert_eq!(text, None);
+    }
 
     #[test]
     fn only_the_synthetic_press_is_dropped() {

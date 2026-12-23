@@ -9698,7 +9698,7 @@
             "tests": 5
           }
         ],
-        "unit": 183
+        "unit": 184
       },
       "used_by": [],
       "visibility": "pub"
@@ -11606,23 +11606,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 464,
+          "line": 465,
           "methods": [
             {
               "class": "production",
-              "line": 508,
+              "line": 509,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 542,
+              "line": 543,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 582,
+              "line": 583,
               "name": "with_text",
               "vis": "pub"
             }
@@ -13976,7 +13976,7 @@
       ]
     }
   ],
-  "src_tests": 1793,
+  "src_tests": 1794,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
