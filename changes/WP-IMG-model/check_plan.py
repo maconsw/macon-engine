@@ -100,7 +100,7 @@ ANCHORS = [
     ('gpu/pipeline.rs', 349, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 374, 'fn create_textured_quad_pipeline('),
     ('gpu/textures.rs', 718, 'fn take_damage('), ('gpu/textures.rs', 762, 'fn gpu_texture('), ('gpu/textures.rs', 878, 'mod sealed'),
     ('gpu/textures.rs', 905, 'fn make('), ('gpu/context.rs', 858, 'fn open_texture_attempt('), ('gpu/context.rs', 1004, 'fn drop_mark('),
-    ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('), ('gpu/target.rs', 48, 'fn viewport_placement('),
+    ('gpu/surface.rs', 311, 'fn render('), ('gpu/surface.rs', 576, 'fn window_gpu('), ('gpu/target.rs', 48, 'fn viewport_placement('),
     ('gpu/clip.rs', 32, 'fn from_clip('), ('gpu/layer_bounds.rs', 89, 'fn add_list('), ('offscreen.rs', 495, 'open_texture_attempt()'),
     ('graphics/texture.rs', 157, 'struct PixelRegion'), ('graphics/texture.rs', 873, 'fn record('),
     ('damage.rs', 457, 'fn begin('), ('damage.rs', 484, 'fn enter('), ('damage.rs', 723, 'fn forget('), ('damage.rs', 738, 'fn finish('),
