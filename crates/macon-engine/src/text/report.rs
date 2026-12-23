@@ -6,7 +6,21 @@ use super::{FontMode, TextStyle, TextSystem};
 use crate::error::Error;
 
 /// Số glyph theo nguồn của một lần dàn chữ.
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng `GlyphReport::default()` rồi gán trường, không dùng struct
+/// literal; pattern phải có `..`.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::GlyphReport;
+///
+/// let _ = GlyphReport {
+///     glyphs: 3,
+///     missing: 0,
+///     fallback: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GlyphReport {
     /// Tổng số glyph.
     pub glyphs: usize,
@@ -17,7 +31,23 @@ pub struct GlyphReport {
 }
 
 /// Bộ đếm cộng dồn từ đường vẽ (`layout`); đọc bằng [`TextSystem::stats`].
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng `TextStats::default()` rồi gán trường, không dùng struct
+/// literal; pattern phải có `..`.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::TextStats;
+///
+/// let _ = TextStats {
+///     glyphs_missing: 0,
+///     glyphs_fallback: 0,
+///     font_bytes: 0,
+///     system_font_bytes: 0,
+///     shapes: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextStats {
     /// Glyph thiếu hẳn, đã dàn để vẽ.
     pub glyphs_missing: u64,
@@ -32,15 +62,16 @@ pub struct TextStats {
     pub shapes: u64,
 }
 
-/// Đếm glyph thiếu (`glyph_id == 0`) và glyph lấy từ font khác `primary`.
-pub(super) fn report_of(buffer: &Buffer, primary: Option<fontdb::ID>) -> GlyphReport {
+/// Đếm glyph thiếu (`glyph_id == 0`) và glyph lấy từ font khác font yêu cầu. `metadata` của glyph là chỉ
+/// số của font yêu cầu trong `primaries` (xem `shape_spans`).
+pub(super) fn report_of(buffer: &Buffer, primaries: &[Option<fontdb::ID>]) -> GlyphReport {
     let mut report = GlyphReport::default();
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
             report.glyphs += 1;
             if glyph.glyph_id == 0 {
                 report.missing += 1;
-            } else if primary.is_some_and(|p| p != glyph.font_id) {
+            } else if primaries[glyph.metadata].is_some_and(|p| p != glyph.font_id) {
                 report.fallback += 1;
             }
         }
@@ -64,14 +95,13 @@ impl TextSystem {
         if self.fonts.db().faces().next().is_none() {
             return Err(Error::Font("no fonts loaded".into()));
         }
-        let primary = self.primary_font(style.family);
-        if primary.is_none() && self.config.mode == FontMode::Strict {
+        if self.primary_font(style.family).is_none() && self.config.mode == FontMode::Strict {
             return Err(Error::Font("requested font is not available".into()));
         }
-        let Some(buffer) = self.shape(text, style, 1.0) else {
+        let Some(shaped) = self.shape_spans(text, style, &[], 1.0) else {
             return Ok(GlyphReport::default());
         };
-        let report = report_of(&buffer, primary);
+        let report = report_of(&shaped.buffer, &shaped.primaries);
         if self.config.mode == FontMode::Strict && (report.missing > 0 || report.fallback > 0) {
             return Err(Error::Font(format!(
                 "strict font mode: {} missing and {} fallback glyph(s) of {}",
