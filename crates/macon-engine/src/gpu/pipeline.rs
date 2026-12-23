@@ -425,6 +425,91 @@ pub(super) fn create_textured_quad_pipeline(
     })
 }
 
+/// Layout nhóm 0 của `image.wgsl`: một texture của ứng dụng. Kho texture giữ nó (mỗi texture một bind group, tạo cùng
+/// texture); sampler ở nhóm riêng ([`image_sampler_layout`]) nên không dùng [`texture_sampler_layout`].
+pub(super) fn image_texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("image texture"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// Layout nhóm 1 của `image.wgsl`: một sampler.
+pub(super) fn image_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("image sampler"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        }],
+    })
+}
+
+/// Pipeline `image` (WP-IMG): instance 64 B (4 × `vec4<f32>`, `ImageQuad::instance`), nhóm 0 là texture, nhóm 1 là
+/// sampler (`layouts`), cùng blend premultiplied.
+pub(super) fn create_image_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    layouts: [&wgpu::BindGroupLayout; 2],
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("image"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("image.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("image"),
+        bind_group_layouts: &layouts.map(Some),
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("image"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_image"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: super::image::BYTES_PER_IMAGE as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_image"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: multisample(samples),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     /// Mã nguồn bỏ comment `//` cuối mỗi dòng.
@@ -504,6 +589,28 @@ mod tests {
             fragment.contains("let local = in.position.xy - (in.rect.xy + half_size);")
                 && fragment.contains("rounded_box_distance(local, half_size, radius)"),
             "fs_main phải tính SDF từ `in.position.xy - (in.rect.xy + half_size)`"
+        );
+    }
+
+    /// Như `paint_fragment_reads_no_interpolated_varying` cho `fs_image` (WP-IMG H-6): `ImageOut` chỉ có trường `flat`, toạ
+    /// độ texel tính từ `in.position.xy`. Chỉ đọc văn bản shader.
+    #[test]
+    fn image_fragment_reads_no_interpolated_varying() {
+        let source = code(include_str!("image.wgsl"));
+        let out = block(&source, "struct ImageOut {");
+        let locations: Vec<&str> = out.lines().filter(|l| l.contains("@location(")).collect();
+        assert_eq!(locations.len(), 4, "ImageOut: 4 biến liên giai đoạn");
+        for line in locations {
+            assert!(
+                line.contains("@interpolate(flat)"),
+                "ImageOut có varying nội suy (phụ thuộc snap đỉnh): {}",
+                line.trim()
+            );
+        }
+        assert!(
+            block(&source, "fn fs_image(")
+                .contains("in.texel.xy + (in.position.xy - in.origin) * in.texel.zw"),
+            "fs_image phải tính toạ độ texel từ `in.position.xy`"
         );
     }
 

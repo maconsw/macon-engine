@@ -701,7 +701,7 @@ impl OffscreenRenderer {
     /// `Error::DeviceLost`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
     /// scope của chính nó) nhưng không chờ GPU chép xong. Được nhận ⇒ texture là `Pending`; trạng thái công khai
     /// ([`TextureStatus`]) đổi ở lần [`render`](Self::render) hoặc [`flush_resources`](Self::flush_resources) kế tiếp,
-    /// tuỳ lần nào tới trước (texture chưa vẽ được lên display list). Byte của texture tính vào
+    /// tuỳ lần nào tới trước. Vẽ texture bằng [`DisplayList::push_image`], kể cả khi còn `Pending`. Byte của texture tính vào
     /// `ResourceStats::gpu_bytes_held` tới khi huỷ.
     ///
     /// Lỗi trả về không đổi gì, trừ một tác dụng phụ có chủ đích: khi **chỉ** thiếu ngân sách GPU và
@@ -743,7 +743,7 @@ impl OffscreenRenderer {
     /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (còn dữ liệu chờ và lần ghi này đưa tổng vượt
     /// 64 MiB; trần như ở [`create_texture`](Self::create_texture)): thử lại sau. Lỗi trả về không
     /// đổi gì. Được nhận ⇒ texture về `Pending` tới lần [`render`](Self::render) hoặc
-    /// [`flush_resources`](Self::flush_resources) kế tiếp (texture chưa vẽ được lên display list).
+    /// [`flush_resources`](Self::flush_resources) kế tiếp; `Pending` vẫn vẽ được.
     pub fn update_texture(
         &mut self,
         texture: TextureHandle,
@@ -1225,6 +1225,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 mod fault_tests;
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod image_tests;
 #[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]
