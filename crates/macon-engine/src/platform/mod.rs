@@ -40,6 +40,9 @@ use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
 
+/// Hệ điều hành di động: cửa sổ phủ màn hình.
+const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
 /// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
 const DEFAULT_FOCUSED: bool = true;
 
@@ -209,6 +212,12 @@ fn window_resized(
     (physical, maximized)
 }
 
+/// Cỡ xin hệ điều hành khi mở cửa sổ. `fills_screen` (di động): không xin, cửa sổ phủ màn hình; iOS sẽ mở cửa sổ đúng cỡ
+/// được xin, nhỏ hơn màn hình.
+fn initial_size(size: Size, fills_screen: bool) -> Option<LogicalSize<f64>> {
+    (!fills_screen).then(|| LogicalSize::new(f64::from(size.width), f64::from(size.height)))
+}
+
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -328,13 +337,12 @@ impl<A: App> Runner<A> {
     fn create(&self, event_loop: &ActiveEventLoop) -> Result<Gfx, Error> {
         // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
         // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_visible(false)
-            .with_title(self.config.title.clone())
-            .with_inner_size(LogicalSize::new(
-                f64::from(self.config.size.width),
-                f64::from(self.config.size.height),
-            ));
+            .with_title(self.config.title.clone());
+        if let Some(size) = initial_size(self.config.size, MOBILE) {
+            attributes = attributes.with_inner_size(size);
+        }
         let attributes = frame_attributes(attributes, self.config.frame);
         let window = Arc::new(
             event_loop
@@ -881,6 +889,16 @@ mod tests {
     use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::resources::tests::CpuTextures;
     use crate::runtime::scheduler::TimerId;
+
+    #[test]
+    fn a_mobile_window_does_not_ask_for_a_size() {
+        let size = Size::new(800.0, 600.0);
+        assert_eq!(initial_size(size, true), None);
+        assert_eq!(
+            initial_size(size, false),
+            Some(LogicalSize::new(800.0, 600.0))
+        );
+    }
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
         map_ime(Ime::Preedit(text.into(), cursor))

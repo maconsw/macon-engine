@@ -8110,7 +8110,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 226,
+          "line": 235,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -8301,11 +8301,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 278,
+          "line": 287,
           "methods": [
             {
               "class": "production",
-              "line": 279,
+              "line": 288,
               "name": "wake",
               "vis": ""
             }
@@ -8317,35 +8317,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 618,
+          "line": 626,
           "methods": [
             {
               "class": "production",
-              "line": 619,
+              "line": 627,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 644,
+              "line": 652,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 655,
+              "line": 663,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 663,
+              "line": 671,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 686,
+              "line": 694,
               "name": "window_event",
               "vis": ""
             }
@@ -8403,7 +8403,7 @@
             },
             {
               "class": "production",
-              "line": 65,
+              "line": 70,
               "name": "show_menu",
               "vis": ""
             }
@@ -8449,7 +8449,7 @@
             "tests": 4
           }
         ],
-        "unit": 140
+        "unit": 141
       },
       "used_by": [],
       "visibility": "pub"
@@ -12359,7 +12359,7 @@
       ]
     }
   ],
-  "src_tests": 1500,
+  "src_tests": 1501,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
