@@ -39,7 +39,7 @@ const PLAIN: Glass = Glass {
     highlight: 0.0,
 };
 
-/// Giá trị đề xuất của `glass(trắng 0,12)` (ADR 4.4, Q-G4 chưa chốt).
+/// Giá trị đề xuất của `glass(trắng 0,12)` (ADR 4.4, Q-G4: Opus quyết tạm 2026-12-23).
 const PRESET: Glass = Glass {
     saturation: 1.8,
     brightness: 1.0,

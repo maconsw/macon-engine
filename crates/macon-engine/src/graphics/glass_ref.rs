@@ -13,18 +13,19 @@
 //! Đầu vào `n0` là nền **đã mờ** tại pixel: phần thu nền và làm mờ thuộc tham chiếu backdrop (WP-BACKDROP `bk1`, chưa
 //! có), cũng như mô hình khoảng 8 bit của ảnh kính.
 //!
-//! # Theo khuyến nghị, chờ chủ dự án
-//! Dạng viền và [`RIM_WIDTH_DP`] (Q-G1), [`GLASS_NOISE_SEED`] và hàm băm (Q-G2), lùi không hạt không viền (Q-G5). Đổi
-//! quyết định thì sửa ở đây cùng kỳ vọng tính tay trong `tests.rs`.
+//! # Opus quyết tạm 2026-12-23
+//! Dạng viền và [`RIM_WIDTH_DP`] (Q-G1), [`GLASS_NOISE_SEED`] và hàm băm (Q-G2), lùi không hạt không viền (Q-G5) theo
+//! ủy quyền của chủ dự án; phần ghi "tạm" trong kế hoạch còn chờ chủ dự án xem ảnh. Đổi quyết định thì sửa ở đây cùng
+//! kỳ vọng tính tay trong `tests.rs`.
 
 #[cfg(test)]
 mod tests;
 
 use super::layer_ref::{Lin, RoundedBox, compose, over, scale};
 
-/// Bề rộng viền sáng, dp (Q-G1, khuyến nghị (a)).
+/// Bề rộng viền sáng, dp (Q-G1: (a), tạm).
 pub(crate) const RIM_WIDTH_DP: f64 = 1.0;
-/// Seed của hạt trong backdrop (Q-G2, khuyến nghị).
+/// Seed của hạt trong backdrop (Q-G2).
 pub(crate) const GLASS_NOISE_SEED: u32 = 0;
 /// Hệ số độ chói Rec. 709 (C-G4), trên kênh tuyến tính.
 pub(crate) const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
