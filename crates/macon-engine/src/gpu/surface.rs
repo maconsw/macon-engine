@@ -22,6 +22,7 @@ use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
+use crate::runtime::loop_state::Refusal;
 use crate::runtime::resources::{ResourceService, TextureTurns};
 
 /// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
@@ -105,6 +106,8 @@ pub(crate) struct Renderer {
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
     post: Option<PostMultipliedOutput>,
+    /// Khung cuối bị từ chối trước khi lấy texture của bề mặt (xem `acquire_within_budget`).
+    refused: Option<Refusal>,
     card: Card,
     gpu: Gpu,
 }
@@ -200,6 +203,7 @@ impl Renderer {
             loss: LossReport::default(),
             health,
             post,
+            refused: None,
             card,
             adapter,
             surface_broken: None,
@@ -359,6 +363,11 @@ impl Renderer {
             || self.health.lost_message().is_some()
     }
 
+    /// Khung vừa vẽ có bị từ chối vì ngân sách không. Vòng lặp hỏi sau `render` để hẹn khung kế tiếp (issue #315).
+    pub(crate) fn refused(&self) -> Option<Refusal> {
+        self.refused
+    }
+
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
     /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `FrameOutcome` (`NeedsRetry` khi cần vẽ lại khung nữa:
     /// atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
@@ -379,6 +388,7 @@ impl Renderer {
                 FrameAttemptOutcome::SkippedHidden,
             );
         }
+        self.refused = None;
         // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
         // Damage của texture đã được đánh dấu cho khung này (WP-IMG i3).
         self.gpu.open_texture_attempt();
@@ -415,9 +425,11 @@ impl Renderer {
         let mut early_hard = false;
         let mut present_failed = false;
         let outcome = match step {
-            Err((early, surface, hard)) => {
-                early_hard = hard;
+            Err((early, surface, refusal)) => {
+                early_hard = refusal == Some(Refusal::ForGood);
                 let lost = self.health.lost_message();
+                // Có lỗi GPU thì lỗi đó quyết định, không phải ngân sách.
+                self.refused = refusal.filter(|_| lost.is_none() && !scope_failed);
                 // Device mất hoặc scope báo lỗi thì lần thử là `Failed`, dù bề mặt báo gì.
                 early_attempt = if lost.is_some() || scope_failed {
                     FrameAttemptOutcome::Failed
@@ -487,7 +499,7 @@ impl Renderer {
 
     /// Phần của khung chạy trong error scope: lấy texture của bề mặt ĐÃ cấu hình, vẽ. `Err` là kết
     /// quả sớm (bề mặt chưa dùng được, hoặc đích trung gian `PostMultiplied` không vừa trần cứng) kèm kết quả
-    /// lần thử (cho profiler) và cờ "lỗi cứng" (vượt ngân sách giữ cố định).
+    /// lần thử (cho profiler) và lý do nếu khung bị từ chối vì ngân sách.
     fn prepare_and_draw(
         &mut self,
         _permit: AcquirePermit,
@@ -496,19 +508,28 @@ impl Renderer {
         text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome, bool)> {
+    ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome, Option<Refusal>)> {
         // Không xảy ra: có giấy phép thì bề mặt đã cấu hình, và thả bề mặt thì xoá `configured`.
         let Some(surface) = &self.surface else {
             return Err((
                 FrameOutcome::GpuError(Error::Surface("the window has no surface".into())),
                 FrameAttemptOutcome::Failed,
-                false,
+                None,
             ));
         };
-        let acquired = self.gpu.timed(
-            |work| &mut work.acquire_ns,
-            |_| surface.get_current_texture(),
-        );
+        // Đích trung gian không vừa trần cứng: không lấy texture, không vẽ, không present.
+        let refused = |refusal| {
+            (
+                FrameOutcome::ResourceExhausted,
+                FrameAttemptOutcome::Failed,
+                Some(refusal),
+            )
+        };
+        let size = (self.config.width, self.config.height);
+        let acquired = acquire_within_budget(&mut self.gpu, self.post.as_mut(), size, || {
+            surface.get_current_texture()
+        })
+        .map_err(refused)?;
         let frame = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -523,14 +544,14 @@ impl Renderer {
                 let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
                 return Err(match recovered {
-                    Ok(()) => (outcome, surface_attempt_outcome(&other), false),
+                    Ok(()) => (outcome, surface_attempt_outcome(&other), None),
                     // Không tự xin khung: khung do app hay hệ thống xin sau sẽ thử tạo lại lần nữa.
                     Err(e) => (
                         FrameOutcome::GpuError(Error::Surface(format!(
                             "the lost surface could not be recreated: {e}"
                         ))),
                         FrameAttemptOutcome::Failed,
-                        false,
+                        None,
                     ),
                 });
             }
@@ -547,7 +568,6 @@ impl Renderer {
                 .draw(&view, color, list, Some(text_system), scale, physical),
             // `PostMultiplied`: vẽ premultiplied vào đích trung gian cỡ bề mặt, rồi pass cuối chia alpha.
             Some(post) => {
-                let size = (frame.texture.width(), frame.texture.height());
                 let drawn = post.draw(
                     &mut self.gpu,
                     &view,
@@ -558,16 +578,8 @@ impl Renderer {
                     scale,
                     physical,
                 );
-                // Đích trung gian không vừa trần cứng: không vẽ, không present (texture bề mặt bị bỏ khi
-                // `frame` bị huỷ). Lỗi cứng như phần giữ cố định vượt ngân sách, trừ khi chỉ chờ GPU trả byte.
-                let Some(overflowed) = drawn else {
-                    return Err((
-                        FrameOutcome::ResourceExhausted,
-                        FrameAttemptOutcome::Failed,
-                        post.refused_for_good(&self.gpu, size),
-                    ));
-                };
-                overflowed
+                // Không xảy ra: `acquire_within_budget` đã giữ đích trung gian cỡ này.
+                drawn.ok_or_else(|| refused(post.refusal(&self.gpu, size)))?
             }
         };
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
@@ -581,6 +593,23 @@ impl Renderer {
             dropped,
         })
     }
+}
+
+/// Lấy texture của bề mặt cỡ `size` bằng `acquire`, chỉ khi khung vừa ngân sách: bề mặt `PostMultiplied` phải giữ được đích
+/// trung gian TRƯỚC. Texture đã lấy mà không present thì không trả lại được cho swapchain trên Vulkan: vài khung bị từ chối là
+/// hết ảnh, và lần lấy sau chặn luồng giao diện (issue #315).
+pub(super) fn acquire_within_budget<T>(
+    gpu: &mut Gpu,
+    post: Option<&mut PostMultipliedOutput>,
+    size: (u32, u32),
+    acquire: impl FnOnce() -> T,
+) -> Result<T, Refusal> {
+    if let Some(post) = post
+        && post.staging(gpu, size).is_none()
+    {
+        return Err(post.refusal(gpu, size));
+    }
+    Ok(gpu.timed(|work| &mut work.acquire_ns, |_| acquire()))
 }
 
 /// Bộ vẽ của một cửa sổ và cách bề mặt sẽ được cấu hình, trước khi có cấu hình bề mặt.
@@ -1883,7 +1912,8 @@ mod tests {
         let resize = after(render, "self.resize(physical.0, physical.1);");
         let permit = after(resize, "acquire_permit(");
         let body = after(permit, "fn prepare_and_draw(");
-        after(body, ".get_current_texture()");
+        let budget = after(body, "acquire_within_budget(");
+        after(budget, ".get_current_texture()");
     }
 
     /// W-6: mọi loại lỗi GPU lúc tạo bộ vẽ thành `Err`, trên device thật: validation (scope), lỗi không vào scope nào

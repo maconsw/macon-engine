@@ -662,6 +662,8 @@ impl<A: App> Runner<A> {
             attempt_outcome = outcome;
             // Atlas glyph vừa xoá, hoặc có path bị hoãn mà van còn cho xin khung (WP-PATH I-P11).
             needs_redraw = frame.wants_redraw() || renderer.wants_path_frame();
+            self.loop_state
+                .frame_refused(renderer.refused(), SystemClock.now());
             if frame.should_report() {
                 frame_report = Some(frame);
             }
@@ -755,15 +757,18 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Lấy các hẹn đến hạn: hẹn "báo" thành `Timer(id)`, hẹn redraw gộp thành một khung.
+    /// Lấy các hẹn đến hạn: hẹn "báo" thành `Timer(id)`, hẹn redraw và khung bị từ chối gộp thành một khung.
     fn fire_due_timers(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             return;
         }
-        let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
+        let now = SystemClock.now();
+        // Trước khi phát: ứng dụng xin khung trong các sự kiện này thì không bị giữ nữa.
+        let held = self.loop_state.take_held_redraw(now);
+        let (events, redraw) = due_events(&mut self.timers, now);
         // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
         let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
-        if !exited && redraw {
+        if !exited && (redraw || held) {
             self.request_frame();
         }
     }
@@ -979,6 +984,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             );
         let next = earliest(self.timers.next_deadline(), hidden);
         let next = earliest(next, self.next_gpu_attempt());
+        let next = earliest(next, self.loop_state.held_until());
         event_loop.set_control_flow(control_flow(if again {
             Some(SystemClock.now())
         } else {
