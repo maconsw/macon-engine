@@ -13,7 +13,7 @@ import model  # noqa: E402
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 SRC, DOC = 'crates/macon-engine/src/', 'changes/WP-IMG.md'
 STEPS = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5']
-DELIVERED = ['i0', 'i1']                                 # bước đã có mã: test của nó phải có, test của bước sau thì chưa
+DELIVERED = ['i0', 'i1', 'i2']                             # bước đã có mã: test của nó phải có, test của bước sau thì chưa
 A13, A15 = 'docs/adr/0013-texture-api.md', 'docs/adr/0015-gpu-resource-contract.md'
 
 # Mục pub mới: tên -> (bước giao, khai báo, ADR, ADR ghi tới đâu)
@@ -90,19 +90,19 @@ REQUIRED = ['V11', 'V12', 'V13', 'V14', 'V16', 'S1', 'S2', 'S3', 'S4', 'S5', 'G1
             'D2', 'D3', 'D4', 'R1', 'P1', 'P2', 'P3', 'P4']
 
 ANCHORS = [
-    ('display_list.rs', 695, 'pub enum Primitive'), ('display_list.rs', 716, 'fn nested('),
-    ('display_list.rs', 777, 'fn limit_content('), ('display_list.rs', 849, 'Primitive::Path(_)'),
-    ('display_list.rs', 875, 'Primitive::Path(a)'), ('gpu/draw.rs', 127, 'struct LayerBuild'),
-    ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/draw.rs', 1262, 'fn encode_pass('),
-    ('gpu/draw.rs', 1482, 'fn record_leaf('), ('gpu/draw.rs', 1492, 'fn add_list('),
-    ('gpu/draw.rs', 1704, 'records_damage = false'), ('gpu/draw.rs', 1730, 'fn instance_fits('),
-    ('gpu/batch.rs', 12, 'enum BatchKind'), ('gpu/batch.rs', 72, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
+    ('display_list.rs', 818, 'pub enum Primitive'), ('display_list.rs', 841, 'fn nested('),
+    ('display_list.rs', 904, 'fn limit_content('), ('display_list.rs', 978, 'Primitive::Path(_)'),
+    ('display_list.rs', 1005, 'Primitive::Path(a)'), ('gpu/draw.rs', 133, 'struct LayerBuild'),
+    ('gpu/draw.rs', 553, 'fn draw_frame('), ('gpu/draw.rs', 1278, 'fn encode_pass('),
+    ('gpu/draw.rs', 1538, 'fn record_leaf('), ('gpu/draw.rs', 1548, 'fn add_list('),
+    ('gpu/draw.rs', 1760, 'records_damage = false'), ('gpu/draw.rs', 1827, 'fn instance_fits('),
+    ('gpu/batch.rs', 13, 'enum BatchKind'), ('gpu/batch.rs', 66, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
     ('gpu/pipeline.rs', 349, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 374, 'fn create_textured_quad_pipeline('),
-    ('gpu/textures.rs', 381, 'fn publish('), ('gpu/textures.rs', 429, 'fn gpu_texture('), ('gpu/textures.rs', 492, 'mod sealed'),
-    ('gpu/textures.rs', 519, 'fn make('), ('gpu/context.rs', 812, 'fn publish_textures('), ('gpu/context.rs', 936, 'fn drop_mark('),
-    ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('), ('gpu/target.rs', 39, 'fn viewport_placement('),
-    ('gpu/clip.rs', 34, 'fn from_clip('), ('gpu/layer_bounds.rs', 86, 'fn add_list('), ('offscreen.rs', 477, '_published'),
-    ('graphics/texture.rs', 131, 'struct PixelRegion'), ('graphics/texture.rs', 727, 'fn record('),
+    ('gpu/textures.rs', 718, 'fn take_damage('), ('gpu/textures.rs', 762, 'fn gpu_texture('), ('gpu/textures.rs', 878, 'mod sealed'),
+    ('gpu/textures.rs', 905, 'fn make('), ('gpu/context.rs', 858, 'fn open_texture_attempt('), ('gpu/context.rs', 1004, 'fn drop_mark('),
+    ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('), ('gpu/target.rs', 48, 'fn viewport_placement('),
+    ('gpu/clip.rs', 32, 'fn from_clip('), ('gpu/layer_bounds.rs', 89, 'fn add_list('), ('offscreen.rs', 495, 'open_texture_attempt()'),
+    ('graphics/texture.rs', 157, 'struct PixelRegion'), ('graphics/texture.rs', 873, 'fn record('),
     ('damage.rs', 457, 'fn begin('), ('damage.rs', 484, 'fn enter('), ('damage.rs', 723, 'fn forget('), ('damage.rs', 738, 'fn finish('),
     ('resource/mod.rs', 116, 'pub struct Diagnostics'), ('gpu/samples.rs', 14, 'fn requested_samples('),
 ]

@@ -2,6 +2,7 @@
 
 - **Trạng thái:** **Chấp nhận — 2026-12-14** (chủ dự án duyệt PR #92: "oke rồi, merge"; duyệt cả văn bản như đã đẩy, gồm các câu hỏi chủ dự án với khuyến nghị đi kèm). Trước đó: Đề xuất (2026-12-13). Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`); phần không sửa và lý do ghi ở ADR 0015 mục "Phản biện review" (một mục chung cho cả hai ADR).
 - **Sửa 4 (2026-12-22), quyết theo ủy quyền của chủ dự án:** chủ dự án giao Opus review và duyệt; đây không phải lời của chủ dự án. Chữ ADR có hiệu lực khi chủ dự án merge PR chứa nó. Nguồn: `macon-engine/results/opus-owner-delegated-2026-12-22.md` trong thư mục PM (ngoài repo), mục 2 và 3.4, gọi tắt là **QĐ-UQ**. Câu hỏi gốc nằm ở `changes/WP-T3.md` mục 12 (PR #209), ghi là "WP-T3 Q1"… để không lẫn với Q1–Q15 ở mục 9. Chỗ nào trái chữ cũ đều ghi **Trái chữ cũ** kèm chữ cũ. Tóm tắt: `changes/ADR-TEXTURE-DEVICE-LOST.md`.
+- **Sửa 5 (2026-12-22) [Chấp nhận 2026-12-23, chưa có mã; ADR 0014 9.13]:** giai đoạn sau khi engine tự tạo lại GPU (ADR 0014 9.13). Chạm K4, K7, QĐ-6, QĐ-9; chỗ sửa ghi "sửa 5". Tới khi có mã, engine vẫn hành xử theo chữ của sửa 4.
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - API công khai cho texture của ứng dụng: handle, tạo, cập nhật, huỷ, tra cứu; dùng texture trong `DisplayList` (`Primitive::Image`); định dạng, lấy mẫu, quy ước màu và alpha của ảnh; lỗi; đường cửa sổ, headless và offscreen.
@@ -76,10 +77,10 @@
 | K1 | Handle thuộc **bộ vẽ** ở Beta. Handle của bộ vẽ khác ⇒ `InvalidHandle`. Nới sang device về sau **có thể phá API**, cần ADR riêng | ADR 0014 5.1 G3-1, 5.2 |
 | K2 | Huỷ **tường minh**. Huỷ lần hai ⇒ `InvalidHandle`. Không `Drop` tự huỷ. Thả bộ vẽ = huỷ mọi tài nguyên của nó | G3-2 |
 | K3 | Texture tính vào `ResourceBudget` chung. Không có bộ đếm thứ hai | G3-3; ADR 0014 4.6 |
-| K4 | Không giữ bản CPU. Mất device ⇒ handle chết, ứng dụng tạo lại | G3-4 |
+| K4 | Không giữ bản CPU. Mất device ⇒ handle chết, ứng dụng tạo lại. (Sửa 5) [Chấp nhận 2026-12-23, chưa có mã; ADR 0014 9.13] Giữ nguyên khi engine tự phục hồi: `GpuRestored` là tín hiệu để ứng dụng nạp lại | G3-4; ADR 0014 9.13 |
 | K5 | `Context` là resource service qua **trait nội bộ**. Không đưa `Gpu`/`Renderer` vào `runtime` | G3-5; ADR 0014 5.3 |
 | K6 | Không dùng `FrameOutcome` để báo lỗi tạo tài nguyên ngoài khung | ADR 0014 5.3 |
-| K7 | Mất device: thao tác, kể cả hàm đọc, ⇒ `Error::DeviceLost`; `destroy` vẫn `Ok`. **Trái chữ cũ** (sửa 4): "thao tác ⇒ `Error::Device`" | ADR 0014 4.3 (sửa 2026-12-22), 5.2; QĐ-UQ 2 (Q3), 3.4 |
+| K7 | Mất device: thao tác, kể cả hàm đọc, ⇒ `Error::DeviceLost`; `destroy` vẫn `Ok`. **Trái chữ cũ** (sửa 4): "thao tác ⇒ `Error::Device`". (Sửa 5) [Chấp nhận 2026-12-23, chưa có mã; ADR 0014 9.13] Áp từ lúc mất tới khi có bộ vẽ mới; sau đó handle cũ ⇒ `InvalidHandle`, kể cả `destroy` (QĐ-6) | ADR 0014 4.3 (sửa 2026-12-22), 5.2; QĐ-UQ 2 (Q3), 3.4 |
 | K8 | Thao tác ở luồng sở hữu bộ vẽ. Luồng nền đi qua `Proxy` | ADR 0014 5.2 |
 | K9 | `set_budget` là lệnh hoãn. Mọi kiểm ngân sách trong một `event` dùng ngân sách đang hiệu lực lúc `event` bắt đầu | ADR 0014 5.3, M-8 |
 | K10 | `destroy_*` vô hiệu lookup ngay (H1). Công việc đã giữ tham chiếu tiếp tục (H2). Bộ nhớ trả theo vòng đời riêng (H3). Vẽ handle chết ⇒ bỏ primitive và đếm, không lỗi cả khung (H4) | ADR 0014 9.4 |
@@ -185,6 +186,11 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
   - Lưu ý bất đối xứng có sẵn: offscreen trả `Error::Budget` khi có primitive bị bỏ **vì ngân sách** (`offscreen.rs:323-325`). Handle chết không phải lỗi ngân sách nên không đi đường này.
 - `destroy` trong cùng `event` với `ctx.draw(list)` dùng handle đó: `draw` áp sau `event`, `destroy` có hiệu lực ngay ⇒ khung đó bỏ primitive và đếm (H4). Thứ tự gọi trong `event` không đổi kết quả. Ghi tài liệu.
 - Quên huỷ: texture sống tới khi bộ vẽ bị thả. `ResourceStats::textures` và `texture_bytes` cho thấy số đang giữ.
+- **Sau khi engine tự tạo lại GPU (sửa 5) [Chấp nhận 2026-12-23, chưa có mã; ADR 0014 9.13].** Đường cửa sổ và headless thay cả bộ vẽ. Bộ vẽ mới có id riêng (`next_renderer_id`, `resource/table.rs:61`), nên:
+  - Mọi `TextureHandle` cũ ⇒ `InvalidHandle`, kể cả ở `destroy_texture` (K1). Không handle cũ nào trỏ nhầm sang texture mới. Ứng dụng bỏ handle cũ, không cần huỷ.
+  - Ứng dụng nạp lại texture khi nhận `PlatformEvent::GpuRestored`: **một** sự kiện cho cả bộ vẽ, không phải một sự kiện cho từng texture. Tạo lại ngay trong sự kiện đó thì khung kế tiếp có đủ ảnh.
+  - Quên nạp lại: ảnh bị bỏ khi vẽ và đếm `images_skipped` như handle chết ở trên. Không panic, không vẽ nội dung khác.
+  - Engine chỉ đổi bộ vẽ giữa hai sự kiện: trong một lần `App::event` handle không đổi nghĩa.
 - **Đổi nội dung mà giữ handle.** `update_texture` (và `render_to_texture` về sau, 4.3) đổi pixel nhưng giữ nguyên `TextureHandle`; ứng dụng có thể giữ nguyên cả `Arc<DisplayList>`. Engine **phải** hiện nội dung mới ở khung kế tiếp trên mọi đường vẽ (D/F/P/C của ADR 0017 QĐ-9) và không trả cache cũ. Cơ chế (nội bộ): mỗi texture có `content_revision`, tăng sau mỗi `update_texture`, `render_to_texture` hay `destroy_texture` thành công; damage của khung cộng biên các quad ảnh có revision đổi, và cache lớp so tập phụ thuộc `(handle, revision)` (ADR 0015 QĐ-13, QĐ-11). Ứng dụng không phải đổi display list hay handle. Không có API công khai mới cho việc này.
 
 ### QĐ-7 — `Primitive::Image`
@@ -236,6 +242,8 @@ Lỗi chia hai loại: **(A) lỗi CPU, trả ngay trong `Result` của lời g�
   3. scope sạch, rồi mất device trước lúc phân giải ⇒ `DeviceLost`.
 
   (Người soạn thêm) Nhiều thao tác trên một texture: lỗi của thao tác hỏng đầu tiên theo thứ tự nhận (`Textures::resolve`, `graphics/texture.rs:987`).
+
+- **Trong lúc chưa có GPU (sửa 5) [Chấp nhận 2026-12-23, chưa có mã; ADR 0014 9.13]:** từ khi thả bộ vẽ cũ tới `GpuRestored`, và sau `GpuUnavailable`: tạo, cập nhật và hàm đọc ⇒ `Err(DeviceLost)`; `destroy_texture` ⇒ `Ok`; `max_texture_dimension` ⇒ `None`. Không dùng hàng "`Context` không có bộ vẽ ⇒ `Device`" của bảng cho ca này. Headless cũng vậy: quy tắc tạo bộ vẽ lười ở lời gọi tài nguyên đầu tiên chỉ áp khi lượt chạy **chưa từng** có bộ vẽ. Trong lúc phục hồi và ở Ngừng, lời gọi tài nguyên **không** tạo bộ vẽ; chỉ lịch thử của ADR 0014 9.13.3 tạo. `TextureStatus(Failed(DeviceLost))` của texture còn thao tác chờ phải được phát **trước** khi thả bộ vẽ cũ. Sau `GpuRestored`, handle cũ ⇒ `InvalidHandle` (QĐ-6).
 
 - Thêm `Error::Unsupported` cho tổ hợp định dạng/loại không hỗ trợ là cộng thêm (enum `#[non_exhaustive]`). Chỉ xét khi có định dạng thứ hai (Q10).
 
@@ -526,3 +534,4 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-22 (sửa 4): quyết theo ủy quyền của chủ dự án (QĐ-UQ, xem đầu văn bản). Trái chữ cũ: bỏ điều kiện G2 cho WP-T3 (mục 9); phân giải sau `App::event` hoặc ở đầu lần thử vẽ (QĐ-5); gộp một sự kiện mỗi texture mỗi lượt (QĐ-5, 4.1); `Error::DeviceLost` (K7, QĐ-9, mục 5, V6); hàm đọc trả `Err` sau khi mất device (QĐ-9). Bổ sung: giữ lỗi đã ghi khi mất device sau đó (QĐ-9). Các phần người soạn thêm ngoài QĐ-UQ được gắn nhãn tại chỗ (QĐ-5, QĐ-9). V16 (a) sửa theo thời điểm phân giải mới.
 - 2026-12-14 (sửa 3): bảng hợp đồng trạng thái, nội dung và revision (Pending không cam kết pixel cũ), V16.
 - 2026-12-14 (sửa 2): Q15 đã được chủ dự án đồng ý (hợp đồng chung bất đồng bộ + API blocking riêng cho native). Đổi QĐ-5 (kiểm CPU đồng bộ, kết quả GPU bất đồng bộ), QĐ-9 (lỗi loại A/B), 4.1 (`TextureStatus`, `TextureFailure`, `texture_status`, `flush_resources`, `*_blocking`, sự kiện), thêm V15. Các Q còn lại của ADR này **chưa** được duyệt.
+- 2026-12-23 (sửa 5, **chấp nhận**): giai đoạn trong và sau khi engine tự tạo lại GPU (K4, K7, QĐ-6, QĐ-9; ADR 0014 9.13). `GpuRestored` là tín hiệu nạp lại; handle cũ ⇒ `InvalidHandle`. Không đổi quyết định "không giữ bản CPU". Chưa có mã.
