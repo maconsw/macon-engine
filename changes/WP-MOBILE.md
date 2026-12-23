@@ -51,7 +51,7 @@ trên Windows vẫn chưa được hỗ trợ (issue #242).
 |---|---|---|
 | M1 | **Xong phần mã** (`feat/android-entry`): `android-native-activity` chỉ cho target Android; `platform::android::run`, re-export `AndroidApp` (Experimental). `Cargo.lock`, `deny.toml` không đổi | Chưa link, chưa chạy: M4 |
 | M2 | **Xong** (`feat/android-entry`): `arboard` không còn là phụ thuộc trên Android và iOS | |
-| M3 | Job CI biên dịch cho Android và iOS | Cho sửa `.github` |
+| M3 | **Xong** (`ci/mobile-targets`, issue #323): job `mobile` chạy `cargo check` (cả `--tests`) cho `aarch64-linux-android` và `aarch64-apple-ios` với `-D warnings`. Chỉ biên dịch, không link | |
 | M4 | Ứng dụng mẫu Android; thử treo, chạy lại, xoay màn hình, chạm, đổi mật độ | M1, M2, công cụ A, giả lập hoặc máy |
 | M5 | Ứng dụng mẫu iOS; thử như M4, và vùng an toàn | Máy Mac, công cụ B, simulator hoặc máy |
 | M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu), và vùng an toàn (tai thỏ, thanh hệ thống) | Duyệt API công khai mới |
