@@ -257,7 +257,7 @@ fn a_mask_outside_the_box_is_cut_by_the_scissor() {
     let _watchdog = crate::gpu::test_watchdog();
     let size = Size::new(16.0, 16.0);
     let side = 32_763.994;
-    assert_eq!(side, 32_763.994_140_625_f32);
+    assert_eq!(side, 32_764.0 - 3.0 / 512.0);
     for msaa in [Msaa::Off, Msaa::X4] {
         let Some(mut r) = renderer(false, msaa) else {
             return;

@@ -135,8 +135,8 @@ impl ClipSet {
             words[4 * MAX_ROUNDED_CLIP_DEPTH + i] = s.r.to_bits();
         }
         words[5 * MAX_ROUNDED_CLIP_DEPTH] = self.len as u32;
-        for (bytes, word) in record.chunks_exact_mut(4).zip(words) {
-            bytes.copy_from_slice(&word.to_ne_bytes());
+        for (bytes, word) in record.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *bytes = word.to_ne_bytes();
         }
     }
 
@@ -221,7 +221,12 @@ impl ClipRecords {
     /// Nội dung uniform buffer: mỗi bản ghi một bước [`RECORD_STRIDE`].
     pub(crate) fn contents(&self) -> Vec<u8> {
         let mut out = vec![0; self.bytes()];
-        for (record, set) in out.chunks_exact_mut(RECORD_STRIDE as usize).zip(&self.sets) {
+        for (record, set) in out
+            .as_chunks_mut::<{ RECORD_STRIDE as usize }>()
+            .0
+            .iter_mut()
+            .zip(&self.sets)
+        {
             set.write(record);
         }
         out
