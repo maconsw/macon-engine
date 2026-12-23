@@ -2,9 +2,24 @@
 
 use crate::geometry::Rect;
 
-/// Kích thước pixel vật lý của vùng `size` dp ở `scale_factor`: làm tròn lên, không âm.
+/// Phần dư (pixel) trên một số nguyên được coi là sai số `f32`, không phải nội dung (issue #240). Cỡ của hình có hai mép đã
+/// đặt vào lưới pixel lệch tới 1/1024 px ở toạ độ 8192 px (mô phỏng scale 1,1 đến 3). Bỏ một phần dư nhỏ hơn 1/256 px mất
+/// chưa tới một mức màu 8 bit của độ phủ.
+const SIZE_TOLERANCE_PX: f64 = 1.0 / 256.0;
+
+/// Cỡ `px` (pixel, chưa nguyên) làm tròn lên, bỏ phần dư tới [`SIZE_TOLERANCE_PX`]. Không âm (NaN cho 0); cỡ dương luôn ít
+/// nhất 1. Quy tắc chung của đích, viewport, clip và ảnh.
+pub(super) fn ceil_size(px: f64) -> f64 {
+    if px > 0.0 {
+        (px - SIZE_TOLERANCE_PX).ceil().max(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Kích thước pixel vật lý của vùng `size` dp ở `scale_factor`: làm tròn lên theo [`ceil_size`].
 pub(super) fn physical_size(size: crate::geometry::Size, scale_factor: f32) -> (u32, u32) {
-    let to_pixels = |dp: f32| (dp * scale_factor).max(0.0).ceil() as u32;
+    let to_pixels = |dp: f32| ceil_size(f64::from(dp * scale_factor)) as u32;
     (to_pixels(size.width), to_pixels(size.height))
 }
 
@@ -95,6 +110,43 @@ mod tests {
         assert_eq!(physical_size(Size::new(100.0, 50.0), 1.25), (125, 63));
         assert_eq!(physical_size(Size::new(10.0, 10.0), 1.0), (10, 10));
         assert_eq!(physical_size(Size::new(-5.0, 0.0), 2.0), (0, 0));
+    }
+
+    /// Issue #240: `25 · 1,2` là 30 pixel, nhưng tích `f32` là 30,000002.
+    #[test]
+    fn physical_size_ignores_f32_error_above_an_integer() {
+        use crate::geometry::Size;
+        assert_eq!(physical_size(Size::new(25.0, 10.0), 1.2), (30, 12));
+        assert_eq!(
+            checked_target_size(Size::new(25.0, 10.0), 1.2, 4096),
+            Ok((30, 12))
+        );
+    }
+
+    /// Cỡ của hình có hai mép đã đặt vào lưới pixel (`mép / scale`, rồi trừ nhau trong `f32`) là đúng số pixel đó.
+    #[test]
+    fn snapped_edges_keep_their_pixel_size() {
+        use crate::geometry::Size;
+        for scale in [1.0_f32, 1.1, 1.2, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+            for start in (0..8192_u32).step_by(61) {
+                for length in [1_u32, 2, 3, 7, 30, 101, 640, 1999] {
+                    let end = start + length;
+                    let width = end as f32 / scale - start as f32 / scale;
+                    assert_eq!(
+                        physical_size(Size::new(width, width), scale),
+                        (length, length),
+                        "{start}..{end} px, scale {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Phần lẻ thật vẫn làm tròn lên, và cỡ dương không bao giờ thành 0.
+    #[test]
+    fn real_fractions_still_round_up() {
+        use crate::geometry::Size;
+        assert_eq!(physical_size(Size::new(30.01, 0.001), 1.0), (31, 1));
     }
 
     #[test]
