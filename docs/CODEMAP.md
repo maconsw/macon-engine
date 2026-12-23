@@ -125,7 +125,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for DisplayList` (`src/display_list.rs:1058`): `drop`
   - `PartialEq for DisplayList` (`src/display_list.rs:1086`): `eq`
   - `Iterator for FlatIter` (`src/display_list.rs:1481`): `next`
-  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:216`): `eq`
+  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:210`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `headless`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 48
@@ -495,8 +495,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Path` (`src/graphics/path.rs:403`): `segment_count` L405
   - `StrokeStyle` (`src/graphics/path.rs:902`): `new` L906, `with_join` L922, `with_cap` L929, `with_miter_limit` L935
 - `impl Trait for Type`:
-  - `From<Blur> for Effect` (`src/graphics/effect.rs:203`): `from`
-  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:209`): `from`
+  - `From<Blur> for Effect` (`src/graphics/effect.rs:207`): `from`
+  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:213`): `from`
   - `From<Color> for Paint` (`src/graphics/gradient.rs:369`): `from`
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
@@ -511,7 +511,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 334
+- Test đơn vị trong module (`#[test]`): 335
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 12 test)

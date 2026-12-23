@@ -1086,11 +1086,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 216,
+          "line": 210,
           "methods": [
             {
               "class": "production",
-              "line": 217,
+              "line": 211,
               "name": "eq",
               "vis": ""
             }
@@ -7276,11 +7276,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 203,
+          "line": 207,
           "methods": [
             {
               "class": "production",
-              "line": 204,
+              "line": 208,
               "name": "from",
               "vis": ""
             }
@@ -7292,11 +7292,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 209,
+          "line": 213,
           "methods": [
             {
               "class": "production",
-              "line": 210,
+              "line": 214,
               "name": "from",
               "vis": ""
             }
@@ -7529,7 +7529,7 @@
             "tests": 4
           }
         ],
-        "unit": 334
+        "unit": 335
       },
       "used_by": [
         "damage",
@@ -13725,7 +13725,7 @@
       ]
     }
   ],
-  "src_tests": 1741,
+  "src_tests": 1742,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
