@@ -5,6 +5,7 @@
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
 //! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
+//!   `clip::rounded` (WP-CLIP c1, thuần CPU, chưa nối vào bộ vẽ): số học, luật bỏ hình thừa và bản ghi của clip bo góc.
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
 //! - `image` (WP-IMG i1, thuần CPU, chưa nối vào bộ vẽ): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance.
 //! - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và
