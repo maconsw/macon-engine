@@ -717,7 +717,7 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 Biến môi trường `WGPU_BACKEND` chọn backend đồ hoạ cho cửa sổ, headless và `OffscreenRenderer`. Engine đọc nó mỗi lần tạo bộ vẽ:
 
 - Giá trị là một hoặc nhiều tên cách nhau bằng dấu phẩy, không phân biệt hoa thường: `vulkan` (`vk`), `dx12` (`d3d12`), `metal` (`mtl`), `gl` (`gles`, `opengl`). Thứ tự trong danh sách không có tác dụng: wgpu xét Vulkan, Metal, DX12 rồi GL.
-- Không đặt biến: engine để wgpu chọn trong mọi backend.
+- Không đặt biến: trên Windows engine thử DX12 trước; không có adapter DX12, hoặc DX12 chỉ có adapter phần mềm (WARP) trong khi backend khác có GPU, thì dùng backend còn lại (Vulkan rồi GL). Hệ điều hành khác: wgpu chọn trong mọi backend.
 - Đặt biến thì engine chỉ dùng các backend đã nêu, không tự lùi về backend khác. Tên lạ bị bỏ qua nếu còn tên đúng; chuỗi rỗng hoặc không có tên nào đúng là `Error::NoAdapter` có nêu `WGPU_BACKEND`.
 - Backend đúng tên mà máy không có adapter là `Error::NoAdapter`. Riêng cửa sổ, backend không khởi động được trên máy (vd. `metal` trên Windows) là `Error::Surface`, vì bề mặt được tạo trước khi tìm adapter.
 - Engine không đọc các biến `WGPU_*` khác của wgpu.
