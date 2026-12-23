@@ -11,8 +11,8 @@ thiết kế của nó giữ lại ở đây cho lúc làm.
 
 ## 1. Hiện trạng
 
-- `ResourceStats` (`resource/mod.rs:174`) là `#[non_exhaustive]`, dựng ở đúng một chỗ: `Gpu::stats`
-  (`gpu/context.rs:1077`). Thêm trường là cộng thêm.
+- `ResourceStats` (`resource/mod.rs:179`) là `#[non_exhaustive]`, dựng ở đúng một chỗ: `Gpu::stats`
+  (`gpu/context.rs:1132`). Thêm trường là cộng thêm.
 - `Diagnostics::effects_skipped` và `effects_degraded` của ADR 0015 4.2 **đã có** (`resource/mod.rs:143`, `:149`).
 - `gpu_bytes_held` đã gồm mọi byte của kho texture, kể cả byte chờ trả. WP này chỉ tách nó ra để đọc được.
 
@@ -161,7 +161,7 @@ một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
 | Bước | Nội dung | Hoàn thành khi |
 |---|---|---|
 | **t4a** | Ba trường của ADR 0013 QĐ-11 trong `Gpu::stats`; sửa `///` của `gpu_bytes_held` | S1–S3; P4, P8; cổng đầy đủ xanh |
-| **t4b** | **Sau Beta.** `gpu_layer_bytes`, `transient_peak_bytes`, kèm tài liệu, ví dụ và ghi chú phát hành của chính chúng | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:763`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
+| **t4b** | **Sau Beta.** `gpu_layer_bytes`, `transient_peak_bytes`, kèm tài liệu, ví dụ và ghi chú phát hành của chính chúng | S4; không đọc `PoolBook::held` (`gpu/targets/book.rs:790`): đó là byte đặt trước danh nghĩa, không phải bộ nhớ GPU thật |
 | **t4c** | Ví dụ `texture_window` in ba trường của t4a; `docs/SDK.md` bảng thống kê; `docs/RELEASE_NOTES.md`; `check_user_docs`; `engine_contract` của macon-ui | S5; hàng "lượt phát" của bảng ở mục 2; `engine-compat` xanh trên commit cuối, trước khi merge |
 
 Phụ thuộc (bảng sinh ở `changes/WP-T3.md` mục 9):

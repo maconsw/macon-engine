@@ -1,0 +1,97 @@
+# SOAK-RSS: RSS tăng dần khi chạy lâu trên Windows
+
+Trạng thái: **chưa đạt** tiêu chí "bộ nhớ không tăng dần". Đo ngày 2026-12-23. Không sửa mã engine, không đổi ngưỡng 32 MiB.
+
+## 1. Kết luận
+
+- Trên Windows (RTX 5060, `soak`, HEAD `867aa8c`), RSS tăng **16,05 byte mỗi khung**, theo số khung chứ không theo thời gian.
+- **Không tái hiện được trên Linux** (home1, llvmpipe, Vulkan), ở cả `867aa8c` lẫn main `f40df93`. Số cấp phát Rust còn sống
+  và byte `malloc` đang dùng (gồm cả C: driver, loader) đều đứng yên theo khung.
+- Vậy engine, cosmic-text và phần wgpu dùng chung cho hai hệ điều hành không giữ lại gì theo khung trên đường này. Còn lại là
+  phần chỉ có trên Windows: driver Vulkan của NVIDIA, Vulkan loader/layer, hoặc mã Rust riêng cho Windows (std, `wgpu-hal`).
+  **Chưa biết là phần nào**; nghi driver nhiều nhất, nhưng đó là suy luận. Mục 5 là phép đo để phân định.
+
+## 2. Số đo Windows
+
+Nguồn: `gpu-soak8h-1222.log` (lượt 8 giờ, còn đang chạy lúc phân tích; mẫu cuối t=26520 s, 5.847.016 khung, 204 MiB).
+Hồi quy tuyến tính RSS theo số khung và theo thời gian:
+
+| Đoạn (s) | Số mẫu | Byte/khung | Độ lệch theo khung | Độ lệch theo thời gian |
+|---|---|---|---|---|
+| 1200-3700 | 42 | 15,49 | 0,28 MiB | 0,29 MiB |
+| 8500-14500 | 100 | 16,07 | 0,29 MiB | 0,35 MiB |
+| 14500-26520 | 201 | 16,07 | 0,29 MiB | 0,59 MiB |
+| 8500-26520 | 301 | 16,05 | 0,29 MiB | 1,90 MiB |
+
+- Mức tăng mỗi giờ lớn dần (+7, +12, +15, +17 MiB) chỉ vì tốc độ khung tăng dần. Độ dốc theo khung không đổi.
+- Độ lệch 0,29 MiB đúng bằng sai số làm tròn của log (in tròn 1 MiB). Phân mảnh heap khó cho một đường thẳng như vậy.
+- 16 byte là cỡ khối nhỏ nhất của heap Windows 64 bit: khớp với **một cấp phát nhỏ không được trả mỗi khung**. Suy luận, chưa
+  bắt được chỗ cấp phát.
+- RSS ở đây là working set. Windows cắt nó một lần (252 xuống 125 MiB ở t≈3900 s) và có vài bậc 10-12 MiB trong đoạn
+  4600-8400 s, nên không hồi quy qua đoạn này.
+- Lượt đo đi Vulkan: wgpu 31.0.1 xét Vulkan trước DX12, và tiến trình có nạp `nvoglv64.dll`. Log không in backend, nên đây
+  là suy ra từ hai bằng chứng đó.
+
+## 3. Số đo Linux
+
+Đầu dò tạm (không commit): allocator đếm byte và số cấp phát Rust còn sống, `mallinfo2` cho mọi `malloc` của tiến trình, RSS.
+Mỗi cửa sổ lấy giá trị nhỏ nhất. Rò 16 byte/khung sẽ cộng 8.000 byte và 500 cấp phát vào mỗi cửa sổ 500 khung.
+
+| Lượt | Khoảng khung | Cấp phát Rust còn sống | Byte Rust còn sống | Byte `malloc` | RSS (MiB) |
+|---|---|---|---|---|---|
+| main, cảnh của `soak` | 2000 → 3500 | 54.200 → 54.200 | 33.892.707 → 33.901.854 | 134.643.296 → 134.637.984 | 143,24 → 143,24 |
+| main, cảnh đứng yên | 1000 → 3500 | 2.871 → 2.871 | 1.554.790 → 1.554.790 | 101.431.120 → 101.431.120 | 112,18 → 112,18 |
+| main, danh sách rỗng | 8000 → 11000 | 773 → 773 | 258.385 → 258.385 | 98.398.752 → 98.398.752 | 102,19 → 102,19 |
+| main, chỉ dàn chữ | 3000 → 10000 | 59.634 → 59.634 | 33.754.409 → 33.771.992 | 132.413.008 → 132.428.224 | 121,22 → 121,22 |
+| `867aa8c`, cảnh của `soak` | 2000 → 4000 | 52.133 → 52.133 | 33.913.032 → 33.916.788 | 134.632.128 → 134.631.440 | 142,56 → 142,56 |
+| `867aa8c`, cảnh đứng yên | 1000 → 7000 | 2.871 → 2.871 | 1.603.966 → 1.603.966 | 101.475.936 → 101.476.432 | 110,94 → 110,94 |
+| wgpu thuần, tạo target + đọc ảnh về | 1000 → 12000 | 302 → 302 | 125.555 → 125.555 | 91.690.144 → 91.690.144 | 91,43 → 91,43 |
+
+Ở hai lượt có chữ đổi mỗi khung, byte dao động vài KB vì cache bố cục (trần 32 MiB) thay mục dài ngắn khác nhau; số cấp phát
+không đổi. Vết ngăn xếp (khung 500-1250, 20 nhóm): 19 nhóm có số cấp phát là bội của
+702, tức số bố cục còn trong cache, nhóm còn lại là bảng băm của chính cache.
+
+Lượt `soak` 15 phút trên main (`--seconds 900 --report 60 --max-growth-mib 32`): 59.524 khung, RSS 144 MiB ở 60 s, 146 MiB từ
+180 s tới hết, tăng +0 MiB, `SOAK OK`. Riêng lượt này **không** đủ nhạy: 16 byte/khung ở đây chỉ là 0,9 MiB, dưới mức làm tròn
+của RSS in ra. Bằng chứng chính là số đếm trong bảng.
+
+## 4. Đã xét và bác bỏ
+
+- `SubmitMarks::uploads` (`VecDeque<(u64, u64)>`, đúng 16 byte một phần tử): chỉ thêm khi ghi texture của ứng dụng, `soak`
+  không ghi; mỗi khung `gpu_idle` cũng dọn nó.
+- `LayoutCache`: bảng băm xoá khoá rỗng, ô được dùng lại, có trần mục và byte.
+- `wgpu-hal` Vulkan `CommandEncoder::temp_texture_views`: `reset_all` không dọn nó, trong khi encoder được dùng lại mãi, nên
+  nó lớn dần **nếu** vẽ vào view 3D. Engine không vẽ vào view 3D. Đáng nhớ nếu sau này có.
+- `FencePool`, framebuffer của `wgpu-hal`: đều được dọn mỗi lần submit hoặc reset.
+
+## 5. Phép đo Windows cần chạy
+
+Chạy khi lượt 8 giờ đã xong (cùng khoá GPU). Bộ đo ở `<kit>/b` (cây `f40df93` + đầu dò tạm
+`examples/tmp_soak_alloc.rs`). Trên Windows đầu dò in thêm `private` (`PrivateMemorySize64`), không bị cắt như working set.
+Đầu dò chưa được biên dịch trên Windows.
+
+```sh
+bash <gpu-run.sh> <workspace>/pm/tmp/soak-rss-kit/b soak-rss-win "export RUSTFLAGS=--cap-lints=warn; cargo build --release --locked -p macon-engine --example tmp_soak_alloc && P=target-gpu/release/examples/tmp_soak_alloc.exe && for m in full empty; do \$P --mode \$m --seconds 240 --frames 100000000 --every 5000; done; for m in raw-s raw-t raw-tb raw-tbe; do \$P --mode \$m --backend vulkan --seconds 120 --frames 100000000 --every 5000; done; \$P --mode raw-tb --backend dx12 --seconds 120 --frames 100000000 --every 5000" 3600
+```
+
+Lấy độ dốc của `private` theo khung ở từng lượt, bỏ cửa sổ khởi động. Ở `full`, 240 s với 320 khung/s cho khoảng 1,2 MB.
+
+| Kết quả | Nghĩa là |
+|---|---|
+| `full`: `rust_count_min` tăng 1 mỗi khung | rò trong mã Rust riêng cho Windows; chạy lại với `--trace-from 2000 --frames 8000` để lấy ngăn xếp |
+| `full`: Rust phẳng, `private` tăng 16 byte/khung | rò ngoài Rust: driver, loader hoặc layer |
+| `raw-*` cũng tăng với Vulkan | không cần engine để gây rò; chế độ nhỏ nhất còn tăng chỉ ra thao tác (`s` submit, `t` target và pass, `b` đọc về, `e` error scope) |
+| `raw-tb` tăng với Vulkan, phẳng với DX12 | rò của đường Vulkan trên máy này |
+| `full` tăng nhưng mọi `raw-*` phẳng | do thao tác wgpu mà `raw` chưa có (buffer instance, bind group, viewport): thêm dần vào `raw` |
+
+Nếu là driver: thử lại với driver khác và tắt layer/overlay của bên thứ ba trước khi báo lỗi. Hướng giảm nhẹ phía engine (dùng
+lại target và buffer đọc về của đường offscreen) chỉ có cơ sở khi `raw-t` hoặc `raw-tb` tăng còn `raw-s` thì không.
+
+`soak` vẽ offscreen. Đường cửa sổ (`soak_window`) tạo tài nguyên khác nhau mỗi khung và **chưa đo**, nên chưa biết nó có tăng
+như vậy hay không; đó mới là đường người dùng gặp.
+
+## 6. Giới hạn
+
+- llvmpipe không phải driver NVIDIA. Kết quả Linux không nói gì về rò riêng của Windows.
+- Các lượt đếm byte trên Linux dài 3.500-12.000 khung (wgpu thuần: tới 20.000). Chúng loại được rò đều mỗi khung, không loại
+  được sự kiện hiếm.

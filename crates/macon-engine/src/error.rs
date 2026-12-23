@@ -21,6 +21,7 @@ pub(crate) const WEB_UNSUPPORTED: &str = "not supported on the web yet (ADR 0018
 ///         Error::Surface(_) => "surface",
 ///         Error::NoAdapter(_) => "adapter",
 ///         Error::Device(_) => "device",
+///         Error::DeviceLost(_) => "device lost",
 ///         Error::Font(_) => "font",
 ///         Error::InvalidSize(_) => "size",
 ///         Error::Image(_) => "image",
@@ -46,10 +47,13 @@ pub enum Error {
     Surface(String),
     /// Không có adapter GPU phù hợp.
     NoAdapter(String),
-    /// Không tạo được thiết bị GPU, hoặc thiết bị lỗi lúc chạy: lỗi validation của GPU, hay thiết bị GPU đã mất
-    /// (vd. `OffscreenRenderer::render` sau khi mất device trả lỗi này ở mọi lần gọi; thông báo nêu "thiết bị GPU
-    /// đã mất").
+    /// Không tạo được thiết bị GPU, hoặc GPU báo lỗi lúc chạy (vd. lỗi validation). Thiết bị đã mất là
+    /// [`Error::DeviceLost`].
     Device(String),
+    /// Thiết bị GPU đã tạo được rồi mất (driver reset, thiết bị bị huỷ). Chuỗi là lý do, chỉ để đọc. Cửa sổ
+    /// tự tạo lại thiết bị (xem [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored)). Với
+    /// `OffscreenRenderer` lỗi này là vĩnh viễn: thả bộ vẽ đó TRƯỚC, rồi tạo bộ vẽ mới.
+    DeviceLost(String),
     /// Không nạp được font hệ thống.
     Font(String),
     /// Kích thước ảnh không hợp lệ (0 pixel).
@@ -84,6 +88,7 @@ impl fmt::Display for Error {
             Self::Surface(d) => ("surface", d),
             Self::NoAdapter(d) => ("no suitable GPU adapter", d),
             Self::Device(d) => ("GPU device", d),
+            Self::DeviceLost(d) => ("GPU device lost", d),
             Self::Font(d) => ("font", d),
             Self::InvalidSize(d) => ("invalid size", d),
             Self::Image(d) => ("image", d),
@@ -110,6 +115,14 @@ mod tests {
     fn display_includes_kind_and_detail() {
         let e = Error::Window("boom".into());
         assert_eq!(e.to_string(), "window: boom");
+    }
+
+    /// W-11: mất device là loại riêng, chữ hiển thị nêu loại và lý do, không lẫn với `Error::Device`.
+    #[test]
+    fn device_lost_is_its_own_kind() {
+        let lost = Error::DeviceLost("driver reset".into());
+        assert_eq!(lost.to_string(), "GPU device lost: driver reset");
+        assert_ne!(lost, Error::Device("driver reset".into()));
     }
 
     #[test]

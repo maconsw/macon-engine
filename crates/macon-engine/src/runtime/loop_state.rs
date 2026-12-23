@@ -6,12 +6,13 @@ use std::time::Duration;
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
 use crate::memory::{MemoryLedger, MemoryPressure, MemoryProfile};
-use crate::profile::ProfileLevel;
+use crate::profile::{FrameAttemptOutcome, ProfileLevel};
 use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
+use crate::runtime::window::WindowCommand;
 use crate::time::Instant;
 
 /// Thời gian cửa sổ phải ẩn (bị che hoặc thu nhỏ) LIÊN TỤC trước khi engine áp
@@ -34,6 +35,13 @@ pub(crate) struct LoopState {
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
     /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
     surface_stalled: bool,
+    /// Có lời xin khung đến lúc cửa sổ ẩn (issue #229): xin winit khi cửa sổ hiện lại.
+    redraw_deferred: bool,
+    /// Đã xin winit một khung mà chưa lần thử khung nào phục vụ (issue #271). Cửa sổ ẩn lúc này thì lời xin thành
+    /// `redraw_deferred`: winit có thể không giao nó, hoặc giao lúc khung không present được.
+    redraw_in_flight: bool,
+    /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
+    exited: bool,
 }
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
@@ -45,7 +53,7 @@ pub(crate) struct Outcome {
 
 impl LoopState {
     /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
-    /// yêu cầu vẽ lại (atlas glyph vừa xoá).
+    /// yêu cầu vẽ lại (atlas glyph vừa xoá). Cửa sổ đang ẩn thì lời xin được giữ lại (xem `admit_redraw`).
     pub(crate) fn apply(
         &mut self,
         commands: &Commands,
@@ -55,11 +63,39 @@ impl LoopState {
         if let Some(mode) = commands.mode {
             self.mode = mode;
         }
+        self.exited |= commands.exit;
         let continuous = self.wants_continuous_frame(drawable);
+        let wanted = commands.redraw || needs_redraw || continuous;
         Outcome {
-            request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
+            request_redraw: !commands.exit && self.admit_redraw(wanted, drawable),
             exit: commands.exit,
         }
+    }
+
+    /// Có xin winit một khung bây giờ không. Cửa sổ thu nhỏ hoặc bị che thì khung không present nên không gì chặn nhịp: app
+    /// xin khung ở mỗi `RedrawRequested` sẽ quay bận CPU (issue #229). Khi đó mọi lời xin gộp thành MỘT lời, giữ tới lúc hiện
+    /// lại: lần gọi kế tiếp với cửa sổ vẽ được (sau `Resized`), hoặc `set_occluded(false)`.
+    pub(crate) fn admit_redraw(&mut self, wanted: bool, drawable: bool) -> bool {
+        let wanted = wanted || self.redraw_deferred;
+        // `drawable` chưa đủ: cửa sổ `Custom` thu nhỏ trên Windows vẫn có cỡ khác 0.
+        let visible = drawable && !self.occluded && !self.minimized;
+        self.redraw_deferred = wanted && !visible;
+        self.redraw_in_flight |= wanted && visible;
+        wanted && visible
+    }
+
+    /// Lần thử khung của một `RedrawRequested` vừa kết thúc với `outcome`. Gọi TRƯỚC `apply` của cùng sự kiện.
+    /// Lần thử bị bỏ vì cửa sổ ẩn không phục vụ lời xin nào. Khi đó chỉ nhớ, KHÔNG xin lại: tin báo ẩn có thể chưa tới, xin
+    /// ngay thì vòng lặp quay bận.
+    pub(crate) fn frame_attempted(&mut self, outcome: FrameAttemptOutcome) {
+        if outcome != FrameAttemptOutcome::SkippedHidden {
+            self.redraw_in_flight = false;
+        }
+    }
+
+    /// Ứng dụng đã gọi `exit` ở một sự kiện trước: không phát thêm sự kiện nào cho nó.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.exited
     }
 
     pub(crate) fn is_continuous(&self) -> bool {
@@ -74,11 +110,23 @@ impl LoopState {
         self.surface_stalled = stalled;
     }
 
-    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    /// Cửa sổ đang bị che hoặc thu nhỏ.
+    pub(crate) fn is_hidden(&self) -> bool {
+        self.occluded || self.minimized
+    }
+
+    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần xin một khung: đá lại vòng vẽ liên tục, hoặc trả
+    /// lời xin đã giữ lúc ẩn (cửa sổ còn thu nhỏ thì giữ tiếp).
     pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
         self.occluded = occluded;
         self.track_hidden(now);
-        !occluded && self.mode == RedrawMode::Continuous
+        if occluded {
+            return false;
+        }
+        let deferred = !self.minimized && std::mem::take(&mut self.redraw_deferred);
+        let resume = deferred || self.mode == RedrawMode::Continuous;
+        self.redraw_in_flight |= resume;
+        resume
     }
 
     /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không, lúc `now`.
@@ -90,6 +138,7 @@ impl LoopState {
     fn track_hidden(&mut self, now: Instant) {
         if self.occluded || self.minimized {
             self.hidden_since.get_or_insert(now);
+            self.redraw_deferred |= std::mem::take(&mut self.redraw_in_flight);
         } else {
             self.hidden_since = None;
         }
@@ -116,6 +165,19 @@ impl LoopState {
         }
         // Tràn `Instant` (không xảy ra với 30 giây) thì mốc là "không bao giờ" như `memory_pressure`.
         self.hidden_since?.checked_add(HIDDEN_LONG)
+    }
+
+    /// Mốc chuông của luồng ngoài phải reo (Windows, lúc winit chạy vòng lặp riêng): sớm hơn giữa hẹn của app và
+    /// `hidden_wakeup`. `None` khi app đã `exit`: không còn ai lấy hẹn ra, nên mốc quá hạn sẽ làm chuông reo mãi.
+    pub(crate) fn alarm_deadline(
+        &self,
+        timer: Option<Instant>,
+        applied: MemoryPressure,
+    ) -> Option<Instant> {
+        if self.exited {
+            return None;
+        }
+        timer.into_iter().chain(self.hidden_wakeup(applied)).min()
     }
 
     /// Đồng bộ bộ hẹn giờ "ẩn lâu" với sổ lúc `now`. Mọi callback của vòng lặp chạm tới trạng thái
@@ -201,6 +263,8 @@ pub(crate) struct Commands {
     pub(crate) clipboard_write: Option<PendingWrite>,
     /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
     pub(crate) clipboard_read: bool,
+    /// Lệnh cửa sổ (`Context::window_command`, lần gọi cuối thắng).
+    pub(crate) window: Option<WindowCommand>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải

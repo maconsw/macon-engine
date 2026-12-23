@@ -151,13 +151,13 @@ class Machine:
             t.dmg = 1
 
     def gpu_done(self):
-        """GPU xong mọi submit; engine CHƯA biết. Byte chỉ về ở `poll`."""
+        """GPU xong mọi submit và callback của chúng đã chạy; engine CHƯA biết. Byte chỉ về ở `poll`."""
         self.done = self.issued
         if self.mut == 'done_is_processed':
             self.poll()
 
     def poll(self):
-        """Engine rút tiến độ GPU rồi bảo trì sổ, không chờ."""
+        """Engine đọc ô tiến độ rồi bảo trì sổ, không chờ (`TextureStore::drain_progress`)."""
         self.noted = self.noted or self.lost
         done = 10 ** 9 if self.lost else self.done
         if self.pending or self.mut != 'upload_only_with_release':

@@ -20,6 +20,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --locked
 cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
 Job `boundaries`:

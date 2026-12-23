@@ -3,10 +3,11 @@
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
+//! - `backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).
 //! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
-//! - `image` (WP-IMG i1, thuần CPU, chưa nối vào bộ vẽ): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance.
+//! - `image` (WP-IMG): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance; pipeline và sampler của ảnh.
 //! - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và
 //!   chỉ số).
 //! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
@@ -42,11 +43,15 @@
 //! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
 //!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
 //!   gian và attachment rảnh).
+//! - `service` (WP-T3 t3e): `ResourceService` cho `Gpu`, để `Context` của cửa sổ gọi được kho texture;
+//!   `service_tests` (chỉ test): ma trận trạng thái × lời gọi của hợp đồng.
+//! - `window_texture_tests` (chỉ test, WP-T3): kho texture trên đường cửa sổ: đầu lần thử vẽ (phân giải rồi lấy damage).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
 
 mod admit;
+mod backend;
 mod batch;
 mod blur_plan;
 mod clip;
@@ -84,6 +89,9 @@ mod recovery;
 mod retained;
 mod samples;
 mod scope;
+mod service;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod service_tests;
 mod shadow;
 mod surface;
 mod target;
@@ -96,12 +104,17 @@ mod unpremultiply;
 mod window_fault_tests;
 #[cfg(test)]
 mod window_msaa_tests;
+#[cfg(test)]
+mod window_recovery_tests;
+#[cfg(test)]
+mod window_texture_tests;
 
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]
 pub(crate) use admit::log as admit_log;
 #[cfg(test)]
 pub(crate) use admit::probe as admit_probe;
+pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::{PlanFault, set_test_blit_tint};
@@ -134,11 +147,13 @@ pub(crate) use retained::{
 // Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
-pub(crate) use surface::Renderer;
+pub(crate) use surface::{Card, CreateError, Renderer};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
 pub(crate) use targets::require_msaa;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use textures::Observed;
 
 /// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
 /// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).
