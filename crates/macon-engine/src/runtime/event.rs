@@ -359,6 +359,9 @@ pub enum PlatformEvent {
     /// kết quả khác `Success { presented: true }` (tránh nhiễu mỗi khung). Sự kiện này KHÔNG tự gây khung
     /// mới: lệnh vẽ trong lúc xử lý nó chỉ hẹn một `RedrawRequested`; đừng vẽ lại vô điều kiện mỗi lần
     /// nhận `Frame` (sẽ thành vòng lặp của chính ứng dụng).
+    ///
+    /// Khung chỉ chờ GPU trả byte của texture đã huỷ thì engine tự thử lại: `ResourceExhausted` phát một lần, các lần thử lại
+    /// cũng phải chờ như vậy không phát thêm.
     Frame(FrameOutcome),
     /// Mức áp lực bộ nhớ đổi (ADR 0017 QĐ-12). Engine đã hạ/nâng hạn mức của sổ cái
     /// (`Context::memory_stats`) và đã cho cache của chính nó (chữ, pool viewport) đuổi về dưới hạn
