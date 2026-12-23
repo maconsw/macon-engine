@@ -191,3 +191,5 @@ mod cache_tests;
 mod generation_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod weight_tests;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::footprint::{ALLOC_OVERHEAD, base_bytes, placed_built, placed_bytes, stops_built};
-use super::{FontFamily, Span, TextLayout, TextStyle};
+use super::{FontFamily, FontStyle, FontWeight, Span, TextLayout, TextStyle};
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger, Reservation};
 
 /// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
@@ -131,6 +131,8 @@ pub(super) struct LayoutKey<'a> {
     spans: &'a [Span],
     size: u32,
     family: FontFamily,
+    weight: FontWeight,
+    style: FontStyle,
     max_width: Option<u32>,
     scale: u32,
     hash: u64,
@@ -143,6 +145,8 @@ impl<'a> LayoutKey<'a> {
             spans,
             size: style.size.to_bits(),
             family: style.family,
+            weight: style.weight,
+            style: style.style,
             max_width: style.max_width.map(f32::to_bits),
             scale: scale.to_bits(),
             hash: 0,
@@ -173,6 +177,7 @@ impl<'a> LayoutKey<'a> {
         h.write_u8(0xff);
         h.write_u32(self.size);
         std::mem::discriminant(&self.family).hash(&mut h);
+        h.write_u64(face_bits(Some(self.weight), Some(self.style)));
         match self.max_width {
             Some(w) => h.write_u64(u64::from(w) | 1 << 32),
             None => h.write_u64(0),
@@ -183,6 +188,7 @@ impl<'a> LayoutKey<'a> {
             h.write_usize(span.range.start);
             h.write_usize(span.range.end);
             h.write_u64(span.size.map_or(0, |s| u64::from(s.to_bits()) | 1 << 32));
+            h.write_u64(face_bits(span.weight, span.style));
             if let Some(c) = span.color {
                 h.write_u64(1);
                 for v in [c.r, c.g, c.b, c.a] {
@@ -196,12 +202,21 @@ impl<'a> LayoutKey<'a> {
     }
 }
 
+/// Độ đậm và kiểu nghiêng gói vào một từ để băm; `None` khác mọi giá trị có thật.
+fn face_bits(weight: Option<FontWeight>, style: Option<FontStyle>) -> u64 {
+    let weight = weight.map_or(0, |w| u64::from(w.value()));
+    let style = style.map_or(0, |s| s as u64 + 1);
+    weight << 8 | style
+}
+
 /// Hai danh sách span bằng nhau (số thực so theo bit, như khi băm).
 fn same_spans(a: &[Span], b: &[Span]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
             x.range == y.range
                 && x.size.map(f32::to_bits) == y.size.map(f32::to_bits)
+                && x.weight == y.weight
+                && x.style == y.style
                 && x.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
                     == y.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
         })
@@ -212,6 +227,8 @@ fn same_spans(a: &[Span], b: &[Span]) -> bool {
 struct Entry {
     size: u32,
     family: FontFamily,
+    weight: FontWeight,
+    style: FontStyle,
     max_width: Option<u32>,
     layout: TextLayout,
     /// Byte đã tính vào bộ đếm (và vào sổ cái nếu có): phần đã shape, phần cố định, phần lười đã thấy.
@@ -231,6 +248,8 @@ impl Entry {
         Self {
             size: key.size,
             family: key.family,
+            weight: key.weight,
+            style: key.style,
             max_width: key.max_width,
             bytes: entry_bytes_of(&layout, placed, stops),
             placed_counted: placed.is_some(),
@@ -242,6 +261,8 @@ impl Entry {
     fn matches(&self, key: &LayoutKey<'_>) -> bool {
         self.size == key.size
             && self.family == key.family
+            && self.weight == key.weight
+            && self.style == key.style
             && self.max_width == key.max_width
             && self.layout.scale.to_bits() == key.scale
             && *self.layout.text == *key.text
