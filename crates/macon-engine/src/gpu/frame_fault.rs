@@ -36,6 +36,8 @@ pub(crate) enum Stage {
     Instances,
     /// Buffer paint (gradient, bản ghi path).
     Paint,
+    /// Uniform buffer của clip bo góc.
+    Clip,
     /// Buffer đỉnh hay chỉ số của path.
     Path,
     /// Ghi nội dung vào một buffer vừa tạo tốt (`batch::filled_buffer`): không map được.

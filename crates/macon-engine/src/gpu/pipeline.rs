@@ -1,12 +1,15 @@
 //! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích
 //! (pipeline riêng), path (lưới tam giác, WP-PATH) và quad có texture (atlas glyph, viewport). Mỗi hàm `create_*_pipeline` nhận số mẫu của đích
-//! (WP-MSAA 3.8); chủ của pipeline giữ các biến thể trong một bảng [`PerSamples`].
+//! (WP-MSAA 3.8); chủ của pipeline giữ các biến thể trong một bảng [`PerSamples`]. Tham số `clip` là layout của bản ghi clip
+//! bo góc: có thì hàm tạo biến thể nhân mặt nạ clip (WP-CLIP, `gpu/clip/pipelines.rs`), không thì pipeline thường.
 
+use std::borrow::Cow;
 #[cfg(test)]
 use std::cell::Cell;
 
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 
+use super::clip::pipelines::{CLIP_GROUP, CLIPPED_ENTRY, clipped_source};
 use super::targets::book::MSAA_SAMPLES;
 
 /// Blend của MỌI pipeline: nguồn premultiplied tuyến tính, `out = Cs + Cd·(1 − As)` trên cả RGB lẫn A.
@@ -97,19 +100,55 @@ fn multisample(samples: u32) -> wgpu::MultisampleState {
     }
 }
 
+/// Mã nguồn và entry fragment của một pipeline: nguyên văn, hoặc bản có mặt nạ clip khi `clipped`.
+fn fragment_source<'a>(
+    wgsl: &'a str,
+    entry: &'static str,
+    clipped: bool,
+) -> (Cow<'a, str>, &'static str) {
+    if !clipped {
+        return (wgsl.into(), entry);
+    }
+    let source = clipped_source(wgsl, entry);
+    debug_assert!(
+        source.is_some(),
+        "không sinh được biến thể clip của {entry}"
+    );
+    // Nguồn rỗng (không xảy ra, có test cho mọi shader) thành lỗi validation trong error scope của khung.
+    (source.unwrap_or_default().into(), CLIPPED_ENTRY)
+}
+
+/// Layout pipeline gồm `groups`, và layout bản ghi clip ở nhóm [`CLIP_GROUP`] nếu có.
+fn pipeline_layout(
+    device: &wgpu::Device,
+    label: &str,
+    groups: &[&wgpu::BindGroupLayout],
+    clip: Option<&wgpu::BindGroupLayout>,
+) -> wgpu::PipelineLayout {
+    let mut slots: Vec<_> = groups.iter().copied().map(Some).collect();
+    if clip.is_some() {
+        slots.resize(CLIP_GROUP as usize, None);
+        slots.push(clip);
+    }
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &slots,
+        ..Default::default()
+    })
+}
+
 pub(super) fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     samples: u32,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(include_str!("rect.wgsl"), "fs_main", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("rect"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("rect.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("rect"),
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, "rect", &[], clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -131,7 +170,7 @@ pub(super) fn create_rect_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -166,7 +205,8 @@ pub(super) fn paint_buffer_layout(device: &wgpu::Device) -> wgpu::BindGroupLayou
 }
 
 /// Mã nguồn module gradient: `rect.wgsl` nguyên văn rồi `paint_rect.wgsl` (dùng lại hàm SDF và góc quad).
-const PAINT_RECT_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"));
+pub(super) const PAINT_RECT_WGSL: &str =
+    concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"));
 
 /// Pipeline `paint_rect`: instance 64 B như hình màu đặc (`rect`, `paint` u32×4, viền, `params`), một
 /// storage buffer chỉ đọc ở fragment (buffer paint của lớp, layout [`paint_buffer_layout`]), cùng blend
@@ -176,16 +216,14 @@ pub(super) fn create_paint_rect_pipeline(
     format: wgpu::TextureFormat,
     samples: u32,
     paint_layout: &wgpu::BindGroupLayout,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(PAINT_RECT_WGSL, "fs_paint", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("paint rect"),
-        source: wgpu::ShaderSource::Wgsl(PAINT_RECT_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("paint rect"),
-        bind_group_layouts: &[Some(paint_layout)],
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, "paint rect", &[paint_layout], clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Uint32x4,
@@ -207,7 +245,7 @@ pub(super) fn create_paint_rect_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_paint"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -224,7 +262,7 @@ pub(super) fn create_paint_rect_pipeline(
 }
 
 /// Mã nguồn module path: `rect.wgsl`, `paint_rect.wgsl` rồi `path.wgsl` (dùng lại `paint_words`, `paint_f32`).
-const PATH_WGSL: &str = concat!(
+pub(super) const PATH_WGSL: &str = concat!(
     include_str!("rect.wgsl"),
     include_str!("paint_rect.wgsl"),
     include_str!("path.wgsl")
@@ -238,16 +276,14 @@ pub(super) fn create_path_pipeline(
     format: wgpu::TextureFormat,
     samples: u32,
     paint_layout: &wgpu::BindGroupLayout,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(PATH_WGSL, "fs_path", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("path"),
-        source: wgpu::ShaderSource::Wgsl(PATH_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("path"),
-        bind_group_layouts: &[Some(paint_layout)],
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, "path", &[paint_layout], clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x2,
         1 => Uint32,
@@ -267,7 +303,7 @@ pub(super) fn create_path_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_path"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -288,7 +324,8 @@ pub(super) fn create_path_pipeline(
 }
 
 /// Mã nguồn module bóng: `rect.wgsl` nguyên văn rồi `shadow.wgsl` (dùng lại hàm SDF và góc quad).
-const SHADOW_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("shadow.wgsl"));
+pub(super) const SHADOW_WGSL: &str =
+    concat!(include_str!("rect.wgsl"), include_str!("shadow.wgsl"));
 
 /// Pipeline `shadow` (WP-SHADOW): instance 96 B (6 × `vec4<f32>`, `shadow::shadow_instance`), không bind
 /// group, cùng blend premultiplied. Riêng với pipeline màu đặc để đường không dùng bóng giữ nguyên shader,
@@ -297,15 +334,14 @@ pub(super) fn create_shadow_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     samples: u32,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(SHADOW_WGSL, "fs_shadow", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow"),
-        source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("shadow"),
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, "shadow", &[], clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -329,7 +365,7 @@ pub(super) fn create_shadow_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_shadow"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -378,16 +414,14 @@ pub(super) fn create_textured_quad_pipeline(
     label: &str,
     wgsl: &str,
     samples: u32,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(wgsl, "fs_main", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[Some(bind_group_layout)],
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, label, &[bind_group_layout], clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -409,7 +443,7 @@ pub(super) fn create_textured_quad_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -463,16 +497,14 @@ pub(super) fn create_image_pipeline(
     format: wgpu::TextureFormat,
     layouts: [&wgpu::BindGroupLayout; 2],
     samples: u32,
+    clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
+    let (source, entry) = fragment_source(include_str!("image.wgsl"), "fs_image", clip.is_some());
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("image"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("image.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("image"),
-        bind_group_layouts: &layouts.map(Some),
-        ..Default::default()
-    });
+    let layout = pipeline_layout(device, "image", &layouts, clip);
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -494,7 +526,7 @@ pub(super) fn create_image_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_image"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,

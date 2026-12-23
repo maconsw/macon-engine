@@ -78,7 +78,7 @@ flowchart TD
      `gpu/text_render.rs`), viewport (`TargetPool::acquire` rồi dựng đệ quy một lớp con), clip, segment
      (`DamageTracker::enter`/`leave`), path (`add_path`, cache lưới ở `gpu/path.rs`), ảnh (`gpu/image.rs`). `Primitive::Layer` bị bỏ qua cả
      khối (WP-LAYER chưa vẽ lớp, mục 6). Primitive vẽ được (hình, bóng, chữ, viewport, path, ảnh) thêm instance vào
-     `BatchPlan` (`gpu/batch.rs`; `BatchPlan::push` gộp vào lượt trước nếu cùng loại và cùng scissor, bỏ qua khi
+     `BatchPlan` (`gpu/batch.rs`; `BatchPlan::push` gộp vào lượt trước nếu cùng loại, cùng scissor và cùng tập clip bo góc, bỏ qua khi
      số instance bằng 0) và ghi một lá damage. Clip và segment không tự vẽ: chúng duyệt đệ quy nội dung (`add_list`)
      với clip giao hoặc cùng clip. Bị bỏ qua chỉ ghi lá damage rỗng: `Primitive::Layer`, viewport không đặt được hoặc
      vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
@@ -133,6 +133,7 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 | Bóng | `rect.wgsl` + `shadow.wgsl` | `SHADOW_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Ảnh | `image.wgsl` | `ImageState::ensure_pipeline` (`gpu/image.rs`), tạo lười |
 | Glyph, glyph màu | `text.wgsl`, `text_color.wgsl` | `TextRenderer::ensure_pipelines` (`gpu/text_render.rs`) |
+| Biến thể có clip bo góc của mọi hàng ở trên và của ghép viewport | shader gốc + `clip.wgsl` | `ClipPipelines::ensure` (`gpu/clip/pipelines.rs`), tạo lười ở lượt đầu có clip |
 | Ghép viewport | `blit.wgsl` | `TargetPool::ensure_pipeline` (`gpu/targets.rs`) |
 | Pass cuối bề mặt `PostMultiplied` | `unpremultiply.wgsl` | `PostMultipliedOutput::new` (`gpu/unpremultiply.rs`) |
 
@@ -206,9 +207,9 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Gradient tuyến tính, xuyên tâm | Hoạt động | Cho hình chữ nhật và path; chữ và viền chưa | `tests/offscreen/paint.rs`, `src/offscreen/paint_tests.rs`; SDK "Gradient"; `changes/WP-GRAD.md` |
 | Bóng ngoài, bóng trong | Hoạt động | Chỉ hình chữ nhật, giải tích trong shader | `src/offscreen/shadow_tests.rs`, `src/gpu/shadow/tests.rs`; SDK "Bóng"; `changes/WP-SHADOW.md` |
 | Path (tô, nét) | Hoạt động | `PathPrimitive::fill`/`stroke`, `push_path`; tessellate trên CPU, vẽ bằng `path.wgsl` | `tests/offscreen/path_random.rs`, `src/offscreen/path_tests.rs`; SDK "Path"; `changes/WP-PATH.md` |
-| Ảnh (`Primitive::Image`, WP-IMG) | Một phần | Vùng nguồn, `Linear`/`Nearest`, opacity; chỉ texture của `OffscreenRenderer`; damage theo texture và đường cửa sổ chưa có | `tests/image.rs` (golden 1x đến 2x); SDK mục 4; `changes/WP-IMG.md` |
+| Ảnh (`Primitive::Image`, WP-IMG) | Một phần | Vùng nguồn, `Linear`/`Nearest`, opacity; damage theo texture; cửa sổ, headless và offscreen; đường cửa sổ chưa kiểm tay | `tests/image.rs` (golden 1x đến 2x); ví dụ `image_window`; SDK mục 4; `changes/WP-IMG.md` |
 | Chữ | Hoạt động, một phần cho emoji | Glyph màu CBDT, sbix, COLR v0; COLR v1 và SVG không vẽ (đếm `glyphs_unsupported`) | `tests/text_layout.rs`, `tests/text_color.rs`; SDK mục 6 |
-| Clip | Một phần | `ClipShape` chỉ có hình chữ nhật (scissor); bo góc và path chưa | `tests/clip.rs`; SDK mục 4 |
+| Clip | Một phần | `ClipShape::Rect` (scissor) và `RoundedRect` (scissor + mặt nạ trong shader); theo path chưa | `tests/clip.rs`, `src/offscreen/clip_tests.rs`; SDK mục 4; `changes/WP-CLIP.md` |
 | Viewport | Hoạt động | Viewport lồng bị bỏ và được đếm | `tests/viewport_text.rs`, `src/offscreen/scene_pool_tests.rs`; SDK mục 4 |
 | Segment và damage (E-D1, E-D2) | Chỉ báo | Damage báo qua `FrameStats`, khung vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
 | Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; mới có đường D và F (E-D3a), chưa có vẽ một phần (E-D3b) | `tests/offscreen/rt1_ab.rs`, `src/offscreen/retained_tests.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
