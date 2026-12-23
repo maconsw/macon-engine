@@ -28,6 +28,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::resource::Accounting;
+use crate::runtime::loop_state::Refusal;
 use crate::text::TextSystem;
 
 /// Pass chia alpha cộng đích trung gian (tạo lười, thả khi bề mặt đổi cỡ).
@@ -228,14 +229,18 @@ impl PostMultipliedOutput {
         Some(view)
     }
 
-    /// Khung cỡ `size` vừa bị từ chối (`draw` trả `None`) có phải lỗi cứng không: vẫn không vừa trần kể cả khi byte của
-    /// texture đã huỷ về hết. `false` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
+    /// Khung cỡ `size` vừa bị từ chối (`draw` trả `None`) vì sao. `ForGood` là lỗi cứng: vẫn không vừa trần kể cả khi byte
+    /// của texture đã huỷ về hết. `WaitsForGpu` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
     /// được tính vào giới hạn lỗi liên tiếp làm vòng `Continuous` dừng (issue #281).
-    pub(super) fn refused_for_good(&self, gpu: &Gpu, size: (u32, u32)) -> bool {
+    pub(super) fn refusal(&self, gpu: &Gpu, size: (u32, u32)) -> Refusal {
         let pending = gpu.textures.pending_release();
         let held = gpu.gpu_bytes_held().saturating_sub(pending);
         let bytes = staging_bytes(self.bytes_per_pixel, size);
-        gpu.acct.gpu_over_budget(held.saturating_add(bytes))
+        if gpu.acct.gpu_over_budget(held.saturating_add(bytes)) {
+            Refusal::ForGood
+        } else {
+            Refusal::WaitsForGpu
+        }
     }
 
     /// Một khung lên texture bề mặt `target` cỡ `size`: vẽ `list` (premultiplied) vào đích trung gian cùng

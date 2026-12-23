@@ -64,8 +64,8 @@ flowchart TD
 4. **Bề mặt.** `Renderer::render` (`gpu/surface.rs`) trả sớm nếu kích thước bằng 0 (`is_drawable`, `gpu/target.rs`)
    hoặc device đã mất. `Renderer::resize` cấu hình lại bề mặt nếu cần; chưa cấu hình được thì khung trả lỗi đó và không
    lấy texture (`unready_outcome`). Phần còn lại chạy trong `with_frame_scopes` (`gpu/scope.rs`: error scope validation
-   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` lấy texture
-   (`get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
+   và hết bộ nhớ quanh MỘT khung): `prepare_and_draw` giữ chỗ cho đích trung gian (bề mặt `PostMultiplied`) rồi mới lấy texture
+   (`acquire_within_budget`: khung không vừa ngân sách thì không lấy ảnh nào của swapchain; `get_current_texture`; lỗi thì `recovery_after`, `gpu/recovery.rs`; `Lost` thì `recover_surface` tạo lại bề mặt), vẽ bằng `Gpu::draw` (hoặc
    `PostMultipliedOutput::draw`, `gpu/unpremultiply.rs`, với bề mặt `PostMultiplied`) rồi `Gpu::submit_frame`.
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
@@ -91,7 +91,8 @@ flowchart TD
 6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung (khung bị từ chối trước đó vì đích
    trung gian `PostMultiplied` không vừa ngân sách thì `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả, đọc
    tiến độ rồi kiểm ngân sách lần cuối: byte vừa về đủ chỗ thì vẫn vẽ; chỉ còn thiếu byte đang chờ GPU thì lần từ chối
-   không tính vào giới hạn lỗi liên tiếp của `Continuous`), rồi
+   không tính vào giới hạn lỗi liên tiếp của `Continuous`, và vòng lặp tự hẹn khung sau, kể cả ở `OnDemand`:
+   `LoopState::frame_refused`), rồi
    `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
    `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
    (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
