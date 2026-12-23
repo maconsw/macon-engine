@@ -178,7 +178,8 @@ impl PostMultipliedOutput {
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
     /// có attachment nhiều mẫu rảnh (khung trước, `Msaa::X4`): thả chúng rồi kiểm lại (WP-MSAA 3.6, 3.7); ô rảnh khác
-    /// của pool giữ nguyên, như `Msaa::Off`. `None` nếu vẫn không vừa trần: không cấp phát gì.
+    /// của pool giữ nguyên, như `Msaa::Off`. `None` nếu vẫn không vừa trần: không cấp phát gì; byte của texture đã huỷ vẫn
+    /// được hẹn trả (`TextureStore::submit_release`), nên lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
         if let Some((texture, view)) = &self.staging
             && (texture.width(), texture.height()) == size
@@ -193,6 +194,7 @@ impl PostMultipliedOutput {
         };
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
         if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
+            gpu.textures.submit_release(&gpu.core.queue);
             return None;
         }
         #[cfg(test)]

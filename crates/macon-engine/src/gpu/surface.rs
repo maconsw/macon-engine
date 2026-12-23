@@ -16,12 +16,13 @@ use super::frame::{
     DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
     surface_failure_outcome,
 };
-use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
+use super::recovery::{MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
 use super::scope::{ScopeErrors, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
+use crate::runtime::resources::{ResourceService, TextureTurns};
 
 /// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
 /// (`frame_timer::FRAME_TIMER_SETS`).
@@ -30,6 +31,8 @@ pub(super) const FRAME_LATENCY: u32 = 2;
 /// Bề mặt của một cửa sổ cộng `Gpu` vẽ lên nó.
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
+    /// Tạo bề mặt mới cho cùng cửa sổ, khi bề mặt đang dùng bị `Lost` (W-9).
+    create_surface: Box<dyn Fn() -> Result<wgpu::Surface<'static>, String>>,
     config: wgpu::SurfaceConfiguration,
     /// Kích thước bề mặt đã cấu hình; `None` nếu chưa từng cấu hình (vd. tạo lúc đang minimized).
     configured: Option<(u32, u32)>,
@@ -58,7 +61,7 @@ impl Renderer {
     /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
     /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`).
     pub(crate) fn new(
-        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
     ) -> Result<Self, Error> {
@@ -67,9 +70,13 @@ impl Renderer {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let surface = instance
-            .create_surface(window)
-            .map_err(|e| Error::Surface(e.to_string()))?;
+        let surfaces = instance.clone();
+        let create_surface = Box::new(move || {
+            surfaces
+                .create_surface(window.clone())
+                .map_err(|e| e.to_string())
+        });
+        let surface = create_surface().map_err(Error::Surface)?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             ..Default::default()
@@ -96,6 +103,7 @@ impl Renderer {
         };
         let mut renderer = Self {
             surface,
+            create_surface,
             config,
             configured: None,
             last_frame_overflowed: false,
@@ -157,6 +165,16 @@ impl Renderer {
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
+    }
+
+    /// Bộ vẽ cho các lời gọi texture của `Context`.
+    pub(crate) fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
+        &mut self.gpu
+    }
+
+    /// Nguồn sự kiện texture của lượt phát.
+    pub(crate) fn texture_turns(&mut self) -> &mut dyn TextureTurns {
+        &mut self.gpu
     }
 
     /// Số liệu tài nguyên hiện tại.
@@ -225,6 +243,9 @@ impl Renderer {
                 FrameAttemptOutcome::SkippedHidden,
             );
         }
+        // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
+        // Damage chưa có người nhận (WP-IMG i3).
+        let _damage = self.gpu.open_texture_attempt();
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
         // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`acquire_permit`).
         self.resize(physical.0, physical.1);
@@ -239,7 +260,8 @@ impl Renderer {
         };
         let device = self.gpu.core.device.clone();
         let health = Arc::clone(&self.health);
-        // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ (KHÔNG bao `present`).
+        // Scope ĐỒNG BỘ bao lấy texture (và cấu hình lại khi bề mặt mất/lỗi thời), cấp phát và vẽ. `present` có scope riêng
+        // (`present_checked`), sau khi `settle_frame` đã xử lý tài nguyên của khung.
         let (step, errors) = with_counted_scopes(&device, &health, || {
             self.prepare_and_draw(permit, color, list, text_system, scale, physical)
         });
@@ -250,6 +272,7 @@ impl Renderer {
         let presented = step.is_ok();
         let mut early_attempt = FrameAttemptOutcome::Failed;
         let mut early_hard = false;
+        let mut present_failed = false;
         let outcome = match step {
             Err((early, surface, hard)) => {
                 early_hard = hard;
@@ -268,8 +291,16 @@ impl Renderer {
                 )
             }
             Ok(drawn) => {
+                let frame_errors = ScopeErrors {
+                    out_of_memory: errors.out_of_memory,
+                    validation,
+                };
+                let queue = &self.gpu.core.queue;
                 let started = self.gpu.times().then(Instant::now);
-                self.gpu.core.queue.present(drawn.frame);
+                let (errors, failed) = present_checked(&device, &health, frame_errors, || {
+                    queue.present(drawn.frame);
+                });
+                present_failed = failed;
                 if let Some(started) = started {
                     let now = Instant::now();
                     self.gpu.work.present_ns =
@@ -282,7 +313,7 @@ impl Renderer {
                 frame_after_draw(DrawReport {
                     lost: lost.as_deref(),
                     out_of_memory: errors.out_of_memory,
-                    validation: validation.as_deref(),
+                    validation: errors.validation.as_deref(),
                     held_over_budget: self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()),
                     retry,
                     overflowed: drawn.overflowed,
@@ -290,8 +321,10 @@ impl Renderer {
                 })
             }
         };
-        self.configured = configured_after_scope(self.configured, scope_failed);
-        let hard = scope_failed
+        // `present` lỗi: khung có thể không hiện, và bề mặt được cấu hình lại ở khung sau.
+        let frame_failed = scope_failed || present_failed;
+        self.configured = configured_after_scope(self.configured, frame_failed);
+        let hard = frame_failed
             || early_hard
             || (matches!(outcome, FrameOutcome::ResourceExhausted)
                 && self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()));
@@ -331,12 +364,23 @@ impl Renderer {
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
                 let recovery = recovery_after(&other, self.failed_frames);
-                if recovery.reconfigure {
-                    self.surface.configure(&self.gpu.core.device, &self.config);
-                }
+                let recovered =
+                    recover_surface(recovery, &mut self.surface, &self.create_surface, |new| {
+                        new.configure(&self.gpu.core.device, &self.config);
+                    });
                 let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
-                return Err((outcome, surface_attempt_outcome(&other), false));
+                return Err(match recovered {
+                    Ok(()) => (outcome, surface_attempt_outcome(&other), false),
+                    // Không tự xin khung: khung do app hay hệ thống xin sau sẽ thử tạo lại lần nữa.
+                    Err(e) => (
+                        FrameOutcome::GpuError(Error::Surface(format!(
+                            "the lost surface could not be recreated: {e}"
+                        ))),
+                        FrameAttemptOutcome::Failed,
+                        false,
+                    ),
+                });
             }
         };
         self.failed_frames = 0;
@@ -452,6 +496,12 @@ pub(super) fn window_gpu(
     let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: timestamps,
+        // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport giữ
+        // 8192 (`target::scene_texture_limit`).
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+            ..wgpu::Limits::default()
+        },
         ..Default::default()
     }))
     .map_err(|e| Error::Device(e.to_string()))?;
@@ -493,6 +543,19 @@ fn with_counted_scopes<T>(
     (value, errors)
 }
 
+/// Present khung có lỗi `frame`, trong scope riêng (W-12). Trả lỗi của cả khung lẫn `present` (lỗi của khung có trước nên
+/// đứng trước), và `present` có lỗi không. wgpu 31 bỏ trạng thái `Lost`/`Outdated` của `present`: lần lấy texture kế mới thấy.
+fn present_checked(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    frame: ScopeErrors,
+    present: impl FnOnce(),
+) -> (ScopeErrors, bool) {
+    let ((), errors) = with_counted_scopes(device, health, present);
+    let failed = errors != ScopeErrors::default();
+    (frame.then(errors), failed)
+}
+
 /// Chạy `build` (tạo đối tượng GPU của bộ vẽ) và đổi mọi lỗi GPU của nó thành `Err`. Error scope không đủ: lỗi
 /// `Internal` của wgpu (vd. driver không biên dịch được pipeline) chỉ tới lưới an toàn của `health`, còn mất device chỉ
 /// tới callback của nó. `health` phải đã gắn vào `device` (`attach_health`).
@@ -518,9 +581,10 @@ fn build_error(errors: &ScopeErrors, uncaptured: u64, lost: Option<&str>) -> Opt
             "GPU out of memory while creating the window renderer".into(),
         ));
     }
-    let detail = if let Some(reason) = lost {
-        format!("GPU device lost: {reason}")
-    } else if let Some(message) = &errors.validation {
+    if let Some(reason) = lost {
+        return Some(Error::DeviceLost(reason.to_owned()));
+    }
+    let detail = if let Some(message) = &errors.validation {
         format!("GPU validation error: {message}")
     } else if uncaptured > 0 {
         format!(
@@ -604,6 +668,23 @@ fn lost_outcome(lost: &str) -> FrameOutcome {
         lost: Some(lost),
         ..DrawReport::default()
     })
+}
+
+/// Chuẩn bị bề mặt cho lần thử sau theo `recovery`. Bề mặt cũ được thả ngay khi có bề mặt mới, trước khi cấu hình: một cửa sổ
+/// không nhận hai swapchain cùng lúc. `Err`: không tạo lại được, bề mặt cũ giữ nguyên.
+fn recover_surface<S>(
+    recovery: Recovery,
+    surface: &mut S,
+    create: impl FnOnce() -> Result<S, String>,
+    configure: impl FnOnce(&S),
+) -> Result<(), String> {
+    if recovery.recreate {
+        *surface = create()?;
+    }
+    if recovery.reconfigure {
+        configure(surface);
+    }
+    Ok(())
 }
 
 /// Khung đã vẽ xong nhưng chưa present.
@@ -968,7 +1049,7 @@ mod tests {
         let lost = health.lost_message();
         let first = idle.take(lost.as_deref());
         assert!(
-            matches!(&first, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("Destroyed")),
+            matches!(&first, Some(FrameOutcome::GpuError(Error::DeviceLost(m))) if m.contains("Destroyed")),
             "{first:?}"
         );
         assert_eq!(idle.take(lost.as_deref()), None, "chỉ phát một lần");
@@ -1005,7 +1086,7 @@ mod tests {
             FrameOutcome::NeedsRetry(crate::runtime::frame::RetryReason::SurfaceReconfigured);
         assert!(matches!(
             early_outcome(Some("lost"), false, None, retry.clone()),
-            FrameOutcome::GpuError(_)
+            FrameOutcome::GpuError(Error::DeviceLost(_))
         ));
         assert_eq!(early_outcome(None, false, None, retry.clone()), retry);
         assert_eq!(
@@ -1066,7 +1147,7 @@ mod tests {
         for configured in [None, size] {
             assert!(matches!(
                 unready_outcome(Some("gone"), configured, &mut None),
-                Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("gone")
+                Some(FrameOutcome::GpuError(Error::DeviceLost(m))) if m == "gone"
             ));
         }
     }
@@ -1187,6 +1268,133 @@ mod tests {
         assert!(!message.contains("uncaptured"), "{message}");
     }
 
+    /// W-12: lỗi GPU của `present` thành kết quả của chính khung đó, không chỉ ra stderr. Lỗi của khung, có trước, vẫn là
+    /// nguyên nhân được báo. Không có bề mặt thật: một lỗi validation thật của device đứng thay lỗi của `Queue::present`.
+    #[test]
+    fn a_present_error_is_reported_by_its_frame() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, _queue)) = super::super::unpremultiply::software_device() else {
+            return;
+        };
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        let broken = || {
+            let _ = device.create_sampler(&wgpu::SamplerDescriptor {
+                lod_min_clamp: -1.0,
+                ..Default::default()
+            });
+        };
+        let clean = ScopeErrors::default;
+        assert_eq!(
+            present_checked(&device, &health, clean(), || ()),
+            (clean(), false)
+        );
+        let (errors, failed) = present_checked(&device, &health, clean(), broken);
+        assert!(failed, "present lỗi mà không ai biết");
+        assert_eq!(health.uncaptured_count(), 0, "lỗi phải nằm trong scope");
+        let outcome = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+        assert!(
+            matches!(&outcome, Some(FrameOutcome::GpuError(Error::Device(m))) if m.contains("validation")),
+            "{outcome:?}"
+        );
+        // Lỗi không vào scope nào (`Internal` của wgpu) cũng tính.
+        let (errors, failed) = present_checked(&device, &health, clean(), || {
+            health.record_uncaptured("internal");
+        });
+        assert!(failed && errors.validation.is_some());
+
+        let own = ScopeErrors {
+            out_of_memory: false,
+            validation: Some("own".into()),
+        };
+        let (errors, failed) = present_checked(&device, &health, own, broken);
+        assert_eq!((errors.validation.as_deref(), failed), (Some("own"), true));
+    }
+
+    /// Điểm nối của W-12, kiểm bằng quét nguồn: `render` chỉ present qua `present_checked`, và một `present` lỗi làm khung là
+    /// lỗi cứng, bề mặt được cấu hình lại ở khung sau.
+    #[test]
+    fn render_checks_the_present() {
+        let code: String = super::super::non_test_lines(include_str!("surface.rs"))
+            .iter()
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect();
+        assert_eq!(code.matches("queue.present(").count(), 1);
+        let call = code
+            .find("=present_checked(&device,&health,")
+            .expect("lời gọi");
+        let present = code.find("queue.present(").expect("present");
+        let after = code.find("letframe_failed=scope_failed||present_failed;");
+        assert!(call < present && Some(present) < after);
+        assert!(code.contains("configured_after_scope(self.configured,frame_failed)"));
+        assert!(code.contains("lethard=frame_failed||early_hard"));
+    }
+
+    /// W-9: bề mặt `Lost` được tạo lại từ cửa sổ rồi mới cấu hình, và bề mặt cũ được thả TRƯỚC lần cấu hình đó (một cửa sổ
+    /// không nhận hai swapchain cùng lúc). Bề mặt giả ghi lại thứ tự việc làm.
+    #[test]
+    fn a_lost_surface_is_replaced_before_it_is_configured() {
+        type Log = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+        struct Fake(&'static str, Log);
+        impl Drop for Fake {
+            fn drop(&mut self) {
+                self.1.borrow_mut().push(format!("thả {}", self.0));
+            }
+        }
+        let run = |texture: wgpu::CurrentSurfaceTexture, created: bool| {
+            let log = Log::default();
+            let mut surface = Fake("cũ", log.clone());
+            let result = recover_surface(
+                recovery_after(&texture, 0),
+                &mut surface,
+                || {
+                    log.borrow_mut().push("tạo".into());
+                    let new = Fake("mới", log.clone());
+                    if created {
+                        Ok(new)
+                    } else {
+                        Err("no window".into())
+                    }
+                },
+                |s| log.borrow_mut().push(format!("cấu hình {}", s.0)),
+            );
+            let steps = log.borrow().join(", ");
+            (result, surface.0, steps)
+        };
+        use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Timeout};
+        assert_eq!(
+            run(Lost, true),
+            (Ok(()), "mới", "tạo, thả cũ, cấu hình mới".into())
+        );
+        let (failed, kept, steps) = run(Lost, false);
+        assert_eq!((failed, kept), (Err("no window".into()), "cũ"));
+        assert!(!steps.contains("cấu hình"), "{steps}");
+        assert_eq!(run(Outdated, true), (Ok(()), "cũ", "cấu hình cũ".into()));
+        assert_eq!(run(Timeout, true), (Ok(()), "cũ", String::new()));
+    }
+
+    /// Điểm nối của W-9, kiểm bằng quét nguồn: `prepare_and_draw` phục hồi qua `recover_surface` với chính hàm đã tạo bề mặt
+    /// lúc mở cửa sổ.
+    #[test]
+    fn a_lost_surface_is_recreated_from_the_window() {
+        let code: String = super::super::non_test_lines(include_str!("surface.rs"))
+            .iter()
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect();
+        assert_eq!(code.matches(".create_surface(").count(), 1);
+        assert!(code.contains("recover_surface(recovery,&mutself.surface,&self.create_surface,"));
+    }
+
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và
     /// `prepare_and_draw` là nơi DUY NHẤT lấy texture (kiểu `AcquirePermit` ép phần còn lại). Cấu hình và khung đều đếm lỗi
     /// không vào scope: `with_frame_scopes` chỉ được gọi trong `with_counted_scopes` và `build_checked`.
@@ -1251,7 +1459,10 @@ mod tests {
             crate::gpu::frame_fault::lose(&device, &health);
             Ok(())
         });
-        device_error(lost, "device lost");
+        assert!(
+            matches!(&lost, Err(Error::DeviceLost(m)) if m.contains("Destroyed")),
+            "{lost:?}"
+        );
     }
 
     /// Hết bộ nhớ là nguyên nhân gốc: thắng mất device và validation mà nó kéo theo.

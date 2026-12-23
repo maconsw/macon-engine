@@ -26,10 +26,16 @@
 //! có texture trong bản ghi. Ngoại lệ có chủ đích (Codex wpt2-r1 #1): texture tạo rồi huỷ giữa hai
 //! lần lấy chưa khung nào vẽ và không khung nào vẽ được nữa, nên lúc huỷ mọi mục của nó bị bỏ và
 //! không có mục huỷ. Với kho thật (kết quả GPU phân giải ngay trước khi lấy damage), bản ghi vì thế
-//! có tối đa `1 + MAX_OUTSTANDING_OPS` mục cho mỗi texture sống hoặc sống ở lần lấy trước, cộng một
-//! mục cho mỗi cập nhật có `apply` panic: không lớn theo số vòng tạo/huỷ. Huỷ là O(1) khấu hao
-//! (Codex wpt2-r2 #4): mục của texture ghi lần lấy damage nó sinh ra, và bản ghi là một `ByTexture`
-//! (bỏ mọi mục của một texture mà không quét bản ghi).
+//! không lớn theo số vòng tạo/huỷ. Huỷ là O(1) khấu hao (Codex wpt2-r2 #4): mục của texture ghi lần
+//! lấy damage nó sinh ra, và bản ghi là một `ByTexture` (bỏ mọi mục của một texture mà không quét bản
+//! ghi). Trần (WP-T3, D2): kết quả GPU phân giải được mà không cần khung nào, nên texture sống có quá
+//! `1 + MAX_OUTSTANDING_OPS` mục chưa lấy thì chỉ giữ mục mới nhất. Bên đọc chỉ cần tập texture có
+//! revision đổi, nên không mất thông tin nào nó dùng.
+//!
+//! # Hàng báo cáo (WP-T3, `changes/WP-T3.md` mục 4.3)
+//! Mỗi lần danh sách chờ của một texture về rỗng, texture vào hàng báo cáo nếu chưa có trong đó.
+//! `Textures::next_report` lấy từng báo cáo, mang trạng thái **lúc lấy**; texture lại `Pending` thì bỏ
+//! (lần phân giải sau báo lại), texture đã huỷ rời hàng ngay lúc huỷ. Phân giải không lấy damage.
 //!
 //! # Lưu trữ (ADR 0013 QĐ-3 (b))
 //! Đầu vào là `DecodedImage`: RGBA8, mã hoá sRGB, alpha thẳng. Texture lưu `Rgba8UnormSrgb`
@@ -51,7 +57,7 @@
 //! Cập nhật không đổi byte GPU; CPU tạm của nó là một grant chỉ có CPU, hoàn trả trong chính lời gọi
 //! ở mọi kết cục (kể cả panic).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use crate::error::Error;
@@ -87,7 +93,7 @@ impl TextureHandle {
 ///
 /// Lời gọi tạo/cập nhật kiểm phần CPU (kích thước, ngân sách, tay cầm), rồi làm việc GPU đồng bộ và
 /// lấy kết quả error scope của chính nó; trạng thái công khai chỉ đổi khi bộ vẽ công bố kết quả đó
-/// (offscreen: ở lần `render` kế tiếp).
+/// (offscreen: ở lần `render` hoặc `flush_resources` kế tiếp; bản `*_blocking` công bố ngay trong lời gọi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextureStatus {
@@ -180,13 +186,23 @@ impl TextureOp {
 /// nén (một lần `retain`) khi phần tử chết chiếm ít nhất nửa. Mỗi lần nén tốn O(độ dài) và bỏ ít nhất
 /// độ dài / 2 phần tử, mỗi phần tử bị bỏ tối đa một lần, nên tổng chi phí nén ≤ 2 × số lần ghi. Sau
 /// mọi thao tác: độ dài vật lý < 2 × số phần tử sống, hoặc bằng 0.
+///
+/// [`keep_last`](Self::keep_last) bỏ mọi phần tử của một texture trừ phần tử vừa ghi, cũng O(1) khấu
+/// hao: nó chỉ ghi vị trí phần tử đó làm **sàn** của texture. Vị trí chỉ đổi ở lần nén, và lần nén xoá
+/// mọi sàn. Nén ngay ở đó thì không O(1): một texture ghi liên tục cạnh N texture đứng yên phải duyệt
+/// cả N phần tử mỗi lần chạm trần.
 #[derive(Debug)]
 pub(crate) struct ByTexture<T> {
     items: Vec<(TextureHandle, T)>,
     /// Texture đã bỏ mà phần tử còn trong `items`.
     dead: HashSet<TextureHandle>,
-    /// Số phần tử của các texture trong `dead`.
+    /// Texture chỉ còn giữ các phần tử từ vị trí này trở đi trong `items`.
+    floors: HashMap<TextureHandle, usize>,
+    /// Số phần tử đã bỏ còn trong `items`: của texture trong `dead`, hoặc dưới sàn của texture.
     dead_items: usize,
+    /// Tổng số phần tử mà các lần nén đã duyệt (chỉ test: kiểm chi phí khấu hao).
+    #[cfg(test)]
+    scanned: usize,
 }
 
 impl<T> Default for ByTexture<T> {
@@ -194,7 +210,10 @@ impl<T> Default for ByTexture<T> {
         Self {
             items: Vec::new(),
             dead: HashSet::new(),
+            floors: HashMap::new(),
             dead_items: 0,
+            #[cfg(test)]
+            scanned: 0,
         }
     }
 }
@@ -214,6 +233,21 @@ impl<T> ByTexture<T> {
             return;
         }
         self.dead.insert(texture);
+        self.drop_items(count);
+    }
+
+    /// Giữ lại đúng phần tử vừa ghi, phải là của `texture`; `count` phần tử trước đó của nó (số người gọi
+    /// biết là còn trong danh sách) bị bỏ. O(1) khấu hao.
+    pub(crate) fn keep_last(&mut self, texture: TextureHandle, count: usize) {
+        debug_assert!(
+            self.items.last().is_some_and(|(last, _)| *last == texture),
+            "the item just pushed belongs to another texture"
+        );
+        self.floors.insert(texture, self.items.len() - 1);
+        self.drop_items(count);
+    }
+
+    fn drop_items(&mut self, count: usize) {
         self.dead_items += count;
         if self.dead_items * 2 >= self.items.len() {
             self.compact();
@@ -223,14 +257,24 @@ impl<T> ByTexture<T> {
     fn compact(&mut self) {
         if self.dead_items > 0 {
             let before = self.items.len();
-            let dead = &self.dead;
-            self.items.retain(|(texture, _)| !dead.contains(texture));
+            #[cfg(test)]
+            {
+                self.scanned += before;
+            }
+            let (dead, floors) = (&self.dead, &self.floors);
+            let mut at = 0;
+            self.items.retain(|(texture, _)| {
+                let above = floors.get(texture).is_none_or(|&floor| at >= floor);
+                at += 1;
+                above && !dead.contains(texture)
+            });
             debug_assert_eq!(
                 before - self.items.len(),
                 self.dead_items,
-                "the counts given to `remove` match the list"
+                "the counts given to `remove` and `keep_last` match the list"
             );
             self.dead = HashSet::new();
+            self.floors = HashMap::new();
             self.dead_items = 0;
         }
     }
@@ -244,6 +288,29 @@ impl<T> ByTexture<T> {
             .collect()
     }
 
+    /// Lấy ra mọi phần tử của `texture`, mà người gọi biết là có đúng `count` phần tử, theo thứ tự ghi; khác
+    /// [`remove`](Self::remove), `texture` còn ghi tiếp được. Duyệt từ cuối danh sách tới phần tử cũ nhất của nó.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn take_of(&mut self, texture: TextureHandle, count: usize) -> Vec<T>
+    where
+        T: Copy,
+    {
+        if count == 0 {
+            return Vec::new();
+        }
+        let of_texture = self.items.iter().rev().filter(|(t, _)| *t == texture);
+        let mut taken: Vec<T> = of_texture.take(count).map(|(_, item)| *item).collect();
+        taken.reverse();
+        self.floors.insert(texture, self.items.len());
+        self.drop_items(count);
+        taken
+    }
+
+    /// Không còn phần tử sống nào.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.len() == self.dead_items
+    }
+
     /// Số phần tử sống.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -254,6 +321,64 @@ impl<T> ByTexture<T> {
     #[cfg(test)]
     pub(crate) fn footprint(&self) -> usize {
         self.items.len()
+    }
+
+    /// Tổng số phần tử mà các lần nén đã duyệt.
+    #[cfg(test)]
+    pub(crate) fn scanned(&self) -> usize {
+        self.scanned
+    }
+}
+
+/// Hàng báo cáo của kho: texture vừa hết thao tác chờ, theo thứ tự phân giải. Mỗi texture có tối đa một
+/// báo cáo (chủ giữ cờ `queued`). Huỷ để lại bia mộ; hàng được nén khi bia mộ chiếm ít nhất nửa, nên độ
+/// dài vật lý < 2 × số báo cáo sống hoặc bằng 0, dù tạo rồi huỷ bao nhiêu lần mà không ai lấy.
+///
+/// Báo cáo có số thứ tự: một lượt phát dừng theo số của báo cáo cuối lúc nó bắt đầu, không theo số phần
+/// tử, vì ứng dụng huỷ texture giữa lượt làm hàng bị nén.
+#[derive(Debug, Default)]
+struct Reports {
+    items: VecDeque<(u64, TextureHandle)>,
+    dead: HashSet<TextureHandle>,
+    /// Số thứ tự của báo cáo ghi gần nhất.
+    last: u64,
+}
+
+impl Reports {
+    fn push(&mut self, texture: TextureHandle) {
+        self.last += 1;
+        self.items.push_back((self.last, texture));
+    }
+
+    /// Bỏ báo cáo của `texture`, đang có trong hàng.
+    fn remove(&mut self, texture: TextureHandle) {
+        self.dead.insert(texture);
+        self.compact();
+    }
+
+    fn compact(&mut self) {
+        if !self.dead.is_empty() && self.dead.len() * 2 >= self.items.len() {
+            let dead = std::mem::take(&mut self.dead);
+            self.items.retain(|(_, texture)| !dead.contains(texture));
+        }
+    }
+
+    /// Có báo cáo sống nào có số thứ tự > `after` không.
+    fn any_after(&self, after: u64) -> bool {
+        let newer = self.items.iter().rev().take_while(|(n, _)| *n > after);
+        newer.into_iter().any(|(_, t)| !self.dead.contains(t))
+    }
+
+    /// Báo cáo sống đầu tiên có số thứ tự ≤ `until`.
+    fn pop(&mut self, until: u64) -> Option<TextureHandle> {
+        while self.items.front().is_some_and(|&(n, _)| n <= until) {
+            let (_, texture) = self.items.pop_front()?;
+            if !self.dead.remove(&texture) {
+                self.compact();
+                return Some(texture);
+            }
+        }
+        None
     }
 }
 
@@ -574,9 +699,12 @@ struct TextureEntry<G> {
     /// Số lần [`Textures::take_damage`] đã chạy lúc tạo: bằng số hiện tại ⇔ texture tạo sau lần lấy
     /// damage trước (mọi mục damage của nó còn trong bản ghi).
     born: u64,
-    /// Số mục damage đã ghi cho texture từ lúc tạo (chỉ có nghĩa khi texture sinh sau lần lấy damage
-    /// trước: khi đó mọi mục đó còn trong bản ghi).
+    /// Số mục damage của texture còn giữ trong bản ghi, đếm từ lần lấy thứ `counted`; `counted` cũ hơn
+    /// [`Textures::takes`] thì không còn mục nào.
     records: usize,
+    counted: u64,
+    /// Texture đang có báo cáo trong hàng.
+    queued: bool,
     /// Định danh (revision) của mọi thao tác đã nhận còn chờ kết quả GPU, kể cả lần tạo.
     outstanding: Vec<u64>,
     /// Lỗi GPU đầu tiên của một thao tác (chỉ đổi trạng thái công khai; byte vẫn giữ).
@@ -614,7 +742,7 @@ impl Drop for AbandonOnUnwind<'_> {
 }
 
 /// Một lần chuyển trạng thái cần báo cho ứng dụng (một `PlatformEvent::TextureStatus`, WP-T3): danh
-/// sách thao tác chờ của texture vừa về rỗng.
+/// sách thao tác chờ của texture đã về rỗng. `status` là trạng thái lúc giá trị này được trả.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StatusChange {
     pub(crate) texture: TextureHandle,
@@ -698,6 +826,8 @@ pub(crate) struct Textures<G> {
     damage: ByTexture<ResourceDamage>,
     /// Số lần [`take_damage`](Self::take_damage) đã chạy.
     takes: u64,
+    /// Texture vừa hết thao tác chờ mà chưa ai lấy báo cáo ([`next_report`](Self::next_report)).
+    reports: Reports,
 }
 
 impl<G> Textures<G> {
@@ -710,6 +840,7 @@ impl<G> Textures<G> {
             ledger: ledger.id(),
             damage: ByTexture::default(),
             takes: 0,
+            reports: Reports::default(),
         }
     }
 
@@ -725,13 +856,22 @@ impl<G> Textures<G> {
     }
 
     /// Chỗ **duy nhất** nối revision vào damage: ghi `(texture, revision)` mỗi lần revision của
-    /// texture đổi (tạo, cập nhật được nhận, `Failed`, huỷ).
+    /// texture đổi (tạo, cập nhật được nhận, `Failed`, huỷ). Texture sống vượt `1 + MAX_OUTSTANDING_OPS`
+    /// mục chưa lấy thì chỉ giữ mục vừa ghi (D2: phân giải không cần khung, nên không có gì khác chặn nó).
     fn record(&mut self, texture: TextureHandle, revision: u64) {
         self.damage
             .push(texture, ResourceDamage { texture, revision });
         // Mục huỷ được ghi sau khi texture rời bảng: không cần đếm (texture không còn bị bỏ nữa).
         if let Ok(entry) = self.table.get_mut(texture.0) {
+            if entry.counted != self.takes {
+                entry.counted = self.takes;
+                entry.records = 0;
+            }
             entry.records += 1;
+            if entry.records > 1 + MAX_OUTSTANDING_OPS {
+                self.damage.keep_last(texture, entry.records - 1);
+                entry.records = 1;
+            }
         }
     }
 
@@ -761,11 +901,60 @@ impl<G> Textures<G> {
         self.damage.footprint()
     }
 
+    /// Tổng số mục mà các lần nén bản ghi damage đã duyệt (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn damage_scanned(&self) -> usize {
+        self.damage.scanned()
+    }
+
+    /// Số báo cáo sống và độ dài vật lý của hàng báo cáo (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn reports_len(&self) -> (usize, usize) {
+        let items = self.reports.items.len();
+        (items - self.reports.dead.len(), items)
+    }
+
     /// Đổi nội dung của `texture`: revision mới (bão hoà) và ghi damage cùng lúc.
     fn bump(&mut self, texture: TextureHandle) -> Result<u64, Error> {
         let revision = self.table.bump_revision(texture.0)?;
         self.record(texture, revision);
         Ok(revision)
+    }
+
+    /// Mốc của hàng báo cáo lúc này: [`next_report`](Self::next_report) với mốc đó chỉ lấy các báo cáo đã
+    /// có, không lấy báo cáo sinh sau (E4).
+    pub(crate) fn report_mark(&self) -> u64 {
+        self.reports.last
+    }
+
+    /// Có báo cáo nào ghi sau mốc `after` không.
+    pub(crate) fn has_report_after(&self, after: u64) -> bool {
+        self.reports.any_after(after)
+    }
+
+    /// Lấy báo cáo kế tiếp tới mốc `until`, với trạng thái và revision **lúc này**. Texture lại `Pending`
+    /// thì báo cáo của nó bị bỏ: lần phân giải sau ghi báo cáo mới.
+    pub(crate) fn next_report(&mut self, until: u64) -> Option<StatusChange> {
+        while let Some(texture) = self.reports.pop(until) {
+            // Huỷ gỡ báo cáo của texture, nên tay cầm trong hàng luôn sống.
+            let Ok(entry) = self.table.get_mut(texture.0) else {
+                debug_assert!(false, "a destroyed texture kept its report");
+                continue;
+            };
+            entry.queued = false;
+            let status = entry.status();
+            if status == TextureStatus::Pending {
+                continue;
+            }
+            if let Ok(revision) = self.table.revision(texture.0) {
+                return Some(StatusChange {
+                    texture,
+                    status,
+                    revision,
+                });
+            }
+        }
+        None
     }
 
     /// Lấy và xoá bản ghi damage (đầu mỗi khung). Mỗi phần tử là một lần revision đổi, theo thứ tự.
@@ -849,6 +1038,8 @@ impl<G> Textures<G> {
             created,
             born: self.takes,
             records: 0,
+            counted: self.takes,
+            queued: false,
             outstanding: vec![created],
             failure: None,
             gpu,
@@ -979,6 +1170,9 @@ impl<G> Textures<G> {
         // và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
         let removed = self.table.remove(texture.0)?;
         let entry = removed.value;
+        if entry.queued {
+            self.reports.remove(texture);
+        }
         let born = (entry.born == self.takes).then_some(entry.records);
         self.record_destroy(texture, born, removed.revision);
         let ticket = match (entry.creation, committed) {
@@ -1004,8 +1198,9 @@ impl<G> Textures<G> {
     /// `op` là lần tạo thì grant commit (với **mọi** kết quả, không thể lỗi: kho vẫn giữ đối tượng
     /// GPU, mất device không chứng minh GPU chưa cấp bộ nhớ; byte giữ tới khi huỷ); lỗi đầu tiên được
     /// giữ để suy `Failed`. Danh sách chờ về rỗng ⇒ trả lần chuyển cần báo theo
-    /// [`TextureEntry::status`]: `Ready` (revision không đổi) hoặc `Failed` (revision +1, ghi damage).
-    /// Còn thao tác chờ ⇒ `None` (gộp: một sự kiện cho kết quả cuối).
+    /// [`TextureEntry::status`]: `Ready` (revision không đổi) hoặc `Failed` (revision +1, ghi damage),
+    /// và ghi texture vào hàng báo cáo nếu chưa có. Còn thao tác chờ ⇒ `None` (gộp: một sự kiện cho kết
+    /// quả cuối). Không lấy damage (D1).
     pub(crate) fn resolve(
         &mut self,
         op: TextureOp,
@@ -1030,6 +1225,9 @@ impl<G> Textures<G> {
             return None;
         }
         let status = entry.status();
+        if !std::mem::replace(&mut entry.queued, true) {
+            self.reports.push(texture);
+        }
         // Tay cầm vừa tra thành công nên hai lời gọi dưới đây không lỗi; `bump` bão hoà nên cạn
         // revision không làm mất sự kiện `Failed` (revision báo ra khi đó là `SATURATED_REVISION`, mà
         // bên dùng coi là luôn không hợp lệ).
@@ -1054,6 +1252,12 @@ impl<G> Textures<G> {
             bytes: entry.bytes,
             status: entry.status(),
         })
+    }
+
+    /// Số thao tác của `texture` còn chờ kết quả GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn pending_ops(&self, texture: TextureHandle) -> Result<usize, Error> {
+        self.table.get(texture.0).map(|e| e.outstanding.len())
     }
 
     /// Trạng thái của `texture`.

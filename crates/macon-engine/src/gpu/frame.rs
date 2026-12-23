@@ -107,7 +107,7 @@ pub(crate) struct DrawReport<'a> {
 /// bao giờ thử lại.
 pub(crate) fn frame_after_draw(report: DrawReport<'_>) -> FrameOutcome {
     if let Some(reason) = report.lost {
-        FrameOutcome::GpuError(Error::Device(format!("GPU device lost: {reason}")))
+        FrameOutcome::GpuError(Error::DeviceLost(reason.to_owned()))
     } else if report.out_of_memory {
         FrameOutcome::ResourceExhausted
     } else if let Some(message) = report.validation {
@@ -120,7 +120,8 @@ pub(crate) fn frame_after_draw(report: DrawReport<'_>) -> FrameOutcome {
 }
 
 /// Đổi kết quả khung offscreen (sau lần vẽ lại duy nhất) thành `Result`, giữ nguyên lỗi như trước:
-/// bỏ phần vượt ngân sách là `Error::Budget`; atlas không đủ chỗ hoặc lỗi GPU là `Error::Device`.
+/// bỏ phần vượt ngân sách là `Error::Budget`; atlas không đủ chỗ là `Error::Device`; lỗi GPU giữ
+/// nguyên loại của nó.
 pub(crate) fn offscreen_result(
     outcome: FrameOutcome,
     over_budget_dropped: u64,
@@ -234,11 +235,15 @@ mod tests {
 
     #[test]
     fn offscreen_passes_gpu_error_through() {
-        let e = Error::Device("device lost".into());
-        assert_eq!(
-            offscreen_result(FrameOutcome::GpuError(e.clone()), 0),
-            Err(e)
-        );
+        for e in [
+            Error::Device("validation".into()),
+            Error::DeviceLost("gone".into()),
+        ] {
+            assert_eq!(
+                offscreen_result(FrameOutcome::GpuError(e.clone()), 0),
+                Err(e)
+            );
+        }
     }
 
     #[test]
@@ -292,7 +297,7 @@ mod tests {
             overflowed: true,
             over_budget_dropped: 9,
         });
-        assert!(matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("gone")));
+        assert!(matches!(out, FrameOutcome::GpuError(Error::DeviceLost(ref m)) if m == "gone"));
         assert!(!out.wants_redraw());
     }
 
