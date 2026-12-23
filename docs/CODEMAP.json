@@ -6603,7 +6603,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 465
+        "unit": 466
       },
       "used_by": [
         "offscreen",
@@ -13450,7 +13450,7 @@
       ]
     }
   ],
-  "src_tests": 1645,
+  "src_tests": 1646,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
