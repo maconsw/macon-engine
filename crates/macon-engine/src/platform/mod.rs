@@ -508,6 +508,7 @@ impl<A: App> Runner<A> {
             let text = TextCounters::read(Some(&self.text), level);
             self.profiler
                 .finish(attempt_outcome, work, text, Instant::now);
+            self.loop_state.frame_attempted(attempt_outcome);
         }
         self.loop_state
             .set_surface_stalled(gfx.renderer.surface_stalled());
@@ -2229,11 +2230,62 @@ mod tests {
         state.set_minimized(false, now);
         assert!(!state.set_occluded(true, now));
         assert!(state.set_occluded(false, now), "hiện lại");
+        state.frame_attempted(FrameAttemptOutcome::Presented);
         assert!(!state.apply(&quiet, true, false).request_redraw, "một lần");
 
         // Ẩn mà không ai xin khung thì hiện lại không vẽ thừa.
         assert!(!state.set_occluded(true, now));
         assert!(!state.set_occluded(false, now));
+    }
+
+    /// Issue #271: lời xin đã giao cho winit lúc cửa sổ còn hiện, nhưng cửa sổ ẩn trước khi khung được vẽ. Nó phải còn khi
+    /// cửa sổ hiện lại, đúng một lần, dù `RedrawRequested` không tới, tới lúc đã ẩn, hay tới trước tin báo ẩn.
+    #[test]
+    fn a_redraw_request_accepted_just_before_hiding_is_kept() {
+        const SKIPPED: FrameAttemptOutcome = FrameAttemptOutcome::SkippedHidden;
+        let now = Instant::now();
+        let quiet = Commands::default();
+        // Lần thử bị bỏ (nếu có) xảy ra trước hay sau tin báo ẩn.
+        for (before, after) in [(false, false), (false, true), (true, false)] {
+            for minimize in [false, true] {
+                let case = format!("trước {before}, sau {after}, thu nhỏ {minimize}");
+                let mut state = LoopState::default();
+                let ask = commands(|c| c.redraw = true);
+                assert!(state.apply(&ask, true, false).request_redraw, "{case}");
+                if before {
+                    state.frame_attempted(SKIPPED);
+                    // Chưa biết là ẩn: xin lại ngay thì vòng lặp quay bận.
+                    assert!(!state.apply(&quiet, true, false).request_redraw, "{case}");
+                }
+                if minimize {
+                    state.set_minimized(true, now);
+                } else {
+                    assert!(!state.set_occluded(true, now), "{case}");
+                }
+                if after {
+                    state.frame_attempted(SKIPPED);
+                }
+                for _ in 0..10 {
+                    let asked = state.apply(&quiet, !minimize, false).request_redraw;
+                    assert!(!asked, "đang ẩn: {case}");
+                }
+                let resumed = if minimize {
+                    state.set_minimized(false, now);
+                    state.apply(&quiet, true, false).request_redraw
+                } else {
+                    state.set_occluded(false, now)
+                };
+                assert!(resumed, "hiện lại: {case}");
+                state.frame_attempted(FrameAttemptOutcome::Presented);
+                for _ in 0..10 {
+                    let asked = state.apply(&quiet, true, false).request_redraw;
+                    assert!(!asked, "một lần: {case}");
+                }
+                // Khung đã vẽ thì ẩn rồi hiện không vẽ thừa.
+                assert!(!state.set_occluded(true, now), "{case}");
+                assert!(!state.set_occluded(false, now), "{case}");
+            }
+        }
     }
 
     /// `exit` lúc Windows đang chạy vòng lặp kéo: hẹn quá hạn không còn được lấy ra, nên đặt chuông cho nó thì chuông reo

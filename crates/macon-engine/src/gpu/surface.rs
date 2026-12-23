@@ -889,12 +889,12 @@ fn should_configure(configured: Option<(u32, u32)>, target: (u32, u32), device_l
 }
 
 /// Số khung cứng liên tiếp sau một khung nữa (bão hoà, không tràn).
-fn next_hard_failures(previous: u32, hard: bool) -> u32 {
+pub(super) fn next_hard_failures(previous: u32, hard: bool) -> u32 {
     if hard { previous.saturating_add(1) } else { 0 }
 }
 
 /// Đủ khung cứng liên tiếp để vòng liên tục ngừng tự vẽ (một sự kiện bên ngoài vẫn gây khung mới).
-fn hard_failures_stalled(count: u32) -> bool {
+pub(super) fn hard_failures_stalled(count: u32) -> bool {
     count >= MAX_FRAME_RETRIES
 }
 

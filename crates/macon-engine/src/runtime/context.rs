@@ -151,8 +151,8 @@ impl Context<'_> {
     ///
     /// `Ok` nghĩa là engine đã nhận: texture là `Pending` cho tới khi engine phân giải kết quả GPU, sau khi `event` trả về
     /// và không cần vẽ khung nào. Kết quả tới bằng
-    /// [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus). Texture chưa vẽ được lên display
-    /// list.
+    /// [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus). Vẽ texture bằng
+    /// `Primitive::Image`.
     ///
     /// Lời gọi nhân alpha và ghi dữ liệu trên luồng gọi, nên ảnh lớn làm chậm luồng UI: hãy giải mã ở luồng nền, gửi
     /// [`DecodedImage`] về rồi gọi [`Proxy::wake`]. Khi thiếu ngân sách mà byte của texture đã huỷ đủ bù, hoặc khi dữ liệu
