@@ -39,7 +39,7 @@ Mục tiêu: tìm rò rỉ bộ nhớ và hành vi tài nguyên khi vẽ liên t
    ```
 5. Khác đã có: `examples/offscreen_threads` (nhiều luồng/renderer), `examples/benchmark` và `tail_spikes` (độ trễ, đuôi), `spikes/gpu-stress` (wgpu thuần).
 
-Thời lượng gợi ý: 10 phút cho mỗi lần chạy thường; 1 giờ cho kiểm trước phát hành. Số đo bên dưới chỉ 60-322 giây (chưa phải soak dài).
+Thời lượng gợi ý: 10 phút cho mỗi lần chạy thường; 1 giờ cho kiểm trước phát hành. Các số đo ngắn bên dưới (60-322 giây) chưa phải soak dài; lượt cửa sổ 8 giờ ghi ở mục riêng.
 
 ## Số đo (chạy lại ngày 2026-12-10, 23:33-23:42 giờ máy)
 
@@ -94,7 +94,7 @@ Về #283: mức tăng RSS ở đây thấp hơn lượt offscreen 8 giờ (86 M
 
 ## Thử `soak_window` trên Xvfb (home1, 2026-12-23)
 
-Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản sau đó (thêm trượt khi thu nhỏ hoặc ngừng trình khung) không chạy lại trên Xvfb; lượt trên cửa sổ thật ở mục dưới.
+Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản sau đó (thêm trượt khi thu nhỏ hoặc ngừng trình khung) không chạy lại trên Xvfb; lượt trên cửa sổ thật ở mục trên.
 
 | Lần chạy | Kết quả |
 |---|---|
