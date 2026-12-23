@@ -17,7 +17,7 @@ use super::frame::{
     surface_failure_outcome,
 };
 use super::recovery::{MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
-use super::scope::{ScopeErrors, with_frame_scopes};
+use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
@@ -77,6 +77,8 @@ pub(crate) struct Renderer {
     /// Tạo bề mặt mới cho cùng cửa sổ: khi bề mặt đang dùng bị `Lost` (W-9), hoặc khi ứng dụng chạy lại sau lúc bị treo.
     create_surface: Box<dyn Fn() -> Result<wgpu::Surface<'static>, String>>,
     config: wgpu::SurfaceConfiguration,
+    /// Định dạng của view vẽ khi khác định dạng bề mặt (chỉ web, `canvas_config`); `None`: view theo bề mặt.
+    view_format: Option<wgpu::TextureFormat>,
     /// Để hỏi khả năng của bề mặt vừa tạo lại.
     adapter: wgpu::Adapter,
     /// Bề mặt hỏng mà tạo lại nó không cứu được, dù device còn sống: phải thay cả bộ vẽ (`rebuild_reason`,
@@ -95,6 +97,8 @@ pub(crate) struct Renderer {
     deferred: Option<FrameOutcome>,
     /// Lỗi GPU lúc bắt đầu lần thử (`begin_attempt`); tính vào khung kế tiếp được vẽ.
     begin_errors: ScopeErrors,
+    /// Chỉ web: số lỗi không vào scope nào đã tính vào khung (`late_errors`).
+    seen_uncaptured: u64,
     /// Mất device đã báo ứng dụng chưa.
     loss: LossReport,
     /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
@@ -108,17 +112,29 @@ pub(crate) struct Renderer {
 impl Renderer {
     /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó; `msaa`
     /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
-    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`). `accept_software`: xem `check_card`.
+    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu_async`). `accept_software`: xem `check_card`.
+    ///
+    /// Chỉ native: chặn luồng gọi tới khi [`open`](Self::open) xong. Web gọi thẳng `open`.
     pub(crate) fn new(
         window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
         accept_software: bool,
     ) -> Result<Self, CreateError> {
-        // Xin adapter/device bằng `block_on` không chạy được trên web (ADR 0018, E-W1): báo lỗi thay vì panic.
+        // `block_on` không chạy được trên web (ADR 0018 QĐ-3): báo lỗi thay vì panic.
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
+        pollster::block_on(Self::open(window, size, msaa, accept_software))
+    }
+
+    /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
+    pub(crate) async fn open(
+        window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
+        size: (u32, u32),
+        msaa: Msaa,
+        accept_software: bool,
+    ) -> Result<Self, CreateError> {
         let instance = super::backend::wgpu_instance()?;
         let surfaces = instance.clone();
         let create_surface = Box::new(move || {
@@ -127,11 +143,13 @@ impl Renderer {
                 .map_err(|e| e.to_string())
         });
         let surface = create_surface().map_err(Error::Surface)?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| Error::NoAdapter(e.to_string()))?;
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| Error::NoAdapter(e.to_string()))?;
         let card = Card::of(&adapter.get_info());
         let on_card = |error| CreateError {
             error,
@@ -139,14 +157,23 @@ impl Renderer {
         };
         check_card(&card, accept_software).map_err(on_card)?;
         let health = Arc::new(GpuHealth::default());
-        let caps = surface.get_capabilities(&adapter);
+        let mut caps = surface.get_capabilities(&adapter);
+        if cfg!(target_arch = "wasm32") {
+            caps.formats = canvas_draw_formats(&caps.formats);
+        }
         let WindowGpu {
             gpu,
             format,
             alpha_mode,
             post,
-        } = window_gpu(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)
+        } = window_gpu_async(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)
+            .await
             .map_err(on_card)?;
+        let (format, view_format) = if cfg!(target_arch = "wasm32") {
+            canvas_config(format)
+        } else {
+            (format, None)
+        };
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -155,19 +182,21 @@ impl Renderer {
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: FRAME_LATENCY,
             alpha_mode,
-            view_formats: vec![],
+            view_formats: view_format.into_iter().collect(),
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let mut renderer = Self {
             surface: Some(surface),
             create_surface,
             config,
+            view_format,
             configured: None,
             last_frame_overflowed: false,
             failed_frames: 0,
             hard_failures: 0,
             deferred: None,
             begin_errors: ScopeErrors::default(),
+            seen_uncaptured: 0,
             loss: LossReport::default(),
             health,
             post,
@@ -353,6 +382,11 @@ impl Renderer {
         // Trước mọi đường trả sớm vì mất device: lần thử trên device đã mất vẫn phân giải texture và trả sổ (WP-T3 L3).
         // Damage của texture đã được đánh dấu cho khung này (WP-IMG i3).
         self.gpu.open_texture_attempt();
+        // Web: khung không có error scope (`with_frame_scopes`), nên lỗi của các khung trước tới đây.
+        if cfg!(target_arch = "wasm32") {
+            let late = late_errors(&self.health, &mut self.seen_uncaptured);
+            self.begin_errors = std::mem::take(&mut self.begin_errors).then(late);
+        }
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn). Cấu hình TRƯỚC khung,
         // trong scope riêng của `resize`: phải biết kết quả trước khi lấy texture (`acquire_permit`).
         self.resize(physical.0, physical.1);
@@ -502,9 +536,10 @@ impl Renderer {
             }
         };
         self.failed_frames = 0;
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: self.view_format,
+            ..Default::default()
+        });
         let over_before = self.gpu.acct.diagnostics.over_budget;
         let overflowed = match &mut self.post {
             None => self
@@ -579,6 +614,30 @@ fn surface_format(formats: &[wgpu::TextureFormat]) -> Result<wgpu::TextureFormat
         .ok_or_else(|| Error::Surface("surface reports no supported formats".into()))
 }
 
+/// Định dạng vẽ cho canvas của trình duyệt có `formats` (capabilities). WebGPU không liệt kê định dạng sRGB nào cho canvas,
+/// còn engine xuất màu tuyến tính và để đích tự mã hoá sRGB: vẽ qua view sRGB của cùng định dạng (`canvas_config`). Giữ
+/// thứ tự, nên định dạng trình duyệt ưu tiên vẫn đứng đầu.
+fn canvas_draw_formats(formats: &[wgpu::TextureFormat]) -> Vec<wgpu::TextureFormat> {
+    formats.iter().map(|f| f.add_srgb_suffix()).collect()
+}
+
+/// Canvas vẽ bằng `draw`: định dạng để cấu hình (bỏ sRGB, WebGPU không nhận nó ở canvas) và định dạng của view nếu khác.
+fn canvas_config(draw: wgpu::TextureFormat) -> (wgpu::TextureFormat, Option<wgpu::TextureFormat>) {
+    let canvas = draw.remove_srgb_suffix();
+    (canvas, (canvas != draw).then_some(draw))
+}
+
+/// Lỗi mà callback của device đã ghi vào `health` từ lần hỏi trước (`seen`), như lỗi validation của khung sắp vẽ. Chỉ web:
+/// native bắt lỗi bằng scope của chính khung.
+fn late_errors(health: &GpuHealth, seen: &mut u64) -> ScopeErrors {
+    let count = health.uncaptured_count();
+    let new = count - std::mem::replace(seen, count);
+    ScopeErrors {
+        out_of_memory: false,
+        validation: (new > 0).then(|| format!("{new} GPU error(s) reported by the browser")),
+    }
+}
+
 /// Khả năng của định dạng `format` trên `adapter`. Bản test có móc `NO_MSAA_FORMAT`: adapter coi như không có 4 mẫu ở
 /// đúng định dạng đó (adapter thật nào cũng có, WP-MSAA 3.1).
 fn surface_features(
@@ -605,7 +664,7 @@ thread_local! {
 /// dạng; `Msaa::Off` không hỏi gì. Rồi xin device, gắn `health`, tạo `Gpu` (định dạng không có số byte mỗi pixel bị
 /// từ chối ở đó, trước texture nào: 7.1, không có đường tính byte riêng cho cửa sổ), đặt số mẫu, và tạo pass chia
 /// alpha nếu bề mặt là `PostMultiplied`. Lỗi GPU lúc tạo hai thứ sau là `Err` (`build_checked`).
-pub(super) fn window_gpu(
+pub(super) async fn window_gpu_async(
     adapter: &wgpu::Adapter,
     formats: &[wgpu::TextureFormat],
     alpha_modes: &[wgpu::CompositeAlphaMode],
@@ -623,37 +682,58 @@ pub(super) fn window_gpu(
     // Profiler (ADR 0017 Q4): xin `TIMESTAMP_QUERY` khi adapter có, như offscreen; hồ sơ device của
     // ADR 0014 (mục 9.7) coi nó là feature tuỳ chọn. Không có thì `FrameStats::gpu` luôn `None`.
     let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: timestamps,
-        // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport giữ
-        // 8192 (`target::scene_texture_limit`).
-        required_limits: wgpu::Limits {
-            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
-            ..wgpu::Limits::default()
-        },
-        ..Default::default()
-    }))
-    .map_err(|e| Error::Device(e.to_string()))?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
+            // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport
+            // giữ 8192 (`target::scene_texture_limit`).
+            required_limits: wgpu::Limits {
+                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                ..wgpu::Limits::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| Error::Device(e.to_string()))?;
     attach_health(&device, health);
     let alpha_mode = choose_alpha_mode(alpha_modes);
     // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
     // texture nào (WP-MSAA 7.1).
     // `Gpu` nhận quyền sở hữu `device`; error scope cần một tay cầm riêng của cùng device.
     let scope_device = device.clone();
-    let (gpu, post) = build_checked(&scope_device, health, || {
+    let (gpu, post) = build_checked_async(&scope_device, health, || {
         let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
         gpu.set_msaa(msaa);
         let post = needs_unpremultiply(alpha_mode)
             .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
             .transpose()?;
         Ok((gpu, post))
-    })?;
+    })
+    .await?;
     Ok(WindowGpu {
         gpu,
         format,
         alpha_mode,
         post,
     })
+}
+
+/// `window_gpu_async` chặn luồng, cho test.
+#[cfg(test)]
+pub(super) fn window_gpu(
+    adapter: &wgpu::Adapter,
+    formats: &[wgpu::TextureFormat],
+    alpha_modes: &[wgpu::CompositeAlphaMode],
+    msaa: Msaa,
+    health: &Arc<GpuHealth>,
+) -> Result<WindowGpu, Error> {
+    pollster::block_on(window_gpu_async(
+        adapter,
+        formats,
+        alpha_modes,
+        msaa,
+        health,
+    ))
 }
 
 /// `with_frame_scopes` cộng lưới an toàn của `health`: lỗi `f` gây ra mà không vào scope nào thì tính như lỗi validation.
@@ -688,18 +768,28 @@ fn present_checked(
 /// Chạy `build` (tạo đối tượng GPU của bộ vẽ) và đổi mọi lỗi GPU của nó thành `Err`. Error scope không đủ: lỗi
 /// `Internal` của wgpu (vd. driver không biên dịch được pipeline) chỉ tới lưới an toàn của `health`, còn mất device chỉ
 /// tới callback của nó. `health` phải đã gắn vào `device` (`attach_health`).
-fn build_checked<T>(
+async fn build_checked_async<T>(
     device: &wgpu::Device,
     health: &GpuHealth,
     build: impl FnOnce() -> Result<T, Error>,
 ) -> Result<T, Error> {
     let uncaptured_before = health.uncaptured_count();
-    let (built, errors) = with_frame_scopes(device, build);
+    let (built, errors) = frame_scopes_async(device, build).await;
     let uncaptured = health.uncaptured_count() - uncaptured_before;
     match build_error(&errors, uncaptured, health.lost_message().as_deref()) {
         Some(error) => Err(error),
         None => built,
     }
+}
+
+/// `build_checked_async` chặn luồng, cho test.
+#[cfg(test)]
+fn build_checked<T>(
+    device: &wgpu::Device,
+    health: &GpuHealth,
+    build: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    pollster::block_on(build_checked_async(device, health, build))
 }
 
 /// Lỗi GPU lúc tạo bộ vẽ; `None` nếu sạch. Hết bộ nhớ đứng trước (như offscreen): nó kéo theo mất device hoặc lỗi
@@ -1517,6 +1607,46 @@ mod tests {
         assert!(!message.contains("uncaptured"), "{message}");
     }
 
+    /// Web (E-W1): canvas không có định dạng sRGB, nên vẽ qua view sRGB của định dạng trình duyệt ưu tiên; định dạng không có
+    /// bản sRGB (`Rgba16Float`) dùng thẳng, không cần view riêng.
+    #[test]
+    fn a_canvas_is_drawn_through_an_srgb_view() {
+        use wgpu::TextureFormat::{
+            Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float,
+        };
+        for (listed, canvas, view) in [
+            (
+                vec![Bgra8Unorm, Rgba8Unorm, Rgba16Float],
+                Bgra8Unorm,
+                Some(Bgra8UnormSrgb),
+            ),
+            (
+                vec![Rgba8Unorm, Bgra8Unorm],
+                Rgba8Unorm,
+                Some(Rgba8UnormSrgb),
+            ),
+            (vec![Rgba16Float], Rgba16Float, None),
+        ] {
+            let draw = surface_format(&canvas_draw_formats(&listed)).expect("định dạng");
+            assert_eq!(draw, view.unwrap_or(canvas));
+            assert_eq!(canvas_config(draw), (canvas, view));
+        }
+    }
+
+    /// Web (E-W1): mỗi lỗi mà device báo muộn làm hỏng đúng một khung, không lặp lại ở các khung sau.
+    #[test]
+    fn a_late_error_is_counted_once() {
+        let health = GpuHealth::default();
+        let mut seen = 0;
+        assert_eq!(late_errors(&health, &mut seen), ScopeErrors::default());
+        health.record_uncaptured("first");
+        health.record_uncaptured("second");
+        let errors = late_errors(&health, &mut seen);
+        assert!(!errors.out_of_memory);
+        assert!(errors.validation.is_some_and(|m| m.starts_with("2 GPU")));
+        assert_eq!(late_errors(&health, &mut seen), ScopeErrors::default());
+    }
+
     /// W-12: lỗi GPU của `present` thành kết quả của chính khung đó, không chỉ ra stderr. Lỗi của khung, có trước, vẫn là
     /// nguyên nhân được báo. Không có bề mặt thật: một lỗi validation thật của device đứng thay lỗi của `Queue::present`.
     #[test]
@@ -1733,7 +1863,7 @@ mod tests {
 
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và
     /// `prepare_and_draw` là nơi DUY NHẤT lấy texture (kiểu `AcquirePermit` ép phần còn lại). Cấu hình và khung đều đếm lỗi
-    /// không vào scope: `with_frame_scopes` chỉ được gọi trong `with_counted_scopes` và `build_checked`.
+    /// không vào scope: scope chỉ được mở trong `with_counted_scopes` và `build_checked_async`.
     #[test]
     fn render_checks_the_surface_before_acquiring() {
         let code = super::super::non_test_lines(include_str!("surface.rs"))
@@ -1742,7 +1872,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(code.matches(".get_current_texture()").count(), 1);
-        assert_eq!(code.matches("with_frame_scopes(").count(), 2);
+        assert_eq!(code.matches("with_frame_scopes(").count(), 1);
+        assert_eq!(code.matches("frame_scopes_async(").count(), 1);
         assert_eq!(code.matches("Ok(AcquirePermit(()))").count(), 1);
         let after = |from: usize, what: &str| {
             let at = code[from..].find(what);
