@@ -54,7 +54,7 @@ pub struct TextSystem {
     /// `true` khi hệ thống đọc font của hệ điều hành ([`TextSystem::new`]).
     has_system_fonts: bool,
     /// Số lần bố cục lấy từ bộ nhớ đệm (cộng dồn; profiler đọc hiệu hai thời điểm). Không nằm trong
-    /// `TextStats` vì struct đó chưa `#[non_exhaustive]` (ADR 0017 mục 1.3).
+    /// `TextStats`: số liệu cache chữ đi qua `MemoryStats` (ADR 0017).
     layout_cache_hits: u64,
     /// Thế hệ chữ: tăng đơn điệu mỗi khi bộ font/generic/dự phòng đổi (xem `bump_generation`).
     generation: u64,

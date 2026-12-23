@@ -6,7 +6,21 @@ use super::{FontMode, TextStyle, TextSystem};
 use crate::error::Error;
 
 /// Số glyph theo nguồn của một lần dàn chữ.
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng `GlyphReport::default()` rồi gán trường, không dùng struct
+/// literal; pattern phải có `..`.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::GlyphReport;
+///
+/// let _ = GlyphReport {
+///     glyphs: 3,
+///     missing: 0,
+///     fallback: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GlyphReport {
     /// Tổng số glyph.
     pub glyphs: usize,
@@ -17,7 +31,23 @@ pub struct GlyphReport {
 }
 
 /// Bộ đếm cộng dồn từ đường vẽ (`layout`); đọc bằng [`TextSystem::stats`].
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng `TextStats::default()` rồi gán trường, không dùng struct
+/// literal; pattern phải có `..`.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::TextStats;
+///
+/// let _ = TextStats {
+///     glyphs_missing: 0,
+///     glyphs_fallback: 0,
+///     font_bytes: 0,
+///     system_font_bytes: 0,
+///     shapes: 0,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextStats {
     /// Glyph thiếu hẳn, đã dàn để vẽ.
     pub glyphs_missing: u64,

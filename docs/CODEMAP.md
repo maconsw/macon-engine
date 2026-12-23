@@ -845,7 +845,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextLayout` (`src/text/layout.rs:164`): `glyph_report` L166, `size` L171, `line_count` L176
   - `TextSystem` (`src/text/layout.rs:308`): `measure` L315, `layout_text` L459
   - `TextSystem` (`src/text/mod.rs:72`): `new` L97, `deterministic` L114, `with_font_data` L130
-  - `TextSystem` (`src/text/report.rs:52`): `stats` L54, `validate` L64
+  - `TextSystem` (`src/text/report.rs:82`): `stats` L84, `validate` L94
   - `TextStyle` (`src/text/style.rs:46`): `new` L48, `with_max_width` L60, `with_family` L67, `with_weight` L74, `with_style` L81, `wrapped` L89, `family` L96
   - `FontWeight` (`src/text/style.rs:119`): `new` L145, `value` L156
 - `impl Trait for Type`:

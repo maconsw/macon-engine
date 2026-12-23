@@ -12401,17 +12401,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 52,
+          "line": 82,
           "methods": [
             {
               "class": "production",
-              "line": 54,
+              "line": 84,
               "name": "stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 64,
+              "line": 94,
               "name": "validate",
               "vis": "pub"
             }
