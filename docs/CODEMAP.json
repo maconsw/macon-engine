@@ -981,7 +981,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/lifecycle.rs",
@@ -1155,7 +1155,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/image_decode.rs",
@@ -1412,7 +1412,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/lifecycle.rs",
@@ -6626,7 +6626,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/image_decode.rs",
@@ -6961,7 +6961,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           }
         ],
         "unit": 75
@@ -7846,7 +7846,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           },
           {
             "file": "tests/lifecycle.rs",
@@ -8220,7 +8220,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 3
+            "tests": 4
           }
         ],
         "unit": 133
