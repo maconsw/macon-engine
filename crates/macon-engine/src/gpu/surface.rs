@@ -28,6 +28,48 @@ use crate::runtime::resources::{ResourceService, TextureTurns};
 /// (`frame_timer::FRAME_TIMER_SETS`).
 pub(super) const FRAME_LATENCY: u32 = 2;
 
+/// Card và backend mà một bộ vẽ chạy trên đó.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Card {
+    pub(crate) name: String,
+    pub(crate) backend: String,
+    /// Khe PCI, để phân biệt hai card cùng tên; rỗng nếu backend không cho biết.
+    pub(crate) bus: String,
+    /// Bộ vẽ phần mềm.
+    pub(crate) software: bool,
+}
+
+impl Card {
+    fn of(info: &wgpu::AdapterInfo) -> Self {
+        Self {
+            name: info.name.clone(),
+            backend: info.backend.to_string(),
+            bus: info.device_pci_bus_id.clone(),
+            software: info.device_type == wgpu::DeviceType::Cpu,
+        }
+    }
+}
+
+impl std::fmt::Display for Card {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({})", self.name, self.backend)
+    }
+}
+
+/// Không tạo được bộ vẽ cửa sổ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateError {
+    pub(crate) error: Error,
+    /// Card đã chọn, nếu đã tới bước đó.
+    pub(crate) card: Option<Card>,
+}
+
+impl From<Error> for CreateError {
+    fn from(error: Error) -> Self {
+        Self { error, card: None }
+    }
+}
+
 /// Bề mặt của một cửa sổ cộng `Gpu` vẽ lên nó.
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -57,26 +99,23 @@ pub(crate) struct Renderer {
     health: Arc<GpuHealth>,
     /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
     post: Option<PostMultipliedOutput>,
-    /// Tên adapter, để ghi nhật ký phục hồi.
-    adapter_name: String,
-    /// Adapter là bộ vẽ phần mềm.
-    software: bool,
+    card: Card,
     gpu: Gpu,
 }
 
 impl Renderer {
     /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó; `msaa`
     /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
-    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`). `accept_software`: xem `check_adapter`.
+    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`). `accept_software`: xem `check_card`.
     pub(crate) fn new(
         window: impl Into<wgpu::SurfaceTarget<'static>> + Clone + 'static,
         size: (u32, u32),
         msaa: Msaa,
         accept_software: bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, CreateError> {
         // Xin adapter/device bằng `block_on` không chạy được trên web (ADR 0018, E-W1): báo lỗi thay vì panic.
         if cfg!(target_arch = "wasm32") {
-            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surfaces = instance.clone();
@@ -91,12 +130,12 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
-        let adapter_info = adapter.get_info();
-        check_adapter(
-            adapter_info.device_type,
-            &adapter_info.name,
-            accept_software,
-        )?;
+        let card = Card::of(&adapter.get_info());
+        let on_card = |error| CreateError {
+            error,
+            card: Some(card.clone()),
+        };
+        check_card(&card, accept_software).map_err(on_card)?;
         let health = Arc::new(GpuHealth::default());
         let caps = surface.get_capabilities(&adapter);
         let WindowGpu {
@@ -104,7 +143,8 @@ impl Renderer {
             format,
             alpha_mode,
             post,
-        } = window_gpu(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)?;
+        } = window_gpu(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)
+            .map_err(on_card)?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -129,8 +169,7 @@ impl Renderer {
             loss: LossReport::default(),
             health,
             post,
-            software: adapter_info.device_type == wgpu::DeviceType::Cpu,
-            adapter_name: adapter_info.name,
+            card,
             adapter,
             surface_broken: None,
             gpu,
@@ -196,14 +235,9 @@ impl Renderer {
         self.gpu.take_over(handover);
     }
 
-    /// Đang vẽ bằng bộ vẽ phần mềm.
-    pub(crate) fn is_software(&self) -> bool {
-        self.software
-    }
-
-    /// Tên adapter đang dùng.
-    pub(crate) fn adapter_name(&self) -> &str {
-        &self.adapter_name
+    /// Card đang dùng.
+    pub(crate) fn card(&self) -> &Card {
+        &self.card
     }
 
     /// Lý do bộ vẽ này không vẽ được nữa và phải được thay: mất device, hoặc bề mặt hỏng hẳn.
@@ -492,12 +526,12 @@ pub(super) struct WindowGpu {
     pub(super) post: Option<PostMultipliedOutput>,
 }
 
-/// Có dùng adapter loại `device` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
+/// Có dùng `card` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
 /// lỗi khi liệt kê), khi đó chỉ còn bộ vẽ phần mềm: chưa nhận nó (`accept_software` là `false`) để lần thử sau gặp lại card.
-fn check_adapter(device: wgpu::DeviceType, name: &str, accept_software: bool) -> Result<(), Error> {
-    if device == wgpu::DeviceType::Cpu && !accept_software {
+fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
+    if card.software && !accept_software {
         return Err(Error::NoAdapter(format!(
-            "only the software adapter {name} is available"
+            "only the software adapter {card} is available"
         )));
     }
     Ok(())
@@ -1004,8 +1038,9 @@ mod tests {
     fn a_software_adapter_is_taken_only_when_accepted() {
         use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
         for device in [Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu] {
-            assert_eq!(check_adapter(device, "card", true), Ok(()), "{device:?}");
-            let refused = check_adapter(device, "card", false);
+            let card = Card::of(&wgpu::AdapterInfo::new(device, wgpu::Backend::Vulkan));
+            assert_eq!(check_card(&card, true), Ok(()), "{device:?}");
+            let refused = check_card(&card, false);
             assert_eq!(
                 matches!(refused, Err(Error::NoAdapter(_))),
                 device == Cpu,

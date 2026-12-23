@@ -18,7 +18,7 @@ use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
-use crate::gpu::Renderer;
+use crate::gpu::{CreateError, Renderer};
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
@@ -340,7 +340,7 @@ impl<A: App> Runner<A> {
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
-        let gpu = GpuSlot::new(self.create_renderer(&window, true)?);
+        let gpu = GpuSlot::new(self.create_renderer(&window, true).map_err(|e| e.error)?);
         Ok(Gfx { window, gpu })
     }
 
@@ -349,7 +349,7 @@ impl<A: App> Runner<A> {
         &self,
         window: &Arc<Window>,
         accept_software: bool,
-    ) -> Result<Renderer, Error> {
+    ) -> Result<Renderer, CreateError> {
         let size = self.frame.physical_size(&**window);
         let mut renderer = Renderer::new(
             window.clone(),
@@ -675,7 +675,7 @@ impl<A: App> GpuHost for WindowHost<'_, A> {
         self.event_loop.exiting()
     }
 
-    fn create(&mut self, accept_software: bool) -> Result<Renderer, Error> {
+    fn create(&mut self, accept_software: bool) -> Result<Renderer, CreateError> {
         let gfx = self
             .runner
             .state

@@ -5,7 +5,7 @@
 //! trait, nên thứ tự đó được test với bộ vẽ giả và đồng hồ ảo.
 
 use crate::error::Error;
-use crate::gpu::Renderer;
+use crate::gpu::{Card, CreateError, Renderer};
 use crate::resource::{Handover, ResourceBudget, ResourceStats};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::frame::FrameOutcome;
@@ -23,8 +23,7 @@ pub(super) trait WindowRenderer {
     fn take_over(&mut self, handover: &Handover);
     fn set_budget(&mut self, budget: ResourceBudget);
     fn stats(&self) -> ResourceStats;
-    fn is_software(&self) -> bool;
-    fn adapter_name(&self) -> &str;
+    fn card(&self) -> &Card;
     fn resources(&mut self) -> &mut (dyn ResourceService + 'static);
     fn texture_turns(&mut self) -> &mut dyn TextureTurns;
 }
@@ -54,12 +53,8 @@ impl WindowRenderer for Renderer {
         self.stats()
     }
 
-    fn is_software(&self) -> bool {
-        self.is_software()
-    }
-
-    fn adapter_name(&self) -> &str {
-        self.adapter_name()
+    fn card(&self) -> &Card {
+        self.card()
     }
 
     fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
@@ -78,8 +73,8 @@ pub(super) struct GpuSlot<R> {
     recovery: GpuRecovery,
     /// Phần chép sang bộ vẽ kế tiếp; chỉ có nghĩa khi `renderer` là `None`.
     handover: Handover,
-    /// Bộ vẽ gần nhất chạy trên card phần mềm: khi đó không có card thật nào để chờ.
-    software: bool,
+    /// Card của bộ vẽ gần nhất.
+    card: Card,
     /// Nhận các lời gọi texture khi `renderer` là `None`; giữ lý do mất bộ vẽ gần nhất.
     lost: LostGpu,
 }
@@ -87,7 +82,7 @@ pub(super) struct GpuSlot<R> {
 impl<R: WindowRenderer> GpuSlot<R> {
     pub(super) fn new(renderer: R) -> Self {
         Self {
-            software: renderer.is_software(),
+            card: renderer.card().clone(),
             renderer: Some(renderer),
             recovery: GpuRecovery::default(),
             handover: Handover::default(),
@@ -164,7 +159,7 @@ pub(super) trait GpuHost {
     /// Ứng dụng đang thoát.
     fn exiting(&self) -> bool;
     /// Tạo bộ vẽ mới cho cửa sổ. `accept_software`: chỉ còn card phần mềm cũng nhận.
-    fn create(&mut self, accept_software: bool) -> Result<Self::Renderer, Error>;
+    fn create(&mut self, accept_software: bool) -> Result<Self::Renderer, CreateError>;
     /// Phát một sự kiện; `true` nếu ứng dụng đã thoát.
     fn dispatch(&mut self, event: PlatformEvent) -> bool;
     fn request_frame(&mut self);
@@ -213,34 +208,37 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
     let Some(attempt) = slot.recovery.due(now) else {
         return;
     };
-    let accept_software = slot.software || attempt.last;
+    // Vốn chạy bằng card phần mềm thì không có card thật nào để chờ.
+    let accept_software = slot.card.software || attempt.last;
     let created = host.create(accept_software);
     let now = host.now();
     let Some(slot) = host.slot() else {
         return;
     };
     let number = attempt.number;
-    let reason = &slot.lost.reason;
+    let (reason, before) = (&slot.lost.reason, &slot.card);
     match created {
         Ok(mut renderer) => {
             eprintln!(
-                "macon-engine: GPU restored on {} at attempt {number} after: {reason}",
-                renderer.adapter_name()
+                "macon-engine: GPU restored on {} at attempt {number}, was {before}, after: {reason}",
+                renderer.card()
             );
             renderer.take_over(&slot.handover);
-            slot.software = renderer.is_software();
+            slot.card = renderer.card().clone();
             slot.renderer = Some(renderer);
             slot.recovery.restored(now);
             if !host.dispatch(PlatformEvent::GpuRestored) {
                 host.request_frame();
             }
         }
-        Err(error) => {
+        Err(CreateError { error, card }) => {
+            let tried = card.as_ref().map_or("no card".into(), Card::to_string);
             eprintln!(
-                "macon-engine: GPU recovery attempt {number} failed ({error}) after: {reason}"
+                "macon-engine: GPU recovery attempt {number} failed on {tried} ({error}), was {before}, after: {reason}"
             );
-            // Cấu hình không chạy được trên card này: thử lại cũng vậy, và không âm thầm hạ chất lượng.
-            let permanent = matches!(error, Error::Unsupported(_));
+            // Đúng card cũ mà không còn chạy được cấu hình này thì thử lại cũng vậy. Card khác thì card cũ có thể chỉ tạm vắng
+            // mặt: thử tiếp. Không trường hợp nào âm thầm hạ chất lượng.
+            let permanent = matches!(error, Error::Unsupported(_)) && card.as_ref() == Some(before);
             if slot.recovery.failed(permanent) {
                 host.dispatch(PlatformEvent::GpuUnavailable(error));
             }
@@ -267,7 +265,7 @@ mod tests {
         /// Bề mặt hỏng hẳn mà device còn sống.
         surface_broken: bool,
         reported: bool,
-        software: bool,
+        card: Card,
         budget: ResourceBudget,
         earlier: ResourceStats,
         textures: CpuTextures,
@@ -317,12 +315,8 @@ mod tests {
             .continuing(&self.earlier)
         }
 
-        fn is_software(&self) -> bool {
-            self.software
-        }
-
-        fn adapter_name(&self) -> &str {
-            "fake"
+        fn card(&self) -> &Card {
+            &self.card
         }
 
         fn resources(&mut self) -> &mut (dyn ResourceService + 'static) {
@@ -334,27 +328,41 @@ mod tests {
         }
     }
 
-    /// Card mà lần tạo kế tiếp gặp.
+    /// Điều mà lần tạo kế tiếp gặp.
     #[derive(Clone)]
-    enum Card {
+    enum Next {
+        /// Card thật lúc mở cửa sổ.
         Real,
         /// Chỉ thấy card phần mềm.
         Software,
         Fails(Error),
+        /// Hỏng sau khi đã chọn card này.
+        FailsOn(&'static str, Error),
+    }
+
+    fn card(name: &str) -> Card {
+        Card {
+            name: name.into(),
+            backend: "fake".into(),
+            bus: String::new(),
+            software: name == "software",
+        }
     }
 
     struct Host {
         slot: GpuSlot<FakeRenderer>,
         clock: ManualClock,
-        card: Card,
+        next: Next,
         log: Log,
         created: u32,
         exit_on: &'static str,
+        /// GPU mới mất ngay trong lúc ứng dụng nhận `GpuRestored`.
+        kills_gpu: bool,
         exited: bool,
     }
 
     impl Host {
-        fn new(card: Card) -> Self {
+        fn new(next: Next) -> Self {
             let log = Log::default();
             let mut host = Self {
                 slot: GpuSlot::new(FakeRenderer {
@@ -362,17 +370,22 @@ mod tests {
                     lost: false,
                     surface_broken: false,
                     reported: false,
-                    software: matches!(card, Card::Software),
+                    card: card(if matches!(next, Next::Software) {
+                        "software"
+                    } else {
+                        "real"
+                    }),
                     budget: ResourceBudget::default(),
                     earlier: ResourceStats::default(),
                     textures: CpuTextures::new(),
                     log: Rc::clone(&log),
                 }),
                 clock: ManualClock::new(),
-                card,
+                next,
                 log,
                 created: 1,
                 exit_on: "",
+                kills_gpu: false,
                 exited: false,
             };
             serve_gpu(&mut host);
@@ -415,13 +428,17 @@ mod tests {
             self.exited
         }
 
-        fn create(&mut self, accept_software: bool) -> Result<FakeRenderer, Error> {
+        fn create(&mut self, accept_software: bool) -> Result<FakeRenderer, CreateError> {
             self.log.borrow_mut().push("create".into());
-            let software = match self.card.clone() {
-                Card::Real => false,
-                Card::Software if accept_software => true,
-                Card::Software => return Err(Error::NoAdapter("software only".into())),
-                Card::Fails(error) => return Err(error),
+            let card = match self.next.clone() {
+                Next::Real => card("real"),
+                Next::Software if accept_software => card("software"),
+                Next::Software => return Err(Error::NoAdapter("software only".into()).into()),
+                Next::Fails(error) => return Err(error.into()),
+                Next::FailsOn(name, error) => {
+                    let card = Some(card(name));
+                    return Err(CreateError { error, card });
+                }
             };
             self.created += 1;
             Ok(FakeRenderer {
@@ -429,7 +446,7 @@ mod tests {
                 lost: false,
                 surface_broken: false,
                 reported: false,
-                software,
+                card,
                 budget: ResourceBudget::default(),
                 earlier: ResourceStats::default(),
                 textures: CpuTextures::new(),
@@ -452,6 +469,9 @@ mod tests {
                 other => panic!("sự kiện lạ: {other:?}"),
             };
             self.log.borrow_mut().push(name.into());
+            if self.kills_gpu && name == "GpuRestored" {
+                self.lose();
+            }
             self.exited |= name == self.exit_on;
             self.exited
         }
@@ -461,13 +481,13 @@ mod tests {
         }
     }
 
-    fn device_error() -> Card {
-        Card::Fails(Error::Device("not ready".into()))
+    fn device_error() -> Next {
+        Next::Fails(Error::Device("not ready".into()))
     }
 
     #[test]
     fn the_old_renderer_is_dropped_before_the_new_one_is_created() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         host.lose();
         serve_gpu(&mut host);
         assert_eq!(
@@ -480,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_loss_already_reported_by_a_frame_is_not_reported_again() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         host.lose();
         host.slot.renderer_mut().expect("có GPU").reported = true;
         serve_gpu(&mut host);
@@ -489,7 +509,7 @@ mod tests {
 
     #[test]
     fn waiting_texture_results_arrive_before_the_store_goes_away() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         for _ in 0..2 {
             host.slot
                 .resources()
@@ -511,7 +531,7 @@ mod tests {
             ]
         );
 
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         for _ in 0..2 {
             host.slot
                 .resources()
@@ -533,7 +553,7 @@ mod tests {
             host.slot.resources().create_texture(&pixel()),
             Err(Error::DeviceLost("gone".into()))
         );
-        host.card = Card::Real;
+        host.next = Next::Real;
         host.run(1);
         assert!(host.slot.resources().create_texture(&pixel()).is_ok());
     }
@@ -552,7 +572,7 @@ mod tests {
                 "1000 create"
             ]
         );
-        host.card = Card::Real;
+        host.next = Next::Real;
         assert_eq!(
             host.run(20),
             ["1000 create", "1000 GpuRestored", "1000 frame"],
@@ -572,15 +592,15 @@ mod tests {
         );
         host.slot.nudge(host.clock.now());
         assert_eq!(host.run(60), ["0 create"]);
-        host.card = Card::Real;
+        host.next = Next::Real;
         host.slot.nudge(host.clock.now());
         assert_eq!(host.run(60), ["0 create", "0 GpuRestored", "0 frame"]);
     }
 
     #[test]
     fn a_software_card_replaces_a_real_one_only_at_the_last_attempt() {
-        let mut host = Host::new(Card::Real);
-        host.card = Card::Software;
+        let mut host = Host::new(Next::Real);
+        host.next = Next::Software;
         host.lose();
         let seen = host.run(20);
         assert_eq!(seen.iter().filter(|e| e.ends_with("create")).count(), 5);
@@ -591,8 +611,9 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_configuration_is_not_retried() {
-        let mut host = Host::new(Card::Fails(Error::Unsupported("4x".into())));
+    fn an_unsupported_configuration_stops_at_once_only_on_the_same_card() {
+        let unsupported = |name| Next::FailsOn(name, Error::Unsupported("4x".into()));
+        let mut host = Host::new(unsupported("real"));
         host.lose();
         assert_eq!(
             host.run(20),
@@ -603,11 +624,47 @@ mod tests {
                 "0 Unavailable(unsupported)"
             ]
         );
+
+        // Card khác: card cũ có thể chỉ tạm vắng mặt.
+        let mut host = Host::new(unsupported("other"));
+        host.lose();
+        host.run(1);
+        host.next = Next::Real;
+        assert!(
+            host.run(1).contains(&"0 GpuRestored".into()),
+            "ở giây thứ 1"
+        );
+
+        let mut host = Host::new(unsupported("other"));
+        host.lose();
+        let seen = host.run(20);
+        assert_eq!(seen.iter().filter(|e| e.ends_with("create")).count(), 5);
+        assert_eq!(
+            seen.last().map(String::as_str),
+            Some("8000 Unavailable(unsupported)")
+        );
+    }
+
+    /// Ứng dụng nạp lại ảnh trong `GpuRestored` rồi lại làm GPU chết (vd. hết bộ nhớ): dừng, không lặp mãi.
+    #[test]
+    fn an_app_that_kills_every_new_gpu_is_stopped() {
+        let mut host = Host::new(Next::Real);
+        host.kills_gpu = true;
+        host.lose();
+        let seen = host.run(60);
+        assert_eq!(
+            seen.iter().filter(|e| e.ends_with("GpuRestored")).count(),
+            3
+        );
+        assert!(
+            seen.last()
+                .is_some_and(|e| e.ends_with("Unavailable(lost)"))
+        );
     }
 
     #[test]
     fn the_fourth_quick_loss_gives_up() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         for _ in 0..3 {
             host.lose();
             assert!(host.run(1).contains(&"0 GpuRestored".into()));
@@ -619,7 +676,7 @@ mod tests {
     /// Bề mặt hỏng hẳn đi cùng một đường, tính chung vào các giới hạn. Không có `Frame` mất device: khung hỏng đã tự báo.
     #[test]
     fn a_hopeless_surface_replaces_the_renderer_within_the_same_limits() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         for _ in 0..3 {
             host.slot.renderer_mut().expect("có GPU").surface_broken = true;
             let seen = host.run(1);
@@ -631,12 +688,12 @@ mod tests {
 
     #[test]
     fn an_exiting_app_gets_no_new_gpu() {
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         host.exit_on = "Frame";
         host.lose();
         assert_eq!(host.run(10), ["0 Frame"]);
 
-        let mut host = Host::new(Card::Real);
+        let mut host = Host::new(Next::Real);
         host.exit_on = "GpuRestored";
         host.lose();
         assert_eq!(
@@ -656,7 +713,7 @@ mod tests {
         let waiting = host.slot.stats();
         assert_eq!((waiting.buffers_created, waiting.gpu_bytes_held), (10, 0));
         host.slot.set_budget(budget(6));
-        host.card = Card::Real;
+        host.next = Next::Real;
         host.run(1);
         assert_eq!(host.slot.renderer().expect("đã phục hồi").budget, budget(6));
         let after = host.slot.stats();
