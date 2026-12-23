@@ -20,6 +20,7 @@ use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{
     ResourceDamage, StatusChange, TextureFailure, TextureHandle, TextureStatus, Textures,
 };
+use crate::profile::FrameAttemptOutcome;
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
 use crate::resource::{GpuHealth, ResourceBudget};
@@ -164,6 +165,17 @@ fn window_render_opens_the_texture_attempt_first() {
     let resize = after(render, "self.resize(");
     assert!(open < lost && open < resize, "{open} {lost} {resize}");
     assert_eq!(code.matches(call).count(), 1);
+}
+
+/// Issue #329, kiểm bằng quét nguồn: khung cỡ 0 trả sớm, nên cờ từ chối của khung trước phải được xoá TRƯỚC phép kiểm cỡ; để lại
+/// thì vòng lặp hẹn khung theo một lần từ chối đã cũ.
+#[test]
+fn a_zero_size_render_clears_the_refusal() {
+    let code = super::non_test_lines(include_str!("surface.rs")).join("\n");
+    let render = &code[code.find("fn render(").expect("render")..];
+    let cleared = render.find("self.refused = None;").expect("cleared");
+    let hidden = render.find("if !is_drawable(physical)").expect("size");
+    assert!(cleared < hidden, "{cleared} {hidden}");
 }
 
 /// Kho không GPU dùng đúng phần CPU của [`super::textures::TextureStore`]: sổ, bảng texture và mốc submit.
@@ -341,7 +353,12 @@ fn an_on_demand_frame_waiting_for_bytes_is_drawn_without_holding_a_surface_image
     loop {
         let (acquired, refused) = attempt(&mut gpu, large);
         assert_eq!(acquired, refused.is_none(), "{refused:?}");
-        state.frame_refused(refused, Instant::now());
+        let outcome = match refused {
+            Some(_) => FrameAttemptOutcome::Failed,
+            None => FrameAttemptOutcome::Presented,
+        };
+        let told = state.frame_refused(refused, outcome, Instant::now());
+        assert_eq!(told, refusals == 0 || refused.is_none(), "told once");
         let asked = state.apply(&Commands::default(), true, false);
         assert!(!asked.request_redraw, "nothing else asks for a frame");
         if refused.is_none() {
