@@ -6394,6 +6394,20 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Tham chiếu CPU của vật liệu kính (WP-GLASS `gl1`, `changes/WP-GLASS.md` A.3, C.6–C.8; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch và ADR 0019 (QĐ-3, QĐ-5, QĐ-6).",
+          "doc_items": [],
+          "path": "src/graphics/glass_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của tham chiếu kính. Kỳ vọng là số viết sẵn: ca tính tay của ADR 0019 (X16) và WP-GLASS (A.6, C.6–C.8), hoặc do mô hình Python độc lập `changes/WP-BACKDROP-model/model.py` sinh; không gọi lại hàm đang kiểm.",
+          "doc_items": [],
+          "path": "src/graphics/glass_ref/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU. Ảnh gradient đã là đích của bộ vẽ GPU (`tests/offscreen/paint.rs` dựng lại tám ô bằng `RectPrimitive::with_paint`); ảnh path chờ phần GPU của E5.4. Test này khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).",
           "doc_items": [],
           "path": "src/graphics/golden_cpu.rs"
@@ -7055,7 +7069,7 @@
             "tests": 4
           }
         ],
-        "unit": 296
+        "unit": 314
       },
       "used_by": [
         "damage",
@@ -13031,7 +13045,7 @@
       ]
     }
   ],
-  "src_tests": 1601,
+  "src_tests": 1619,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
