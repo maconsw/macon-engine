@@ -11,13 +11,17 @@ use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
 use crate::display_list::{
-    DisplayList, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, DisplayList, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive,
+    ViewportPrimitive,
 };
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::effect::BoxShadow;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path::{FillRule, PathBuilder};
+use crate::graphics::texture::TextureHandle;
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget};
@@ -25,6 +29,8 @@ use crate::text::{TextStyle, TextSystem};
 use crate::time::Instant;
 
 const LATIN: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+/// Font chỉ có emoji màu (CBDT).
+const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
 const SIZE: (u32, u32) = (64, 48);
 
 /// Bộ vẽ của một cửa sổ, chưa có bề mặt.
@@ -106,7 +112,7 @@ impl Window {
     }
 }
 
-/// Chữ, viewport, hình bo góc và path: atlas, pool, buffer và lưới đều được dùng.
+/// Chữ, viewport, hình bo góc, clip bo góc và path: atlas, pool, buffer và lưới đều được dùng.
 fn scene() -> DisplayList {
     let mut content = DisplayList::new();
     content.push_rect(RectPrimitive::new(
@@ -142,6 +148,70 @@ fn scene() -> DisplayList {
         FillRule::NonZero,
         Color::rgb(1.0, 1.0, 0.0),
     ));
+    let area = Rect::new(Point::new(26.4, 4.3), Size::new(14.0, 12.0));
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(area, Color::rgb(1.0, 0.0, 1.0)));
+    list.push_clip(ClipGroup::new(ClipShape::rounded_rect(area, 5.0), content).expect("clip"));
+    list
+}
+
+/// Mỗi loại lượt vẽ một lệnh (đúng tám loại của `ClipPipelines`), mỗi lệnh trong clip bo góc riêng ở một ô 16 x 24 nếu
+/// `clipped`. Mực phủ các góc của ô, nên thiếu mặt nạ thì ảnh khác.
+fn every_kind(texture: TextureHandle, clipped: bool) -> DisplayList {
+    let ink = Color::rgb(0.9, 0.7, 0.1);
+    let stops = vec![
+        GradientStop::new(0.0, Color::rgb(0.9, 0.3, 0.2)),
+        GradientStop::new(1.0, Color::rgb(0.3, 0.8, 0.9)),
+    ];
+    let ramp = LinearGradient::new(
+        Point::new(0.0, 0.0),
+        Point::new(64.0, 0.0),
+        stops,
+        Spread::Clamp,
+    )
+    .expect("gradient");
+    let shadow = BoxShadow::new(Point::new(0.0, 0.0), 2.0, ink).with_spread(8.0);
+    let mut list = DisplayList::new();
+    for cell in 0..8_u8 {
+        let origin = Point::new(f32::from(cell % 4) * 16.0, f32::from(cell / 4) * 24.0);
+        let area = Rect::new(origin, Size::new(16.0, 24.0));
+        let text = |s: &str| {
+            let at = Point::new(origin.x - 2.0, origin.y - 8.0);
+            TextPrimitive::new(at, s, ink, TextStyle::new(32.0))
+        };
+        let mut content = DisplayList::new();
+        match cell {
+            0 => content.push_rect(RectPrimitive::new(area, ink)),
+            1 => content
+                .push_rect(RectPrimitive::new(area, ink).with_paint(Paint::Linear(ramp.clone()))),
+            2 => {
+                let center = Point::new(origin.x + 4.0, origin.y + 6.0);
+                let caster = Rect::new(center, Size::new(8.0, 12.0));
+                let clear = Color::new(0.0, 0.0, 0.0, 0.0);
+                content.push_rect(RectPrimitive::new(caster, clear).with_shadow(shadow));
+            }
+            3 => content.push_text(text("HM")),
+            4 => content.push_text(text("😀")),
+            5 => content.push_viewport(ViewportPrimitive::new(area, ink, DisplayList::new())),
+            6 => {
+                let mut path = PathBuilder::new();
+                path.move_to(origin);
+                path.line_to(Point::new(origin.x + 16.0, origin.y));
+                path.line_to(Point::new(origin.x + 16.0, origin.y + 24.0));
+                path.line_to(Point::new(origin.x, origin.y + 23.0));
+                path.close();
+                let path = path.finish().expect("path");
+                content.push_path(PathPrimitive::fill(path, FillRule::NonZero, ink));
+            }
+            _ => content.push_image(ImagePrimitive::new(texture, area)),
+        }
+        let shape = if clipped {
+            ClipShape::rounded_rect(area, 7.0)
+        } else {
+            ClipShape::Rect(area)
+        };
+        list.push_clip(ClipGroup::new(shape, content).expect("clip"));
+    }
     list
 }
 
@@ -192,6 +262,53 @@ fn a_replacement_renderer_continues_where_the_lost_one_stopped() {
             ledger_first.kinds,
             "lần {round}"
         );
+    }
+}
+
+/// Pipeline, layout và bind group của clip bo góc thuộc về device, nên bộ vẽ thay phải tự tạo lại đủ cho MỌI loại lượt: khởi đầu
+/// không có biến thể nào, khung đầu có đủ tám và cho đúng ảnh trước lúc mất. Bộ vẽ cũ thả hết, không giữ device.
+#[test]
+fn a_replacement_renderer_rebuilds_every_rounded_clip_pipeline() {
+    const KINDS: usize = 8;
+    let _gpu = super::test_gpu();
+    let pixel = DecodedImage::from_rgba8(1, 1, vec![40, 220, 90, 255]).expect("image");
+    let ledger = MemoryLedger::new();
+    let mut text = text_system();
+    text.load_font(EMOJI.to_vec()).expect("emoji");
+    let Some(mut window) = Window::open(&ledger) else {
+        return;
+    };
+    let texture = window.gpu.create_texture(&pixel).expect("texture");
+    let square = window.frame(&every_kind(texture, false), &mut text);
+    let square = square.expect("khung không bo góc");
+    assert_eq!(window.gpu.clip.created(), 0, "chưa có clip bo góc");
+    let want = window.frame(&every_kind(texture, true), &mut text);
+    let want = want.expect("khung bo góc");
+    assert_eq!(window.gpu.clip.created(), KINDS);
+    // Ảnh đối chiếu phải thấy được mặt nạ của từng loại: mỗi ô khác bản không bo góc.
+    let width = SIZE.0 as usize;
+    for cell in 0..KINDS {
+        let (left, top) = (cell % 4 * 16, cell / 4 * 24);
+        let differs = (top..top + 24).any(|y| {
+            let row = (y * width + left) * 4..(y * width + left + 16) * 4;
+            want[row.clone()] != square[row]
+        });
+        assert!(differs, "ô {cell}: mặt nạ không cắt gì");
+    }
+
+    for round in 1..=2 {
+        lose(&window.gpu.core.device, &window.health);
+        let handover = window.gpu.handover();
+        let old = window.close();
+        assert!(old.upgrade().is_none(), "lần {round}: còn ai giữ device cũ");
+
+        window = Window::open(&ledger).expect("vừa có adapter");
+        window.gpu.take_over(&handover);
+        assert_eq!(window.gpu.clip.created(), 0, "lần {round}");
+        let texture = window.gpu.create_texture(&pixel).expect("texture mới");
+        let image = window.frame(&every_kind(texture, true), &mut text);
+        assert!(image.as_ref() == Some(&want), "lần {round}: ảnh khác");
+        assert_eq!(window.gpu.clip.created(), KINDS, "lần {round}");
     }
 }
 
@@ -320,6 +437,7 @@ fn nothing_keeps_a_device_lost_in_the_middle_of_a_frame() {
     for stage in [
         Stage::Viewport,
         Stage::Instances,
+        Stage::Clip,
         Stage::Path,
         Stage::Mapping,
         Stage::Submit,

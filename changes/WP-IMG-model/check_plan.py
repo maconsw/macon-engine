@@ -90,20 +90,20 @@ REQUIRED = ['V11', 'V12', 'V13', 'V14', 'V16', 'S1', 'S2', 'S3', 'S4', 'S5', 'G1
             'D2', 'D3', 'D4', 'R1', 'P1', 'P2', 'P3', 'P4']
 
 ANCHORS = [
-    ('display_list.rs', 818, 'pub enum Primitive'), ('display_list.rs', 841, 'fn nested('),
-    ('display_list.rs', 904, 'fn limit_content('), ('display_list.rs', 978, 'Primitive::Path(_)'),
-    ('display_list.rs', 1005, 'Primitive::Path(a)'), ('gpu/draw.rs', 145, 'struct LayerBuild'),
-    ('gpu/draw.rs', 568, 'fn draw_frame('), ('gpu/draw.rs', 1296, 'fn encode_pass('),
-    ('gpu/draw.rs', 1556, 'fn record_leaf('), ('gpu/draw.rs', 1586, 'fn add_list('),
-    ('gpu/draw.rs', 1802, 'records_damage = false'), ('gpu/draw.rs', 1870, 'fn instance_fits('),
-    ('gpu/batch.rs', 13, 'enum BatchKind'), ('gpu/batch.rs', 66, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
-    ('gpu/pipeline.rs', 349, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 374, 'fn create_textured_quad_pipeline('),
-    ('gpu/textures.rs', 720, 'fn take_damage('), ('gpu/textures.rs', 764, 'fn gpu_texture('), ('gpu/textures.rs', 880, 'mod sealed'),
-    ('gpu/textures.rs', 907, 'fn make('), ('gpu/context.rs', 863, 'fn open_texture_attempt('), ('gpu/context.rs', 1020, 'fn drop_mark('),
-    ('gpu/surface.rs', 339, 'fn render('), ('gpu/surface.rs', 606, 'fn window_gpu('), ('gpu/target.rs', 48, 'fn viewport_placement('),
-    ('gpu/clip.rs', 32, 'fn from_clip('), ('gpu/layer_bounds.rs', 89, 'fn add_list('), ('offscreen.rs', 495, 'open_texture_attempt()'),
+    ('display_list.rs', 915, 'pub enum Primitive'), ('display_list.rs', 938, 'fn nested('),
+    ('display_list.rs', 1001, 'fn limit_content('), ('display_list.rs', 1075, 'Primitive::Path(_)'),
+    ('display_list.rs', 1102, 'Primitive::Path(a)'), ('gpu/draw.rs', 147, 'struct LayerBuild'),
+    ('gpu/draw.rs', 581, 'fn draw_frame('), ('gpu/draw.rs', 1315, 'fn encode_pass('),
+    ('gpu/draw.rs', 1598, 'fn record_leaf('), ('gpu/draw.rs', 1628, 'fn add_list('),
+    ('gpu/draw.rs', 1848, 'records_damage = false'), ('gpu/draw.rs', 1973, 'fn instance_fits('),
+    ('gpu/batch.rs', 13, 'enum BatchKind'), ('gpu/batch.rs', 68, 'fn push('), ('gpu/pipeline.rs', 23, 'struct PerSamples'),
+    ('gpu/pipeline.rs', 385, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 410, 'fn create_textured_quad_pipeline('),
+    ('gpu/textures.rs', 725, 'fn take_damage('), ('gpu/textures.rs', 769, 'fn gpu_texture('), ('gpu/textures.rs', 885, 'mod sealed'),
+    ('gpu/textures.rs', 912, 'fn make('), ('gpu/context.rs', 869, 'fn open_texture_attempt('), ('gpu/context.rs', 1026, 'fn drop_mark('),
+    ('gpu/surface.rs', 339, 'fn render('), ('gpu/surface.rs', 608, 'fn window_gpu('), ('gpu/target.rs', 48, 'fn viewport_placement('),
+    ('gpu/clip.rs', 73, 'fn from_clip('), ('gpu/layer_bounds.rs', 90, 'fn add_list('), ('offscreen.rs', 495, 'open_texture_attempt()'),
     ('graphics/texture.rs', 157, 'struct PixelRegion'), ('graphics/texture.rs', 873, 'fn record('),
-    ('damage.rs', 472, 'fn begin('), ('damage.rs', 500, 'fn enter('), ('damage.rs', 756, 'fn forget('), ('damage.rs', 773, 'fn finish('),
+    ('damage.rs', 488, 'fn begin('), ('damage.rs', 524, 'fn enter('), ('damage.rs', 785, 'fn forget('), ('damage.rs', 803, 'fn finish('),
     ('resource/mod.rs', 116, 'pub struct Diagnostics'), ('gpu/samples.rs', 14, 'fn requested_samples('),
 ]
 

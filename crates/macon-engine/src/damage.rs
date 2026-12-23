@@ -53,6 +53,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use clips::ClipInterner;
+pub(crate) use clips::{ClipKey, ClipShapeId};
 use images::ImageRecord;
 use merge::MergeConfig;
 
@@ -196,7 +198,8 @@ pub(crate) fn rect_raster_quad(instance: [f32; 4]) -> [f32; 4] {
 /// điều kiện cùng đúng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FullReason {
-    /// Chưa có bản ghi khung trước (khung đầu, hoặc lần thử trước ở mức đo `Off` nên không ghi).
+    /// Chưa có bản ghi khung trước (khung đầu, lần thử trước ở mức đo `Off` nên không ghi, hoặc bảng số clip bo góc vừa bị
+    /// xoá vì tới ngưỡng).
     First,
     /// Cỡ đích (pixel vật lý) đổi.
     Resized,
@@ -327,7 +330,7 @@ struct Child {
     /// Địa chỉ nội dung (`Arc::as_ptr`). Chỉ so giữa hai mục mà node của chúng còn giữ `Arc` đó (bản
     /// ghi khung trước và khung đang ghi), nên địa chỉ không thể bị dùng lại cho nội dung khác.
     content: usize,
-    /// Vùng clip (scissor) có hiệu lực tại chỗ đặt segment, nén ([`pack_clip`]).
+    /// Clip có hiệu lực tại chỗ đặt segment (scissor và tập hình bo góc), nén ([`pack_clip`]).
     clip: Clip,
     /// Chỉ số node trong kho.
     node: usize,
@@ -338,30 +341,41 @@ struct Child {
     duplicates: u32,
 }
 
-/// Clip nén trong mục [`Child`] (16 B thay vì 32 B): `[x0, y0, x1, y1]` pixel nguyên không âm. Bộ vẽ
+/// Clip nén trong mục [`Child`]: scissor `[x0, y0, x1, y1]` pixel nguyên không âm (16 B thay vì 32 B) và số của tập clip
+/// bo góc (WP-CLIP 3.5: đổi bán kính mà giữ nguyên hộp vẫn là đổi clip). Bộ vẽ
 /// luôn đưa clip nằm trong đích nên luôn nén được; clip không nén được (toạ độ âm hoặc vượt `u32`) thành
 /// [`UNMATCHED_CLIP`], không bao giờ được coi là bằng clip nào ([`same_clip`]): không dùng lại, so như
 /// khác clip. Vẫn đúng, chỉ thận trọng hơn.
-type Clip = [u32; 4];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Clip {
+    bounds: [u32; 4],
+    shape: ClipShapeId,
+}
 
 /// Clip không nén được (`x0 > x1`, không phải hình hợp lệ).
-const UNMATCHED_CLIP: Clip = [1, 0, 0, 0];
+const UNMATCHED_CLIP: Clip = Clip {
+    bounds: [1, 0, 0, 0],
+    shape: ClipShapeId::NONE,
+};
 
-fn pack_clip(clip: PixelBox) -> Clip {
+fn pack_clip(clip: PixelBox, shape: ClipShapeId) -> Clip {
     match (
         u32::try_from(clip.x0),
         u32::try_from(clip.y0),
         u32::try_from(clip.x1),
         u32::try_from(clip.y1),
     ) {
-        (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) => [x0, y0, x1, y1],
+        (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) => Clip {
+            bounds: [x0, y0, x1, y1],
+            shape,
+        },
         _ => UNMATCHED_CLIP,
     }
 }
 
 /// Hai clip nén bằng nhau và nén được (clip hợp lệ có `x0 < x1`).
 fn same_clip(a: Clip, b: Clip) -> bool {
-    a == b && a[0] < a[2]
+    a == b && a.bounds[0] < a.bounds[2]
 }
 
 /// Node của các mục `children` (bản ghi cũ) không được khung đang ghi dùng lại (tem của node khác
@@ -454,6 +468,8 @@ pub(crate) struct DamageTracker {
     /// số và đúng vị trí so với phần rời như ở gốc cũ. Mục khác chắc chắn không damage và không phải trả
     /// node, nên `finish` chỉ so các mục này khi gốc giữ độ dài (khỏi đọc lại cả hai danh sách gốc).
     displaced: Vec<usize>,
+    /// Bảng số của các tập clip bo góc.
+    clips: ClipInterner,
     /// Ảnh đã vẽ ở khung trước, cùng dấu của các texture đổi từ đó; rỗng khi `prev` là `None`.
     shown: ImageRecord,
     /// Ảnh của khung đang ghi.
@@ -470,10 +486,12 @@ impl DamageTracker {
     /// giữ nguyên và khung trước không bỏ primitive nào (ngân sách, atlas): khi đó biên của một nhánh
     /// chỉ phụ thuộc nội dung và clip của nó.
     pub(crate) fn begin(&mut self, env: FrameEnv) {
-        if self.env.is_some() {
-            // Khung trước chưa `finish` (vd. panic giữa chừng): node của nó lẫn vào kho, bỏ hết.
+        if self.env.is_some() || self.clips.is_over() {
+            // Khung trước chưa `finish` (vd. panic giữa chừng): node của nó lẫn vào kho, bỏ hết. Bảng clip tới ngưỡng: xoá
+            // bảng thì số cũ trong bản ghi hết nghĩa, nên bỏ cả bản ghi và khung này là toàn khung.
             self.forget();
         }
+        self.clips.begin();
         let reuse = self
             .prev
             .as_ref()
@@ -494,10 +512,22 @@ impl DamageTracker {
         });
     }
 
-    /// Mở segment `segment` đặt dưới vùng clip `clip`. Trả `false` nếu nhánh của nó được dùng lại
+    /// Số của tập clip bo góc có giá trị `key`, giữ nguyên qua các khung tới khi bảng bị xoá; `None` khi hết số (người gọi
+    /// lùi về scissor và báo thiếu chỗ). Chỉ gọi giữa `begin` và `finish`.
+    pub(crate) fn clip_shape(&mut self, key: ClipKey) -> Option<ClipShapeId> {
+        self.clips.intern(key)
+    }
+
+    /// Mở segment `segment` đặt dưới vùng clip `clip` và tập clip bo góc `shape`. Trả `false` nếu nhánh của nó được dùng lại
     /// nguyên từ khung trước (đã ghi xong, người gọi KHÔNG gọi `enter`/`leaf`/`leave` bên trong nó và
     /// không gọi `leave` cho nó); `true` thì người gọi ghi nội dung rồi gọi `leave`.
-    pub(crate) fn enter(&mut self, segment: &SegmentPrimitive, clip: PixelBox) -> bool {
+    pub(crate) fn enter(
+        &mut self,
+        segment: &SegmentPrimitive,
+        clip: PixelBox,
+        shape: ClipShapeId,
+    ) -> bool {
+        let clip = pack_clip(clip, shape);
         if self.reuse_in_place(segment, clip) {
             return false;
         }
@@ -508,7 +538,7 @@ impl DamageTracker {
         let mut child = Child {
             key: segment.key(),
             content: Arc::as_ptr(segment.content()).addr(),
-            clip: pack_clip(clip),
+            clip,
             node: usize::MAX,
             slot: self.stack[depth].loose_count,
             duplicates: 0,
@@ -571,7 +601,7 @@ impl DamageTracker {
     /// nội dung, cùng clip, cùng vị trí so với phần rời. Khi đó làm đúng những gì `enter` làm cho một nhánh
     /// dùng lại tại chỗ (tem, đếm mục, con trỏ dò, khoá trùng của nhánh) mà không dựng mục mới. Trả `false`
     /// (không làm gì) ở mọi trường hợp khác: `enter` xử lý như thường.
-    fn reuse_in_place(&mut self, segment: &SegmentPrimitive, clip: PixelBox) -> bool {
+    fn reuse_in_place(&mut self, segment: &SegmentPrimitive, clip: Clip) -> bool {
         if !self.root_lazy || self.stack.len() != 1 {
             return false;
         }
@@ -581,7 +611,6 @@ impl DamageTracker {
         let Some(old) = prev.root.get(self.root_len) else {
             return false;
         };
-        let clip = pack_clip(clip);
         if old.key != segment.key()
             || old.content != Arc::as_ptr(segment.content()).addr()
             || old.clip != clip
@@ -752,7 +781,7 @@ impl DamageTracker {
         self.shown.mark(texture);
     }
 
-    /// Bỏ bản ghi (lần thử ở mức đo `Off` không ghi): khung ghi kế tiếp là toàn khung.
+    /// Bỏ bản ghi (lần thử ở mức đo `Off` không ghi) và bảng số clip: khung ghi kế tiếp là toàn khung.
     pub(crate) fn forget(&mut self) {
         self.prev = None;
         self.env = None;
@@ -766,6 +795,7 @@ impl DamageTracker {
         self.shown.clear();
         self.drawn.clear();
         self.stack.clear();
+        self.clips.clear();
     }
 
     /// Kết thúc khung của `list` (đúng list vừa ghi), tính damage so với khung trước rồi lưu bản ghi của
@@ -777,6 +807,7 @@ impl DamageTracker {
             self.forget();
             return Damage::default();
         };
+        self.clips.finish();
         let root = self.stack.drain(..).next().unwrap_or_default();
         let root_loose = root.loose;
         let physical = env.physical;
@@ -1359,6 +1390,7 @@ fn mutated(m: Mutation) -> bool {
     MUTATION.with(std::cell::Cell::get) == m
 }
 
+mod clips;
 mod images;
 pub(crate) mod merge;
 #[cfg(test)]

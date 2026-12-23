@@ -10,6 +10,8 @@
 //! ngưỡng tuyệt đối, và pixel `X4` lệch nó tối đa một mã (WP-MSAA 6.3, đích đục). Không áp thẳng ngưỡng tuyệt đối lên
 //! `X4`: nền 0,1 nằm đúng giữa mã 25 và 26, nên trên WARP một pixel nền kề cạnh hình đã là 27 ở `Off` và 28 ở `X4`.
 //!
+//! Clip bo góc (WP-CLIP T09) so với golden CPU `golden/cpu/clip_*.png` (`rounded_clip_goldens`), cũng ở hai mức.
+//!
 //! Các test chạy lần lượt ([`alone`]): phép dò dùng wgpu thuần, không qua khoá GPU của engine.
 
 mod common;
@@ -19,7 +21,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::scissor_probe::{Verdict, line};
-use common::{AdapterId, MsaaRenderer, ProbeCache, probe_scissor_of};
+use common::{AdapterId, MsaaRenderer, ProbeCache, golden, probe_scissor_of};
 use macon_engine::display_list::{
     ClipGroup, ClipShape, DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive,
 };
@@ -689,5 +691,190 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
         Verdict::Clean => assert_eq!((top_row, left_column), (0, 0), "{adapter}"),
         Verdict::KnownLeak => assert!(top_row > 0 && left_column > 0, "{adapter}"),
         Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
+    }
+}
+
+/// Cỡ cảnh golden của clip bo góc (dp) và màu trang.
+const GOLDEN_SIZE: Size = Size::new(216.0, 112.0);
+const PAGE: [u8; 3] = [235, 236, 240];
+/// Dung sai với golden CPU (mỗi kênh, trên 255).
+const GOLDEN_TOLERANCE: u8 = 3;
+/// Clip chữ nhật duy nhất của cảnh golden (dp): một hàng trong danh sách cuộn.
+const GOLDEN_ROW: [f32; 4] = [86.0, 17.0, 30.0, 8.0];
+
+fn srgb([r, g, b]: [u8; 3]) -> Color {
+    Color::rgb(
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
+    )
+}
+
+fn area([x, y, w, h]: [f32; 4]) -> Rect {
+    rect(x, y, w, h)
+}
+
+/// Hình màu đặc của cảnh golden.
+fn block(at: [f32; 4], color: [u8; 3]) -> RectPrimitive {
+    RectPrimitive::new(area(at), srgb(color))
+}
+
+/// Nhóm clip bo góc chứa `blocks` rồi `last`.
+fn rounded(
+    at: [f32; 4],
+    radius: f32,
+    blocks: &[RectPrimitive],
+    last: Option<ClipGroup>,
+) -> ClipGroup {
+    let mut content = DisplayList::new();
+    for block in blocks {
+        content.push_rect(block.clone());
+    }
+    if let Some(last) = last {
+        content.push_clip(last);
+    }
+    ClipGroup::new(ClipShape::rounded_rect(area(at), radius), content).expect("clip")
+}
+
+/// Cảnh của golden `cpu/clip_*.png`, dựng bằng API công khai. Nguồn chuẩn: `golden_scene` trong `src/graphics/clip_ref.rs`;
+/// chép sai một số là lệch golden.
+fn golden_list() -> DisplayList {
+    let white = [255; 3];
+    let red = [214, 40, 40];
+    let mut list = DisplayList::new();
+    let card = [8.0, 8.0, 56.0, 40.0];
+    list.push_clip(rounded(
+        card,
+        10.0,
+        &[
+            block(card, white),
+            block([8.0, 8.0, 56.0, 14.0], [37, 99, 235]),
+            block([38.0, 32.0, 20.0, 10.0], [22, 163, 74]).rounded(5.0),
+        ],
+        None,
+    ));
+    let mut row = DisplayList::new();
+    row.push_rect(block([76.0, 15.0, 64.0, 12.0], [234, 88, 12]));
+    list.push_clip(rounded(
+        [80.0, 8.0, 56.0, 40.0],
+        8.0,
+        &[
+            block([76.0, 3.0, 64.0, 12.0], [191, 219, 254]),
+            block([76.0, 15.0, 64.0, 12.0], white),
+            block([76.0, 27.0, 64.0, 12.0], [191, 219, 254]),
+            block([76.0, 39.0, 64.0, 12.0], white),
+        ],
+        Some(clip(area(GOLDEN_ROW), row)),
+    ));
+    let (outer, inner) = ([152.0, 8.0, 56.0, 40.0], [152.0, 8.0, 56.0, 26.0]);
+    list.push_clip(rounded(
+        outer,
+        12.0,
+        &[block(outer, [91, 33, 182])],
+        Some(rounded(inner, 12.0, &[block(inner, [250, 204, 21])], None)),
+    ));
+    list.push_clip(rounded(
+        [8.0, 64.0, 24.0, 24.0],
+        12.0,
+        &[
+            block([8.0, 64.0, 12.0, 24.0], [13, 148, 136]),
+            block([20.0, 64.0, 12.0, 24.0], [219, 39, 119]),
+        ],
+        None,
+    ));
+    list.push_clip(rounded(
+        [52.0, 64.0, 12.0, 24.0],
+        6.0,
+        &[
+            block([52.0, 64.0, 12.0, 12.0], [51, 65, 85]),
+            block([52.0, 76.0, 12.0, 12.0], [234, 88, 12]),
+        ],
+        None,
+    ));
+    let worst = [80.0, 64.0, 56.0, 40.0];
+    list.push_clip(rounded(
+        worst,
+        12.0,
+        &[
+            block(worst, red),
+            block([80.0, 64.0, 56.0, 14.0], white),
+            block([80.0, 90.0, 56.0, 14.0], white),
+        ],
+        None,
+    ));
+    list.push_rect(block([144.0, 56.0, 72.0, 56.0], [24, 26, 32]));
+    list.push_clip(rounded(
+        [152.3, 64.4, 55.3, 39.2],
+        0.0,
+        &[
+            block([150.0, 62.0, 60.0, 44.0], red),
+            block([150.0, 62.0, 60.0, 16.0], white),
+        ],
+        None,
+    ));
+    list
+}
+
+/// T09: thẻ, danh sách cuộn, hai clip lồng chung cạnh, góc nửa cạnh, hàng trắng trên thẻ đỏ và clip lệch lưới bằng golden
+/// CPU ở bốn scale, 1 và 4 mẫu, lệch tối đa 3/255. Golden do tham chiếu CPU sinh; test này không bao giờ ghi lại nó.
+///
+/// Adapter lọt scissor ở 4 mẫu (dò trong lượt này): chỉ hàng kề trên và cột kề trái của clip CHỮ NHẬT được bỏ qua, kèm một
+/// dòng `SKIPPED-CAPABILITY`; mọi mép bo góc vẫn phải đúng.
+#[test]
+fn rounded_clip_goldens() {
+    let _wd = common::watchdog!(300);
+    let _gpu = alone();
+    let Some(mut renderers) = golden::renderers() else {
+        return;
+    };
+    let list = golden_list();
+    for r in &mut renderers {
+        let leaks = r.msaa == Msaa::X4
+            && match probe_scissor_of(r) {
+                (_, report) if report.verdict == Verdict::Clean => false,
+                (adapter, report) if report.verdict == Verdict::KnownLeak => {
+                    line(&format!(
+                        "SKIPPED-CAPABILITY: msaa-scissor-leak test=rounded_clip_goldens \
+                         skipped=top-row-and-left-column-of-the-rect-clip {adapter} probe=known-leak"
+                    ));
+                    true
+                }
+                (adapter, report) => panic!("{adapter}: scissor 4 mẫu: {:?}", report.verdict),
+            };
+        for (scale, name) in SCALES.into_iter().zip(["1x", "1_25x", "1_5x", "2x"]) {
+            let golden = golden::read_png(&golden::golden_path(&format!("cpu/clip_{name}.png")));
+            let image = r.render(&list, GOLDEN_SIZE, scale, srgb(PAGE), None);
+            let label = r.label();
+            assert_eq!(
+                (image.width, image.height),
+                (golden.width, golden.height),
+                "{label} {name}"
+            );
+            let (x0, y0, x1, y1) = pixels(area(GOLDEN_ROW), scale);
+            let leaked = |x: u32, y: u32| {
+                let (x, y) = (i64::from(x), i64::from(y));
+                (y == y0 - 1 && x >= x0 - 1 && x < x1) || (x == x0 - 1 && y >= y0 - 1 && y < y1)
+            };
+            let mut worst = (0, 0, 0);
+            for (y, x) in (0..image.height).flat_map(|y| (0..image.width).map(move |x| (y, x))) {
+                if leaks && leaked(x, y) {
+                    continue;
+                }
+                let (got, want) = (image.pixel(x, y), golden.pixel(x, y));
+                let diff = (0..4).map(|c| got[c].abs_diff(want[c])).max();
+                worst = worst.max((diff.unwrap_or(0), x, y));
+            }
+            line(&format!(
+                "MEASURED cpu/clip_{name}.png {label}: max channel diff {}/255",
+                worst.0
+            ));
+            assert!(
+                worst.0 <= GOLDEN_TOLERANCE,
+                "{label} clip_{name}: lệch {}/255 ở ({}, {})",
+                worst.0,
+                worst.1,
+                worst.2
+            );
+        }
     }
 }

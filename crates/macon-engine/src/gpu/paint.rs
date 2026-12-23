@@ -422,7 +422,7 @@ impl PaintState {
             .layout
             .get_or_insert_with(|| paint_buffer_layout(device));
         self.pipelines.ensure(samples, |samples| {
-            create_paint_rect_pipeline(device, format, samples, layout)
+            create_paint_rect_pipeline(device, format, samples, layout, None)
         });
     }
 
@@ -433,7 +433,7 @@ impl PaintState {
             .layout
             .get_or_insert_with(|| paint_buffer_layout(device));
         self.path_pipelines.ensure(samples, |samples| {
-            create_path_pipeline(device, format, samples, layout)
+            create_path_pipeline(device, format, samples, layout, None)
         });
     }
 
