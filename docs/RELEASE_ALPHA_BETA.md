@@ -29,10 +29,10 @@ Mã: `main` = `213f16c0` cộng commit bump version. Issue đọc cùng ngày. �
 | Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; `check_boundaries.py` đạt; CI của `213f16c0` xanh cả 7 job |
 | README và SDK usage | ĐẠT | `README.md` (Quick start), `docs/SDK.md`, rustdoc mức crate |
 | `cargo doc` không cảnh báo, engine | ĐẠT | Bước trong job `check`, ubuntu và windows |
-| `cargo doc` không cảnh báo, macon-ui | CHƯA ĐẠT | Bước CI ở PR macon-ui#102: đang mở, CI của PR xanh, chưa merge |
+| `cargo doc` không cảnh báo, macon-ui | ĐẠT | Bước CI đã merge (macon-ui#102) |
 | Kiểm tay trên Windows: DPI khác 100 %, thu nhỏ, mất surface thật | CHƯA ĐẠT | Chưa làm (#285; IME, clipboard, phím, tiêu đề ở #116); `docs/research/core-acceptance-status.md` |
 | Chạy cửa sổ dài giờ trên GPU thật | CHƯA ĐẠT | Chưa có lượt 8 giờ hợp lệ (#284) |
-| Bộ nhớ không tăng dần (soak 8 giờ, ngưỡng 32 MiB) | CHƯA ĐẠT | Tăng 86 MiB; nguồn ở phần Vulkan của NVIDIA, ngoài engine (#283). Cần sửa, đổi backend, hoặc chủ dự án chấp nhận bằng văn bản |
+| Bộ nhớ không tăng dần (soak 8 giờ, ngưỡng 32 MiB) | MIỄN | Tăng 86 MiB; nguồn ở phần Vulkan của NVIDIA, ngoài engine (#283). Chủ dự án chấp nhận là giới hạn đã biết của Desktop Beta (2026-12-23); issue vẫn mở. Không miễn lượt chạy cửa sổ dài giờ (#284) |
 | GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
 | Version, gói, `cargo deny` | ĐẠT một phần | Version đã bump, gói đo lại (mục 1), `cargo deny` đạt trên CI. Phải chạy lại trên commit phát hành; macon-ui chưa bump (#289) |
 
