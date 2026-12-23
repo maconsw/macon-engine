@@ -26,9 +26,7 @@ pub use winit::platform::android::activity::AndroidApp;
 ///
 /// Lỗi trả về như `platform::run`. Clipboard là `Unavailable`; IME và nút Back chưa làm.
 pub fn run(android_app: AndroidApp, config: WindowConfig, app: impl App) -> Result<(), Error> {
-    let event_loop = EventLoop::builder()
-        .with_android_app(android_app)
-        .build()
-        .map_err(|e| Error::EventLoop(e.to_string()))?;
-    super::run_on(event_loop, config, app)
+    let mut builder = EventLoop::builder();
+    builder.with_android_app(android_app);
+    super::run_on(builder, config, app)
 }
