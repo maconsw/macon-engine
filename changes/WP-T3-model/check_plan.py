@@ -231,13 +231,13 @@ REQUIRED = ['V7a', 'V7b', 'V7c', 'V7d', 'V8', 'V9', 'V10', 'V15', 'V16', 'QĐ-11
 # Neo mã trên nhánh t3g: (tệp, dòng, chuỗi phải có trên dòng đó)
 ANCHORS = [
     ('runtime/context.rs', 33, 'pub struct Context<'), ('runtime/context.rs', 52, 'fn new('),
-    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 223, 'struct Commands'),
-    ('platform/mod.rs', 59, 'fn deliver_to_app('), ('platform/mod.rs', 389, 'fn dispatch_event('),
-    ('platform/mod.rs', 409, 'Context::new('), ('platform/mod.rs', 658, 'fn about_to_wait('),
+    ('runtime/context.rs', 145, 'fn set_budget('), ('runtime/loop_state.rs', 242, 'struct Commands'),
+    ('platform/mod.rs', 68, 'fn deliver_to_app('), ('platform/mod.rs', 406, 'fn dispatch_event('),
+    ('platform/mod.rs', 426, 'Context::new('), ('platform/mod.rs', 718, 'fn about_to_wait('),
     ('headless.rs', 395, 'fn engine_owned_name('), ('headless.rs', 1177, 'fn deliver('),
     ('headless.rs', 1206, 'Context::new('), ('headless.rs', 1322, 'fn draw_frame('),
     ('headless.rs', 1428, 'fn step('), ('headless.rs', 955, 'fn run('), ('gpu/draw.rs', 540, 'fn draw_frame('),
-    ('gpu/surface.rs', 232, 'fn render('), ('gpu/surface.rs', 479, 'fn window_gpu('),
+    ('gpu/surface.rs', 269, 'fn render('), ('gpu/surface.rs', 523, 'fn window_gpu('),
     ('gpu/context.rs', 394, 'fn submit_frame('), ('gpu/context.rs', 761, 'fn texture_budget('),
     ('gpu/context.rs', 775, 'fn with_texture_budget<'), ('gpu/context.rs', 837, 'fn reclaim_textures('),
     ('gpu/context.rs', 851, 'fn open_texture_attempt('), ('gpu/context.rs', 1123, 'fn stats('),
