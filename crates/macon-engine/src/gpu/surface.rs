@@ -1890,51 +1890,25 @@ mod tests {
         assert!(code.contains("recover_surface(recovery,&mutself.surface,create,"));
     }
 
-    /// Điểm nối của vòng đời di động, kiểm bằng quét nguồn vì không có cửa sổ thật: `suspended` đánh dấu treo rồi thả bề mặt,
-    /// không trả về sớm ở giữa vì app thoát; chạy lại thì tạo lại bề mặt, báo cỡ và lỗi, thay bộ vẽ nếu
-    /// cần, rồi mới xin khung. Lịch phục hồi GPU dừng và chạy tiếp cùng lúc.
+    /// Điểm nối của vòng đời di động, kiểm bằng quét nguồn vì không có vòng lặp thật: callback của winit đi thẳng vào
+    /// `platform/suspend.rs`, nơi thứ tự các bước được test, và Android thả bề mặt.
     #[test]
-    fn the_window_loop_releases_and_restores_the_surface() {
-        let code = super::super::non_test_lines(include_str!("../platform/mod.rs"))
+    fn the_window_loop_suspends_and_resumes_through_the_tested_steps() {
+        let code: String = super::super::non_test_lines(include_str!("../platform/mod.rs"))
             .iter()
-            .map(|line| line.split("//").next().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n");
-        let steps = |function: &str, steps: &[&str]| {
-            let start = code.find(function).expect(function);
-            let body = &code[start..];
-            let body = &body[..body.find("\n    }").expect("hết hàm")];
-            let mut at = 0;
-            for step in steps {
-                let found = body[at..].find(step);
-                at += found.unwrap_or_else(|| panic!("thiếu `{step}` đúng thứ tự: {function}"));
-            }
-            body[..at].matches("return").count()
-        };
-        let suspended = [
-            ".set_suspended(true, now)",
-            ".gpu.suspend(now)",
-            "self.touch.cancel()",
-            "SUSPEND_DROPS_SURFACE",
-            ".release_surface()",
-        ];
-        // Chỉ một lần trả về sớm: chưa có cửa sổ hoặc đã treo rồi.
-        assert_eq!(steps("fn suspended(", &suspended), 1);
-        let resumed = [
-            ".set_suspended(false, now)",
-            ".gpu.resume(now)",
-            ".restore_surface(",
-            "[resized]",
-            ".chain(failed.map(PlatformEvent::Frame))",
-            "dispatch_in_order(events,",
-            "self.serve_gpu(event_loop)",
-            "self.request_frame()",
-        ];
-        steps("fn resume_window(", &resumed);
-        steps(
-            "fn resumed(",
-            &["self.resume_window(event_loop)", "self.create("],
-        );
+            .flat_map(|line| {
+                line.split("//")
+                    .next()
+                    .unwrap_or_default()
+                    .split_whitespace()
+            })
+            .collect();
+        for wired in [
+            "fnsuspended(&mutself,event_loop:&ActiveEventLoop){suspend::suspend(&mutself.host(event_loop),SUSPEND_DROPS_SURFACE);}",
+            "fnresumed(&mutself,event_loop:&ActiveEventLoop){ifself.state.is_some(){suspend::resume(&mutself.host(event_loop));return;}",
+        ] {
+            assert_eq!(code.matches(wired).count(), 1, "{wired}");
+        }
     }
 
     /// Điểm nối của W-5, kiểm bằng quét nguồn vì không có cửa sổ thật: `render` cấu hình rồi mới xin giấy phép, và
