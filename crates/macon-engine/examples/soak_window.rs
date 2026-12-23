@@ -1,6 +1,7 @@
 //! Soak cửa sổ thật: vẽ liên tục trong N giây, in số khung, RSS, bộ nhớ GPU engine giữ và lỗi khung theo chu kỳ.
 //!
-//! `cargo run --release --example soak_window -- [--seconds 60] [--report 10] [--max-growth-mib 32] [--max-stall 10]`
+//! `cargo run --release --example soak_window -- [--seconds 60] [--report 10] [--max-growth-mib 32] [--max-stall 10]
+//! [--max-fps N]`
 //!
 //! - Cần màn hình (Linux không màn hình: Xvfb). Cảnh mỗi khung giống `soak`; chế độ vẽ `RedrawMode::Continuous`.
 //! - **Đổi cỡ và thu nhỏ/khôi phục KHÔNG tự động được**: API công khai (`Context`, `App`, `WindowConfig`) không có lệnh
@@ -16,8 +17,10 @@
 //!   vẽ, máy ngủ). Giá trị đang dùng bị kẹp về nửa `--seconds` và hai lần `--report`, và in ở dòng đầu; lúc kết thúc
 //!   khoảng trống cuối còn không được dài hơn `--report`. Cửa sổ bị che mà vẫn present được (vd. Windows) thì KHÔNG
 //!   phát hiện được.
+//! - `--max-fps N` (mặc định tắt: API không cho biết tần số quét): trượt khi trung bình một chu kỳ báo cáo quá N
+//!   khung/giây.
 //! - Thoát mã 1 còn khi: RSS tăng hơn `--max-growth-mib`, hoặc đo được RSS mà không có mốc đầu; có khung `GpuError`;
-//!   không present khung nào; cửa sổ bị đóng trước hạn; hoặc vòng lặp không trả về sau
+//!   không present khung nào; cửa sổ bị đóng trước hạn; `--max-fps` không phải số dương; hoặc vòng lặp không trả về sau
 //!   `--seconds` + 120 s (treo, do luồng canh).
 //! - RSS không đo được (ngoài Windows/Linux): in `n/a` và không kết luận về rò rỉ.
 //! - Không có adapter: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
@@ -45,11 +48,41 @@ fn effective_max_stall(requested: u64, run: Duration, report: Duration) -> Durat
 }
 
 /// Dòng đầu log: ghi các ngưỡng đang dùng để log làm bằng chứng được.
-fn config_line(seconds: u64, report: u64, requested: u64, max_stall: Duration) -> String {
+fn config_line(
+    seconds: u64,
+    report: u64,
+    requested: u64,
+    max_stall: Duration,
+    max_fps: Option<f64>,
+) -> String {
+    let max_fps = max_fps.map_or("tắt".to_string(), |f| f.to_string());
     format!(
-        "soak cửa sổ: {seconds} s, báo cáo mỗi {report} s, max-stall {:.1} s (yêu cầu {requested} s)",
+        "soak cửa sổ: {seconds} s, báo cáo mỗi {report} s, max-stall {:.1} s (yêu cầu {requested} s), max-fps {max_fps}",
         max_stall.as_secs_f64()
     )
+}
+
+/// Đọc `--max-fps` (không có là tắt). Giá trị hỏng là lỗi, không lặng lẽ tắt phép kiểm.
+fn parse_max_fps(args: &[String]) -> Result<Option<f64>, String> {
+    let Some(i) = args.iter().position(|a| a == "--max-fps") else {
+        return Ok(None);
+    };
+    args.get(i + 1)
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|f| f.is_finite() && *f > 0.0)
+        .map(Some)
+        .ok_or_else(|| "--max-fps cần một số dương".to_string())
+}
+
+/// Khung present trong một chu kỳ `period` có nhanh hơn `max_fps` không.
+fn fps_fault(frames: u64, period: Duration, max_fps: f64) -> Option<String> {
+    let fps = frames as f64 / period.as_secs_f64();
+    (fps > max_fps).then(|| {
+        format!(
+            "{fps:.1} khung/s trong {:.1} s, quá --max-fps {max_fps} (khung không bị vsync chặn: cửa sổ có thể không còn hiển thị)",
+            period.as_secs_f64()
+        )
+    })
 }
 
 /// Số liệu của cả lượt chạy.
@@ -137,6 +170,8 @@ struct SoakWindow<'a> {
     /// Lượt vẽ đang chờ: `Frame` (nếu có) tới ngay sau `RedrawRequested`; không có nghĩa là đã present.
     pending: Option<Instant>,
     last_presented: Option<Instant>,
+    /// Trần khung/giây của một chu kỳ báo cáo; `None` là không kiểm.
+    max_fps: Option<f64>,
     out: &'a mut Summary,
 }
 
@@ -211,6 +246,18 @@ impl SoakWindow<'_> {
         }
     }
 
+    /// Đóng chu kỳ báo cáo đang đếm: trượt nếu quá `--max-fps`, trả về khung/giây.
+    fn close_period(&mut self, now: Instant) -> f64 {
+        self.settle();
+        let period = now.saturating_duration_since(self.last_report);
+        let frames = std::mem::take(&mut self.window_frames);
+        self.last_report = now;
+        if let Some(reason) = self.max_fps.and_then(|max| fps_fault(frames, period, max)) {
+            self.fail(now, reason);
+        }
+        frames as f64 / period.as_secs_f64()
+    }
+
     /// Kết thúc đủ thời lượng.
     fn finish(&mut self, now: Instant) {
         self.check_stall(now);
@@ -223,12 +270,16 @@ impl SoakWindow<'_> {
         {
             self.fail(now, reason);
         }
+        // Chu kỳ dở dang cuối chỉ xét tốc độ khi đủ dài (kể cả lượt ngắn hơn một chu kỳ).
+        if now.saturating_duration_since(self.last_report) >= self.report.min(self.seconds) / 2 {
+            self.close_period(now);
+        }
         self.out.completed = self.out.fault.is_none();
     }
 
     /// In một dòng báo cáo.
     fn print_report(&mut self, now: Instant, elapsed: Duration, ctx: &Context) {
-        self.settle();
+        let fps = self.close_period(now);
         let rss = rss_mib();
         if let Some(r) = rss {
             self.out.peak_mib = self.out.peak_mib.max(r);
@@ -240,7 +291,7 @@ impl SoakWindow<'_> {
             elapsed.as_secs_f64(),
             o.frames,
             o.presented,
-            self.window_frames as f64 / (now - self.last_report).as_secs_f64(),
+            fps,
             o.resizes,
             o.unpresented,
             o.retries,
@@ -250,8 +301,6 @@ impl SoakWindow<'_> {
             stats.gpu_bytes_held,
             stats.glyph_cache_entries,
         );
-        self.window_frames = 0;
-        self.last_report = now;
     }
 
     /// Hẹn lần thức kế tiếp (xem `next_wake`).
@@ -343,13 +392,23 @@ fn main() -> Result<(), Error> {
     let report: u64 = arg_value(&args, "--report", 10).max(1);
     let max_growth: f64 = arg_value(&args, "--max-growth-mib", 32.0);
     let max_stall: u64 = arg_value(&args, "--max-stall", DEFAULT_MAX_STALL_SECS).max(1);
+    let max_fps = match parse_max_fps(&args) {
+        Ok(v) => v,
+        Err(reason) => {
+            eprintln!("FAIL: {reason}");
+            std::process::exit(1);
+        }
+    };
     let requested = max_stall;
     let max_stall = effective_max_stall(
         max_stall,
         Duration::from_secs(seconds),
         Duration::from_secs(report),
     );
-    println!("{}", config_line(seconds, report, requested, max_stall));
+    println!(
+        "{}",
+        config_line(seconds, report, requested, max_stall, max_fps)
+    );
 
     // Vòng lặp treo thì hẹn giờ trong app không chạy: canh từ luồng riêng.
     let limit = Duration::from_secs(seconds).saturating_add(HANG_GRACE);
@@ -374,6 +433,7 @@ fn main() -> Result<(), Error> {
         max_stall,
         pending: None,
         last_presented: None,
+        max_fps,
         out: &mut out,
     };
     match platform::run(WindowConfig::new("Macon soak_window", SIZE), app) {
@@ -444,6 +504,7 @@ mod tests {
             max_stall: secs(10),
             pending: None,
             last_presented: None,
+            max_fps: None,
             out,
         }
     }
@@ -640,7 +701,84 @@ mod tests {
 
     #[test]
     fn the_first_line_shows_the_values_in_use() {
-        let line = config_line(10, 10, 10, secs(5));
+        let line = config_line(10, 10, 10, secs(5), None);
         assert!(line.contains("max-stall 5.0 s (yêu cầu 10 s)"), "{line}");
+        assert!(line.contains("max-fps tắt"), "{line}");
+        let line = config_line(90, 60, 10, secs(10), Some(75.0));
+        assert!(line.contains("max-fps 75"), "{line}");
+    }
+
+    #[test]
+    fn max_fps_is_off_unless_given_and_rejects_junk() {
+        let parse = |a: &[&str]| {
+            let owned: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+            parse_max_fps(&owned)
+        };
+        assert_eq!(parse(&[]), Ok(None));
+        assert_eq!(parse(&["--max-fps", "75"]), Ok(Some(75.0)));
+        for bad in [
+            &["--max-fps"][..],
+            &["--max-fps", "7x"],
+            &["--max-fps", "0"],
+            &["--max-fps", "NaN"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_period_above_max_fps_is_too_fast() {
+        assert!(fps_fault(750, secs(10), 75.0).is_none());
+        assert!(fps_fault(751, secs(10), 75.0).is_some());
+    }
+
+    /// Vẽ `per_sec` khung mỗi giây trong khoảng `[from, to)`.
+    fn draw_at(app: &mut SoakWindow<'_>, start: Instant, from: u64, to: u64, per_sec: u32) {
+        for t in from..to {
+            for i in 0..per_sec {
+                app.drawn(start + secs(t) + secs(1) / per_sec * i);
+            }
+        }
+    }
+
+    #[test]
+    fn a_report_period_that_draws_too_fast_fails() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = configured(start, (90, 10, 10), &mut out);
+        app.max_fps = Some(75.0);
+        // Dồn một giây 200 khung: trung bình chu kỳ vẫn dưới ngưỡng.
+        draw_at(&mut app, start, 0, 9, 60);
+        draw_at(&mut app, start, 9, 10, 200);
+        app.close_period(start + secs(10));
+        assert_eq!(app.out.fault, None);
+        draw_at(&mut app, start, 10, 20, 200);
+        app.close_period(start + secs(20));
+        let fault = out.fault.unwrap_or_default();
+        assert!(fault.starts_with("t=20.0s: "), "{fault}");
+    }
+
+    #[test]
+    fn a_run_shorter_than_one_report_period_still_checks_max_fps() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = configured(start, (20, 60, 10), &mut out);
+        app.max_fps = Some(75.0);
+        draw_at(&mut app, start, 0, 20, 200);
+        app.finish(start + secs(20));
+        assert!(out.fault.is_some());
+    }
+
+    #[test]
+    fn a_tiny_leftover_period_is_not_judged_for_speed() {
+        let start = Instant::now();
+        let mut out = Summary::default();
+        let mut app = configured(start, (21, 10, 10), &mut out);
+        app.max_fps = Some(75.0);
+        draw_at(&mut app, start, 0, 20, 60);
+        app.close_period(start + secs(20));
+        draw_at(&mut app, start, 20, 21, 200);
+        app.finish(start + secs(21));
+        assert_eq!(out.fault, None);
     }
 }
