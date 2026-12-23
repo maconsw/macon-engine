@@ -10,10 +10,10 @@ dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1
 | Target | Kết quả |
 |---|---|
 | `aarch64-apple-ios` | Biên dịch được, mã engine không có cảnh báo. Chưa link: cần Xcode |
-| `aarch64-linux-android` | **Không biên dịch được**: `arboard` 3.7.0 không có nền Android (M2). Kiểm riêng `android-activity` cũng lỗi vì thiếu feature (M1); kiểm riêng `wgpu` thì được |
+| `aarch64-linux-android` | Trước M1, M2: không biên dịch được (`arboard` không có nền Android, `android-activity` thiếu feature). Sau M1, M2 (nhánh `feat/android-entry`): `check` (cả `--all-targets`), `clippy` và `doc` của crate sạch với `-D warnings`. **Chưa link**: không có NDK, SDK |
 | `wasm32-unknown-unknown` | Biên dịch được với `-D warnings` |
 
-Vì vậy mã sau `cfg!(target_os = "android")` mới chỉ được biên dịch ở target khác (`cfg!` không loại mã).
+`cargo check` không link, nên chưa biết thư viện `cdylib` có dựng được bằng NDK hay không. Chưa target nào ở trên chạy test.
 
 ## 1. Đã có
 
@@ -49,8 +49,8 @@ trên Windows vẫn chưa được hỗ trợ (issue #242).
 
 | Mã | Việc | Cần gì |
 |---|---|---|
-| M1 | Bật Android: feature `android-native-activity` của winit (thiếu nó thì android-activity dừng bằng `compile_error!`), và một hàm mở cửa sổ nhận `AndroidApp`, vì event loop trên Android bắt buộc có nó | Chủ dự án cho sửa `Cargo.toml`, `Cargo.lock`; duyệt API công khai mới |
-| M2 | Bỏ `arboard` khỏi phụ thuộc trên Android và iOS. Bắt buộc cho Android; trên iOS nó chỉ thừa | Cho sửa `Cargo.toml` |
+| M1 | **Xong phần mã** (`feat/android-entry`): `android-native-activity` chỉ cho target Android; `platform::android::run`, re-export `AndroidApp` (Experimental). `Cargo.lock`, `deny.toml` không đổi | Chưa link, chưa chạy: M4 |
+| M2 | **Xong** (`feat/android-entry`): `arboard` không còn là phụ thuộc trên Android và iOS | |
 | M3 | Job CI biên dịch cho Android và iOS | Cho sửa `.github` |
 | M4 | Ứng dụng mẫu Android; thử treo, chạy lại, xoay màn hình, chạm, đổi mật độ | M1, M2, công cụ A, giả lập hoặc máy |
 | M5 | Ứng dụng mẫu iOS; thử như M4, và vùng an toàn | Máy Mac, công cụ B, simulator hoặc máy |

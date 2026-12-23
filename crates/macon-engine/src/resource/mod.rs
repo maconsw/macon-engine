@@ -190,8 +190,17 @@ pub struct ResourceStats {
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
     /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4`/`Msaa::Auto` + render target bền vững `R` nếu
-    /// đang giữ).
+    /// đang giữ + texture của ứng dụng). Gồm cả `texture_bytes` và `pending_release_bytes`.
     pub gpu_bytes_held: u64,
+    /// **Experimental.** Số texture của ứng dụng chưa huỷ, kể cả texture `Pending` và `Failed`.
+    pub textures: u64,
+    /// **Experimental.** Byte GPU của các texture đếm ở `textures`. Không gồm texture đã huỷ (xem
+    /// `pending_release_bytes`). Đã gồm trong `gpu_bytes_held`.
+    pub texture_bytes: u64,
+    /// **Experimental.** Byte của tài nguyên đã huỷ mà engine chưa trả về ngân sách: GPU chưa xong, hoặc đã xong nhưng engine
+    /// chưa xử lý (việc đó xảy ra ở một lần vẽ sau; đọc số liệu không làm số này đổi). Hiện chỉ gồm texture của ứng
+    /// dụng. Không chồng với `texture_bytes`; đã gồm trong `gpu_bytes_held`.
+    pub pending_release_bytes: u64,
     /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong
     /// `gpu_bytes_held`. `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (ADR 0017 QĐ-9).
     pub scene_target_bytes: u64,
@@ -217,6 +226,9 @@ impl ResourceStats {
             buffers_created,
             diagnostics,
             gpu_bytes_held: _,
+            textures: _,
+            texture_bytes: _,
+            pending_release_bytes: _,
             scene_target_bytes: _,
             scene_targets_created,
             scene_seeds,
@@ -678,6 +690,9 @@ mod tests {
             scene_seeds: 19 * k,
             scene_copies: 20 * k,
             direct_no_budget_frames: 21 * k,
+            textures: 23 * k,
+            texture_bytes: 24 * k,
+            pending_release_bytes: 25 * k,
         };
         let now = stats(1);
         assert_eq!(
@@ -686,6 +701,9 @@ mod tests {
                 glyph_cache_entries: now.glyph_cache_entries,
                 viewport_textures: now.viewport_textures,
                 gpu_bytes_held: now.gpu_bytes_held,
+                textures: now.textures,
+                texture_bytes: now.texture_bytes,
+                pending_release_bytes: now.pending_release_bytes,
                 scene_target_bytes: now.scene_target_bytes,
                 ..stats(101)
             }
