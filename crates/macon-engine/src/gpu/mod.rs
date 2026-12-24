@@ -37,6 +37,8 @@
 //! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp
 //!   (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế
 //!   hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
+//!   (`B_eff`, ADR 0019 8.2).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -70,6 +72,7 @@ mod context;
 pub(crate) mod damage_tests;
 mod draw;
 mod effect_bounds;
+mod effect_budget;
 mod effect_draw;
 mod effect_passes;
 mod effect_plan;
