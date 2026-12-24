@@ -1,4 +1,4 @@
-//! Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.
+//! Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, tia chọn vật.
 //!
 //! Chỉ có dữ liệu và toán, chưa vẽ gì: pass GPU là bước sau, bộ vẽ chuẩn ở CPU là `scene3d_ref` (chỉ cho test).
 //!
@@ -87,18 +87,6 @@ impl fmt::Display for MeshError {
 pub(crate) struct Aabb {
     pub(crate) min: Vec3,
     pub(crate) max: Vec3,
-}
-
-impl Aabb {
-    /// Tâm hộp.
-    pub(crate) fn center(&self) -> Vec3 {
-        self.min * 0.5 + self.max * 0.5
-    }
-
-    /// Bán kính hình cầu tâm [`Aabb::center`] chứa cả hộp.
-    pub(crate) fn radius(&self) -> f32 {
-        (self.max * 0.5 - self.min * 0.5).length()
-    }
 }
 
 /// Lưới tam giác đã kiểm. `clone` rẻ: dữ liệu dùng chung, không đổi được sau khi dựng.
@@ -509,103 +497,6 @@ pub(crate) fn pick(mesh: &MeshData, model: &Mat4, ray: &Ray) -> Option<Hit> {
         distance,
         point: ray.origin + ray.dir * distance,
     })
-}
-
-/// Camera xoay quanh một điểm, để xem mô hình.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct OrbitCamera {
-    target: Vec3,
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-    fov_y: f32,
-    home: Vec3,
-    radius: f32,
-}
-
-impl OrbitCamera {
-    /// Góc ngẩng lớn nhất (radian): dừng trước cực để hướng lên luôn xác định.
-    pub(crate) const MAX_PITCH: f32 = 1.55;
-
-    /// Nhìn thẳng (từ phía +Z) vào `bounds`, đủ xa để cả vật nằm trong đích có tỷ lệ rộng/cao `aspect`.
-    pub(crate) fn fit(bounds: Aabb, fov_y: f32, aspect: f32) -> Self {
-        let fov_y = if fov_y.is_finite() {
-            fov_y.clamp(FOV_RANGE.0, FOV_RANGE.1)
-        } else {
-            1.0
-        };
-        let aspect = if aspect.is_finite() && aspect > 0.0 {
-            aspect
-        } else {
-            1.0
-        };
-        let home = bounds.center();
-        // Vật suy biến thành điểm vẫn cần một cỡ, đủ lớn để `f32` tách được mắt khỏi đích.
-        let radius = bounds
-            .radius()
-            .max(home.abs().max_element() * 1.0e-4)
-            .max(1.0e-6);
-        let half = ((fov_y * 0.5).tan() * aspect.min(1.0)).atan();
-        Self {
-            target: home,
-            yaw: 0.0,
-            pitch: 0.0,
-            distance: radius / half.sin() * 1.02,
-            fov_y,
-            home,
-            radius,
-        }
-    }
-
-    /// Xoay thêm (radian). Góc ngẩng bị kẹp; số không hữu hạn bị bỏ qua.
-    pub(crate) fn orbit(&mut self, yaw: f32, pitch: f32) {
-        if yaw.is_finite() && pitch.is_finite() {
-            self.yaw = (self.yaw + yaw).rem_euclid(std::f32::consts::TAU);
-            self.pitch = (self.pitch + pitch).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
-        }
-    }
-
-    /// Nhân khoảng cách với `factor` (nhỏ hơn 1 là lại gần), kẹp theo cỡ vật. `factor` không dương hay không hữu hạn bị bỏ
-    /// qua.
-    pub(crate) fn zoom(&mut self, factor: f32) {
-        if factor.is_finite() && factor > 0.0 {
-            let (min, max) = (self.radius * 0.01, self.radius * 1000.0);
-            self.distance = (self.distance * factor).clamp(min, max);
-        }
-    }
-
-    /// Dời để điểm đang nhìn đi theo con trỏ `(dx, dy)` pixel trên đích cao `height` pixel.
-    pub(crate) fn pan(&mut self, dx: f32, dy: f32, height: u32) {
-        let Some(camera) = self.camera() else {
-            return;
-        };
-        if !(dx.is_finite() && dy.is_finite()) || height == 0 {
-            return;
-        }
-        let per_pixel = 2.0 * f64::from(self.distance) * camera.tan_half_fov / f64::from(height);
-        let shift = camera.up * f64::from(dy) - camera.right * f64::from(dx);
-        let target = (self.target.as_dvec3() + shift * per_pixel).as_vec3();
-        if in_range(target) {
-            self.target = target;
-        }
-    }
-
-    /// Camera hiện tại. `None` khi vật quá nhỏ so với toạ độ của nó để `f32` tách được mắt khỏi đích.
-    pub(crate) fn camera(&self) -> Option<Camera> {
-        let (sin_yaw, cos_yaw) = self.yaw.sin_cos();
-        let (sin_pitch, cos_pitch) = self.pitch.sin_cos();
-        let back = Vec3::new(cos_pitch * sin_yaw, sin_pitch, cos_pitch * cos_yaw);
-        let reach = self.distance + self.target.distance(self.home) + self.radius;
-        Camera::look_at(
-            self.target + back * self.distance,
-            self.target,
-            Vec3::Y,
-            self.fov_y,
-            self.distance * 1.0e-3,
-            reach * 1.1,
-        )
-        .ok()
-    }
 }
 
 /// Camera phối cảnh của một cảnh 3D: thuận tay phải, Y hướng lên, nhìn từ `eye` tới `target`. Tỷ lệ rộng/cao lấy từ ô
