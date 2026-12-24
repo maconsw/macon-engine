@@ -470,7 +470,8 @@ fn dot(shape: IRect) -> impl Fn([i64; 2]) -> (Lin, Lin) {
 }
 
 /// Với `ε = 0,5` mọi lần ghi kẹp giá trị thật, nên khoảng phải chứa mã của thuật toán `f64`; in luôn bề rộng khoảng ở
-/// `EPS_Q` (8.3: rộng hơn 24 mã thì báo PM trước `bk6`).
+/// `EPS_Q` (8.3: rộng hơn 24 mã thì báo PM trước `bk6`). Trần 30 mã chỉ chặn khoảng rộng thêm so với số đã đo (11.3),
+/// không thay ngưỡng 24.
 #[test]
 fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
     for scene in scenes() {
@@ -517,6 +518,11 @@ fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
                     "MEASURED khoảng {}, σ {sigma}, d {d}, lọc {t}: rộng nhất {most}, trung bình {:.2}",
                     scene.name,
                     sum as f64 / (4 * point.len()) as f64
+                );
+                assert!(
+                    most <= 30,
+                    "{}, σ {sigma}, lọc {t}: rộng {most}",
+                    scene.name
                 );
             }
         }
