@@ -173,7 +173,7 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 
 ## Chưa kiểm chứng
 
-- Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP và RTX 5060 chưa biết.
+- Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP cũng khớp (CI của #362, 12 lượt, 0 pixel sai); RTX 5060 chưa biết.
 - Thời gian tạo lưới lớn và thời gian vẽ: chưa đo.
 
 ## Lịch sử
