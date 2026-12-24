@@ -45,7 +45,7 @@ Ngưỡng lấy nguyên từ `changes/WP-CLIP.md` mục 8, không đổi. Cảnh
 - **CHƯA ĐO.** Chỉ PM chạy, khi chủ dự án cho, đúng một dòng:
 
 ```sh
-python changes/WP-CLIP-p4p5/measure.py p5   # trên máy có GPU thật, một lượt, giới hạn 3600 s
+python changes/WP-CLIP-p4p5/measure.py p5   # KHÔNG chạy trần: chạy qua công cụ khóa GPU của người đo (giữ gpu.lock, ghi log và GPU_EXIT), một lượt, giới hạn 3600 s
 ```
 
 Kết quả nằm ở `pm/macon-engine/results/gpu-clip-p5-measure.log`; lượt hợp lệ kết thúc bằng `RUN_DONE` và `GPU_EXIT=0`.
