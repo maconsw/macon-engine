@@ -10,8 +10,8 @@
 //!   `*Srgb` giải mã hai cận; lọc màu và công thức ghép tính bằng số học khoảng. Mặt nạ và kênh alpha lúc đọc coi là
 //!   chính xác.
 //!
-//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`. Khoảng của
-//! kính đủ hạt và viền là [`glass_interval`] (WP-GLASS gl1); [`composite`] chưa dùng, vì hai số hạng này vào shader ở gl4.
+//! Lọc màu, hạt và viền dùng `glass_ref`, công thức ghép dùng `layer_ref::compose`. [`composite`] ở chế độ khoảng lấy
+//! khoảng của kính từ [`glass_interval`] (WP-GLASS gl1, nối ở gl4).
 //!
 //! # (d) Kế hoạch
 //! [`composite_box`], [`capture`], [`read_rule`], [`level`], [`ranks`], [`plan`]. Thang H-K viết theo thủ tục
