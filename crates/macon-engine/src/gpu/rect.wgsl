@@ -42,6 +42,24 @@ fn rounded_box_distance(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
+// Hình có cạnh dưới 1 px. Khoảng cách có dấu chỉ biết mép gần nhất nên không thấy mép đối diện cũng nằm trong pixel: hình
+// rộng 0,01 px có độ phủ khoảng 0,5 (issue #263). Hình như vậy dùng `thin_cover`; mọi hình khác giữ công thức cũ.
+fn is_thin(half_size: vec2<f32>) -> bool {
+    return min(half_size.x, half_size.y) < 0.5;
+}
+
+// Diện tích phần chung của hộp nửa cạnh `half_size` (âm: hộp rỗng) và pixel có tâm `p` so với tâm hộp: tích độ dài phần
+// chung trên hai trục. Bỏ qua bán kính góc: hình có cạnh dưới 1 px thì bán kính dưới 0,5 px.
+fn thin_cover(p: vec2<f32>, half_size: vec2<f32>) -> f32 {
+    let c = clamp(min(vec2(0.5) - (abs(p) - half_size), 2.0 * half_size), vec2(0.0), vec2(1.0));
+    return c.x * c.y;
+}
+
+// Phần của độ phủ `outer_cover` thuộc vùng trong viền, ở hình `is_thin`: tỉ lệ trộn nền với viền.
+fn thin_inner_share(p: vec2<f32>, half_size: vec2<f32>, border_width: f32, outer_cover: f32) -> f32 {
+    return min(thin_cover(p, half_size - vec2(border_width)) / max(outer_cover, 1e-12), 1.0);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let half_size = in.rect.zw * 0.5;
@@ -53,8 +71,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // đích) và là tâm pixel (không sample shading; ở MSAA fragment chạy một lần mỗi pixel, tại tâm).
     let local = in.position.xy - (in.rect.xy + half_size);
     let outer = rounded_box_distance(local, half_size, radius);
-    let outer_cover = clamp(0.5 - outer, 0.0, 1.0);
-    let inner_cover = clamp(0.5 - (outer + border_width), 0.0, 1.0);
+    var outer_cover = clamp(0.5 - outer, 0.0, 1.0);
+    var inner_cover = clamp(0.5 - (outer + border_width), 0.0, 1.0);
+    if is_thin(half_size) {
+        outer_cover = thin_cover(local, half_size);
+        inner_cover = thin_inner_share(local, half_size, border_width, outer_cover);
+    }
     let color = mix(in.border, in.fill, inner_cover);
     // Đầu ra premultiplied tuyến tính: `a = alpha màu · độ phủ`, RGB nhân `a` (blend premultiplied,
     // `pipeline.rs`). Trên nền bất kỳ cho cùng `Cs·a + Cd·(1 − a)` như trộn alpha thẳng trước đây.
