@@ -287,14 +287,18 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 
 - **Quyết định 2026-12-25 (review độc lập theo uỷ quyền của chủ dự án; không phải lời của chủ dự án):** ô 3D phải về 1 mẫu trước khi hình 2D nào
   bị bỏ (ADR 0015 QĐ-4, ADR 0020 QĐ-6), và ô 4 mẫu không được đẩy phần 2D về 1 mẫu. Cách làm:
-  1. Lúc dựng, ô chỉ xin chỗ cho 1 mẫu (`hold`): cấp ảnh kết quả, giữ chỗ 4 byte mỗi pixel cho depth ở `Accounting::reserved_gpu`, chưa tạo depth.
+  1. Lúc dựng, ô chỉ xin chỗ cho 1 mẫu (`hold`): cấp ảnh kết quả, giữ chỗ 4 byte mỗi pixel cho depth trong sổ của pool (`PoolBook::hold_depth`), chưa tạo depth.
   2. Dựng xong, phần 2D xin attachment trước.
   3. `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ (`raise`), theo thứ tự danh sách. Không dựng lại khung.
 - Cả ba bước đứng trước `choose_path` và trước khi pin `R`. Bỏ ô mà `R` góp vào phần thiếu thì `R` bị thả.
 - Hệ quả: mọi ô có chỗ ở 1 mẫu trước khi ô nào lên 4 mẫu. Ô 1 mẫu vẫn nhận chỗ theo thứ tự danh sách như viewport, nên vẫn có thể lấy chỗ của
   hình đứng sau hay của attachment 2D.
-- Depth giữ chỗ tính đủ byte dù pool có ô rảnh đúng khoá. Vì vậy, khi trần chỉ dư chưa tới 4 byte mỗi pixel của ô so với mức vừa đủ,
-  mỗi khung thả ô rảnh rồi tạo lại texture. Kết quả vẽ không đổi. Chưa đo giá của việc này.
+- **Trần vừa đủ không làm tạo lại texture.** Bản trước tính depth giữ chỗ đủ byte dù pool còn depth rảnh của khung trước, tức tính hai lần. Khi trần dư
+  chưa tới 4 byte mỗi pixel của ô, mỗi khung tạo lại 2 đến 6 texture (số mẫu thì đứng yên, không dao động giữa 1 và 4). Nay một depth rảnh cùng cỡ,
+  1 hay 4 mẫu, đứng thay cho phần giữ; nó bị thả thì phần giữ thành byte. Trần của từng nấc không đổi.
+- Phần 2D về 1 mẫu mà khung còn ô 3D thì không thả attachment rảnh nữa: nó có thể là của ô, và thả thì mỗi khung lại tạo lại.
+- Test đếm texture: `a_tight_ceiling_settles_without_recreating_textures`. Chưa xét: texture của chính viewport 2D ở trần sát (`target_room` tính đủ byte dù có ô
+  rảnh đúng khoá, có từ trước 3D) vẫn có thể thả ô rảnh của ô 3D.
 - `TooManyObjects` được xét trước mọi phép thả: ô không bao giờ vẽ được thì không lấy chỗ của ai.
 - Ô thiếu chỗ (hạ mẫu hay bỏ) được thử lại ở mỗi khung, vì số mẫu được chọn lại mỗi lần dựng. `scenes_skipped` không cộng `over_budget` (S1).
 - Attachment mới cấp mà GPU báo lỗi: các ô chờ ở 1 mẫu theo cùng luật chờ của phần 2D.
@@ -338,11 +342,18 @@ Sau `#[cfg(test)]`, không API công khai. Bản ghi ở `damage/cells.rs`, cùn
 - Ô trong viewport: vùng là cả viewport.
 - Ô bị bỏ vẫn ghi biên: nó có thể hiện ra trong một nhánh dùng lại, rồi nhánh đó bị gỡ.
 - Hôm nay lưới chỉ đổi trạng thái khi bị huỷ (kết quả tạo biết ngay). Khi web thêm `Pending`, chỗ đổi trạng thái phải gọi `DamageTracker::mesh_changed`.
-- Kế hoạch làm mất ô sau khi damage đã tính (lỗi kế hoạch, hết `TargetId`): khung sau là toàn khung. Chính khung đó đúng ở D và F; đường P thật phải
-  lùi về F trong ca này.
+- Kế hoạch làm mất một nút (ô, viewport hay lớp) sau khi damage đã tính (lỗi kế hoạch, hết `TargetId`): `R` về Cũ và khung sau là toàn khung. Trước đây chỉ
+  ca mất ô 3D được xử lý, nên C chép mãi một `R` thiếu viewport hay lớp. Đường P thật phải lùi về F trong ca này.
+- Kế hoạch C bị từ chối thì khung lùi về D với đủ mọi nút. Trước đây mọi nút đã bị đánh dấu bỏ cho C, nên khung D mất hết viewport và lớp mà không đếm.
 - **Đường C** nay nhận khung có nút con (viewport, lớp, ô 3D): không nút nào có pass. Trước đây kế hoạch bị từ chối. Đây là thay đổi ở mã dùng chung với 2D,
   nhưng sản phẩm chưa bật C (`PathCaps::default()`), nên bản phát hành không đổi hành vi.
 
 **Giới hạn:** "không vẽ lại ô" chỉ có hiệu lực ở đường C, tức khi cả khung không đổi và năng lực C được bật (hiện chỉ trong test). Khung có thứ khác đổi vẫn
 vẽ lại mọi ô, vì đường P chưa có bộ vẽ thật (E-D3b). Vế P của "P == F == D" vì vậy được kiểm bằng định nghĩa: ảnh khung trước, vá bằng ảnh mới trong
 damage đã gộp, bằng ảnh vẽ toàn bộ từng byte.
+
+**Đã kiểm.** Bộ ngẫu nhiên gồm cả đổi scale, lần thử lỗi sau khi damage đã tính, mất device (bộ vẽ và lưới tạo lại), huỷ rồi tạo lại lưới giữa hai khung liền
+nhau. Lớp 2D qua đường C: `a_rejected_copy_plan_redraws_every_node` (lớp có target riêng và lớp làm phẳng) và `content_lost_by_the_plan_is_never_copied`.
+
+**Chưa kiểm:** lớp trong bộ ngẫu nhiên; lớp lồng, lớp trong viewport và mọi thứ PR #379 đổi ở cách vẽ lớp. Điều kiện khi bật C hay P: đầu test
+`partial_and_copy_paths_stay_off_until_they_are_proven`.
