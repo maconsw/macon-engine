@@ -7,7 +7,7 @@ Cập nhật theo nhánh `ws/a-s7-gaps`. "Đã kiểm" = có test tự động h
 | 1 | Mở cửa sổ + khởi tạo GPU | Các example (`window`, `rects`, `input`, `frames`, `viewport`) chạy 4–6 s trên Windows, tạo adapter/surface, không panic | Kiểm tay 2026-12-24 (mục dưới): kéo, đổi cỡ, thu nhỏ/khôi phục, đóng, rút màn hình phụ đạt; chưa phải commit phát hành đóng băng |
 | 2 | Hình học, texture, text | Golden `shapes_*` (hình đặc, bo góc, viền) ở 100/125/150%; golden `viewport_1x`; chữ: test không `.notdef` + chỉ tô trong hộp đo; texture: atlas glyph và texture viewport | **Không có golden cho chữ** (phụ thuộc font hệ thống, cần font nhúng); **chưa có primitive ảnh/texture do người dùng cấp**; chưa xem ảnh chữ trong cửa sổ thật (chỉ ảnh offscreen) |
 | 3 | Resize + DPI 100/125/150/200% | Offscreen render ở 1.0, 1.25, 1.5, 2.0 có test pixel (kích thước ceil, vị trí cạnh, viền) | Cửa sổ thật ở 100/125/150/200 % đạt khi kiểm tay 2026-12-24 (người kiểm đánh giá bằng mắt, log không ghi hệ số của từng mức); chưa phải commit phát hành đóng băng |
-| 4 | Vòng đời GPU resource/surface | Logic `needs_configure`/`frame_status`/`is_drawable` có test; tạo/huỷ renderer lặp; tràn atlas không panic | Thu nhỏ, khoá máy, rút màn hình phụ đạt khi kiểm tay (mục dưới). **Chưa gây được mất surface hay device thật**; sleep/resume, đổi GPU, RDP chưa kiểm |
+| 4 | Vòng đời GPU resource/surface | Logic `needs_configure`/`frame_status`/`is_drawable` có test; tạo/huỷ renderer lặp; tràn atlas không panic | Thu nhỏ, khoá máy, ngủ rồi thức, rút màn hình phụ đạt khi kiểm tay (mục dưới). **Chưa gây được mất surface hay device thật**; đổi GPU, RDP chưa kiểm |
 | 5 | Event-driven vs continuous | Bộ đếm khung bằng test: idle 1000 sự kiện → 0 khung; OnDemand đúng N khung; Continuous đúng N rồi dừng. Đo thật: OnDemand 1 khung lúc khởi động rồi 0; Continuous 32–33 fps | ~32 fps thay vì tần số quét: nguyên nhân chưa xác định; chưa đo khi cửa sổ bị che/minimize thật |
 | 6 | Offscreen + screenshot | `OffscreenRenderer` + `Image::write_png` + example `screenshot`, test pixel tự động | Chưa có chụp **cửa sổ đang chạy** (chỉ render offscreen cùng cảnh) |
 | 7 | Nhúng custom viewport | `Primitive::Viewport` (nội dung là `DisplayList`), example `viewport` chạy liên tục, test pixel + golden | Chưa kiểm tay trong cửa sổ; chưa chuyển input vào viewport (việc của lớp UI); chưa có custom render pass/wgpu thô (`raw`, cần ADR) |
@@ -30,9 +30,9 @@ Windows 11, RTX 5060, engine `4d8ff350`, sdk `deed8ed`, bản build release. **C
 | Thu nhỏ trong lúc soak thì in `FAIL` và thoát | `soak_window` | BỎ QUA | Log kết thúc bằng `FAIL: dừng trước khi đủ thời lượng` (thoát trước 60 s), không phải dòng báo thu nhỏ; không dùng làm bằng chứng |
 | Win+Ctrl+Shift+B (khởi động lại trình điều khiển đồ hoạ) | `image_window` | ĐẠT (ứng dụng vẫn vẽ) | Log không có `GpuRestored`: **chưa gây được mất device**, nên đây không phải bằng chứng phục hồi |
 | Rút màn hình phụ | `image_window` | ĐẠT | |
-| Ngủ máy rồi thức | `image_window` | BỎ QUA | |
+| Ngủ máy rồi thức | `image_window` | ĐẠT (theo lời người kiểm) | Phiếu của lượt này ghi bỏ qua; chủ dự án xác nhận cùng ngày rằng đã thử và cửa sổ vẫn vẽ. Không có log |
 
-Còn nợ: sleep; mất surface hoặc device thật (gồm nạp lại texture sau `GpuRestored`); chạy lại trên commit phát hành đóng băng (issue #285). Soak thu nhỏ bị bỏ qua ở lượt kiểm tay này, đã có ở lượt chạy tự động dưới đây.
+Không còn mục kiểm tay nào của #285. Còn nợ: mất surface hoặc device thật, gồm nạp lại texture sau `GpuRestored` (issue #311); chạy lại danh sách này và soak 8 giờ trên commit phát hành đóng băng (issue #116). Soak thu nhỏ bị bỏ qua ở lượt kiểm tay này, đã có ở lượt chạy tự động dưới đây.
 
 ## Chạy tự động 2026-12-24
 
