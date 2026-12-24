@@ -37,7 +37,7 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 ## 4. Còn lại
 
-- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa thử GPU thật. Chưa đo thời gian.
+- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa thử GPU thật. Phép đo thời gian đã đăng ký, chưa chạy (mục 12).
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
   của việc 4 đã viết trước, không cần chữ ký (mục 10). Việc 2 xong (mục 11).
@@ -257,3 +257,12 @@ Quyết ở việc 1:
 - Hai kho không lấy lại byte chờ của nhau. Huỷ lưới rồi tạo texture ngay trong ngân sách đầy thì nhận `Budget` tới khi một khung sau đó xong
   (và ngược lại); huỷ rồi tạo cùng loại thì kho tự chờ GPU.
 - `ResourceStats::pending_release_bytes` chỉ gồm texture; `gpu_bytes_held` đã gồm lưới.
+
+## 12. Phép đo mốc 1.5: đã đăng ký, CHƯA CHẠY
+
+`scene3d_frame_times` ở `gpu/scene3d/tests/timing_tests.rs`, `#[ignore]`: 100, 1.000, 10.000 vật và lưới ở trần 2²², ô 1920 × 1080, 4 mẫu, bản release trên
+GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm ở `//!` của tệp, ghi trước khi có số nào.
+
+- Không có ngưỡng đạt; chỉ có điều kiện "đủ dữ liệu". Ngưỡng xét instancing (CPU ở 10.000 vật quá một phần tư khung 60 Hz) là **đề xuất**.
+- Phần không phụ thuộc máy (mọi vật được vẽ, thứ tự cân bằng, luật đọc) có test thường. Đường chạy trên GPU thật chưa chạy lần nào.
+- Chưa có phép so khung 2D trước và sau (ADR 0020 QĐ-8): cần việc 3.

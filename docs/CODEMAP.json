@@ -2272,7 +2272,8 @@
             "src/gpu/meshes/window_tests.rs",
             "src/gpu/scene3d.rs",
             "src/gpu/scene3d/tests.rs",
-            "src/gpu/scene3d/tests/fit.rs"
+            "src/gpu/scene3d/tests/fit.rs",
+            "src/gpu/scene3d/tests/timing_tests.rs"
           ],
           "title": "Cảnh 3D (chỉ biên dịch trong test tới khi mở API)"
         },
@@ -2859,6 +2860,13 @@
           "doc": "`SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.",
           "doc_items": [],
           "path": "src/gpu/scene3d/tests/fit.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Phép đo của mốc 1.5 (`changes/WP-GAME3D.md`): thời gian một ô 3D với 100, 1.000, 10.000 vật và với lưới ở trần 2²². Đăng ký 2026-12-24, TRƯỚC lần chạy đầu; đổi luật sau khi có số thì phải ghi vào `changes/WP-3D.md` mục 12.",
+          "doc_items": [],
+          "path": "src/gpu/scene3d/tests/timing_tests.rs"
         },
         {
           "class": "production",
@@ -7079,7 +7087,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 571
+        "unit": 575
       },
       "used_by": [
         "offscreen",
@@ -14665,7 +14673,7 @@
       ]
     }
   ],
-  "src_tests": 1926,
+  "src_tests": 1930,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
