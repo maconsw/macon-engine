@@ -6,7 +6,8 @@ mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `c
 3.6 (`:338-368`, `:391`). Nhánh `docs/wp-path-perf2-plan` từ `origin/main` `2518887`; gộp `origin/main` `1f99b1f`
 ngày 2026-12-21.
 
-**Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
+**Trạng thái: f1 xong; f0 đã đăng ký kit, còn nợ lượt thử trên home1 (mục 9, 2026-12-24); f2..f7 chưa làm, chưa có mã
+sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
 2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Kho GPU thường trú cần
 ADR: chủ dự án đã quyết 2026-12-21, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng riêng ở bảng QĐ-3
 (C-F1). f4 vẫn chưa triển khai: còn chờ f3 và các test resident/MSAA/byte chủ dự án đã duyệt (mục 5, 8.2). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
@@ -1983,6 +1984,36 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
 - 2026-12-24: issue #205, gộp `main` và đối chiếu lại năm mục: `Accounting::totals` không đổi công thức,
   `attach_memory`/`fit_memory` vẫn `pub(crate)`, ADR 0015 vẫn có hàng kho; `model.py --check` qua. Sửa chỗ lỗi thời:
   #171 đã merge; b4 (PR #199) đóng chưa merge (#241); số dòng nêu ở bảng "chưa kiểm chứng". f2..f5 không làm.
+- 2026-12-24: **f1 xong** (issue #175). Test `headless_stops_at_a_path_over_the_work_cap` khẳng định hành vi có sẵn;
+  `docs/SDK.md` mục 5, rustdoc `headless::run` và `HeadlessRunner::run` ghi rõ; chú thích mà mục 5 trích ở
+  `headless.rs:1317` nay nằm ở `headless/resources.rs`.
+- 2026-12-24: **f0, phần đăng ký** (issue #175). Hai kit mới, không sửa kit b9 (parser b9 đòi đúng tập ca của nó, và băm
+  kit gắn với log đã đo): `changes/WP-PATH-PERF2-perf` (T1..T6, bộ đếm D1..D5, D9) và `changes/WP-PATH-PERF2-ab` (6.2, S-Q10).
+  Ngưỡng ở `rules.py`, test so với bảng 7.1..7.4. B0 = `4622479`; B1 chưa ghim nên `prepare.sh abba` và `prepare_ab.sh check`
+  từ chối chạy. **Không lượt đo hay lượt A/B nào đã chạy**: home1 bận một phép đo độc quyền. Đã làm trên home1: biên dịch
+  và in 50 ca gradient (`sq10_cases.txt`, thuần CPU).
+  - **PM chạy để đóng f0** (home1 một mình; cây dựng trên máy dev, từ gốc repo; `H` = HEAD có kit, `B0` như trên; số thời
+    gian của lượt thử không dùng):
+    1. `bash changes/WP-PATH-PERF2-ab/prepare_ab.sh trial <ra1> $B0 $B0`, rồi `remote-check.sh <ra1> <tên>
+       "bash changes/WP-PATH-PERF2-ab/run_ab.sh"`: phải 0 chỗ lệch ở hàng f0.
+    2. Cùng cây: `"MODE=register bash changes/WP-PATH-PERF2-ab/run_ab.sh"`; commit các dòng `SQ10_LEVEL` và
+       `SQ10_LEVELS done` thành `changes/WP-PATH-PERF2-ab/sq10_levels.txt` (`H`, `D`; ghim B1 thì in lại).
+    3. `bash changes/WP-PATH-PERF2-perf/prepare.sh trial <ra2> $H $B0`, rồi `"ROUNDS=2 bash
+       changes/WP-PATH-PERF2-perf/run.sh"`: bộ đếm phải đúng bảng 7.4.
+    4. `bash changes/WP-PATH-PERF2-perf/prepare.sh probe <ra3> $H`, rồi `"MODE=probe ROUNDS=1 bash
+       changes/WP-PATH-PERF2-perf/run.sh"`: `chart-fill-*` phải là `CHỜ f2`.
+  - **Ở f7** (sau khi ghim B1, LAYER_B4 ở `pins.txt`; `A` = HEAD đo): cây `prepare.sh abba <ra> $A $B1` chạy hai lượt
+    `run.sh` và hai lượt `MODE=abba bash changes/WP-PATH-perf/run.sh` (T6); cây `prepare.sh probe <ra> $A` một lượt
+    `MODE=probe`; kết luận: `parse.py --verdict <lượt 1> <lượt 2> <probe> <b9 lượt 1> <b9 lượt 2>`. Ảnh:
+    `prepare_ab.sh check <ra> $A $B1`, rồi `run_ab.sh` và `MODE=sweep`.
+  - **Chỗ kế hoạch để ngỏ hay mâu thuẫn, chốt trong kit trước khi đo; PM xem lại** (không ngưỡng nào đổi): (a) bộ sinh
+    b7 cố ý sinh path sai nên `paths_dropped` khác 0 ngay ở `main`, trái "Δ`Diagnostics` = 0" của 6.2; kit đòi
+    `paths_dropped` đúng bằng số path sai đăng ký, mọi trường khác 0. (b) #9, #10, #11 là một cảnh khi vẽ `Off` ở 1x
+    (chỉ khác số mẫu và scale), nên 53 cảnh của S-Q10 có ba cảnh trùng nhau và cảnh đó nặng gấp ba trong tổng `R`, `B`; kit
+    giữ 53 như đặc tả. (c) Vòng sạch tối thiểu 8 mỗi lượt (WP-MSAA 7.3) và 3 cho probe (b9). (d) Δ của T3 trừ khung
+    rỗng, của H4 trừ nền có cùng 99 hình xen. (e) Ngân sách sát đặt ở `max_cpu_bytes`, phần giữ = byte ảnh trả về, như test
+    `short_budget_drops_a_path_and_errs`. (f) `path_ab.rs` cần thêm `ab_scenes.rs`, vì bộ sinh b7 chỉ thấy được trong
+    module của nó. (g) Ca ngẫu nhiên b7 vẽ ở `Off` và `X4`, không `Auto`.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
