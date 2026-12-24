@@ -17,8 +17,10 @@ thập phân) chỉ dùng khi tìm trong tệp kế hoạch.
 """
 
 import ast
+import functools
 import inspect
 import math
+import operator
 import os
 import re
 import struct
@@ -1785,6 +1787,205 @@ X17_ADR = {"1": 16, "2": 24, "3": 20, "4": 64, "5": 64, "6": 0}
 # Tính mọi số.
 
 
+# ---------------------------------------------------------------------------------------------
+# Khoảng 8 bit của G-K2 (WP-BACKDROP 6.1, 6.2 (c)) có sai số giải mã sRGB. Bản `δ = 0` làm lại đúng `backdrop_ref`
+# (Rust: `blurred`, `composite`, `Tone::apply_interval`, năm cảnh và bốn lọc của `backdrop_ref/tests.rs`).
+INTERVAL_EPS_Q = 0.4  # `EPS_Q` của `layer_ref`: chỗ làm tròn khi ghi target `*Srgb`
+# Sai số giải mã tính theo mã sRGB: texel mã `c` được đọc ra một giá trị trong `[decode(c − δ), decode(c + δ)]`. `0,5` là
+# trần để mã đọc ra rồi ghi lại (làm tròn đúng) vẫn là `c`. Là giả định: chưa đo llvmpipe (8.3).
+SRGB_DECODE_DELTA = 0.5
+INTERVAL_PROBE_DELTA = 0.1  # cột chỉ báo: độ nhạy với sai số nhỏ, không phải cổng
+INTERVAL_LIMIT = 24  # ngưỡng bề rộng của 6.1; không nới
+INTERVAL_DST = (0, 0, 128, 96)
+INTERVAL_MIDDLE = (40, 28, 88, 68)
+INTERVAL_SIGMAS = (0.0, 4.0, 12.0, 24.0, 48.0, 128.0)
+INTERVAL_TONES = (  # (tên, saturation, brightness, tint premultiplied tuyến tính)
+    ("không đổi", 1.0, 1.0, 0.0), ("`s` 1,8", 1.8, 1.0, 0.0), ("`b` 0,6, tint 0,12", 1.0, 0.6, 0.12),
+    ("`s` 1,8, `b` 0,6, tint 0,12", 1.8, 0.6, 0.12))
+
+
+def _checker(x, y):
+    return (0, 0, 0, 255) if (x // 16 + y // 16) % 2 == 0 else (255, 255, 255, 255)
+
+
+# tên: (`G_P`, `T_P`, mã tại pixel khung, `Ŝ`)
+INTERVAL_SCENES = {
+    "a: bàn cờ": (INTERVAL_DST, INTERVAL_DST, _checker, INTERVAL_MIDDLE),
+    "b: gradient tối": (INTERVAL_DST, INTERVAL_DST, lambda x, y: (x // 6, y // 6, (x + y) // 9, 255), INTERVAL_MIDDLE),
+    "c: sát mép đích": (INTERVAL_DST, INTERVAL_DST, lambda x, y: (_checker(x, y)[0], (2 * x) % 256, 96, 255),
+                        (96, 60, 128, 96)),
+    "d: nền trong suốt một phần": (INTERVAL_DST, INTERVAL_DST, lambda x, y: (
+        (0, 0, 0, 128) if x < 60 else (0, 0, 0, 0) if x < 80 else (200, 60, 20, 255)), INTERVAL_MIDDLE),
+    "e: gốc lớp có nội dung lệch": ((8, 4, 120, 92), (24, 20, 72, 60),
+                                    lambda x, y: (250, (3 * (x - 24)) % 256, 40, 255), INTERVAL_MIDDLE),
+    "f: dải hẹp": (INTERVAL_DST, INTERVAL_DST, lambda x, y: (160 + x // 8, 176 + y // 8, 192, 255), INTERVAL_MIDDLE),
+}
+
+
+def _encode255(v):
+    v = min(1.0, max(0.0, v))
+    return 255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055)
+
+
+def _round_options(v, eps):
+    """`layer_ref::round_options`: hai mã kề khi phần lẻ cách 0,5 ít hơn `eps`, ngược lại mã làm tròn đúng."""
+    fl = math.floor(v)
+    if abs(v - fl - 0.5) < eps:
+        lo = min(255, max(0, fl))
+        return lo, min(255, lo + 1)
+    r = min(255, max(0, math.floor(v + 0.5)))
+    return r, r
+
+
+def _decode_tables(delta):
+    """(cận dưới, cận trên) của giá trị tuyến tính đọc từ mỗi mã màu."""
+    return tuple([srgb_decode(min(255.0, max(0.0, c + sign * delta))) for c in range(256)] for sign in (-1, 1))
+
+
+def _interval_blur(root, shape, sigma, decode):
+    """`backdrop_ref::blurred` ở bậc đầy đủ: trả `[cận][kênh][hàng][cột]` trên `Ŝ`. Mỗi lần ghi là một lần làm tròn hai
+    phía, mỗi lần đọc lại là một lần giải mã hai cận."""
+    region, target, at, _shape = root
+    sx0, sy0, sx1, sy1 = shape
+    d = 1 if sigma < 0.25 else d_sigma(sigma)
+    r = reach(sigma)
+    ax0, ay0, ax1, ay1 = shape if sigma < 0.25 else align8(shape, r)
+    xs = [min(max(x, region[0]), region[2] - 1) for x in range(ax0, ax1)]
+    ys = [min(max(y, region[1]), region[3] - 1) for y in range(ay0, ay1)]
+    codes = {}
+    for y in set(ys):
+        for x in set(xs):
+            inside = target[0] <= x < target[2] and target[1] <= y < target[3]
+            codes[x, y] = at(x, y) if inside else (0, 0, 0, 0)
+
+    def load(side, c, code):
+        return code / 255 if c == 3 else decode[side][code]
+
+    def write(side, c, v):
+        code = 255 * min(1.0, max(0.0, v)) if c == 3 else _encode255(v)
+        return load(side, c, _round_options(code, INTERVAL_EPS_Q)[side])
+
+    out = []
+    for side in (0, 1):
+        channels = []
+        for c in range(4):
+            rows = {y: [load(side, c, codes[x, y][c]) for x in xs] for y in set(ys)}
+            img = [rows[y] for y in ys]
+            if sigma < 0.25:
+                channels.append(img)
+                continue
+            if d > 1:
+                short = {y: [sum(rows[y][i:i + d]) / d for i in range(0, len(xs), d)] for y in rows}
+                img = [[write(side, c, sum(col) / d) for col in zip(*(short[y] for y in ys[j:j + d]))]
+                       for j in range(0, len(ys), d)]
+            radius = math.ceil(4 * sigma / d)
+            w = [math.exp(-(j * j) / (2 * (sigma / d) ** 2)) for j in range(-radius, radius + 1)]
+            total = sum(w)
+            w = [v / total for v in w]
+
+            def taps(lo, hi):
+                """Texel mức `d` mà phép phóng song tuyến đọc cho pixel `lo..hi` (tính từ gốc vùng thu)."""
+                points = []
+                for p in range(lo, hi):
+                    u = (p + 0.5) / d - 0.5
+                    i = math.floor(u)
+                    points.append((i, u - i))
+                return points
+
+            tx, ty = taps(sx0 - ax0, sx1 - ax0), taps(sy0 - ay0, sy1 - ay0)
+            need_x = range(tx[0][0], tx[-1][0] + 2)
+            need_y = range(ty[0][0], ty[-1][0] + 2)
+
+            def conv(line, i):
+                a, z = max(0, i - radius), min(len(line), i + radius + 1)
+                return sum(map(operator.mul, w[a - i + radius:z - i + radius], line[a:z]))
+
+            flat = {}
+            h = []
+            for row in img:
+                key = tuple(row)
+                if key not in flat:
+                    flat[key] = [write(side, c, conv(row, i)) for i in need_x]
+                h.append(flat[key])
+            cols = list(zip(*h))
+            v = [[write(side, c, conv(col, j)) for col in cols] for j in need_y]
+            bx, by = need_x.start, need_y.start
+            wide = [[(1 - t) * row[i - bx] + t * row[i - bx + 1] for i, t in tx] for row in v]
+            channels.append([[(1 - t) * a + t * b for a, b in zip(wide[j - by], wide[j - by + 1])] for j, t in ty])
+        out.append(channels)
+    return out
+
+
+def _tone_interval(lo, hi, sat, bright, tint):
+    """`Tone::apply_interval`: số học khoảng của lọc màu rồi `tint`."""
+    matrix = [[bright * k for k in row] for row in saturate_rows(sat)]
+    straight = [(lo[c] / hi[3] if hi[3] > 0 else 0.0, hi[c] / lo[3] if lo[3] > 0 else 1e12) for c in range(3)]
+    ends = []
+    for row in matrix:
+        least = sum(min(k * a, k * b) for k, (a, b) in zip(row, straight))
+        most = sum(max(k * a, k * b) for k, (a, b) in zip(row, straight))
+        ends.append((min(1.0, max(0.0, least)) * lo[3], min(1.0, max(0.0, most)) * hi[3]))
+    tint = (tint,) * 4
+    return (over(tint, tuple(e[0] for e in ends) + (lo[3],)), over(tint, tuple(e[1] for e in ends) + (hi[3],)))
+
+
+@functools.lru_cache(maxsize=None)
+def interval_case(name, sigma, delta):
+    """Một cảnh ở một σ: với mỗi lọc, (bề rộng lớn nhất theo mã, số pixel-kênh rộng hơn `INTERVAL_LIMIT`)."""
+    root = INTERVAL_SCENES[name]
+    region, target, at, shape = root
+    decode = _decode_tables(delta)
+    n0 = _interval_blur(root, shape, sigma, decode)
+    x0, y0, x1, y1 = shape
+    hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
+    out = []
+    for _tone, sat, bright, tint in INTERVAL_TONES:
+        most, over_limit = 0, 0
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                qx = abs(x + 0.5 - (x0 + hx)) - hx + 8
+                qy = abs(y + 0.5 - (y0 + hy)) - hy + 8
+                dist = -(math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - 8)
+                m = min(1.0, max(0.0, dist + 0.5))
+                inside = target[0] <= x < target[2] and target[1] <= y < target[3]
+                code = at(x, y) if inside else (0, 0, 0, 0)
+                content = (0.3, 0.05, 0.0, 0.5) if x < x0 + 12 and y < y0 + 20 else (0.0,) * 4
+                pick = [tuple(n0[s][c][y - y0][x - x0] for c in range(4)) for s in (0, 1)]
+                n = _tone_interval(pick[0], pick[1], sat, bright, tint)
+                ends = []
+                for s in (0, 1):
+                    b = tuple(decode[s][v] for v in code[:3]) + (code[3] / 255,)
+                    v = compose(b, n[s], content, m, 0.75)
+                    ends.append([_round_options(255 * min(1.0, max(0.0, v[c])) if c == 3 else _encode255(v[c]),
+                                                INTERVAL_EPS_Q)[s] for c in range(4)])
+                for lo, hi in zip(*ends):
+                    most = max(most, hi - lo)
+                    over_limit += hi - lo > INTERVAL_LIMIT
+        out.append((most, over_limit))
+    return tuple(out)
+
+
+def interval_rows():
+    """Mỗi cảnh: (tên, rộng nhất ở `δ` = 0, ở `INTERVAL_PROBE_DELTA`, ở `SRGB_DECODE_DELTA`; σ, lọc của ca rộng nhất và
+    số pixel-kênh vượt ngưỡng ở `SRGB_DECODE_DELTA`)."""
+    rows = []
+    for name in INTERVAL_SCENES:
+        exact, probe = (max(w for s in INTERVAL_SIGMAS for w, _n in interval_case(name, s, d))
+                        for d in (0.0, INTERVAL_PROBE_DELTA))
+        cases = [(w, n, s, t) for s in INTERVAL_SIGMAS
+                 for (w, n), (t, *_rest) in zip(interval_case(name, s, SRGB_DECODE_DELTA), INTERVAL_TONES)]
+        worst = max(cases, key=lambda c: c[0])
+        rows.append((name, exact, probe, worst[0], int(worst[2]), worst[3], sum(c[1] for c in cases)))
+    return tuple(rows)
+
+
+def interval_table(r):
+    """Bề rộng khoảng 8 bit (WP-BACKDROP 6.1, khoá `interval_rows`)."""
+    return md_table(["Cảnh", "rộng nhất, `δ` = 0 (mã)", "`δ` = 0,1 (mã)", "`δ` = 0,5, cổng (mã)", "σ px (`δ` = 0,5)",
+                     "lọc (`δ` = 0,5)", "pixel-kênh rộng hơn 24 mã (`δ` = 0,5)"],
+                    [[n, str(a), str(b), str(c), str(s), t, vi_int(k)] for n, a, b, c, s, t, k in r["interval_rows"]])
+
+
 def compute():
     out = {}
 
@@ -2053,6 +2254,9 @@ def compute():
     put("api_milestones", api_rows())
     put("refraction_margin_cases", tuple((name,) + margin_case(d, s, sig) for name, d, s, sig in MARGIN_CASES))
     put("effect_ram_rows", effect_ram_rows())
+    put("interval_exact_decode_c", tuple(max(w for w, _n in interval_case("c: sát mép đích", s, 0.0)[1:2])
+                                         for s in (4.0, 12.0)))
+    put("interval_rows", interval_rows())
     return out
 
 
@@ -2060,6 +2264,16 @@ def compute():
 # Số ghim (kế hoạch trích các số này; đổi một số ở đây phải sửa kế hoạch cùng commit).
 
 PINNED = {
+    # Cảnh (c), lọc bão hoà 1,8, giải mã chính xác: phải tái hiện số mà `backdrop_ref` (Rust) đo (11.3).
+    "interval_exact_decode_c": (23, 30),
+    "interval_rows": (
+        ("a: bàn cờ", 6, 8, 13, 48, "`s` 1,8", 0),
+        ("b: gradient tối", 6, 8, 14, 48, "`s` 1,8", 0),
+        ("c: sát mép đích", 30, 41, 61, 12, "`s` 1,8", 149),
+        ("d: nền trong suốt một phần", 13, 13, 15, 4, "`s` 1,8", 0),
+        ("e: gốc lớp có nội dung lệch", 20, 21, 28, 12, "`s` 1,8", 18),
+        ("f: dải hẹp", 3, 6, 15, 12, "`s` 1,8", 0),
+    ),
     "sbd4_1080_k0_total": 10094080, "sbd4_1080_k1_total": 8744320, "sbd4_1080_k2_total": 8744320,
     "sbd4_1080_k3_total": 8744320, "sbd4_1080_k0_reads": 36013440, "sbd4_1080_k1_reads": 16779360,
     "sbd4_1080_k0_panel": (4, 107, (1184, 760), (296, 190), 449920, 2073600),
@@ -2522,6 +2736,7 @@ GENERATED[("table", "hk_ladder")] = ("WP-BACKDROP.md", hk_ladder_table)
 GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
 GENERATED[("table", "test_api")] = ("WP-BACKDROP.md", test_api_table)
+GENERATED[("table", "interval")] = ("WP-BACKDROP.md", interval_table)
 GENERATED[("table", "effect_ram")] = ("WP-BACKDROP.md", effect_ram_table)
 GENERATED[("table", "refraction_margin")] = ("WP-GLASS.md", refraction_margin_table)
 
@@ -3098,6 +3313,7 @@ def _swap(fields, a, b):
 
 
 MODEL_MUTANTS = [
+    ("khoảng", "bỏ sai số giải mã sRGB (bản trước glass-model)", {"SRGB_DECODE_DELTA": 0.0}),
     ("offset", "trường không căn theo align", {"_field_offset": lambda off, al: off}),
     ("offset", "BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ)",
      {"STRUCTS": _structs_with("BackdropParamsGlass", _swap(STRUCTS["BackdropParamsGlass"], "anchor", "count"))}),
@@ -3331,7 +3547,7 @@ def main(argv):
         fails.append(f"đột biến ô không phủ mọi bảng sinh: {sorted(per_table)}")
     # Đột biến theo loại.
     cats = {c: [0, 0] for c in ("offset", "cỡ", "tổng", "diện tích", "bảng", "cull", "chuẩn hoá", "then", "tên", "thang", "API",
-                                "luồng", "tham chiếu", "tên API", "tên test", "lề", "khúc xạ", "RAM", "phủ ghim", "quét",
+                                "luồng", "khoảng", "tham chiếu", "tên API", "tên test", "lề", "khúc xạ", "RAM", "phủ ghim", "quét",
                                 "nguồn")}
 
     def tally(cat, name, caught):
