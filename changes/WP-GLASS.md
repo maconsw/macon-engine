@@ -375,17 +375,16 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 | Bước | Trạng thái | Chặn bởi |
 |---|---|---|
 | `gl0` | Chưa làm | `bk6` (WP-BACKDROP 11.1) |
-| `gl1` | **Xong phần CPU:** `graphics/glass_ref.rs` và khoảng của hạt, viền (`glass_interval` trong `graphics/backdrop_ref.rs`) | Xác nhận băm trên GPU (D-G1) cần `gl0`. Nối khoảng vào `composite` để tới khi shader có hai số hạng này (`gl4`) |
+| `gl1` | **Xong phần CPU:** `graphics/glass_ref.rs` và khoảng của hạt, viền (`glass_interval` trong `graphics/backdrop_ref.rs`) | Xác nhận băm trên GPU (D-G1) cần `gl0`. Khoảng đã nối vào `composite` ở `gl4` |
 | `gl2` | **Xong.** `Noise`, `glass`, `with_noise`, `with_highlight` (`0cf7238a`); `ColorMatrix` ở `graphics/effect/color_matrix.rs`, theo ADR 0019 sửa 16 | Ca visibility ở `gl5` như kế hoạch |
 | `gl3` | **Xong phần thuần:** `gpu/compose.rs`, `gpu/filter.wgsl`, `fs_compose`, đuôi trong `content_term`, pass riêng `fs_color_matrix`, `fs_noise` (mục "Đã làm ở `gl3`" dưới). Chưa nối vào bộ vẽ | `bk7`, `L-b4` (#379): mục "Còn lại của `gl3`" dưới |
-| `gl4` | Chưa làm; số hạng shader làm được ngay (dưới): trường `glass` đã có chỗ trong uniform, đang là 0 | `gl3`, `bk9` |
+| `gl4` | **Xong phần shader:** hạt và viền trong `fs_backdrop` (mục "Đã làm ở `gl4`" dưới). Chưa nối vào bộ vẽ | `bk9`: mục "Còn lại của `gl4`" dưới |
 | `gl5`, `gl7`, `gl6` | Chưa làm | Bước trước; `gl7` cần chủ dự án xem ảnh |
 | `rf0`..`rf6` | Chưa làm | `gl6` |
 
 **Làm được trước `L-b4` (#379), theo thứ tự nên làm:**
 
-1. `gl4`, phần shader: hạt và viền trong `fs_backdrop`, so với `glass_interval`.
-2. WP-BACKDROP, trước `bk6`: `δ` và cảnh (f) trong `backdrop_ref` (CPU), rồi đo `δ`, `ε_q` trên llvmpipe (WP-BACKDROP 11.3).
+1. WP-BACKDROP, trước `bk6`: `δ` và cảnh (f) trong `backdrop_ref` (CPU), rồi đo `δ`, `ε_q` trên llvmpipe (WP-BACKDROP 11.3).
 
 **Đã làm ở `gl3`** (ảnh vào dựng sẵn, không qua bộ vẽ):
 
@@ -409,6 +408,25 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 - `color_matrix_gpu_in_interval` với ảnh vào sRGB 8 bit. Các test trên dùng ảnh vào `Rgba32Float` (trừ ca mã viết sẵn và
   ca hệ số lớn): sai số giải mã sRGB của llvmpipe (WP-BACKDROP 11.3) bị đuôi khuếch đại, chưa có trong mô hình khoảng.
 - Chi phí GPU của đuôi: `apply_tail` chép `FilterTail` (352 B) vào biến cục bộ mỗi pixel. Chưa đo.
+
+**Đã làm ở `gl4`** (ảnh vào dựng sẵn, không qua bộ vẽ; test ở `gpu/backdrop_pass/tests/glass.rs`, chạy trên llvmpipe):
+
+- `glass_terms` trong `gpu/compose.wgsl`: hạt rồi viền, sau `tint`, trước mặt nạ. Uniform `glass` mang biên độ hạt, độ sáng
+  viền và `W = RIM_WIDTH_DP × scale`; `BackdropParams` (Rust) thêm trường `scale`.
+- I-G1: `glass_zero_terms_equal_backdrop` so từng byte với chính shader đó khi bỏ lời gọi `glass_terms`.
+- I-G2: `noise_static_when_background_scrolls`, `glass_moves_with_the_panel` (gốc neo ngoài đích cũng đúng). I-G4:
+  `highlight_confined_to_rim`, `highlight_symmetric_shape`. I-G7, phần shader: `glass_fallback_equals_backdrop_fallback`.
+- So với `glass_ref`, dung sai 1 mã: `glass_shader_matches_reference`. Ảnh vào sRGB 8 bit nằm trong khoảng của
+  `composite` với `δ`, `ε_q` của cổng: `glass_gpu_in_interval`, khoảng rộng nhất 7 mã. Đây là khoảng của riêng lệnh ghép
+  với ảnh mờ dựng sẵn, không cộng dồn qua các pass mờ. Cảnh (c) của WP-BACKDROP 6.1 vẫn vượt ngưỡng 24, không nới.
+- `glass_shader_mutants_are_caught`: 14 đột biến shader (có PG-9, PG-10 và hai cách neo hạt sai) đều bị phép so bắt.
+
+**Còn lại của `gl4`** (cần lớp vẽ thật, sau `bk9`):
+
+- Truyền `scale` và gốc neo từ lớp thật, gồm lớp bị clip cắt (PG-6).
+- I-G7 qua bộ vẽ: ép lùi, ảnh bằng ảnh lùi của backdrop trần, `effects_skipped`.
+- Bộ đếm N-G3, N-G4 (I-G6), và khoảng qua đủ chuỗi mờ (cách kiểm từng pass ở WP-BACKDROP 11.3).
+- Chi phí GPU của hai số hạng (N-G1). Chưa đo.
 
 **Khác đặc tả ở `gl2`:** `grayscale(g)` kẹp `g` vào `[0, 1]`, NaN ⇒ 0, vì ADR 0019 4.4 ghi miền `[0, 1]`; A.3.4 không nêu.
 `saturate`, `brightness`, `contrast` không kẹp tham số, chỉ chuẩn hoá hệ số.
@@ -672,6 +690,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | 2026-12-24 | glass-pure | Phần của `gl1`, `gl2` không chờ bộ vẽ hay ADR; thêm A.9 (bảng bước làm được và bị chặn). Không đổi thiết kế |
 | 2026-12-24 | gl2-color-matrix | `ColorMatrix` nội bộ, xong `gl2`; A.9 liệt kê việc còn làm được trước `L-b4`. Không đổi thiết kế |
 | 2026-12-24 | gl3-pure | Phần thuần của `gl3`: đuôi bộ lọc trên CPU và trong shader; A.9 ghi phần đã làm và phần chờ bộ vẽ. Không đổi thiết kế |
+| 2026-12-25 | gl4-shader | Phần shader của `gl4`: hạt và viền trong `fs_backdrop`; A.9 ghi phần đã làm và phần chờ `bk9`. Không đổi thiết kế |
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
