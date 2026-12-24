@@ -1211,7 +1211,7 @@
             "tests": 4
           }
         ],
-        "unit": 55
+        "unit": 57
       },
       "used_by": [
         "damage",
@@ -3082,11 +3082,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 52,
+          "line": 49,
           "methods": [
             {
               "class": "production",
-              "line": 54,
+              "line": 51,
               "name": "encode",
               "vis": "pub(super)"
             }
@@ -3098,11 +3098,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 113,
+          "line": 110,
           "methods": [
             {
               "class": "production",
-              "line": 115,
+              "line": 112,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -7329,7 +7329,14 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện có [`BackdropFilter`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].",
+          "doc": "[`ColorMatrix`]: ma trận màu 4×5 trên nội dung của lớp (ADR 0019 QĐ-6), chưa công khai tới `gl6` của WP-GLASS.",
+          "doc_items": [],
+          "path": "src/graphics/effect/color_matrix.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai: [`BackdropFilter`], [`ColorMatrix`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].",
           "doc_items": [],
           "path": "src/graphics/effect/entry.rs"
         },
@@ -7516,6 +7523,52 @@
           "path": "src/graphics/effect.rs",
           "trait": null,
           "type": "BoxShadow"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 35,
+          "methods": [
+            {
+              "class": "production",
+              "line": 47,
+              "name": "new",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 52,
+              "name": "saturate",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 63,
+              "name": "brightness",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 72,
+              "name": "contrast",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 82,
+              "name": "grayscale",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 89,
+              "name": "then",
+              "vis": "pub"
+            }
+          ],
+          "path": "src/graphics/effect/color_matrix.rs",
+          "trait": null,
+          "type": "ColorMatrix"
         },
         {
           "class": "production",
@@ -7896,11 +7949,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 213,
+          "line": 217,
           "methods": [
             {
               "class": "production",
-              "line": 214,
+              "line": 218,
               "name": "from",
               "vis": ""
             }
@@ -7912,11 +7965,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 219,
+          "line": 223,
           "methods": [
             {
               "class": "production",
-              "line": 220,
+              "line": 224,
               "name": "from",
               "vis": ""
             }
@@ -7928,11 +7981,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 231,
+          "line": 235,
           "methods": [
             {
               "class": "production",
-              "line": 232,
+              "line": 236,
               "name": "from",
               "vis": ""
             }
@@ -7944,11 +7997,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 237,
+          "line": 241,
           "methods": [
             {
               "class": "production",
-              "line": 238,
+              "line": 242,
               "name": "from",
               "vis": ""
             }
@@ -7960,11 +8013,27 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 243,
+          "line": 247,
           "methods": [
             {
               "class": "production",
-              "line": 244,
+              "line": 248,
+              "name": "from",
+              "vis": ""
+            }
+          ],
+          "path": "src/graphics/effect/entry.rs",
+          "trait": "From<ColorMatrix>",
+          "type": "EffectEntry"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 253,
+          "methods": [
+            {
+              "class": "production",
+              "line": 254,
               "name": "from",
               "vis": ""
             }
@@ -8212,7 +8281,7 @@
             "tests": 5
           }
         ],
-        "unit": 367
+        "unit": 375
       },
       "used_by": [
         "damage",
@@ -14819,7 +14888,7 @@
       ]
     }
   ],
-  "src_tests": 1984,
+  "src_tests": 1994,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
