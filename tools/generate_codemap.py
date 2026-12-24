@@ -157,6 +157,7 @@ FILE_GROUPS = {
         ("Pipeline", ("pipeline", "pipeline_tests")),
         ("Gradient và bóng", ("paint", "shadow")),
         ("Path", ("path",)),
+        ("Cảnh 3D (chỉ biên dịch trong test tới khi mở API)", ("meshes", "scene3d")),
         ("Chữ (atlas glyph)", ("text_render",)),
         ("Pool target và MSAA", (
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",

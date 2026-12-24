@@ -849,7 +849,7 @@ fn run_model(seed: u64, steps: usize) {
         let context = format!("seed {seed} step {step} op {op}");
         match op {
             0..=29 => {
-                let kind = ResourceKind::ALL[rng.below(8) as usize];
+                let kind = ResourceKind::ALL[rng.below(KIND_COUNT as u64) as usize];
                 let cache = (kind.ladder_step().is_some() && rng.chance(60))
                     .then(|| rng.below(CACHES as u64) as usize);
                 let explicit = rng.chance(50);

@@ -119,7 +119,7 @@ fn fragment_source<'a>(
 }
 
 /// Layout pipeline gồm `groups`, và layout bản ghi clip ở nhóm [`CLIP_GROUP`] nếu có.
-fn pipeline_layout(
+pub(super) fn pipeline_layout(
     device: &wgpu::Device,
     label: &str,
     groups: &[&wgpu::BindGroupLayout],
