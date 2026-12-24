@@ -196,6 +196,53 @@ fn backdrop_ref_tone_interval_contains_points() {
     }
 }
 
+/// Khoảng của kính đủ (hạt, viền) chứa `backdrop_term` tại mọi điểm trong khoảng đầu vào; khoảng một điểm không nở;
+/// hạt và viền bằng 0 cho đúng khoảng của lọc màu.
+#[test]
+fn glass_ref_interval_contains_points() {
+    let mut rng = Rng(67);
+    for n in 0..20_000 {
+        let (p, q) = (rng.color(), rng.color());
+        let lo = [0, 1, 2, 3].map(|c| p[c].min(q[c]));
+        let hi = [0, 1, 2, 3].map(|c| p[c].max(q[c]));
+        let mut glass = Glass {
+            saturation: 4.0 * rng.unit(),
+            brightness: 4.0 * rng.unit(),
+            tint: rng.color(),
+            noise: rng.unit(),
+            highlight: rng.unit(),
+        };
+        let d_px = 4.0 * rng.unit() - 1.0;
+        let at = [n % 97 - 40, n / 97];
+        let inner = [0, 1, 2, 3].map(|c| lo[c] + rng.unit() * (hi[c] - lo[c]));
+        let (least, most) = glass_interval(lo, hi, &glass, d_px, 2.0, at);
+        for v in [lo, hi, p, q, inner] {
+            let v = glass_ref::backdrop_term(v, &glass, d_px, 2.0, at);
+            for c in 0..4 {
+                assert!(
+                    least[c] - 1e-12 <= v[c] && v[c] <= most[c] + 1e-12,
+                    "ca {n}: {v:?} ngoài {least:?}..{most:?}"
+                );
+            }
+        }
+        let want = glass_ref::backdrop_term(p, &glass, d_px, 2.0, at);
+        let (least, most) = glass_interval(p, p, &glass, d_px, 2.0, at);
+        near(least, want, 1e-12, "cận dưới một điểm");
+        near(most, want, 1e-12, "cận trên một điểm");
+
+        (glass.noise, glass.highlight) = (0.0, 0.0);
+        let tone = Tone {
+            saturation: glass.saturation,
+            brightness: glass.brightness,
+            tint: glass.tint,
+        };
+        assert_eq!(
+            glass_interval(lo, hi, &glass, d_px, 2.0, at),
+            tone.apply_interval(lo, hi)
+        );
+    }
+}
+
 // ---------------------------------------------------------------- cảnh của cổng (6.1)
 
 struct Scene {

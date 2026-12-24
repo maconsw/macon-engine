@@ -9,7 +9,8 @@
 //! - **(c) Khoảng** (cùng hai hàm với [`Store::Quantize`]): mỗi lần ghi target 8 bit sinh hai cận; lọc màu và công thức
 //!   ghép tính bằng số học khoảng. Mặt nạ coi là chính xác.
 //!
-//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`.
+//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`. Khoảng của
+//! kính đủ hạt và viền là [`glass_interval`] (WP-GLASS gl1); [`composite`] chưa dùng, vì hai số hạng này vào shader ở gl4.
 //!
 //! # (d) Kế hoạch
 //! [`composite_box`], [`capture`], [`read_rule`], [`level`], [`ranks`], [`plan`]. Thang H-K viết theo thủ tục
@@ -264,6 +265,33 @@ impl Tone {
             layer_ref::over(self.tint, [r.1, g.1, b.1, hi[3]]),
         )
     }
+}
+
+/// Khoảng của [`glass_ref::backdrop_term`] khi mỗi kênh của `N₀` ở trong `[lo, hi]`: lọc màu, hạt rồi viền.
+pub(crate) fn glass_interval(
+    lo: Lin,
+    hi: Lin,
+    g: &Glass,
+    d_px: f64,
+    scale: f64,
+    at: [i32; 2],
+) -> (Lin, Lin) {
+    let tone = Tone {
+        saturation: g.saturation,
+        brightness: g.brightness,
+        tint: g.tint,
+    };
+    let (mut least, mut most) = tone.apply_interval(lo, hi);
+    // Hạt tỷ lệ với alpha: hạt âm nhỏ nhất ở alpha lớn, hạt dương lớn nhất ở alpha lớn.
+    let grain = g.noise * glass_ref::noise_value(at, glass_ref::GLASS_NOISE_SEED);
+    let (a, b) = (least[3], most[3]);
+    for c in 0..3 {
+        least[c] = (least[c] + (grain * a).min(grain * b)).clamp(0.0, a);
+        most[c] = (most[c] + (grain * a).max(grain * b)).clamp(0.0, b);
+    }
+    // Viền phủ lên `N` với trọng số không âm: đơn điệu theo từng kênh.
+    let rim = |n| glass_ref::apply_rim(n, g.highlight, d_px, glass_ref::RIM_WIDTH_DP * scale);
+    (rim(least), rim(most))
 }
 
 /// Phần của lớp backdrop không phụ thuộc nền.
