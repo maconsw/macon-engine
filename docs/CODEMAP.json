@@ -3161,13 +3161,13 @@
             },
             {
               "class": "production",
-              "line": 145,
+              "line": 147,
               "name": "enter_rounded",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 156,
+              "line": 158,
               "name": "enter_rect",
               "vis": "pub(crate)"
             }
@@ -3179,35 +3179,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 190,
+          "line": 195,
           "methods": [
             {
               "class": "production",
-              "line": 193,
+              "line": 197,
+              "name": "at",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 206,
               "name": "push",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 207,
+              "line": 220,
               "name": "needs_record",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 212,
+              "line": 225,
               "name": "get",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 217,
+              "line": 230,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 222,
+              "line": 235,
               "name": "contents",
               "vis": "pub(crate)"
             }
@@ -3841,23 +3847,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 112,
+          "line": 113,
           "methods": [
             {
               "class": "production",
-              "line": 114,
+              "line": 115,
               "name": "begin_draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 124,
+              "line": 125,
               "name": "begin_replay",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 146,
+              "line": 147,
               "name": "denied",
               "vis": "pub(crate)"
             }
@@ -3869,11 +3875,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 163,
+          "line": 164,
           "methods": [
             {
               "class": "production",
-              "line": 167,
+              "line": 168,
               "name": "add_layer",
               "vis": "pub(super)"
             }
@@ -7040,7 +7046,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 515
+        "unit": 516
       },
       "used_by": [
         "offscreen",
@@ -9297,7 +9303,7 @@
             "tests": 4
           }
         ],
-        "unit": 330
+        "unit": 332
       },
       "used_by": [
         "headless"
@@ -14317,7 +14323,7 @@
       ]
     }
   ],
-  "src_tests": 1850,
+  "src_tests": 1853,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

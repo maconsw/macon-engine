@@ -373,14 +373,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `from_box` L133, `pixel_box` L151, `intersect` L161, `scissor` L170
   - `ClipPipelines` (`src/gpu/clip/pipelines.rs:69`): `new` L71, `ensure` L81, `get` L129, `bind_group` L139, `created` L161 (test-only)
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
-  - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L145, `enter_rect` L156
-  - `ClipRecords` (`src/gpu/clip/rounded.rs:190`): `push` L193, `needs_record` L207, `get` L212, `bytes` L217, `contents` L222
+  - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L147, `enter_rect` L158
+  - `ClipRecords` (`src/gpu/clip/rounded.rs:195`): `at` L197, `push` L206, `needs_record` L220, `get` L225, `bytes` L230, `contents` L235
   - `Gpu` (`src/gpu/context.rs:177`): `new` L180, `with_health` L196, `create_benchmark_timer` L280, `begin_attempt` L286, `times` L311, `legacy_timer` L317, `next_timed_pass` L324, `pass_timestamps` L337, `begin_plan` L349, `advance` L359, `open_frame` L372, `hold_frame` L387, `timer_mark` L393, `encode_in_frame` L399, `submit_frame` L416, `discard_frame` L446, `note_transient_peak` L483, `collect_legacy_timer` L489, `timed` L498, `end_attempt` L513, `attach_memory` L574, `scene_pool` L596, `fit_memory` L610, `fit_path_memory` L619, `memory_over_quota` L624, `idle_deadline` L630, `admit` L636, `scene_events` L654, `check_device` L665, `budget_key` L673, `holds_scene` L680, `scene_hold` L685, `finish_scene` L698, `finish_attachments` L711, `drop_frame_timer` L719, `distrust_frame_resources` L728, `release_idle_attachments` L741, `release_idle_viewports` L747, `gpu_bytes_held` L755, `held_without_scene` L763, `held_outside_pool` L769, `create_texture` L809, `update_texture` L816, `create_texture_blocking` L830, `update_texture_blocking` L841, `destroy_texture` L853, `reclaim_textures` L859, `texture_info` L864, `open_texture_attempt` L873, `take_texture_damage` L882, `settle_textures` L892, `next_texture_report` L897, `frame_timer_pairs` L903 (test-only), `has_scene_texture` L909 (test-only), `pool_held_and_quota` L916 (test-only), `pool_slots_scanned` L923 (test-only), `pool_bytes` L929 (test-only), `set_msaa` L942, `set_samples` L951 (test-only), `ensure_scene_pipelines` L956, `set_transient_attachments` L968 (test-only), `msaa_targets` L974 (test-only), `release_scene_while_pinned` L987 (test-only), `plan_retired` L1004 (test-only), `damage_reused` L1010 (test-only), `fill_glyph_atlas` L1016 (test-only), `drop_mark` L1031, `set_path_frame_budget` L1047, `wants_path_frame` L1052, `paint_fallbacks` L1059 (test-only), `shadow_pipeline_created` L1065 (test-only), `shadow_budget_fallbacks` L1073 (test-only), `path_counters` L1079 (test-only), `path_frame_keys` L1085 (test-only), `path_valve` L1091 (test-only), `set_path_buffer_limit` L1098 (test-only), `set_paint_byte_cap` L1105 (test-only), `spare_rect_capacity` L1111 (test-only), `stale_glyphs` L1117 (test-only), `path_room_drops` L1123 (test-only), `four_sample_pipelines` L1130 (test-only), `layer_flags_capacity` L1148 (test-only), `path_pipeline_created` L1154 (test-only), `paint_pipeline_created` L1162 (test-only), `restore_diagnostics` L1170, `handover` L1185, `take_over` L1193, `stats` L1198
   - `Gpu` (`src/gpu/context/replay.rs:71`): `replay_mark` L74, `begin_replay` L158, `end_replay` L188, `refund_frame_stops` L206
   - `Gpu` (`src/gpu/draw.rs:470`) (test-only): `path_room_base` L473, `probe_path_room` L483, `probe_add_path` L515
   - `Gpu` (`src/gpu/draw.rs:693`): `draw` L697, `draw_frame` L723
-  - `LayerCounters` (`src/gpu/draw/layer.rs:112`): `begin_draw` L114, `begin_replay` L124, `denied` L146 (test-only)
-  - `Gpu` (`src/gpu/draw/layer.rs:163`): `add_layer` L167
+  - `LayerCounters` (`src/gpu/draw/layer.rs:113`): `begin_draw` L115, `begin_replay` L125, `denied` L147 (test-only)
+  - `Gpu` (`src/gpu/draw/layer.rs:164`): `add_layer` L168
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L90, `grow` L100
   - `EffectStep` (`src/gpu/effect_bounds.rs:153`): `box_shadow_outer` L155, `insets` L164
   - `ShapeBounds` (`src/gpu/effect_bounds.rs:271`): `paint` L274
@@ -455,7 +455,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 515
+- Test đơn vị trong module (`#[test]`): 516
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -637,7 +637,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:108`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 330
+- Test đơn vị trong module (`#[test]`): 332
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

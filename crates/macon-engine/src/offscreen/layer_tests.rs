@@ -93,6 +93,10 @@ fn clipped(r: Rect, content: DisplayList) -> ClipGroup {
     ClipGroup::new(ClipShape::Rect(r), content).expect("clip hợp lệ")
 }
 
+fn rounded(r: Rect, radius: f32, content: DisplayList) -> ClipGroup {
+    ClipGroup::new(ClipShape::rounded_rect(r, radius), content).expect("clip bo góc hợp lệ")
+}
+
 fn text(origin: (f32, f32), c: Color, size: f32) -> TextPrimitive {
     TextPrimitive::new(
         Point::new(origin.0, origin.1),
@@ -1568,6 +1572,118 @@ fn layer_image_texture_damage_is_the_image_box() {
             rig.r.destroy_texture(texture).expect("huỷ texture");
         }
     }
+}
+
+/// Clip bo góc (WP-CLIP) TRONG nội dung lớp, scale 1,25, ở cả ba đường: làm phẳng và lùi bằng vẽ thẳng từng byte; trong
+/// target gốc khác 0 theo oracle `T_d ± 1`, tức bản ghi clip phải dời theo gốc của target như mọi lá.
+#[test]
+fn layer_rounded_clip_in_content_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let content = |k: f32| {
+        let mut inner = DisplayList::new();
+        inner.push_rect(solid(
+            rect(10.0, 8.0, 90.0, 60.0),
+            faded(color([200, 40, 90]), k),
+        ));
+        let mut list = DisplayList::new();
+        list.push_rect(solid(
+            rect(16.0, 12.0, 24.0, 20.0),
+            faded(color([20, 90, 200]), k),
+        ));
+        list.push_clip(rounded(rect(28.3, 21.6, 66.0, 50.4), 9.0, inner));
+        list
+    };
+    let layered = |content: DisplayList, o: f32| {
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content, o));
+        list
+    };
+    let size = (96.0, 64.0);
+
+    let (direct, _) = rig.draw(&content(1.0), size, 1.25, Color::WHITE);
+    let (flat, _) = rig.draw(&layered(content(1.0), 1.0), size, 1.25, Color::WHITE);
+    assert_eq!(only_record("phẳng").row, LayerRow::L4);
+    same(&flat, &direct, "làm phẳng");
+
+    let (td, _) = rig.draw(&content(1.0), size, 1.25, TRANSPARENT);
+    let (image, _) = rig.draw(&layered(content(1.0), 0.5), size, 1.25, Color::WHITE);
+    let record = only_record("clip trong target");
+    assert_eq!(record.row, LayerRow::L7);
+    let t = record.target.expect("T_L");
+    assert!(t.x0 > 0 && t.y0 > 0, "gốc khác 0: {t:?}");
+    check_text(
+        &image,
+        &td,
+        t,
+        "clip trong target",
+        |_, _| true,
+        |_, _| Vec::new(),
+    );
+
+    let (want, _) = rig.draw(&content(0.5), size, 1.25, Color::WHITE);
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Final,
+        cause: LayerDenial::Demand,
+        select: Select::All,
+    }));
+    let (got, _) = rig.draw(&layered(content(1.0), 0.5), size, 1.25, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.fallbacks, 1);
+    same(&got, &want, "lùi sau dựng");
+}
+
+/// Lớp đặt DƯỚI một clip bo góc: làm phẳng và lùi bằng vẽ thẳng từng byte; lớp có target được cắt đúng một lần, ở lượt
+/// ghép, nên bằng hình có alpha 0,5 vẽ thẳng trong clip đó, sai tối đa 1 mã.
+#[test]
+fn layer_under_a_rounded_clip_is_masked_once() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let content = |k: f32| {
+        let mut list = DisplayList::new();
+        list.push_rect(solid(
+            rect(8.0, 8.0, 88.0, 56.0),
+            faded(color([200, 40, 90]), k),
+        ));
+        list
+    };
+    let scene = |content: DisplayList, o: Option<f32>| {
+        let mut inner = DisplayList::new();
+        match o {
+            Some(o) => inner.push_layer(layer(content, o)),
+            None => inner = content,
+        }
+        let mut list = DisplayList::new();
+        list.push_clip(rounded(rect(20.3, 13.6, 76.0, 50.4), 11.0, inner));
+        list
+    };
+    let size = (96.0, 64.0);
+
+    let (direct, _) = rig.draw(&scene(content(1.0), None), size, 1.25, Color::WHITE);
+    let (flat, _) = rig.draw(&scene(content(1.0), Some(1.0)), size, 1.25, Color::WHITE);
+    assert_eq!(only_record("phẳng").row, LayerRow::L4);
+    same(&flat, &direct, "làm phẳng");
+
+    let (want, _) = rig.draw(&scene(content(0.5), None), size, 1.25, Color::WHITE);
+    let (image, _) = rig.draw(&scene(content(1.0), Some(0.5)), size, 1.25, Color::WHITE);
+    assert_eq!(only_record("target").row, LayerRow::L7);
+    let pairs = image.rgba.iter().zip(&want.rgba);
+    let far = pairs.filter(|(a, b)| a.abs_diff(**b) > 1).count();
+    assert_eq!(far, 0, "byte lệch quá 1 mã so với một lần cắt");
+
+    layer_hooks::set_deny(Some(Deny {
+        check: LayerCheck::Pre,
+        cause: LayerDenial::Demand,
+        select: Select::All,
+    }));
+    let (got, _) = rig.draw(&scene(content(1.0), Some(0.5)), size, 1.25, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.fallbacks, 1);
+    same(&got, &want, "lùi trước dựng");
 }
 
 /// Ảnh (WP-IMG) trong nội dung lớp, hai cách lấy mẫu, có clip, scale 1,25, ở cả ba đường: làm phẳng (L4) bằng vẽ thẳng

@@ -300,6 +300,19 @@ MUTATIONS = [
     ("M56", "layer-n1: ảnh trong nội dung lớp không báo texture cho damage", DRAW,
      "if ink.is_none() || !self.attempt_level.counts() {",
      "if ink.is_none() || build.in_layer || !self.attempt_level.counts() {"),
+    # layer-b4r (gộp WP-CLIP): clip bo góc trong và ngoài lớp.
+    ("M57", "layer-b4r: bản ghi clip bo góc trong target của lớp không dời theo gốc", LAYER,
+     "content.clips = ClipRecords::at(content.origin);",
+     "content.clips = ClipRecords::at((0, 0));"),
+    ("M58", "layer-b4r: lá trong target của lớp bỏ clip bo góc của nội dung", DRAW,
+     "        ClipState { scissor, ..clip }",
+     "        ClipState::scissor_only(scissor)"),
+    ("M60", "layer-b4r: lượt ghép của lớp bỏ clip bo góc tổ tiên", LAYER,
+     "        build.plan.push(BatchKind::Viewport, 1, scissor);",
+     "        build.plan.push(BatchKind::Viewport, 1, ClipState::scissor_only(scissor.scissor));"),
+    ("M59", "layer-b4r: nội dung làm phẳng hay lùi bỏ clip bo góc tổ tiên", LAYER,
+     "self.add_list(build, layer.content(), inner);",
+     "self.add_list(build, layer.content(), ClipState::scissor_only(inner.scissor));"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp

@@ -39,6 +39,7 @@ use crate::damage::{PixelBox, union_opt};
 use crate::display_list::layer::LayerPrimitive;
 use crate::geometry::Color;
 use crate::gpu::batch::BatchKind;
+use crate::gpu::clip::rounded::ClipRecords;
 use crate::gpu::clip::{ClipState, PixelRect};
 use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
@@ -396,6 +397,7 @@ impl Gpu {
             build.scene_live,
         );
         content.origin = (w.x0, w.y0);
+        content.clips = ClipRecords::at(content.origin);
         content.tracks_ink = true;
         content.in_layer = true;
         content.layer_target = true;
