@@ -1068,12 +1068,9 @@ impl Gpu {
     /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     ///
-    /// Trong test gồm cả ô 3D bị bỏ hay hạ mẫu vì thiếu chỗ: nhờ đó khung sau vẽ lại và ô được thử lại.
+    /// Không gồm ô 3D bị bỏ hay hạ mẫu vì thiếu chỗ: ô được thử lại ở mỗi khung, và damage so số mẫu của nó giữa hai khung
+    /// (`damage/cells.rs`).
     pub(super) fn drop_mark(&self) -> u64 {
-        #[cfg(test)]
-        let scenes = u64::from(self.scene_counts.short);
-        #[cfg(not(test))]
-        let scenes = 0;
         let d = &self.acct.diagnostics;
         d.over_budget
             .saturating_add(d.rects_dropped)
@@ -1086,7 +1083,6 @@ impl Gpu {
             .saturating_add(d.paths_deferred)
             .saturating_add(self.path.room_drops)
             .saturating_add(self.layer_counts.budget_fallbacks)
-            .saturating_add(scenes)
     }
 
     /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.

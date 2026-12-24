@@ -26,6 +26,8 @@ use crate::resource::ResourceBudget;
 
 use super::{Image, OffscreenConfig, OffscreenRenderer};
 
+mod damage_tests;
+
 const FRAME: Size = Size {
     width: 256.0,
     height: 128.0,
@@ -532,8 +534,9 @@ fn damage_covers_the_whole_cell() {
     let after = render(&mut r, &frame(0.4));
     assert_ne!(before.rgba, after.rgba);
     let damage = r.last_damage();
+    assert_eq!(damage.full, None, "huỷ lưới");
     assert!(
-        damage.full.is_some() || damage.rects.iter().any(|b| b.intersect(cell) == Some(cell)),
+        damage.rects.iter().any(|b| b.intersect(cell) == Some(cell)),
         "huỷ lưới: {damage:?}"
     );
     assert_eq!(r.gpu.scene_counts.objects_skipped, 1);
@@ -541,7 +544,7 @@ fn damage_covers_the_whole_cell() {
     assert!(r.last_damage().rects.is_empty(), "chỉ vẽ lại một lần");
 }
 
-/// Ô thiếu chỗ làm khung thiếu: khung sau vẽ lại toàn bộ dù danh sách không đổi, nên đủ chỗ lại là ô trở lại 4 mẫu.
+/// Ô thiếu chỗ được thử lại ở mỗi khung: đủ chỗ lại là ô trở lại 4 mẫu dù danh sách không đổi, và chỉ ô đó hỏng.
 #[test]
 fn a_degraded_cell_is_redrawn_when_room_returns() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -561,9 +564,10 @@ fn a_degraded_cell_is_redrawn_when_room_returns() {
     r.set_budget(ResourceBudget::default());
     render(&mut r, &list);
     assert_eq!(last_samples(&r), [4]);
-    assert!(r.last_damage().full.is_some(), "{:?}", r.last_damage());
+    let damage = r.last_damage();
+    assert_eq!((damage.full, damage.raw.len()), (None, 1), "{damage:?}");
     render(&mut r, &list);
-    assert_eq!(r.last_damage().full, None);
+    assert_eq!((r.last_damage().full, r.last_damage().px), (None, 0));
 }
 
 /// Profiler: pass, byte bản ghi và nhóm thời gian GPU riêng của ô 3D.

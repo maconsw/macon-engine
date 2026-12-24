@@ -6,11 +6,12 @@
 //! - Chỗ được xin lúc DỰNG, tức trước khi khung chọn đường và pin `R` (`Gpu::choose_path`). Khung đọc `R` thì `R` không
 //!   bao giờ bị thả vì ô 3D.
 //! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Đây là đề xuất sửa 20 của ADR 0015 (PR #416), CHƯA được duyệt.
-//! - Thiếu chỗ (hạ mẫu hay bỏ ô) làm khung thành thiếu (`Gpu::drop_mark`): khung sau vẽ lại, nên ô được thử lại.
+//! - Mỗi khung chọn lại số mẫu của từng ô, nên ô thiếu chỗ được thử lại ngay. Kết quả đổi so với khung trước thì damage là
+//!   đúng ô đó (`damage/cells.rs`); khung không thành khung thiếu (`Gpu::drop_mark`).
 
 use std::sync::Arc;
 
-use crate::damage::quad_box;
+use crate::damage::{PixelBox, quad_box};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::Scene3dPrimitive;
 use crate::profile::add_ns;
@@ -21,7 +22,7 @@ use super::super::batch::BatchKind;
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
-use super::super::plan::{FramePlan, PassDesc};
+use super::super::plan::{FramePlan, NodeKind, PassDesc};
 use super::super::samples::SampleChoice;
 use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame};
 use super::super::target::{scene_texture_limit, viewport_placement};
@@ -37,10 +38,18 @@ pub(crate) struct SceneCounters {
     pub(crate) degraded: u32,
     /// Ô bị bỏ, vì bất kỳ lý do nào (`Diagnostics::scenes_skipped` khi mở API).
     pub(crate) skipped: u32,
-    /// Ô bị bỏ hay hạ mẫu vì thiếu chỗ: khung tính là thiếu (`Gpu::drop_mark`).
+    /// Ô bị bỏ hay hạ mẫu vì thiếu chỗ: khung sau có thể vẽ khác dù danh sách không đổi.
     pub(crate) short: u32,
     /// Vật bị bỏ trong các ô đã vẽ (`Diagnostics::mesh_draws_skipped` khi mở API).
     pub(crate) objects_skipped: u64,
+}
+
+/// Số mẫu mà nút ô 3D `child` vẽ.
+fn drawn_samples(child: &ChildLayer) -> u32 {
+    match child.kind {
+        NodeKind::Scene3d(slots) => slots.attachment.map_or(1, |_| MSAA_SAMPLES),
+        NodeKind::Viewport | NodeKind::Layer => 0,
+    }
 }
 
 /// Byte buffer bản ghi của cảnh.
@@ -50,7 +59,7 @@ pub(super) fn record_bytes(scene: &Scene3dPrimitive) -> u64 {
 
 impl Gpu {
     /// Một ô 3D gặp trong `build` với clip `clip`; ghi đúng một lá damage: cả ô (khối nguyên, QĐ-8), hoặc rỗng khi ô không
-    /// được vẽ.
+    /// nhìn thấy được. Ô bị bỏ vẫn ghi biên: nó có thể hiện ra ở khung sau trong một nhánh dùng lại, tức không được ghi lại.
     pub(super) fn add_scene3d(
         &mut self,
         build: &mut LayerBuild<'_>,
@@ -70,15 +79,23 @@ impl Gpu {
             self.record_leaf(build, || None);
             return;
         }
-        let Some(child) = self.scene3d_node(build, scene, size) else {
+        let quad = [at.0 as f32, at.1 as f32, size.0 as f32, size.1 as f32];
+        self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
+        let child = self.scene3d_node(build, scene, size);
+        let samples = child.as_ref().map_or(0, drawn_samples);
+        self.record_cell(
+            build,
+            scene,
+            quad_box(quad, clip.scissor.pixel_box()),
+            samples,
+        );
+        let Some(child) = child else {
             self.scene_counts.skipped += 1;
-            self.record_leaf(build, || None);
             return;
         };
         // Bản ghi vật sống tới khi khung submit; `draw_frame` trừ lại.
         self.acct.pending_instance += child.used();
         build.children.push(child);
-        let quad = [at.0 as f32, at.1 as f32, size.0 as f32, size.1 as f32];
         let mut instance = [0.0; BYTES_PER_QUAD / size_of::<f32>()];
         instance[..4].copy_from_slice(&quad);
         instance[4..8].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
@@ -88,7 +105,19 @@ impl Gpu {
         write_floats(&instance, &mut build.blit_bytes);
         let scissor = build.local(clip);
         build.plan.push(BatchKind::Viewport, 1, scissor);
-        self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
+    }
+
+    /// Báo ô nhìn thấy ở `ink` cho damage, kể cả trong nhánh dùng lại và nội dung viewport (như [`Gpu::record_image`]).
+    fn record_cell(
+        &mut self,
+        build: &LayerBuild<'_>,
+        scene: &Arc<Scene3dPrimitive>,
+        ink: Option<PixelBox>,
+        samples: u32,
+    ) {
+        if let Some(area) = self.dependent_area(build, ink) {
+            self.damage.cell(scene, area, samples);
+        }
     }
 
     /// Chọn số mẫu theo ngân sách (QĐ-6), thả thứ phải thả rồi cấp target của ô; `None` là bỏ ô.

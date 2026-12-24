@@ -870,9 +870,15 @@ impl Gpu {
         self.work.damage_fraction = frame_damage.fraction();
         let (plan, decision, skipped) =
             self.sealed_plan(&children, decision, output, color, physical, &attachments);
+        // C không vẽ ô nào nên không có gì bị hạ (ADR 0015 QĐ-15) hay bị kế hoạch làm mất.
         #[cfg(test)]
-        {
+        if decision.path != RenderPath::RetainedCopyOnly {
             self.work.effects_degraded += u64::from(self.scene_counts.degraded);
+            let mut lost = children.iter().zip(&skipped);
+            if lost.any(|(child, &skip)| skip && !child.kind.is_2d()) {
+                // Damage đã tính trước khi kế hoạch bỏ ô: bản ghi không còn đúng, khung sau là toàn khung.
+                self.damage.forget();
+            }
         }
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
@@ -1858,15 +1864,20 @@ impl Gpu {
         texture: TextureHandle,
         ink: Option<PixelBox>,
     ) {
-        if ink.is_none() || !self.attempt_level.counts() {
-            return;
+        if let Some(area) = self.dependent_area(build, ink) {
+            self.damage.image(texture, area);
         }
-        let area = match build.image_area {
+    }
+
+    /// Vùng của khung phụ thuộc một ảnh hay ô 3D có biên `ink` trong `build`: chính biên đó, hoặc cả viewport chứa nó. `None`:
+    /// không vẽ, hoặc khung không ghi damage.
+    fn dependent_area(&self, build: &LayerBuild<'_>, ink: Option<PixelBox>) -> Option<PixelBox> {
+        if ink.is_none() || !self.attempt_level.counts() {
+            return None;
+        }
+        match build.image_area {
             ImageArea::Own => ink,
             ImageArea::Viewport { quad, clip } => quad_box(quad, clip),
-        };
-        if let Some(area) = area {
-            self.damage.image(texture, area);
         }
     }
 

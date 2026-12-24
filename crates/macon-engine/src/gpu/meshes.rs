@@ -1,7 +1,7 @@
 //! Kho lưới 3D của ứng dụng (ADR 0020 QĐ-4): buffer đỉnh và buffer chỉ số sống qua khung, byte qua sổ `ResourceLedger` của
 //! chính kho (`ResourceKind::AppMesh`). Cùng hợp đồng với kho texture (`textures`), trừ các điểm sau:
 //!
-//! - Lưới bất biến: không có cập nhật, không có damage, không có hàng báo cáo. Trạng thái chỉ để đọc.
+//! - Lưới bất biến: không có cập nhật, không có hàng báo cáo; chỉ huỷ mới sinh damage. Trạng thái chỉ để đọc.
 //! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên không có trạng thái chờ. Web không đọc
 //!   được scope đồng bộ: trạng thái chờ phải thêm khi 3D chạy ở đó.
 //! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
@@ -334,11 +334,14 @@ impl Gpu {
         self.meshes.create(device, queue, budget, mesh)
     }
 
-    /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô dùng lưới đó đổi mà danh sách vẽ thì không, nên khung ghi damage
-    /// kế tiếp là toàn khung (chưa theo dõi lưới nào nằm ở ô nào).
+    /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô vẽ lưới đó đổi mà danh sách thì không, nên lưới được báo cho damage.
+    /// Lưới đang không vẽ được thì không ô nào đổi. Khi lưới có thể đổi trạng thái sau lúc tạo (web), chỗ đổi đó cũng phải báo.
     pub(crate) fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        let drawn = self.meshes.drawable(mesh).is_some();
         self.meshes.destroy(mesh)?;
-        self.damage.forget();
+        if drawn {
+            self.damage.mesh_changed(mesh);
+        }
         Ok(())
     }
 
