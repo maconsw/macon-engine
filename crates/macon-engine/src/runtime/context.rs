@@ -233,7 +233,9 @@ impl Context<'_> {
     /// }
     /// ```
     pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
-        self.service()?.destroy_texture(texture)
+        self.service()?.destroy_texture(texture)?;
+        self.commands.freed = true;
+        Ok(())
     }
 
     /// Kích thước, byte và trạng thái của `texture`. Chỉ đọc, không phân giải gì. Lỗi như

@@ -282,6 +282,7 @@ fn window_resized(
 ) -> (PhysicalSize<u32>, Option<PlatformEvent>) {
     let (physical, maximized) = frame.resized(window, reported);
     loop_state.set_minimized(!has_area(physical), now);
+    loop_state.set_window_size((physical.width, physical.height));
     (physical, maximized)
 }
 
@@ -739,6 +740,7 @@ impl<A: App> Runner<A> {
             return true;
         };
         let render = settle(is_redraw_event, &mut commands);
+        self.loop_state.app_released(&commands);
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
         {
