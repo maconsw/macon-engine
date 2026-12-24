@@ -571,7 +571,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 379
+- Test đơn vị trong module (`#[test]`): 380
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
