@@ -3,8 +3,8 @@
 //! `R` khi đó.
 
 use super::*;
-use crate::damage::PixelBox;
 use crate::damage::model::Rng;
+use crate::damage::{FullReason, PixelBox};
 use crate::display_list::{
     ClipGroup, ClipShape, ImagePrimitive, ImageSampling, SegmentKey, SegmentPrimitive,
     TextPrimitive, ViewportPrimitive,
@@ -548,37 +548,16 @@ fn image_pixels_match_the_cpu_reference() {
                                 .render(&list, Size::new(28.0, 20.0), scale, clear, None)
                                 .expect("render");
                             let case = format!("{image:?} scale {scale} clip {clipped} {clear:?}");
-                            // Gốc làm tròn, cỡ làm tròn lên (G1), tính lại ở đây.
-                            let grid = |r: Rect| {
-                                let start = [r.origin.x, r.origin.y].map(|v| (v * scale).round());
-                                let size =
-                                    [r.size.width, r.size.height].map(|v| (v * scale).ceil());
-                                (start.map(f64::from), size.map(f64::from))
-                            };
-                            let inside = |(start, size): ([f64; 2], [f64; 2]), x: u32, y: u32| {
-                                let p = [f64::from(x), f64::from(y)];
-                                (0..2).all(|i| p[i] >= start[i] && p[i] < start[i] + size[i])
-                            };
-                            for y in 0..output.height {
-                                for x in 0..output.width {
-                                    let visible = inside(grid(area), x, y)
-                                        && (!clipped || inside(grid(clip), x, y));
-                                    let expected = if visible {
-                                        sample(&texels, &image, grid(area), (x, y))
-                                    } else {
-                                        Some(([0.0; 4], [0.0; 4]))
-                                    };
-                                    let Some(expected) = expected else {
-                                        near_ties += 1;
-                                        continue;
-                                    };
-                                    compared += 1;
-                                    let got = output.pixel(x, y);
-                                    if let Err(why) = matches_reference(got, expected, clear) {
-                                        panic!("{case}: ({x}, {y}) = {got:?}: {why}");
-                                    }
-                                }
-                            }
+                            let clip = clipped.then_some(clip);
+                            let (same, near) = compare_with_reference(
+                                &output,
+                                (&texels, &image),
+                                (area, clip, scale),
+                                clear,
+                                &case,
+                            );
+                            compared += same;
+                            near_ties += near;
                         }
                     }
                 }
@@ -587,6 +566,184 @@ fn image_pixels_match_the_cpu_reference() {
     }
     println!("MEASURED image reference: {compared} pixel, {near_ties} bỏ qua gần ngưỡng");
     assert!(near_ties * 100 < compared, "bỏ qua quá nhiều pixel");
+}
+
+/// Gốc làm tròn, cỡ làm tròn lên (G1), tính lại ở đây: `(gốc, cỡ)` theo pixel vật lý. Phần dư tới 1/256 px trên một
+/// số nguyên là sai số `f32`, không tính (issue #240).
+fn pixel_grid(r: Rect, scale: f32) -> ([f64; 2], [f64; 2]) {
+    let start = [r.origin.x, r.origin.y].map(|v| f64::from((v * scale).round()));
+    let size =
+        [r.size.width, r.size.height].map(|v| (f64::from(v * scale) - 1.0 / 256.0).ceil().max(1.0));
+    (start, size)
+}
+
+/// Cỡ của [`pixel_grid`] bỏ sai số `f32` như engine (issue #240).
+#[test]
+fn pixel_grid_ignores_f32_error_above_an_integer() {
+    let r = Rect::new(Point::new(0.0, 0.0), crate::geometry::Size::new(25.0, 10.0));
+    assert_eq!(pixel_grid(r, 1.2), ([0.0, 0.0], [30.0, 12.0]));
+}
+
+/// So mọi pixel của `output` (một ảnh `image` ở `area`, trong `clip` nếu có) với tham chiếu; panic ở pixel đầu tiên lệch.
+/// Trả số pixel đã so và số pixel bỏ qua vì gần ngưỡng của `Nearest`.
+fn compare_with_reference(
+    output: &Image,
+    (texels, image): (&Texels, &ImagePrimitive),
+    (area, clip, scale): (Rect, Option<Rect>, f32),
+    clear: Color,
+    case: &str,
+) -> (u32, u32) {
+    let inside = |(start, size): ([f64; 2], [f64; 2]), x: u32, y: u32| {
+        let p = [f64::from(x), f64::from(y)];
+        (0..2).all(|i| p[i] >= start[i] && p[i] < start[i] + size[i])
+    };
+    let dest = pixel_grid(area, scale);
+    let clip = clip.map(|clip| pixel_grid(clip, scale));
+    let (mut compared, mut near_ties) = (0, 0);
+    for y in 0..output.height {
+        for x in 0..output.width {
+            let visible = inside(dest, x, y) && clip.is_none_or(|clip| inside(clip, x, y));
+            let expected = if visible {
+                sample(texels, image, dest, (x, y))
+            } else {
+                Some(([0.0; 4], [0.0; 4]))
+            };
+            let Some(expected) = expected else {
+                near_ties += 1;
+                continue;
+            };
+            compared += 1;
+            let got = output.pixel(x, y);
+            if let Err(why) = matches_reference(got, expected, clear) {
+                panic!("{case}: ({x}, {y}) = {got:?}: {why}");
+            }
+        }
+    }
+    (compared, near_ties)
+}
+
+/// G1–G4 (I27): 600 ảnh ngẫu nhiên, seed cố định, so với tham chiếu CPU `f64`: cỡ texture, vùng nguồn (kể cả tràn mép
+/// texture), đích lẻ (kể cả lọt ra ngoài đích vẽ), scale, opacity, cách lấy mẫu, clip và nền. Một phần tư số ca có tỉ lệ
+/// nguyên trên lưới pixel (cỡ đích nguyên), gồm ảnh 1:1 phải đọc đúng tâm texel. Độ dời của `Nearest` do
+/// [`nearest_bias_is_one_part_in_256`] giữ: ca ngẫu nhiên ở đây không đủ để bắt nó.
+#[test]
+fn random_images_match_the_cpu_reference() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    const TARGET: Size = Size::new(32.0, 24.0);
+    let (mut compared, mut near_ties) = (0_u32, 0_u32);
+    // Số ca: vùng nguồn tràn texture, đích lọt ra ngoài đích vẽ, clip cắt đích, tỉ lệ nguyên.
+    let mut covered = [0_u32; 4];
+    for seed in 0..600_u64 {
+        let mut rng = Rng::new(seed ^ 0x127);
+        // Số thực đều trong `[low, high)`, bước 1/1000 của khoảng.
+        let between = |rng: &mut Rng, low: f32, high: f32| {
+            low + (high - low) * rng.below(1000) as f32 / 1000.0
+        };
+        let (width, height) = (1 + rng.below(16) as u32, 1 + rng.below(16) as u32);
+        let pixels = mixed(width, height, rng.chance(1, 2));
+        let texels = Texels::new(&pixels);
+        let texture = r.create_texture(&pixels).expect("create");
+        let source = rng.chance(2, 3).then(|| {
+            let (x, y) = (
+                rng.below(width as usize) as u32,
+                rng.below(height as usize) as u32,
+            );
+            PixelRegion {
+                x,
+                y,
+                width: 1 + rng.below(width as usize) as u32,
+                height: 1 + rng.below(height as usize) as u32,
+            }
+        });
+        // Tham chiếu tự kẹp vùng vào texture, không dùng mã sản phẩm.
+        let clamped = source.map(|s| PixelRegion {
+            width: s.width.min(width - s.x),
+            height: s.height.min(height - s.y),
+            ..s
+        });
+        covered[0] += u32::from(source != clamped);
+        let exact = seed % 4 == 0;
+        let (scale, area) = if exact {
+            let scale = [1.0, 2.0][rng.below(2)];
+            let (w, h) = clamped.map_or((width, height), |s| (s.width, s.height));
+            // Cỡ đích nguyên, gốc trên lưới pixel. Nửa số ca: số texel x `factor` / 2 (0,5x tới 3x, gồm 1:1); nửa còn lại
+            // cỡ bất kỳ tới 48 px.
+            let factor = rng.chance(1, 2).then(|| 1 + rng.below(6) as u32);
+            let [w, h] = [w, h].map(|v| match factor {
+                Some(factor) => (v * factor).div_ceil(2) as f32 / scale,
+                None => (1 + rng.below(48)) as f32 / scale,
+            });
+            let [x, y] = [0, 1].map(|_| (rng.below(24) as f32 - 8.0) / scale);
+            (scale, rect(x, y, w, h))
+        } else {
+            let scale = between(&mut rng, 0.75, 2.5);
+            let area = rect(
+                between(&mut rng, -10.0, 28.0),
+                between(&mut rng, -10.0, 20.0),
+                between(&mut rng, 0.5, 40.0),
+                between(&mut rng, 0.5, 30.0),
+            );
+            (scale, area)
+        };
+        covered[3] += u32::from(exact);
+        let clip = rng.chance(1, 3).then(|| {
+            rect(
+                between(&mut rng, -4.0, 24.0),
+                between(&mut rng, -4.0, 16.0),
+                between(&mut rng, 1.0, 24.0),
+                between(&mut rng, 1.0, 18.0),
+            )
+        });
+        let sampling = [ImageSampling::Linear, ImageSampling::Nearest][rng.below(2)];
+        let opacity = if rng.chance(1, 2) {
+            1.0
+        } else {
+            between(&mut rng, 0.0, 1.0)
+        };
+        let clear = [Color::WHITE, TRANSPARENT][rng.below(2)];
+        let mut image = ImagePrimitive::new(texture, area)
+            .with_sampling(sampling)
+            .with_opacity(opacity);
+        image.source = source;
+        let mut list = list_of(&[image]);
+        if let Some(clip) = clip {
+            let group = ClipGroup::new(ClipShape::Rect(clip), list);
+            list = DisplayList::new();
+            list.push_clip(group.expect("clip"));
+        }
+        let output = r.render(&list, TARGET, scale, clear, None).expect("render");
+        let case =
+            format!("hạt {seed}: {width}x{height} {image:?} scale {scale} clip {clip:?} {clear:?}");
+
+        let (start, size) = pixel_grid(area, scale);
+        let limit = [f64::from(output.width), f64::from(output.height)];
+        covered[1] += u32::from((0..2).any(|i| start[i] < 0.0 || start[i] + size[i] > limit[i]));
+        covered[2] += u32::from(clip.is_some_and(|clip| {
+            let (from, len) = pixel_grid(clip, scale);
+            (0..2).any(|i| from[i] > start[i] || from[i] + len[i] < start[i] + size[i])
+        }));
+
+        image.source = clamped;
+        let (same, near) = compare_with_reference(
+            &output,
+            (&texels, &image),
+            (area, clip, scale),
+            clear,
+            &case,
+        );
+        compared += same;
+        near_ties += near;
+        r.destroy_texture(texture).expect("destroy");
+    }
+    println!(
+        "MEASURED random image reference: {compared} pixel, {near_ties} bỏ qua gần ngưỡng, ca {covered:?}"
+    );
+    assert!(near_ties * 100 < compared, "bỏ qua quá nhiều pixel");
+    assert!(
+        covered.iter().all(|&n| n >= 50),
+        "thiếu loại ca: {covered:?}"
+    );
 }
 
 /// Pixel `got` (sRGB, alpha thẳng) có phải ảnh `color` ± `slack` trên nền trắng đục hay nền trong suốt không.
@@ -702,6 +859,70 @@ fn image_over_budget_is_counted_and_reported() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// S4, D1: ảnh bị bỏ vì ngân sách làm khung đó và khung sau hỏng toàn khung. Khung bị bỏ không ghi hộp của ảnh, nên nếu
+/// không thì khung sau (cùng danh sách, đủ ngân sách) vẽ lại ảnh mà damage rỗng.
+#[test]
+fn image_dropped_for_budget_is_followed_by_a_full_redraw() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        let case = format!("R={retained}");
+        let texture = r.create_texture(&solid(TEXEL)).expect("create");
+        let list = list_of(&[ImagePrimitive::new(texture, DEST)]);
+        check_solid(&draw(&mut r, &list, &case), true, &case);
+
+        r.set_budget(ResourceBudget::new(
+            1 << 30,
+            u64::from(SIDE * SIDE * 4) + 63,
+        ));
+        let result = r.render(&list, AREA, 1.0, Color::BLACK, None);
+        assert!(matches!(result, Err(Error::Budget(_))), "{case}");
+        assert_eq!(r.last_damage().full, Some(FullReason::Dropped), "{case}");
+
+        r.set_budget(ResourceBudget::new(1 << 30, u64::MAX));
+        check_solid(&draw(&mut r, &list, &case), true, &case);
+        assert_eq!(
+            r.last_damage().full,
+            Some(FullReason::PreviousDropped),
+            "{case}"
+        );
+    }
+}
+
+/// D1, D2: texture đổi chỉ làm hỏng chỗ của chính ảnh dùng nó. Ảnh ở gốc đổi thì hộp của viewport đứng cạnh không
+/// hỏng, và ngược lại.
+#[test]
+fn texture_change_damages_only_the_places_that_use_it() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        let outer = r.create_texture(&solid(OLD)).expect("create");
+        let inner = r.create_texture(&solid(OLD)).expect("create");
+        let mut list = list_of(&[ImagePrimitive::new(outer, rect(0.0, 0.0, 2.0, 2.0))]);
+        list.push_viewport(ViewportPrimitive::new(
+            rect(4.0, 4.0, 8.0, 8.0),
+            Color::BLACK,
+            list_of(&[ImagePrimitive::new(inner, rect(0.0, 0.0, 8.0, 8.0))]),
+        ));
+        draw(&mut r, &list, "khung đầu");
+
+        for (texture, want, name) in [
+            (outer, PixelBox::new(0, 0, 2, 2), "ảnh ở gốc"),
+            (inner, PixelBox::new(3, 3, 13, 13), "ảnh trong viewport"),
+        ] {
+            let case = format!("{name} R={retained}");
+            r.update_texture(texture, (0, 0), &solid(TEXEL))
+                .expect("update");
+            draw(&mut r, &list, &case);
+            assert_damage(&r, &[want.expect("box")], &case);
         }
     }
 }

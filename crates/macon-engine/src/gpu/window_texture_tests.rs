@@ -37,7 +37,7 @@ pub(super) fn window() -> Option<Gpu> {
 }
 
 /// Như [`window`], cho bề mặt có đúng một alpha mode.
-fn window_for(alpha: wgpu::CompositeAlphaMode) -> Option<WindowGpu> {
+pub(super) fn window_for(alpha: wgpu::CompositeAlphaMode) -> Option<WindowGpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -856,7 +856,7 @@ fn dropped_attempt_keeps_texture_bytes_waiting() {
 
 /// Ba trường texture của `ResourceStats`, sau khi kiểm S1, S2 của `changes/WP-T4.md`: hai số byte không chồng nhau, cộng
 /// lại đúng bằng byte của kho và nằm trong `gpu_bytes_held`.
-fn texture_fields(gpu: &Gpu, context: &str) -> (u64, u64, u64) {
+pub(super) fn texture_fields(gpu: &Gpu, context: &str) -> (u64, u64, u64) {
     let stats = gpu.stats();
     let sum = stats.texture_bytes + stats.pending_release_bytes;
     assert_eq!(sum, gpu.textures.bytes(), "{context}: the store's bytes");

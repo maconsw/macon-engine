@@ -23,8 +23,11 @@ mod style;
 use cache::ScanResistantCache;
 pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
+use font::{
+    ANDROID_DEFAULT_GENERICS, IOS_DEFAULT_GENERICS, LoadedFont, NEXT_OWNER,
+    WINDOWS_DEFAULT_GENERICS, system_font_bytes,
+};
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
-use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
 #[cfg(test)]
 pub(crate) use layout::take_longest_shaped;
 pub use layout::{Span, TextLayout, TextLayoutError};
@@ -93,11 +96,24 @@ impl TextSystem {
 
     /// Nạp font hệ thống. Lỗi nếu hệ thống không có font nào. Trên Windows, họ generic được đặt theo
     /// font có thật: `SansSerif` = Segoe UI, `Serif` = Times New Roman, `Monospace` = Cascadia Mono
-    /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Nền tảng khác
-    /// giữ mặc định của cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng
-    /// [`TextSystem::deterministic`] cho golden/headless.
+    /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Trên Android,
+    /// font lấy từ `/system/fonts`: `SansSerif` = Roboto, `Serif` = Noto Serif, `Monospace` = Droid
+    /// Sans Mono, thiếu thì chọn font gần nhất có trên máy. Trên iOS (CHƯA CHẠY trên máy iOS),
+    /// font lấy từ `/System/Library/Fonts`: `SansSerif` = Helvetica Neue, `Serif` = Times New Roman,
+    /// `Monospace` = Menlo, thiếu thì chọn như Android. Nền tảng khác giữ mặc định của
+    /// cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng [`TextSystem::deterministic`] cho
+    /// golden/headless.
     pub fn new() -> Result<Self, Error> {
-        let fonts = FontSystem::new();
+        let mut fonts = FontSystem::new();
+        if cfg!(target_os = "android") {
+            // `fontdb` không có đường dẫn font cho Android (issue #410).
+            fonts.db_mut().load_fonts_dir("/system/fonts");
+        }
+        if cfg!(target_os = "ios") {
+            // `fontdb` coi iOS như Linux (fontconfig, `/usr/share/fonts`). Quét đệ quy nên gồm cả
+            // các thư mục con (`Core`, `CoreAddition`, ...).
+            fonts.db_mut().load_fonts_dir("/System/Library/Fonts");
+        }
         if fonts.db().faces().next().is_none() {
             return Err(Error::Font("no system fonts found".into()));
         }
@@ -106,6 +122,10 @@ impl TextSystem {
         system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
         if cfg!(windows) {
             system.apply_default_generics(WINDOWS_DEFAULT_GENERICS);
+        } else if cfg!(target_os = "android") {
+            system.apply_generics_with_fallback(ANDROID_DEFAULT_GENERICS);
+        } else if cfg!(target_os = "ios") {
+            system.apply_generics_with_fallback(IOS_DEFAULT_GENERICS);
         }
         Ok(system)
     }
@@ -261,6 +281,8 @@ pub(crate) struct TextReplayMark {
 
 #[cfg(test)]
 mod bench_draw;
+#[cfg(test)]
+mod bench_first_use;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]

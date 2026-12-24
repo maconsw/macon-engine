@@ -3,6 +3,7 @@
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
+//! - `release`: thả device của một GPU đã mất mà không làm sập hay treo tiến trình.
 //! - `backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).
 //! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
@@ -14,12 +15,15 @@
 //!   chỉ số).
 //! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
 //! - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của
-//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU, chưa nối
-//!   vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa
+//!   lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU):
+//!   σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa
 //!   nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target
-//!   trung gian và danh sách pass của nó trong kế hoạch khung.
+//!   trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó
+//!   (`effect.wgsl`); chưa khung thật nào lập pass hiệu ứng (chờ bộ vẽ lớp).
 //! - `backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định
 //!   và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền.
+//!   `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` và pass
+//!   riêng của hai bộ lọc đó (`compose.wgsl`, `effect.wgsl`, hàm chung ở `filter.wgsl`).
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -35,10 +39,13 @@
 //! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
 //!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
 //!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
+//!   (`B_eff`, ADR 0019 8.2).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
 //!   mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.
+//! - `srgb_probe_tests` (chỉ test, issue #384): đo sai số giải mã và làm tròn sRGB của adapter phần mềm.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //! - `format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo
 //!   định dạng thật.
@@ -61,13 +68,18 @@ mod backdrop_pass;
 mod backdrop_plan;
 mod backend;
 mod batch;
+#[cfg(test)]
+pub(crate) use batch::MAPPED_BYTES;
 mod blur_plan;
 mod clip;
+mod compose;
 mod context;
 #[cfg(test)]
 pub(crate) mod damage_tests;
 mod draw;
 mod effect_bounds;
+mod effect_budget;
+mod effect_draw;
 mod effect_passes;
 mod effect_plan;
 #[cfg(test)]
@@ -96,6 +108,7 @@ mod pipeline;
 mod pipeline_tests;
 mod plan;
 mod recovery;
+mod release;
 mod retained;
 mod samples;
 #[cfg(test)]
@@ -105,6 +118,8 @@ mod service;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod service_tests;
 mod shadow;
+#[cfg(test)]
+mod srgb_probe_tests;
 mod surface;
 mod target;
 mod targets;
@@ -151,6 +166,9 @@ pub(crate) use path::{
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use release::REFUSE_DROP;
+pub(crate) use release::{Released, panic_text, safe_to_drop};
 #[cfg(test)]
 pub(crate) use retained::policy::{
     MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,
@@ -163,7 +181,7 @@ pub(crate) use retained::{
 // Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
-pub(crate) use surface::{Card, CreateError, Renderer};
+pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};

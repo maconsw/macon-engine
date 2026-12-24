@@ -418,6 +418,27 @@ fn the_window_loop_schedules_a_refused_frame() {
     assert!(sleep.contains("self.loop_state.held_until()"));
 }
 
+/// Issue #329, kiểm bằng quét nguồn: vòng lặp nghe app huỷ texture hay đổi ngân sách TRƯỚC khung của cùng sự kiện (nghe sau
+/// thì xoá mất khoảng nghỉ của chính khung đó), và nghe cỡ mới của cửa sổ.
+#[test]
+fn the_window_loop_hears_what_ends_a_pause() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let heard = dispatch.find("self.loop_state.app_released(&commands);");
+    let drawn = dispatch.find("renderer.render(");
+    assert!(heard.is_some() && heard < drawn, "{heard:?}, {drawn:?}");
+    let resized = body(&platform, "fnwindow_resized(", "(physical,maximized)}");
+    assert!(resized.contains("loop_state.set_window_size("));
+    // Issue #395: bộ vẽ mới có bề mặt mới.
+    let host = body(
+        &platform,
+        "GpuHostforWindowHost",
+        "SuspendHostforWindowHost",
+    );
+    let create = body(host, "fncreate(", "fndispatch(");
+    assert!(create.contains("self.runner.loop_state.surface_renewed();"));
+}
+
 /// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được
 /// hỏi TRƯỚC `end_attempt` (hàm này đưa bộ đếm về 0: hỏi sau thì path hoãn không bao giờ được vẽ nốt), và phải biết vòng lặp
 /// có đang dừng tự vẽ không.

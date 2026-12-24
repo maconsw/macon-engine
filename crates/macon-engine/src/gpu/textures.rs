@@ -84,6 +84,8 @@ pub(crate) struct TextureStore {
     lost_noted: bool,
     /// Kết quả GPU của từng thao tác đã nhận, chờ công bố (theo texture: huỷ bỏ được O(1) khấu hao).
     results: ByTexture<(TextureOp, Result<(), TextureFailure>)>,
+    /// Lỗi giả lập cho các thao tác được nhận kế tiếp, cũ trước. Chỉ headless đặt, trong lúc gọi; ngoài lúc đó luôn rỗng.
+    injected: VecDeque<TextureFailure>,
     /// Mốc submit, tiến độ GPU và byte upload chờ.
     marks: SubmitMarks,
     /// Số lần kho được biết GPU rảnh nhờ **chờ** nó (`gpu_idle`, `reclaim`, trần upload).
@@ -208,6 +210,7 @@ impl TextureStore {
             health,
             lost_noted: false,
             results: ByTexture::default(),
+            injected: VecDeque::new(),
             marks: SubmitMarks::default(),
             #[cfg(test)]
             idles: 0,
@@ -289,6 +292,17 @@ impl TextureStore {
     fn fit_budget(&mut self, budget: ResourceBudget) {
         self.ledger.set_budget(budget);
         self.ledger.apply_budget();
+    }
+
+    /// Đổi `failures` với hàng đợi lỗi giả lập.
+    pub(crate) fn swap_failures(&mut self, failures: &mut VecDeque<TextureFailure>) {
+        std::mem::swap(&mut self.injected, failures);
+    }
+
+    /// Kết quả của một thao tác vừa được nhận: lỗi GPU thật nếu có, không thì lỗi giả lập kế tiếp. Lỗi thật không tiêu lỗi giả lập.
+    fn outcome(&mut self, scope: Option<ScopeErrors>) -> Result<(), TextureFailure> {
+        scope.map_or(Ok(()), |errors| self.classify(&errors))?;
+        self.injected.pop_front().map_or(Ok(()), Err)
     }
 
     /// Kết quả GPU của một thao tác từ error scope của chính nó; mất device thắng mọi loại khác.
@@ -496,7 +510,7 @@ impl TextureStore {
         if waited {
             self.gpu_idle();
         }
-        let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
+        let result = self.outcome(scope);
         self.results.push(op.texture(), (op, result));
         Ok(op)
     }
@@ -558,7 +572,7 @@ impl TextureStore {
         if waited {
             self.gpu_idle();
         }
-        let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
+        let result = self.outcome(scope);
         self.results.push(op.texture(), (op, result));
         Ok(())
     }

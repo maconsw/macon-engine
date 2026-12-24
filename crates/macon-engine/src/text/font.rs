@@ -114,6 +114,66 @@ pub(super) const WINDOWS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
     (FontFamily::Monospace, &["Cascadia Mono", "Consolas"]),
 ];
 
+/// Họ generic mặc định trên Android (issue #410): mỗi generic lấy họ đầu tiên có thật. Hãng máy đổi
+/// được bộ font, nên thiếu hết ứng viên thì [`fallback_face`] chọn.
+pub(super) const ANDROID_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
+    (
+        FontFamily::SansSerif,
+        &["Roboto", "Roboto Flex", "Noto Sans", "Droid Sans"],
+    ),
+    (FontFamily::Serif, &["Noto Serif", "Droid Serif"]),
+    (
+        FontFamily::Monospace,
+        &["Droid Sans Mono", "Roboto Mono", "Noto Sans Mono"],
+    ),
+];
+
+/// Họ generic mặc định trên iOS: mỗi generic lấy họ đầu tiên có thật. Không nêu San Francisco: tên
+/// họ của phông này ẩn (bắt đầu bằng dấu chấm), Apple không cho gọi theo tên. CHƯA CHẠY trên máy
+/// iOS: tên họ lấy theo hiểu biết về bộ phông iOS, chưa đọc từ máy thật.
+pub(super) const IOS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
+    (
+        FontFamily::SansSerif,
+        &["Helvetica Neue", "Helvetica", "Arial"],
+    ),
+    (FontFamily::Serif, &["Times New Roman", "Georgia"]),
+    (FontFamily::Monospace, &["Menlo", "Courier New", "Courier"]),
+];
+
+/// Face hợp lý nhất cho `generic` khi không có họ ứng viên nào: `Monospace` chỉ nhận face đơn cách,
+/// `Serif` chỉ nhận họ có "Serif" trong tên, `SansSerif` ưu tiên họ có "Sans" trong tên; rồi tới kiểu
+/// thường, độ giãn thường, weight gần 400 và tên họ (kết quả không theo thứ tự đọc thư mục). Bỏ qua họ ẩn (tên bắt đầu
+/// bằng dấu chấm, kiểu của Apple: San Francisco, LastResort).
+/// `covers(face, chữ)` cho biết face có đủ glyph không; chỉ được gọi tới face đầu tiên đạt.
+pub(super) fn fallback_face<'a>(
+    faces: impl Iterator<Item = &'a fontdb::FaceInfo>,
+    generic: FontFamily,
+    covers: impl Fn(&fontdb::FaceInfo, &str) -> bool,
+) -> Option<&'a fontdb::FaceInfo> {
+    let mono = generic == FontFamily::Monospace;
+    let named = |face: &fontdb::FaceInfo, part: &str| {
+        let name = face.families.first();
+        name.is_some_and(|(name, _)| name.contains(part))
+    };
+    let mut faces: Vec<_> = faces
+        .filter(|face| face.monospaced == mono)
+        .filter(|face| !face.families.iter().any(|(name, _)| name.starts_with('.')))
+        .filter(|face| generic != FontFamily::Serif || named(face, "Serif"))
+        .collect();
+    faces.sort_by_cached_key(|face| {
+        (
+            generic == FontFamily::SansSerif && !named(face, "Sans"),
+            face.style != fontdb::Style::Normal,
+            face.stretch != fontdb::Stretch::Normal,
+            face.weight.0.abs_diff(400),
+            face.families.first().map(|(name, _)| name.clone()),
+        )
+    });
+    // Font đơn cách thiếu dấu tiếng Việt vẫn hơn font không đơn cách: glyph thiếu lấy từ dự phòng.
+    let text = if mono { "Aa0" } else { "Aa0ế" };
+    faces.into_iter().find(|face| covers(face, text))
+}
+
 /// Thuộc tính truyền cho cosmic-text để nó chọn đúng một face có thật của một họ.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct FaceAttrs {
@@ -143,6 +203,17 @@ pub(super) struct LoadedFont {
     pub(super) family: String,
     /// Các tên họ khác của cùng face mà `system_font` đã tra thành công; `font_by_name` cũng khớp.
     pub(super) aliases: Vec<String>,
+}
+
+/// Face `id` có glyph cho mọi ký tự của `text`.
+fn has_glyphs(db: &fontdb::Database, id: fontdb::ID, text: &str) -> bool {
+    db.with_face_data(id, |data, index| {
+        swash::FontRef::from_index(data, index as usize).is_some_and(|font| {
+            let charmap = font.charmap();
+            text.chars().all(|c| charmap.map(c) != 0)
+        })
+    })
+    .unwrap_or(false)
 }
 
 /// Ước lượng tổng byte font của `db`: kích thước tệp (mỗi đường dẫn một lần) hoặc dữ liệu nhị phân.
@@ -295,6 +366,33 @@ impl TextSystem {
         for (generic, candidates) in defaults {
             if let Some(id) = candidates.iter().find_map(|name| self.system_font(name)) {
                 self.assign_generic(*generic, id);
+            }
+        }
+    }
+
+    /// Đặt họ generic trên Android và iOS theo bảng `defaults` ([`ANDROID_DEFAULT_GENERICS`],
+    /// [`IOS_DEFAULT_GENERICS`]); thiếu hết ứng viên thì theo [`fallback_face`], rồi tới font đã
+    /// chọn cho `SansSerif`. Không tìm được gì thì để nguyên mặc định của cosmic-text, không lỗi.
+    pub(super) fn apply_generics_with_fallback(&mut self, defaults: &[(FontFamily, &[&str])]) {
+        self.apply_default_generics(defaults);
+        let generics = [
+            FontFamily::SansSerif,
+            FontFamily::Serif,
+            FontFamily::Monospace,
+        ];
+        for (slot, generic) in generics.into_iter().enumerate() {
+            if self.generics[slot].is_some() {
+                continue;
+            }
+            let db = self.fonts.db();
+            let name = fallback_face(db.faces(), generic, |face, text| {
+                has_glyphs(db, face.id, text)
+            })
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.clone());
+            let font = name.and_then(|name| self.system_font(&name));
+            if let Some(font) = font.or(self.generics[0]) {
+                self.assign_generic(generic, font);
             }
         }
     }

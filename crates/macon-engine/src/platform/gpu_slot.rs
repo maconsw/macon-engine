@@ -4,8 +4,8 @@
 //! Lúc nào thử là việc của [`GpuRecovery`]; ở đây là thứ tự các bước và sự kiện tới ứng dụng. Bộ vẽ và vòng lặp đi qua hai
 //! trait, nên thứ tự đó được test với bộ vẽ giả và đồng hồ ảo.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::task::Poll;
+use std::time::Duration;
 
 use crate::error::Error;
 use crate::gpu::{Card, CreateError, Renderer};
@@ -16,6 +16,14 @@ use crate::runtime::gpu_recovery::GpuRecovery;
 use crate::runtime::resources::{LostGpu, ResourceService, TextureTurns, texture_turn};
 use crate::time::Instant;
 
+use super::release::Release;
+
+/// Quá hạn này mà bộ vẽ cũ chưa thả xong thì coi như driver treo. Số tạm; dài vì vòng lặp vẫn chạy trong lúc chờ, và luồng thả có
+/// thể phải xếp hàng sau một `OffscreenRenderer` đang giữ khoá GPU.
+const RELEASE_LIMIT: Duration = Duration::from_secs(30);
+/// Khoảng giữa hai lần hỏi việc thả đã xong chưa.
+const RELEASE_POLL: Duration = Duration::from_millis(10);
+
 /// Phần của bộ vẽ mà việc thay nó cần.
 pub(super) trait WindowRenderer: Sized {
     /// Lý do bộ vẽ này không vẽ được nữa và phải được thay.
@@ -24,8 +32,8 @@ pub(super) trait WindowRenderer: Sized {
     fn take_loss_report(&mut self) -> Option<FrameOutcome>;
     fn handover(&self) -> Handover;
     fn take_over(&mut self, handover: &Handover);
-    /// Thả bộ vẽ, giữ khoá GPU. Có thể panic nếu driver báo lỗi lạ.
-    fn close(self);
+    /// Bắt đầu thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
+    fn close(self) -> Release;
     /// Thả bề mặt; từ đây tới `restore_surface` không được vẽ.
     fn release_surface(&mut self);
     /// Tạo lại bề mặt đã thả, cỡ vật lý `size`. `Some`: không được, kết quả này phải tới ứng dụng.
@@ -54,8 +62,13 @@ impl WindowRenderer for Renderer {
         self.take_over(handover);
     }
 
-    fn close(self) {
-        self.close();
+    fn close(self) -> Release {
+        let retired = self.retire();
+        #[cfg(not(target_arch = "wasm32"))]
+        if retired.may_leave_thread() {
+            return Release::elsewhere(retired, |retired| retired.release());
+        }
+        Release::here(|| retired.release())
     }
 
     fn release_surface(&mut self) {
@@ -87,10 +100,22 @@ impl WindowRenderer for Renderer {
     }
 }
 
+/// Bộ vẽ cũ đang được thả.
+struct Releasing {
+    release: Release,
+    /// Lý do bỏ nó.
+    reason: Error,
+    since: Instant,
+    /// Lúc hỏi lại.
+    check_at: Instant,
+}
+
 /// Bộ vẽ của cửa sổ, hoặc trạng thái chờ có lại nó.
 pub(super) struct GpuSlot<R> {
     /// `None` từ lúc bộ vẽ cũ bị thả tới lúc có bộ vẽ mới.
     renderer: Option<R>,
+    /// Có thì chưa được tạo bộ vẽ mới.
+    releasing: Option<Releasing>,
     recovery: GpuRecovery,
     /// Lần thử đang chờ GPU trả lời (chỉ web): `task_waker` của vòng lặp báo khi có tiến triển, không cần mốc thức.
     waiting: bool,
@@ -107,6 +132,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
         Self {
             card: renderer.card().clone(),
             renderer: Some(renderer),
+            releasing: None,
             recovery: GpuRecovery::default(),
             waiting: false,
             handover: Handover::default(),
@@ -146,10 +172,13 @@ impl<R: WindowRenderer> GpuSlot<R> {
         }
     }
 
-    /// Lúc vòng lặp phải thức để thử tạo lại bộ vẽ; lần thử đang chờ thì không có (mốc của nó đã qua: vòng lặp sẽ quay bận).
+    /// Lúc vòng lặp phải thức để hỏi việc thả bộ vẽ cũ, hoặc để thử tạo lại bộ vẽ; lần thử đang chờ thì không có (mốc của nó đã qua: vòng lặp sẽ quay bận).
     pub(super) fn next_attempt(&self) -> Option<Instant> {
         if self.waiting {
             return None;
+        }
+        if let Some(releasing) = &self.releasing {
+            return (!self.recovery.is_suspended()).then_some(releasing.check_at);
         }
         self.recovery.next_attempt()
     }
@@ -169,27 +198,49 @@ impl<R: WindowRenderer> GpuSlot<R> {
         self.recovery.resume(now);
     }
 
-    /// Thả bộ vẽ đã hỏng vì `reason`. `Err`: không thử tạo lại, vì lỗi này.
-    ///
-    /// wgpu panic khi driver trả một lỗi khác "mất device" lúc thả (issue #311). Panic đó không được làm sập ứng dụng, nhưng device
-    /// cũ có thể còn sống nên không tạo device nào nữa (ADR 0014 9.11.1). Không đỡ được: driver treo trong lúc thả, panic thứ hai
-    /// trong cùng lần thả, và bản dựng `panic = "abort"`.
-    fn discard(&mut self, reason: Error, now: Instant) -> Result<(), Error> {
+    /// Bắt đầu thả bộ vẽ đã hỏng vì `reason`; `finish_release` cho biết kết quả.
+    fn start_release(&mut self, reason: Error, now: Instant) {
         self.lost.reason = lost_text(&reason);
         if let Some(renderer) = self.renderer.take() {
             self.handover = renderer.handover();
-            if catch_unwind(AssertUnwindSafe(|| renderer.close())).is_err() {
-                self.recovery.abandon();
-                return Err(Error::Device(format!(
-                    "the lost GPU could not be released, restart the application ({reason})"
-                )));
+            self.releasing = Some(Releasing {
+                release: renderer.close(),
+                reason,
+                since: now,
+                check_at: now,
+            });
+        }
+    }
+
+    /// Bộ vẽ cũ đã thả xong chưa (không có gì đang thả cũng là xong). `Err`: không thử tạo lại, vì lỗi này.
+    ///
+    /// Thả hỏng hoặc quá `RELEASE_LIMIT` thì device cũ có thể còn sống, nên không tạo device nào nữa (issue #311, ADR 0014 9.11.1).
+    /// Không đỡ được: driver treo ở nền phải thả ngay trên luồng này (`Retired::may_leave_thread`), driver trả lỗi lạ đúng lúc thả
+    /// dù vừa trả lời tốt (wgpu `abort()`), panic thứ hai trong cùng lần thả, và bản dựng `panic = "abort"`.
+    fn finish_release(&mut self, now: Instant) -> Poll<Result<(), Error>> {
+        let Some(mut releasing) = self.releasing.take() else {
+            return Poll::Ready(Ok(()));
+        };
+        let why = match releasing.release.poll() {
+            Poll::Ready(Ok(())) if self.recovery.lost(releasing.since) => {
+                return Poll::Ready(Ok(()));
             }
-        }
-        if self.recovery.lost(now) {
-            Ok(())
-        } else {
-            Err(reason)
-        }
+            Poll::Ready(Ok(())) => return Poll::Ready(Err(releasing.reason)),
+            Poll::Ready(Err(why)) => why,
+            Poll::Pending if now.duration_since(releasing.since) >= RELEASE_LIMIT => {
+                "the driver is not responding".into()
+            }
+            Poll::Pending => {
+                releasing.check_at = now + RELEASE_POLL;
+                self.releasing = Some(releasing);
+                return Poll::Pending;
+            }
+        };
+        self.recovery.abandon();
+        Poll::Ready(Err(Error::Device(format!(
+            "the lost GPU could not be released, restart the application ({}; {why})",
+            releasing.reason
+        ))))
     }
 }
 
@@ -259,7 +310,15 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
         let Some(slot) = host.slot() else {
             return;
         };
-        if let Err(error) = slot.discard(reason, now) {
+        slot.start_release(reason, now);
+    }
+    let Some(slot) = host.slot() else {
+        return;
+    };
+    match slot.finish_release(now) {
+        Poll::Pending => return,
+        Poll::Ready(Ok(())) => {}
+        Poll::Ready(Err(error)) => {
             host.log(&format!("macon-engine: giving up on the lost GPU: {error}"));
             host.dispatch(PlatformEvent::GpuUnavailable(error));
             return;
@@ -321,11 +380,12 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
 pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
-    use std::time::Duration;
+    use std::sync::mpsc::{Receiver, channel};
 
     use super::super::suspend::SuspendHost;
     use super::*;
     use crate::geometry::Size;
+    use crate::gpu::Released;
     use crate::graphics::texture::TextureStatus;
     use crate::runtime::resources::tests::{CpuTextures, pixel};
     use crate::time::{Clock, ManualClock};
@@ -346,6 +406,8 @@ pub(super) mod tests {
         textures: CpuTextures,
         /// Driver làm wgpu panic lúc thả.
         drop_panics: bool,
+        /// Việc thả chạy ở luồng khác; kết quả tới ở đây.
+        slow_release: Option<Receiver<Released>>,
         /// Được thả qua `close`, tức là giữ khoá GPU.
         closed: bool,
         log: Log,
@@ -382,8 +444,18 @@ pub(super) mod tests {
             self.earlier = handover.counters;
         }
 
-        fn close(mut self) {
+        fn close(mut self) -> Release {
             self.closed = true;
+            match self.slow_release.take() {
+                Some(result) => {
+                    drop(self);
+                    Release::Running(result)
+                }
+                None => Release::here(|| {
+                    drop(self);
+                    Ok(())
+                }),
+            }
         }
 
         fn release_surface(&mut self) {
@@ -486,6 +558,7 @@ pub(super) mod tests {
                     earlier: ResourceStats::default(),
                     textures: CpuTextures::new(),
                     drop_panics: false,
+                    slow_release: None,
                     closed: false,
                     log: Rc::clone(&log),
                 }),
@@ -569,6 +642,7 @@ pub(super) mod tests {
                 earlier: ResourceStats::default(),
                 textures: CpuTextures::new(),
                 drop_panics: false,
+                slow_release: None,
                 closed: false,
                 log: Rc::clone(&self.log),
             }))
@@ -1025,6 +1099,50 @@ pub(super) mod tests {
         host.slot.suspend(host.clock.now());
         host.slot.resume(host.clock.now());
         assert_eq!(host.run(60), [""; 0], "chạy lại cũng không");
+    }
+
+    /// Driver chậm lúc thả (issue #311): vòng lặp vẫn chạy và thức lại để hỏi, và bộ vẽ mới chỉ được tạo SAU khi thả xong.
+    #[test]
+    fn a_slow_release_delays_the_new_renderer_not_the_loop() {
+        let mut host = Host::new(Next::Real);
+        let (done, result) = channel();
+        host.slot.renderer_mut().expect("có GPU").slow_release = Some(result);
+        host.lose();
+        assert_eq!(host.run(5), ["0 Frame", "0 drop 1"]);
+        serve_gpu(&mut host);
+        let poll = Some(host.clock.now() + RELEASE_POLL);
+        assert_eq!(host.slot.next_attempt(), poll);
+        host.slot.nudge(host.clock.now());
+        assert_eq!(host.run(1), [""; 0], "focus không tạo sớm");
+        host.slot.suspend(host.clock.now());
+        assert_eq!(host.slot.next_attempt(), None);
+        host.slot.resume(host.clock.now());
+        done.send(Ok(())).expect("còn chờ");
+        assert_eq!(host.run(1), ["0 create", "0 GpuRestored", "0 frame"]);
+        assert_eq!(host.slot.next_attempt(), None);
+    }
+
+    /// Driver treo hẳn, hoặc bộ vẽ cũ bị để rò: báo một lần rồi thôi hẳn, kể cả khi việc thả xong muộn.
+    #[test]
+    fn a_release_that_hangs_or_fails_gives_up_for_good() {
+        for fails in [false, true] {
+            let mut host = Host::new(Next::Real);
+            let (done, result) = channel();
+            host.slot.renderer_mut().expect("có GPU").slow_release = Some(result);
+            host.lose();
+            assert_eq!(host.run(1), ["0 Frame", "0 drop 1"]);
+            if fails {
+                done.send(Err("leaked".into())).expect("còn chờ");
+                assert_eq!(host.run(60), ["0 Unavailable(device)"]);
+                assert!(host.messages[0].contains("leaked"), "{:?}", host.messages);
+            } else {
+                assert_eq!(host.run(60), ["29000 Unavailable(device)"]);
+                assert!(done.send(Ok(())).is_err(), "không còn ai hỏi");
+            }
+            host.slot.nudge(host.clock.now());
+            assert_eq!(host.run(60), [""; 0], "focus không thử lại");
+            assert_eq!(host.slot.next_attempt(), None);
+        }
     }
 
     #[test]

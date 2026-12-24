@@ -3,7 +3,7 @@
 
 use super::context::Gpu;
 use super::textures::{Fault, FaultPoint, arm_fault};
-use super::window_texture_tests::{frame, gpu_done, image, window};
+use super::window_texture_tests::{frame, gpu_done, image, texture_fields, window};
 use crate::error::Error;
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::runtime::event::PlatformEvent;
@@ -255,5 +255,55 @@ fn window_turn_matches_the_contract() {
         let numbers = (want.0, want.1, want.2, want.3, want.4, want.5);
         assert_eq!((got, waits), (numbers, 0), "{name}");
         assert_eq!(turn(&mut gpu), [], "{name}: a second turn");
+    }
+}
+
+/// T63 (ADR 0013 QĐ-11, S3), các hàng "lượt phát" của `changes/WP-T4.md` mục 2: ba trường texture của `ResourceStats`
+/// trước và sau một lượt phát, và mất device đã được ghi nhận chưa. Lượt phát chỉ trả byte chờ khi GPU đã xong submit sau
+/// lần huỷ (`DG`), hoặc khi device đã mất (`LD`); `D0` và `D` chưa có submit nào nên byte còn chờ.
+#[test]
+fn texture_fields_settle_at_the_event_turn() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut other) = window() else { return };
+    let foreign = setup(&mut other, "R");
+    // (textures, texture_bytes, pending_release_bytes)
+    let live = (1, BYTES as u64, 0);
+    let waiting = (0, 0, BYTES as u64);
+    let none = (0, 0, 0);
+    let rows = [
+        ("P", live, live, false),
+        ("PU", live, live, false),
+        ("R", live, live, false),
+        ("F", live, live, false),
+        ("D0", waiting, waiting, false),
+        ("D", waiting, waiting, false),
+        ("X", live, live, false),
+        ("DG", waiting, none, false),
+        ("L", live, live, true),
+        ("LP", live, live, true),
+        ("LD", waiting, none, true),
+    ];
+    for (name, before, after, noted) in rows {
+        let Some(mut gpu) = window() else { return };
+        let state = match name {
+            "L" => "R",
+            "LP" => "P",
+            "LD" => "D",
+            other => other,
+        };
+        let own = setup(&mut gpu, state);
+        let texture = if name == "X" { foreign } else { own };
+        if name.starts_with('L') {
+            gpu.textures.simulate_device_lost();
+        }
+        assert_eq!(texture_fields(&gpu, name), before, "{name}: before");
+        let observed = gpu.textures.observe(texture);
+        turn(&mut gpu);
+        assert_eq!(texture_fields(&gpu, name), after, "{name}: after");
+        assert_eq!(
+            gpu.textures.observe(texture).since(observed).4,
+            noted,
+            "{name}: device loss noted"
+        );
     }
 }

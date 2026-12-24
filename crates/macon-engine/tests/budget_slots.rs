@@ -131,3 +131,72 @@ fn viewport_with_one_visible_column_is_drawn() {
     assert_eq!(&image.pixel(0, 5)[..3], &[255, 0, 0]);
     assert_eq!(&image.pixel(1, 5)[..3], &[0, 0, 0]);
 }
+
+/// Clip chữ nhật (`radius == 0`) hay bo góc, cột `[x, x + width)` cao 32.
+fn column(x: f32, width: f32, radius: f32) -> ClipShape {
+    let rect = Rect::new(Point::new(x, 0.0), Size::new(width, 32.0));
+    if radius == 0.0 {
+        ClipShape::Rect(rect)
+    } else {
+        ClipShape::rounded_rect(rect, radius)
+    }
+}
+
+/// Viewport đỏ 28x28 tại `x` bên trong chuỗi clip `chain` (ngoài cùng trước).
+fn clipped_viewport(chain: &[ClipShape], x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_viewport(viewport_at(x, 28.0, 28.0, RED));
+    for shape in chain.iter().rev() {
+        let mut outer = DisplayList::new();
+        outer.push_clip(ClipGroup::new(shape.clone(), list).expect("clip"));
+        list = outer;
+    }
+    list
+}
+
+/// Viewport ngoài MỘT trong hai clip lồng nhau (ngoài hay trong), hoặc dưới hai clip rời nhau, không chiếm gì.
+#[test]
+fn viewport_outside_nested_clips_takes_no_texture_or_budget() {
+    let _wd = common::watchdog!();
+    for (case, chain, x) in [
+        (
+            "ngoài clip trong",
+            [column(0.0, 40.0, 0.0), column(0.0, 10.0, 0.0)],
+            10.0,
+        ),
+        (
+            "ngoài clip ngoài",
+            [column(0.0, 10.0, 0.0), column(0.0, 40.0, 0.0)],
+            12.0,
+        ),
+        (
+            "hai clip rời nhau",
+            [column(0.0, 10.0, 0.0), column(20.0, 20.0, 0.0)],
+            0.0,
+        ),
+    ] {
+        assert_hidden_viewport_is_free(case, clipped_viewport(&chain, x));
+    }
+}
+
+/// Viewport ngoài hộp ngoài của clip bo góc, kể cả khi clip đó lồng với clip chữ nhật, không chiếm gì.
+#[test]
+fn viewport_outside_a_rounded_clip_takes_no_texture_or_budget() {
+    let _wd = common::watchdog!();
+    for x in [10.0, 20.0] {
+        let case = format!("clip bo góc, x = {x}");
+        assert_hidden_viewport_is_free(&case, clipped_viewport(&[column(0.0, 10.0, 4.0)], x));
+    }
+    for (case, chain) in [
+        (
+            "bo góc trong chữ nhật",
+            [column(0.0, 40.0, 0.0), column(0.0, 10.0, 4.0)],
+        ),
+        (
+            "chữ nhật trong bo góc",
+            [column(0.0, 10.0, 4.0), column(0.0, 40.0, 0.0)],
+        ),
+    ] {
+        assert_hidden_viewport_is_free(case, clipped_viewport(&chain, 12.0));
+    }
+}

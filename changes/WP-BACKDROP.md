@@ -124,7 +124,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | Pass 4 mẫu cắt hai đoạn (`Store` rồi `Load` attachment không `TRANSIENT`) bằng từng byte pass một đoạn | `bk0` (D-5) | C-K8, Q-K8 |
 | `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()` khi danh sách có `Backdrop` (C-K26) | `bk0`, `bk2` | `BackdropFilter` 56 B (mô hình, khoá `backdrop_filter_bytes`: 5 `f32` 20 B + `tint` 16 B + `Option<Color>` 20 B; căn 4) |
 | `ε_q` kênh alpha | đọc từ `L-b0` | Như WP-BLUR 2.3 |
-| Bề rộng khoảng 8 bit của ảnh backdrop (cảnh 6.1) | `bk1` | Mô hình khoảng chưa chạy (8.3) |
+| Sai số giải mã sRGB `δ` và `ε_q` kênh màu khi ghi không trộn của llvmpipe | Đã đo 2026-12-24 (#384, 11.3) | Mô hình dùng `δ = 0,35`, `ε_q = 0,16` (6.1) |
 | `encode_ns`, `render` của S-BD-thẳng (7.2) | `bk0` | Baseline và biến thiên |
 | ms GPU của S-BD4, S-GL1, S-BDFS | `bk14` | chưa đo: cần RTX (#116) |
 | OOM thật có backdrop (ĐO-OOM, X18) | `bk11`, `bk14` | chưa đo: cần RTX (#114) |
@@ -962,7 +962,7 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
 | Cổng | Đối tượng | Tiêu chí | Ở đâu |
 |---|---|---|---|
 | **G-K1** | Tầng nền mờ **trước** lọc màu (`N_blur`, bước 3 của 3.6) của thuật toán `f64` P-K (CPU, không lượng tử trung gian) so lý tưởng `f64` (Gaussian rời rạc độ phân giải đầy đủ trên nền kẹp theo `read_P`, nhân cắt 6σ), mã sRGB 8 bit | Q4 nguyên văn: `d = 1` max ≤ 3; `d > 1` max ≤ 8 **và** trung bình ≤ 1 (mã) | `bk1`, CPU, CI |
-| **G-K2** | Ảnh GPU (llvmpipe), ảnh cuối sau ghép | Mọi pixel-kênh trong `[lo − 1, hi + 1]` của mô hình khoảng 8 bit (mỗi lần ghi target 8 bit: `R`/gốc, `Down`, `H`, `V`, ghép; lọc màu, `tint`, công thức tính bằng **số học khoảng**: hệ số âm của ma trận bão hoà đổi đầu mút, phép chia bỏ nhân alpha lấy khoảng thương) | `bk6`, `bk7`, `bk8`, `bk12`, GPU |
+| **G-K2** | Ảnh GPU (llvmpipe), ảnh cuối sau ghép | Mọi pixel-kênh trong `[lo − 1, hi + 1]` của mô hình khoảng 8 bit (mỗi lần ghi target 8 bit: `R`/gốc, `Down`, `H`, `V`, ghép; mỗi lần đọc texel `*Srgb` sinh khoảng **giải mã** `[decode(c − δ), decode(c + δ)]` theo mã sRGB (alpha chính xác), `δ = 0,35`, `ε_q = 0,16` (số đo, 11.3); lọc màu, `tint`, công thức tính bằng **số học khoảng**: hệ số âm của ma trận bão hoà đổi đầu mút, phép chia bỏ nhân alpha lấy khoảng thương) | `bk6`, `bk7`, `bk8`, `bk12`, GPU |
 | **G-K3** | Phần lọc màu và công thức (bước 4–7 của 3.6) của tham chiếu CPU so ca tính tay | Đúng tới `1e-9` (A.4) | `bk1`, CPU |
 | **G-K4** | Ảnh thuật toán `f64` lượng tử của mỗi cảnh golden | sha256 ghim; đổi ⇒ PM duyệt ảnh ghi ra `target/` (không commit PNG, Q-B5) | `bk1` |
 | **ĐO-K3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã) mỗi cảnh; không cổng | `bk6`–`bk8`, PR |
@@ -974,9 +974,25 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
 - **Cảnh của cổng** (mỗi cảnh chạy σ ∈ {4, 12, 24, 48, 128} px, `s` ∈ {1; 1,8}, `b` ∈ {1; 0,6}, `tint` trong suốt và trắng
   alpha 0,12): (a) nền bàn cờ đen/trắng ô 16 px dưới bảng; (b) nền gradient tối (khả năng dải màu, bằng chứng (1) của Q10);
   (c) bảng sát mép đích (kẹp cạnh); (d) nền trong suốt một phần ở đích offscreen (X19 (c)); (e) lớp gốc có nội dung lệch
-  (kiểm `read_P` trả 0).
-- **Bề rộng khoảng chưa tính** (8.3): `bk1` chạy mô hình trên các cảnh trên và báo max/trung bình bề rộng; nếu một cảnh có bề
-  rộng > 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) thì `bk1` báo PM trước `bk6`, không tự nới.
+  (kiểm `read_P` trả 0); (f) **dải hẹp**: nền đục sáng biến thiên chậm, mã `(160 + x div 8, 176 + y div 8, 192, 255)` trên
+  đích 128 × 96, `Ŝ` như cảnh (a). Cảnh (f) giữ G-K2 chặt khi các cảnh khác có khoảng rộng.
+- **Bề rộng khoảng** (mô hình, khoá `interval_rows`; cách chạy như `backdrop_ref/tests.rs`: σ ∈ {0, 4, 12, 24, 48, 128} px,
+  bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Cổng dùng số đo trên llvmpipe (11.3): `δ = 0,35`,
+  `ε_q = 0,16`. Hai cột còn lại chỉ báo số: `backdrop_ref` (Rust) như hiện tại, và khoảng khi thay `±δ` bằng độ lệch đo
+  được của từng mã (đã bác làm cổng, xem 11.3).
+  Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c); năm cảnh
+  còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
+
+<!-- model:table interval -->
+| Cảnh | `backdrop_ref` hiện tại: `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (cổng) | lọc (cổng) | pixel-kênh rộng hơn 24 mã (cổng) |
+|---|---|---|---|---|---|---|
+| a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 |
+| b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 |
+| c: sát mép đích | 30 | 22 | 53 | 12 | `s` 1,8 | 54 |
+| d: nền trong suốt một phần | 13 | 9 | 12 | 4 | `s` 1,8 | 0 |
+| e: gốc lớp có nội dung lệch | 20 | 12 | 19 | 12 | `s` 1,8 | 0 |
+| f: dải hẹp | 3 | 3 | 12 | 12 | `s` 1,8 | 0 |
+<!-- /model:table -->
 
 ### 6.2 Mô hình CPU tham chiếu độc lập (`graphics/backdrop_ref.rs`, `cfg(test)`)
 
@@ -987,7 +1003,7 @@ Viết từ **văn bản** kế hoạch (3.3–3.8), không đọc mã `gpu/back
   `read_P` của nền; lọc màu, `tint`, công thức `0019:134` ở `f64`.
 - **(b) Thuật toán:** đúng P-K ở `f64` (`Down` hộp trên lưới khung `8ℤ²`, nhân `⌈4σ'⌉` tính lại riêng, song tuyến ở ghép,
   `B̂` chính xác, đọc ngoài target trung gian = 0).
-- **(c) Khoảng:** như (b), mỗi lần ghi target 8 bit sinh `[lo, hi]`; lọc màu và công thức bằng số học khoảng (6.1 G-K2).
+- **(c) Khoảng:** như (b), mỗi lần ghi target 8 bit sinh `[lo, hi]`, mỗi lần đọc texel `*Srgb` giải mã hai cận (`δ`, 6.1); lọc màu và công thức bằng số học khoảng (6.1 G-K2).
 - **(d) Kế hoạch:** `Ŝ`, `A`, `G_P`, hạng, D-K, H-K (liệt kê theo thứ tự ưu tiên, không theo vòng lặp 3.8), byte P-K, byte
   uniform, `backdrops`, `effect_passes`, `passes`, `backdrop_copies`, `effects_degraded`, `effects_skipped`.
 
@@ -1165,7 +1181,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 
 ### 8.3 Chưa kiểm
 
-- Bề rộng khoảng 8 bit của ảnh backdrop (6.1): mô hình chưa chạy; `bk1`.
+- Sai số giải mã sRGB và `ε_q` (6.1, 11.3) mới đo trên llvmpipe của home1. WARP, lavapipe của CI và GPU thật: chưa đo.
 - `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
 - `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
@@ -1230,6 +1246,8 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-22 | glassplan-fix10 | Sửa theo review Codex r10 (không còn chặn; độ mạnh của bộ kiểm mô hình, không đổi hành vi thiết kế). Nên sửa: oracle khúc xạ tính `d`, cạnh target rồi bỏ qua: so từng trường (`d`, đường, cạnh x, cạnh y, cỡ `A`) của panel đã chọn, đột biến cho từng trường ở mỗi đường có target, ca r10 `(26, 26)` ⇒ `(49, 49)` là hồi quy (3.8, WP-GLASS B.2). Nên sửa: ca lề vượt miền gán cứng "bước 2" và không gọi oracle: đường lấy từ quyết định thật, oracle chạy ở mọi ca lề, hai đột biến loại *lề*. Nhỏ: tên API trong cột test tự trích cả lời gọi có đối số và đường dẫn chữ thường, chín tên đang dùng được đăng ký, tên lạ là lỗi, giới hạn (tên trần) ghi rõ (5.1, bảng `table:test_api`). Nhỏ: `F32_MAX` một định nghĩa, luật AST cấm gán lại tên cấp mô-đun, đột biến loại *nguồn*. Số đếm của bộ kiểm ghim ở `COUNT_PINNED` kèm lý do. Không đổi quyết định nào của chủ dự án, không đổi số nào của kế hoạch. Chưa chạy cargo |
 | 2026-12-22 | adr208-fix | Theo ADR 0015 sửa 16 (PR #208): giới hạn của "không bỏ `R`" (3.9, I-K13), ba test `bk5` mới, ghi chú Q-K13 ở 5.1 (1). Không đổi mô hình |
 | 2026-12-24 | glass-pure | Làm `bk1`, `bk2`, `bk3` và phần thuần của lệnh ghép trước `L-b4`; thêm mục 11 (bảng bước làm được và bị chặn, kết quả, chỗ khác kế hoạch). Không đổi thiết kế |
+| 2026-12-24 | glass-model | Mô hình khoảng 8 bit có sai số giải mã sRGB và cảnh dải hẹp (6.1, bảng sinh `table:interval`, 11.3). Ngưỡng 24 giữ nguyên |
+| 2026-12-24 | glass-decode | Đo `δ` đủ 256 mã và `ε_q` khi ghi không trộn trên llvmpipe (#384); mô hình khoảng dùng số đo (6.1, `table:interval`, 11.3). Ngưỡng 24 giữ nguyên, cảnh (c) vẫn không đạt |
 
 ## 11. Kết quả thực thi
 
@@ -1246,7 +1264,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
-| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: hai việc đã quyết ở 11.3 (sai số giải mã sRGB, cảnh khoảng hẹp) |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: đưa `δ`, `ε_q` đã đo và cảnh (f) vào `backdrop_ref`; cảnh (c) vượt ngưỡng 24, xem 11.3 |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
 
@@ -1257,7 +1275,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   khung ngẫu nhiên, không ca nào lệch.
 - **`bk1`:** `graphics/backdrop_ref.rs`. Cổng G-K1 đạt ở mọi cảnh khi chạy bậc đầy đủ (lệch nhiều nhất 1 mã). Bốn đột biến
   thử tay của tham chiếu đều bị bắt.
-- **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/backdrop.wgsl`, `gpu/backdrop_pass.rs`. Test chạy hai entry trên
+- **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/compose.wgsl` (tên cũ `gpu/backdrop.wgsl`, đổi ở `gl3`),
+  `gpu/backdrop_pass.rs`. Test chạy hai entry trên
   llvmpipe với texture dựng sẵn và so mọi pixel với công thức `f64`. Ảnh vào `Rgba32Float`: lệch nhiều nhất 1 mã. Ảnh vào
   sRGB: nhiều nhất 1 mã khi không bão hoà; khi bão hoà 1,8 có hai pixel lệch 2 mã, do sai số giải mã sRGB của adapter bị ma
   trận khuếch đại. Test chặn ca cuối này ở 2 mã, các ca khác ở 1 mã. Sáu đột biến thử tay của shader đều bị bắt.
@@ -1269,6 +1288,33 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   G-K2 còn chặt. Test `bk1` chặn bề rộng ở 30 mã (số đã đo) để khoảng không rộng thêm; trần này không thay ngưỡng 24.
 - **Sai số giải mã sRGB:** mô hình khoảng coi phép giải mã texture là chính xác. Số ở 11.2 cho thấy llvmpipe không hẳn vậy;
   **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
+- **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
+  `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
+  `backdrop_ref` (Rust) chưa có `δ` và cảnh (f): làm trước `bk6`, ngoài phạm vi của lượt chỉ sửa `changes/**` này.
+- **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
+  chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
+  ghi `*Srgb` (`EPS_Q = 0,4` đang là số tạm). Chạy thử ở cảnh (c), `δ = 0`: `ε_q` 0,4 / 0,2 / 0,1 cho 30 / 24 / 11 mã; `ε_q` 0,2 với
+  `δ` 0,05 ra 25; bỏ làm tròn ở target trung gian còn 1 mã, tức bề rộng đến từ làm tròn 8 bit dồn qua các pass.
+- **Nếu đo xong vẫn > 24:** `bk6` không qua cổng bằng khoảng cộng dồn. Đọc lại target sau từng pass (`Down`, `H`, `V`, ghép) và kiểm
+  từng pass với đầu vào GPU thật, vẫn ngưỡng 24 (cách này chưa chạy thử). Theo dõi ở #384.
+- **Đã đo (#384, 2026-12-24)** bằng `gpu::srgb_probe_tests::srgb_errors_of_the_software_adapter` (`#[ignore]`, in từng
+  mã). Điều kiện: home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test không tối ưu, `Rgba8UnormSrgb` và
+  `Bgra8UnormSrgb` (hai định dạng cho cùng số).
+  - `δ` kênh màu: `textureLoad` đủ 256 mã, ghi ra `Rgba32Float`, so với công thức `f64`: từ −0,3424 (mã 30) tới +0,3206
+    (mã 96). Cùng một mã ở tám vị trí và ba kênh cho cùng giá trị. Alpha: lệch dưới 0,0001 mã.
+  - `ε_q` kênh màu khi ghi không trộn: 1.024 giá trị giữa mỗi hai mã kề, đọc từ texture `f32`: 0,1577; 7,3 % giá trị khác
+    làm tròn đúng. Alpha: 0.
+  - Đọc rồi ghi lại, không tính gì: không mã nào đổi.
+- **Mô hình dùng** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
+  `H`, `V` và `fs_backdrop` ghi không trộn nên không dùng số đó. `fs_backdrop_solid` có trộn: `ε_q` này không áp cho nó.
+  `layer_ref::EPS_Q` và `backdrop_ref` (Rust) giữ 0,4.
+- **Kết quả: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
+  vào GPU thật, ngưỡng vẫn 24.
+- **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
+  `±δ` bằng độ lệch đo được của từng mã (`SRGB_DECODE_MEASURED`). Khi đó cảnh (c) rộng 22 mã và mọi cảnh ≤ 24, G-K2 cộng dồn dùng
+  được mà không nới ngưỡng. Đổi lại, cổng gắn với đúng phiên bản Mesa đã đo: adapter khác phải đo lại bảng trước khi so.
+  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24; WARP và lavapipe của
+  CI chưa đo. Số 0,16 ở đây là số đo riêng của llvmpipe.
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.

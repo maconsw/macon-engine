@@ -1,0 +1,145 @@
+//! Thả device của một GPU đã mất mà không làm sập hay treo tiến trình (issue #311, ADR 0014 mục 9.13.3).
+//!
+//! wgpu-core 31 chờ hàng đợi rảnh KHÔNG hạn khi `Queue` bị huỷ, và gọi thẳng `std::process::abort()` nếu lần chờ đó trả một lỗi
+//! khác "mất device" (`src/device/queue.rs`, `Queue::drop`): `catch_unwind` không đỡ được. Vì vậy hỏi driver trước, có hạn; câu
+//! trả lời cho thấy thả sẽ sập hoặc treo thì để rò device thay vì thả.
+
+use std::any::Any;
+use std::mem::forget;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
+
+use super::context::Gpu;
+use super::lock::lock_gpu;
+use super::unpremultiply::PostMultipliedOutput;
+
+/// Kết quả thả một device. `Err`: device cũ còn sống (bị để rò), không được tạo device nào nữa; kèm lý do.
+pub(crate) type Released = Result<(), String>;
+
+/// Hạn chờ GPU xong việc trước khi thả (số tạm, chưa đo trên driver thật).
+const PROBE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Chữ của `DeviceError::OutOfMemory` (wgpu-core 31): `Device::poll` panic với nó, không trả nó. Chữ đổi thì chỉ mất phần đỡ này.
+const OUT_OF_MEMORY: &str = "Not enough memory";
+
+#[cfg(test)]
+thread_local! {
+    /// Móc test: câu hỏi kế tiếp của [`safe_to_drop`] trên luồng này trả `Err`, như GPU không xong việc.
+    pub(crate) static REFUSE_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Thả `device` có an toàn không. Người gọi giữ khoá GPU.
+///
+/// Không hỏi được ở web (không có lần chờ nào), và ở bản dựng `panic = "abort"`: `Device::poll` báo mất device bằng panic, nên
+/// chính câu hỏi sẽ làm sập ca mà thả thẳng thì qua được.
+pub(crate) fn safe_to_drop(device: &wgpu::Device) -> Released {
+    #[cfg(test)]
+    if REFUSE_DROP.with(std::cell::Cell::take) {
+        return Err("refused by a test".into());
+    }
+    if cfg!(any(target_arch = "wasm32", panic = "abort")) {
+        return Ok(());
+    }
+    let how = wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(PROBE_LIMIT),
+    };
+    verdict(catch_unwind(AssertUnwindSafe(|| {
+        device.poll(how).map(|_| ())
+    })))
+}
+
+/// Đọc câu trả lời của `Device::poll`. Driver nói "mất device" (panic) thì thả được: `Queue::drop` coi lỗi đó là bình thường.
+fn verdict(polled: Result<Result<(), wgpu::PollError>, Box<dyn Any + Send>>) -> Released {
+    match polled {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(format!("the GPU did not finish its work: {error}")),
+        Err(panic) => {
+            let text = panic_text(&*panic);
+            if text.contains(OUT_OF_MEMORY) {
+                Err(format!("the driver failed while waiting: {text}"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Thông điệp của một panic.
+pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> String {
+    let text = panic.downcast_ref::<String>().map(String::as_str);
+    text.or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("panic")
+        .to_owned()
+}
+
+/// Phần giữ device của một bộ vẽ cửa sổ đã bỏ, chờ được thả.
+pub(crate) struct Retired {
+    pub(super) surface: Option<wgpu::Surface<'static>>,
+    pub(super) post: Option<PostMultipliedOutput>,
+    pub(super) adapter: wgpu::Adapter,
+    pub(super) gpu: Gpu,
+}
+
+impl Retired {
+    /// Thả được ở luồng khác không. Chỉ Vulkan và D3D12 trên desktop: WGL đòi `ReleaseDC` cùng luồng, Metal gỡ layer ở luồng
+    /// chính, còn Android phải thả xong bề mặt trước khi trả cửa sổ gốc.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn may_leave_thread(&self) -> bool {
+        let backend = self.adapter.get_info().backend;
+        cfg!(not(target_os = "android"))
+            && matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+    }
+
+    /// Thả, giữ khoá GPU suốt lúc huỷ device. Có thể chờ lâu trong driver, và có thể panic.
+    pub(crate) fn release(self) -> Released {
+        let _gpu = lock_gpu();
+        let Self {
+            surface,
+            post,
+            adapter,
+            gpu,
+        } = self;
+        let safe = safe_to_drop(&gpu.core.device);
+        if safe.is_ok() {
+            // Bề mặt trước, device sau.
+            drop(surface);
+            drop(post);
+            drop(adapter);
+            drop(gpu);
+        } else {
+            forget((surface, post, adapter, gpu));
+        }
+        safe
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn poll_panics(cause: &str) -> Released {
+        let text = format!("Error in Device::poll: Validation Error\n\nCaused by:\n  {cause}\n");
+        verdict(Err(Box::new(text)))
+    }
+
+    /// `Queue::drop` của wgpu chỉ tha lỗi mất device; lỗi khác là `abort()`, còn GPU không xong việc là chờ mãi.
+    #[test]
+    fn only_a_gpu_that_answers_or_is_gone_is_dropped() {
+        assert_eq!(verdict(Ok(Ok(()))), Ok(()));
+        assert_eq!(poll_panics("Parent device is lost"), Ok(()));
+        let stuck = verdict(Ok(Err(wgpu::PollError::Timeout)));
+        assert!(stuck.is_err(), "thả sẽ chờ không hạn");
+        assert!(
+            poll_panics("Not enough memory left.").is_err(),
+            "thả sẽ abort"
+        );
+    }
+
+    #[test]
+    fn panic_messages_of_both_kinds_are_kept() {
+        assert_eq!(panic_text(&"plain"), "plain");
+        assert_eq!(panic_text(&String::from("built")), "built");
+        assert_eq!(panic_text(&7_u8), "panic");
+    }
+}

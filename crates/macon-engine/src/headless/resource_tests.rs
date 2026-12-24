@@ -3,14 +3,17 @@
 
 use std::time::Duration;
 
-use super::resources::{CREATIONS, HeadlessResources, NO_ADAPTER};
+use super::resources::{CLOSE_PANICS, CREATIONS, HeadlessResources, NO_ADAPTER, Restore};
 use super::{HeadlessConfig, InputScript, TimeMode, VirtualPacer, drive_with};
-use crate::display_list::{DisplayList, RectPrimitive};
+use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
-use crate::offscreen::{Fault, FaultPoint, OffscreenConfig, OffscreenRenderer, arm_fault};
+use crate::memory::MemoryLedger;
+use crate::offscreen::{
+    Fault, FaultPoint, Image, OffscreenConfig, OffscreenRenderer, REFUSE_DROP, arm_fault,
+};
 use crate::resource::ResourceBudget;
 use crate::runtime::conformance;
 use crate::runtime::context::Context;
@@ -474,6 +477,16 @@ fn run_script(
     max_events: u64,
     f: impl FnMut(&PlatformEvent, &mut Context),
 ) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
+    run_for(Duration::from_secs(1), script, max_events, f)
+}
+
+/// Như [`run_script`], tới hết `duration`.
+fn run_for(
+    duration: Duration,
+    script: InputScript,
+    max_events: u64,
+    f: impl FnMut(&PlatformEvent, &mut Context),
+) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
     struct Logged<F>(Vec<PlatformEvent>, F);
     impl<F: FnMut(&PlatformEvent, &mut Context)> App for &mut Logged<F> {
         fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
@@ -484,7 +497,7 @@ fn run_script(
     let config = HeadlessConfig::new(Size::new(8.0, 8.0))
         .with_time(TimeMode::Virtual)
         .with_prefer_software(true)
-        .with_duration(Some(Duration::from_secs(1)))
+        .with_duration(Some(duration))
         .with_max_events(max_events);
     let mut app = Logged(Vec::new(), f);
     let mut frames = 0;
@@ -517,6 +530,7 @@ fn kinds(events: &[PlatformEvent]) -> Vec<&'static str> {
         PlatformEvent::RedrawRequested => "Redraw",
         PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Lost",
         PlatformEvent::GpuRestored => "Restored",
+        PlatformEvent::GpuUnavailable(_) => "Unavailable",
         other => panic!("{other:?}"),
     };
     events.iter().map(kind).collect()
@@ -573,6 +587,35 @@ fn headless_sends_one_event_per_transition() {
     let texture = texture.expect("made");
     let ready = (texture, TextureStatus::Ready);
     assert_eq!(statuses(&events), [ready, ready, (texture, FAILED)]);
+}
+
+/// Lỗi GPU thật không tiêu lỗi của kịch bản: lỗi đó còn cho thao tác kế tiếp.
+#[test]
+fn a_real_gpu_failure_does_not_use_up_a_scripted_one() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let script = InputScript::new()
+        .with_texture_failure(Duration::ZERO, TextureFailure::OutOfMemory)
+        .expect("valid");
+    let mut made = Vec::new();
+    let (ran, events, _) = run_script(script, 100, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            arm_fault(FaultPoint::Make, Fault::Validation);
+            made.extend((0..3).map(|_| create(ctx).expect("accepted")));
+        }
+    });
+    ran.expect("the run ends normally");
+    let scripted = TextureStatus::Failed(TextureFailure::OutOfMemory);
+    assert_eq!(
+        statuses(&events),
+        [
+            (made[0], FAILED),
+            (made[1], scripted),
+            (made[2], TextureStatus::Ready)
+        ]
+    );
 }
 
 /// T41 (V8, E3).
@@ -776,7 +819,7 @@ fn ready_event_requests_no_frame() {
 }
 
 /// T49 (V15, L1): mất device giữa một lần tạo. Texture còn chờ báo `Failed(DeviceLost)` đúng một lần, texture đã `Ready`
-/// không có sự kiện mới, và vòng lặp không quay mãi. Hàng L, LP, LD của bảng 3.3: `window_turn_matches_the_contract`.
+/// không có sự kiện mới, và kết quả đó tới giữa lúc báo mất và `GpuRestored`. Hàng L, LP, LD của bảng 3.3: `window_turn_matches_the_contract`.
 #[test]
 fn device_loss_reports_pending_textures_once() {
     let _watchdog = crate::offscreen::test_watchdog();
@@ -812,7 +855,9 @@ fn device_loss_reports_pending_textures_once() {
     );
     assert_eq!(
         kinds(&events),
-        ["Resized", "Texture", "Timer", "Texture", "Timer"]
+        [
+            "Resized", "Texture", "Timer", "Lost", "Texture", "Restored", "Redraw", "Timer"
+        ]
     );
 }
 
@@ -994,4 +1039,410 @@ fn a_scripted_gpu_loss_keeps_the_budget() {
     });
     ran.expect("the run ends normally");
     assert!(checked);
+}
+
+/// Huỷ device thật của bộ vẽ (tạo nó nếu chưa có); không để lại texture nào còn chờ.
+fn lose(ctx: &mut Context) {
+    let texture = create(ctx).expect("created");
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::DeviceLost);
+    let service = ctx.service().expect("a renderer");
+    let _ = service.update_texture(texture, (0, 0), &pixel());
+    service.destroy_texture(texture).expect("always allowed");
+    assert!(matches!(create(ctx), Err(Error::DeviceLost(_))));
+}
+
+fn timer(ctx: &mut Context, ms: u64) {
+    ctx.set_timer_after(Duration::from_millis(ms))
+        .expect("timer");
+}
+
+/// Issue #291: device mất thật thì có bộ vẽ mới, theo thứ tự sự kiện của cửa sổ, và ứng dụng nạp lại được texture.
+#[test]
+fn a_lost_gpu_is_recreated_and_the_app_reloads_its_textures() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (mut old, mut new) = (None, None);
+    let (ran, events, frames) = run_events(100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            old = Some(create(ctx).expect("created"));
+            timer(ctx, 10);
+        }
+        PlatformEvent::Timer(_) => lose(ctx),
+        PlatformEvent::GpuRestored => {
+            let gone = status(ctx, old.expect("made"));
+            assert!(matches!(gone, Err(Error::InvalidHandle(_))), "{gone:?}");
+            new = Some(create(ctx).expect("the new GPU works"));
+        }
+        PlatformEvent::RedrawRequested => ctx.clear(Color::BLACK),
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        [
+            "Resized", "Texture", "Timer", "Lost", "Restored", "Texture", "Redraw"
+        ]
+    );
+    assert_eq!(frames, 1);
+    let ready = |t: Option<TextureHandle>| (t.expect("made"), TextureStatus::Ready);
+    assert_eq!(statuses(&events), [ready(old), ready(new)]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 2);
+}
+
+/// Issue #291: khung gặp device đã mất không kết thúc lần chạy; mỗi lần mất báo đúng một lần, và khung sau có ảnh.
+#[test]
+fn a_gpu_lost_in_a_frame_does_not_end_the_run() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut lost = false;
+    let (ran, events, frames) = run_events(100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => ctx.request_redraw(),
+        PlatformEvent::RedrawRequested => {
+            if !std::mem::replace(&mut lost, true) {
+                lose(ctx);
+            }
+            ctx.clear(Color::BLACK);
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        ["Resized", "Redraw", "Lost", "Restored", "Redraw"]
+    );
+    assert_eq!(frames, 1);
+}
+
+/// Issue #291: các lần thử theo lịch của cửa sổ. Lúc chờ, hẹn giờ vẫn tới, khung thì không; texture trả lỗi mất device, bộ
+/// đếm giữ nguyên, và ngân sách đặt lúc đó áp cho bộ vẽ mới. Lần mất theo kịch bản rơi vào lúc này không có gì để mất.
+#[test]
+fn recovery_retries_on_schedule_while_the_app_keeps_running() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (mut lost_at, mut restored_at) = (None, None);
+    let mut buffers = 0;
+    let mut waited = 0;
+    let (ran, events, frames) = run_for(
+        Duration::from_millis(1_500),
+        losses(&[500]),
+        100,
+        |event, ctx| match event {
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                let rect = Rect::new(Point::new(1.0, 1.0), Size::new(4.0, 4.0));
+                let mut list = DisplayList::new();
+                list.push_rect(RectPrimitive::new(rect, Color::WHITE));
+                ctx.draw(list);
+                if lost_at.is_none() {
+                    timer(ctx, 10);
+                }
+            }
+            PlatformEvent::Timer(_) if lost_at.is_none() => {
+                buffers = ctx.resource_stats().buffers_created;
+                lose(ctx);
+                NO_ADAPTER.with(|n| n.set(2));
+                lost_at = Some(ctx.now);
+                timer(ctx, 300);
+            }
+            PlatformEvent::Timer(_) => {
+                waited += 1;
+                ctx.request_redraw();
+                assert!(matches!(create(ctx), Err(Error::DeviceLost(_))));
+                let service = ctx.service().expect("headless always has one");
+                assert_eq!(service.destroy_texture(foreign_handle()), Ok(()));
+                assert_eq!(service.max_texture_dimension(), None);
+                let stats = ctx.resource_stats();
+                assert_eq!(stats.gpu_bytes_held, 0);
+                assert!(buffers > 0 && stats.buffers_created >= buffers, "{stats:?}");
+                ctx.set_budget(TIGHT);
+            }
+            PlatformEvent::GpuRestored => {
+                restored_at = Some(ctx.now);
+                assert!(!accepted(ctx), "ngân sách mặc định thì nhận");
+                assert!(ctx.resource_stats().buffers_created >= buffers);
+                ctx.set_budget(ResourceBudget::default());
+            }
+            _ => {}
+        },
+    );
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        [
+            "Resized", "Redraw", "Timer", "Lost", "Timer", "Restored", "Redraw"
+        ]
+    );
+    assert_eq!((waited, frames), (1, 2));
+    let waited = restored_at.expect("restored") - lost_at.expect("lost");
+    assert_eq!(waited, Duration::from_secs(1), "lần thử thứ ba");
+}
+
+/// Issue #291: hết lượt thử thì ứng dụng nhận `GpuUnavailable` một lần, rồi `run` trả chính lỗi đó: không cửa sổ nào để
+/// người dùng quay lại, và lần chạy không có ảnh không được coi là thành công.
+#[test]
+fn a_run_ends_with_the_error_when_the_gpu_does_not_come_back() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_for(
+        Duration::from_secs(60),
+        InputScript::new(),
+        100,
+        |event, ctx| {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                lose(ctx);
+                NO_ADAPTER.with(|n| n.set(5));
+            }
+        },
+    );
+    assert!(matches!(ran, Err(Error::NoAdapter(_))), "{ran:?}");
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Unavailable"]);
+    let error = ran.expect_err("checked above");
+    assert_eq!(events.last(), Some(&PlatformEvent::GpuUnavailable(error)));
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 6);
+}
+
+/// Issue #291: ứng dụng làm mất GPU mãi thì lần thứ tư trong 5 phút là lần cuối.
+#[test]
+fn a_gpu_lost_again_and_again_ends_the_run() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, _) = run_events(100, |event, ctx| {
+        if matches!(
+            event,
+            PlatformEvent::Resized { .. } | PlatformEvent::GpuRestored
+        ) {
+            lose(ctx);
+        }
+    });
+    assert!(matches!(ran, Err(Error::DeviceLost(_))), "{ran:?}");
+    assert_eq!(
+        kinds(&events),
+        [
+            "Resized",
+            "Lost",
+            "Restored",
+            "Lost",
+            "Restored",
+            "Lost",
+            "Restored",
+            "Lost",
+            "Unavailable"
+        ]
+    );
+}
+
+/// Issue #291: hết `duration` lúc còn chờ GPU là lỗi, không phải một lần chạy tốt. Ứng dụng tự thoát thì vẫn là `Ok`, và
+/// không có bộ vẽ mới.
+#[test]
+fn a_run_that_ends_without_a_gpu_reports_the_loss_unless_the_app_exits() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    for exits in [false, true] {
+        let created = CREATIONS.with(std::cell::Cell::get);
+        let (ran, events, _) = run_for(
+            Duration::from_millis(100),
+            InputScript::new(),
+            100,
+            |event, ctx| match event {
+                PlatformEvent::Resized { .. } => {
+                    lose(ctx);
+                    NO_ADAPTER.with(|n| n.set(1));
+                }
+                PlatformEvent::Frame(_) if exits => ctx.exit(),
+                _ => {}
+            },
+        );
+        NO_ADAPTER.with(|n| n.set(0));
+        assert_eq!(kinds(&events), ["Resized", "Lost"]);
+        let created = CREATIONS.with(std::cell::Cell::get) - created;
+        if exits {
+            assert_eq!((ran, created), (Ok(()), 1));
+        } else {
+            assert!(matches!(ran, Err(Error::DeviceLost(_))), "{ran:?}");
+            assert_eq!(created, 2);
+        }
+    }
+}
+
+/// Issue #291: vẽ rồi `exit` ngay trong khung đó (kiểu chụp một ảnh) mà khung mất GPU thì không có ảnh và ứng dụng chưa
+/// được báo, nên `run` phải trả lỗi.
+#[test]
+fn exiting_from_the_frame_that_loses_the_gpu_is_still_an_error() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, frames) = run_events(100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => ctx.request_redraw(),
+        PlatformEvent::RedrawRequested => {
+            lose(ctx);
+            ctx.draw(DisplayList::new());
+            ctx.exit();
+        }
+        _ => {}
+    });
+    assert!(matches!(ran, Err(Error::DeviceLost(_))), "{ran:?}");
+    assert_eq!(kinds(&events), ["Resized", "Redraw"]);
+    assert_eq!(frames, 0);
+}
+
+/// Issue #291 (như #311 ở cửa sổ): wgpu panic lúc thả bộ vẽ đã mất GPU thành lỗi của lần chạy, và không device nào được tạo nữa.
+#[test]
+fn a_panic_while_releasing_the_lost_gpu_ends_the_run_with_an_error() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_events(100, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            lose(ctx);
+            CLOSE_PANICS.with(|p| p.set(true));
+        }
+    });
+    CLOSE_PANICS.with(|p| p.set(false));
+    assert!(matches!(ran, Err(Error::Device(_))), "{ran:?}");
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Unavailable"]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
+}
+
+/// Issue #390: GPU không trả lời thì `OffscreenRenderer::release` để rò device chứ không huỷ nó, và báo lỗi.
+#[test]
+fn a_renderer_device_that_may_not_be_dropped_is_leaked() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    let Some(renderer) = standalone() else {
+        return;
+    };
+    let canary = renderer.device_canary();
+    REFUSE_DROP.set(true);
+    assert_eq!(renderer.release(), Err("refused by a test".into()));
+    assert!(canary.upgrade().is_some(), "device đã bị huỷ");
+}
+
+/// Issue #390: việc thả trả `Err` (không panic) cũng là lỗi của lần chạy, và không device nào được tạo nữa.
+#[test]
+fn a_refused_release_of_the_lost_gpu_ends_the_run_with_an_error() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_events(100, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            lose(ctx);
+            REFUSE_DROP.set(true);
+        }
+    });
+    assert!(
+        matches!(&ran, Err(Error::Device(why)) if why.contains("refused by a test")),
+        "{ran:?}"
+    );
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Unavailable"]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
+}
+
+/// Issue #291: đang chạy bằng card thật mà chỉ còn card phần mềm thì chờ tiếp; chỉ lần thử cuối mới nhận nó. Vốn chạy bằng
+/// card phần mềm thì nhận ngay (các test ở trên).
+#[test]
+fn only_the_last_attempt_replaces_a_real_card_with_a_software_one() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut resources = HeadlessResources::new(software());
+    resources.renderer_or_create().expect("created");
+    let start = Instant::now();
+    let lost = Error::DeviceLost("test".into());
+    assert_eq!(resources.discard(lost, start), Ok(()));
+    let card = resources.card.as_mut().expect("the lost card");
+    assert!(card.software, "bộ vẽ phần mềm: {card}");
+    card.software = false;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let at = resources.next_attempt().expect("another attempt");
+        match resources.try_restore(|| at) {
+            Restore::Waiting => {}
+            Restore::Restored => break,
+            Restore::GaveUp(e) => panic!("{e}"),
+        }
+    }
+    assert_eq!(attempts, 5);
+    assert_eq!(resources.lost(), None);
+}
+
+/// Issue #291, ADR 0014 9.13.6: mất rồi thay nhiều lần thì device cũ bị huỷ TRƯỚC khi có device mới, ảnh giống từng byte, và byte
+/// đang giữ (của bộ vẽ lẫn của sổ) không tăng dần.
+#[test]
+fn repeated_losses_release_the_old_gpu_and_draw_the_same_image() {
+    const ROUNDS: u32 = 50;
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let area = Rect::new(Point::new(1.5, 2.5), Size::new(9.0, 8.0));
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(area, Color::WHITE).rounded(3.0));
+    let mut list = content.clone();
+    list.push_viewport(ViewportPrimitive::new(
+        area,
+        Color::rgb(0.0, 0.0, 1.0),
+        content,
+    ));
+    let ledger = MemoryLedger::new();
+    let draw = |resources: &mut HeadlessResources| -> Image {
+        resources.renderer_or_create().expect("a renderer");
+        resources
+            .attach_memory(&ledger)
+            .expect("bộ vẽ cũ đã rời sổ");
+        let renderer = resources.renderer.as_mut().expect("created");
+        renderer
+            .render(&list, Size::new(16.0, 16.0), 1.0, Color::BLACK, None)
+            .expect("drawn")
+    };
+    let mut resources = HeadlessResources::new(software());
+    let want = draw(&mut resources);
+    let held = resources.stats().gpu_bytes_held;
+    let kinds = ledger.memory_stats().kinds;
+    let mut now = Instant::now();
+    for round in 1..=ROUNDS {
+        let canary = resources.renderer.as_ref().expect("live").device_canary();
+        with_context(Some(&mut resources), lose);
+        let reason = resources.broken().expect("lost");
+        assert_eq!(resources.discard(reason, now), Ok(()), "lần {round}");
+        assert!(
+            canary.upgrade().is_none(),
+            "lần {round}: còn ai giữ device cũ"
+        );
+        assert_eq!(resources.try_restore(|| now), Restore::Restored);
+        assert!(draw(&mut resources) == want, "lần {round}: ảnh khác");
+        assert_eq!(resources.stats().gpu_bytes_held, held, "lần {round}");
+        assert_eq!(ledger.memory_stats().kinds, kinds, "lần {round}");
+        // Đủ thưa để giới hạn số lần mất không chặn.
+        now += Duration::from_secs(600);
+    }
+
+    // Vật canh thấy được chỗ rò.
+    let renderer = resources.renderer.as_ref().expect("live");
+    let (canary, leak) = (renderer.device_canary(), renderer.leaked_device());
+    with_context(Some(&mut resources), lose);
+    let reason = resources.broken().expect("lost");
+    assert_eq!(resources.discard(reason, now), Ok(()));
+    assert!(canary.upgrade().is_some(), "vật canh không phát hiện rò");
+    drop(leak);
+    assert!(canary.upgrade().is_none());
 }

@@ -1,11 +1,12 @@
 //! Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode
-//! (luật K1–K11 và K13 của WP-MSAA 3.4; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy
+//! (luật K1–K11 và K13 của WP-MSAA 3.4, K14 của ADR 0020, K15 của WP-LAYER-POOL), khoảng sống và đỉnh byte của target tạm, và máy
 //! trạng thái một lần thử (bảng 4.3).
 //!
 //! Thuần CPU: không `wgpu`, không đọc đồng hồ. Target tạm là ô của sổ pool (`targets::book`), được khai vào kế
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
 
 use super::clip::PixelRect;
+use super::effect_plan::StepPx;
 use super::targets::book::{
     FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind,
     TargetOwner, TargetUsage,
@@ -71,11 +72,11 @@ pub(crate) enum EffectPassKind {
 
 /// Một pass hiệu ứng: một tam giác phủ cả đích, 1 mẫu. Nguồn nằm ở `PassDesc::reads` theo thứ tự lấy mẫu: ảnh nguồn,
 /// rồi ảnh bóng (chỉ `Merge`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct EffectPass {
     pub(crate) kind: EffectPassKind,
-    /// Chỉ số bước trong chuỗi hiệu dụng `E*` của lớp.
-    pub(crate) step: u32,
+    /// Bước của chuỗi hiệu dụng `E*` mà pass thuộc về: tham số của shader.
+    pub(crate) effect: StepPx,
     /// Bậc `d` của bước.
     pub(crate) divisor: u32,
     /// Ô uniform trong khung, đánh liên tiếp theo thứ tự pass (3.7).
@@ -83,13 +84,13 @@ pub(crate) struct EffectPass {
 }
 
 /// Việc của pass (C-8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PassWork {
     /// Vẽ một lớp đã dựng vào `target` (render pass).
     Draw(LayerIndex),
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
-    /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
+    /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
 }
 
@@ -104,7 +105,7 @@ pub(crate) enum PassGroup {
     /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
     /// không trộn.
     Layer,
-    /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
+    /// Pass hiệu ứng của lớp (WP-BLUR 3.5).
     Effect,
 }
 
@@ -301,6 +302,9 @@ pub(crate) enum PlanErrorKind {
     /// K14 (ADR 0020 QĐ-3): depth trên pass không phải `Draw`; hoặc target depth không phải `Depth32Float`, khác cỡ hay
     /// số mẫu của đích vẽ, hay có usage khác `ATTACHMENT`.
     DepthMismatch,
+    /// K15 (WP-LAYER-POOL 3.2.2): hai `TargetId` cùng một ô vật lý mà khoảng sống chồng nhau. Nội dung theo id (K2, K4)
+    /// chỉ đúng khi target sau bắt đầu sau pass dùng cuối của target trước. Thay luật K12 cũ (mỗi ô một id).
+    AliasOverlap,
 }
 
 /// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
@@ -313,12 +317,9 @@ pub(crate) const MAX_TRANSIENTS: usize = 1 << 16;
 pub(crate) enum DeclareError {
     /// Kế hoạch đã có `MAX_TRANSIENTS` target tạm: hết `TargetId`.
     TooMany,
-    /// K12: ô đã được khai cho một `TargetId` khác. Hai id cùng một ô vật lý thì K3 và nội dung theo id
-    /// (K2, K4, K10) không còn đúng.
-    SlotShared,
 }
 
-/// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10, luật trên toàn kế hoạch).
+/// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10 và K15, luật trên toàn kế hoạch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanError {
     pub(crate) kind: PlanErrorKind,
@@ -371,9 +372,8 @@ impl FramePlan {
         }
     }
 
-    /// Khai target tạm ở ô `slot` của sổ pool. Lỗi thì kế hoạch không đổi: đã có `MAX_TRANSIENTS` target
-    /// (`TooMany`), hoặc `slot` đã được khai (`SlotShared`, K12: mỗi ô vật lý một `TargetId`). Kiểm trùng quét
-    /// các khai báo trước: O(M) mỗi lần, M là số target tạm của khung.
+    /// Khai target tạm ở ô `slot` của sổ pool. Lỗi thì kế hoạch không đổi: đã có `MAX_TRANSIENTS` target (`TooMany`).
+    /// Hai target được khai chung một ô; `validate` đòi khoảng sống của chúng rời nhau (K15).
     pub(crate) fn declare(
         &mut self,
         desc: TargetDesc,
@@ -386,9 +386,6 @@ impl FramePlan {
         #[cfg(test)]
         if self.limit.is_some_and(|limit| usize::from(index) >= limit) {
             return Err(DeclareError::TooMany);
-        }
-        if self.transients.iter().any(|decl| decl.slot == slot) {
-            return Err(DeclareError::SlotShared);
         }
         self.transients.push(TransientDecl { desc, kind, slot });
         Ok(TargetId(index))
@@ -615,8 +612,41 @@ impl FramePlan {
         });
     }
 
+    /// Khoảng sống `(pass dùng đầu, pass dùng cuối)` của từng target tạm, theo thứ tự khai. Chỉ đọc cấu trúc của kế
+    /// hoạch (không sổ, không luật nào): id chưa khai bị bỏ qua (K1 báo ở `validate`); target không pass nào dùng có
+    /// đầu > cuối (K10 báo ở `validate`).
+    pub(crate) fn spans(&self) -> Vec<(usize, usize)> {
+        let mut spans = vec![(usize::MAX, 0); self.transients.len()];
+        for (i, pass) in self.passes.iter().enumerate() {
+            for r in pass.refs() {
+                if let TargetRef::Transient(id) = r
+                    && let Some((first, last)) = spans.get_mut(id.index())
+                {
+                    *first = (*first).min(i);
+                    *last = i;
+                }
+            }
+        }
+        spans
+    }
+
+    /// Có hai target cùng một ô mà khoảng sống chồng nhau (K15). Gọi sau K10: mọi target đều được dùng. Xếp theo ô rồi
+    /// theo pass đầu thì chỉ cần so hai target kề nhau.
+    fn overlapping_alias(&self, spans: &[(usize, usize)]) -> bool {
+        let mut by_slot: Vec<_> = self
+            .transients
+            .iter()
+            .zip(spans)
+            .map(|(decl, &(first, last))| (decl.slot, first, last))
+            .collect();
+        by_slot.sort_unstable();
+        by_slot
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0 && pair[1].1 <= pair[0].2)
+    }
+
     /// Kiểm K1–K11, K13 và K14 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
-    /// K4, K6, K7, K13 (thao tác), K14, K8, K9; K10 sau pass cuối. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
+    /// K4, K6, K7, K13 (thao tác), K14, K8, K9; sau pass cuối là K10 rồi K15. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
     /// mẫu attachment đứng trước K2 (attachment không bao giờ có nội dung nên K2 sẽ che nó), thao tác đứng sau
     /// K6/K7 (resolve và pipeline sai được báo bằng luật của chúng). Trả lỗi đầu tiên, hoặc khoảng sống khi
     /// hợp lệ.
@@ -632,8 +662,6 @@ impl FramePlan {
         let mut read = vec![false; n];
         // Target nhiều mẫu đã được resolve, hoặc depth đã được gắn vào một pass (K10 của hai loại không bao giờ được đọc).
         let mut resolved = vec![false; n];
-        let mut first = vec![usize::MAX; n];
-        let mut last = vec![0; n];
         for (i, pass) in self.passes.iter().enumerate() {
             let fail = |kind| {
                 Err(PlanError {
@@ -656,7 +684,7 @@ impl FramePlan {
             if pass.sources().any(|r| r == TargetRef::Surface) {
                 return fail(PlanErrorKind::SurfaceRead);
             }
-            // K3, theo ô vật lý: hai id trỏ cùng một ô là cùng một target (phòng thủ sau K12 của `declare`).
+            // K3, theo ô vật lý: hai id trỏ cùng một ô là cùng một target.
             let writes = self.physical(pass.target);
             let resolves = pass.resolve_to.map(|r| self.physical(r));
             let depth = pass.depth.map(|r| self.physical(r));
@@ -796,15 +824,6 @@ impl FramePlan {
                     written[id.index()] = true;
                 }
             }
-            for r in pass.refs() {
-                if let TargetRef::Transient(id) = r {
-                    let id = id.index();
-                    if first[id] == usize::MAX {
-                        first[id] = i;
-                    }
-                    last[id] = i;
-                }
-            }
         }
         // K10: target 1 mẫu phải được ghi và được đọc; target nhiều mẫu không bao giờ được đọc (K13) nên thay
         // bằng: có ít nhất một pass resolve từ nó. Depth cũng vậy, ở mọi số mẫu: có ít nhất một pass gắn nó.
@@ -822,12 +841,20 @@ impl FramePlan {
                 pass: None,
             });
         }
+        // K15
+        let spans = self.spans();
+        if self.overlapping_alias(&spans) {
+            return Err(PlanError {
+                kind: PlanErrorKind::AliasOverlap,
+                pass: None,
+            });
+        }
         // Đỉnh: cộng byte ở pass dùng đầu, trừ sau pass dùng cuối.
         let mut starts = vec![0u64; self.passes.len()];
         let mut ends = vec![0u64; self.passes.len()];
-        for (id, decl) in self.transients.iter().enumerate() {
-            starts[first[id]] = starts[first[id]].saturating_add(decl.desc.bytes());
-            ends[last[id]] = ends[last[id]].saturating_add(decl.desc.bytes());
+        for (decl, &(first, last)) in self.transients.iter().zip(&spans) {
+            starts[first] = starts[first].saturating_add(decl.desc.bytes());
+            ends[last] = ends[last].saturating_add(decl.desc.bytes());
         }
         let (mut live, mut peak) = (0u64, 0u64);
         for (start, end) in starts.iter().zip(&ends) {
@@ -836,7 +863,7 @@ impl FramePlan {
             live = live.saturating_sub(*end);
         }
         Ok(Lifetimes {
-            spans: first.into_iter().zip(last).collect(),
+            spans,
             peak_bytes: peak,
         })
     }

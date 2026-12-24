@@ -1,7 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::error::Error;
-use crate::geometry::{Point, Size};
+use crate::geometry::{EdgeInsets, Point, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
@@ -184,6 +184,32 @@ pub enum PlatformEvent {
         size: Size,
         /// Số pixel vật lý trên một dp.
         scale_factor: f32,
+    },
+    /// **Experimental.** Vùng an toàn đổi, vd. khi xoay máy. Cùng giá trị với [`Context::safe_area_insets`], xem ý nghĩa và giới hạn
+    /// ở đó.
+    ///
+    /// Chỉ phát khi giá trị khác lần báo trước (mốc đầu là [`EdgeInsets::ZERO`]), sau `Resized` nếu cả hai cùng đổi. Không tự gây
+    /// khung mới: bố cục lại rồi gọi [`Context::request_redraw`]. Desktop và web không phát; headless phát theo kịch bản.
+    ///
+    /// ```
+    /// use macon_engine::geometry::EdgeInsets;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Page {
+    ///     padding: EdgeInsets,
+    /// }
+    /// impl App for Page {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::Resized { .. } | PlatformEvent::SafeAreaChanged { .. } = event {
+    ///             self.padding = ctx.safe_area_insets();
+    ///             ctx.request_redraw();
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    SafeAreaChanged {
+        /// Lề mới (dp).
+        insets: EdgeInsets,
     },
     /// Cần vẽ khung mới.
     RedrawRequested,
@@ -423,15 +449,14 @@ pub enum PlatformEvent {
         /// Trạng thái lúc phát, không bao giờ là `Pending`.
         status: TextureStatus,
     },
-    /// Engine đã tạo lại GPU của cửa sổ sau khi mất (driver khởi động lại, card bị rút). Tạo lại texture ngay ở đây.
+    /// Engine đã tạo lại GPU của cửa sổ hoặc lần chạy headless sau khi mất (driver khởi động lại, card bị rút). Tạo lại texture ngay ở đây.
     ///
     /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
     /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
     /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
     /// lại `Context::max_texture_dimension`.
     ///
-    /// Engine tự xin một khung ngay sau sự kiện này. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa được vào kịch bản
-    /// headless.
+    /// Engine tự xin một khung ngay sau sự kiện này. Do engine sở hữu: không đưa được vào kịch bản headless.
     ///
     /// ```no_run
     /// use macon_engine::graphics::image::DecodedImage;
@@ -457,8 +482,9 @@ pub enum PlatformEvent {
     /// còn sống và ứng dụng vẫn nhận sự kiện, nhưng không vẽ được: nên lưu dữ liệu và báo người dùng.
     ///
     /// Chưa chắc là trạng thái cuối: engine thử thêm đúng một lần mỗi khi cửa sổ nhận focus hoặc hiện lại; được thì phát
-    /// [`GpuRestored`](PlatformEvent::GpuRestored), hỏng thì không phát gì. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa
-    /// được vào kịch bản headless.
+    /// [`GpuRestored`](PlatformEvent::GpuRestored), hỏng thì không phát gì. Ở headless đây là trạng thái cuối: lần chạy kết thúc
+    /// bằng chính lỗi này (xem [`HeadlessRunner`](crate::headless::HeadlessRunner), "Mất GPU"). Do engine sở hữu: không đưa được
+    /// vào kịch bản headless.
     GpuUnavailable(Error),
 }
 

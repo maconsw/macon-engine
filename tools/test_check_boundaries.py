@@ -416,6 +416,285 @@ class PublicApiLeaks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(len(cb.check_public_api(d)), 1)
 
+    # Issue #371: các dạng `use`/`extern crate`/trait từng lọt, cho cả ba crate (dùng glam và wgpu làm mẫu).
+    def assert_rejected(self, text, where="api.rs"):
+        for crate, ty in (("glam", "Mat4"), ("wgpu", "Device")):
+            src = text.replace("CRATE", crate).replace("TYPE", ty)
+            errs = self.check({where: self.LIB + src if where == "lib.rs" else src})
+            self.assertEqual(len(errs), 1, (src, errs))
+
+    def test_crate_alias_in_signature(self):
+        self.assert_rejected("use CRATE as g;\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("use CRATE::{self as g};\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("extern crate CRATE as g;\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("use CRATE as g;\nuse g::TYPE as T;\npub struct S { pub m: T }")
+
+    def test_glob_import(self):
+        self.assert_rejected("use CRATE::*;\npub fn f(m: TYPE) {}")
+        self.assert_rejected("use ::CRATE::{sub::*};\npub fn f(m: TYPE) {}")
+
+    def test_pub_use_forms(self):
+        for stmt in (
+            "pub use ::CRATE::TYPE;",
+            "pub use ::CRATE;",
+            "pub use {CRATE::TYPE};",
+            "pub use {CRATE as g};",
+            "pub use {std::fmt, CRATE::TYPE};",
+            "pub extern crate CRATE;",
+            "pub extern crate CRATE as g;",
+            "use CRATE as g;\npub use g::TYPE;",
+        ):
+            self.assert_rejected(stmt)
+            self.assert_rejected(stmt, "lib.rs")
+
+    def test_pub_use_in_private_module_reexported_by_lowercase_alias(self):
+        lib = "mod hidden;\npub use hidden::g;\n"
+        errs = self.check({"lib.rs": lib, "hidden.rs": "pub use glam as g;"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_trait_method_signatures(self):
+        self.assert_rejected("pub trait T { fn f(&self, m: CRATE::TYPE); }")
+        self.assert_rejected("use CRATE::TYPE;\npub trait T {\n    fn a(&self) {}\n    fn f(&self) -> TYPE;\n}")
+        self.assert_rejected("pub trait T { type A: Into<CRATE::TYPE>; }")
+
+    def test_trait_default_body_is_not_part_of_signature(self):
+        text = "use glam::Mat4;\npub trait T {\n    fn f(&self) -> u8 {\n        if true { let _ = Mat4::IDENTITY; }\n        0\n    }\n}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    def test_private_and_test_only_imports_are_not_leaks(self):
+        text = "pub(crate) use glam::Mat4;\nuse wgpu::util::DeviceExt as _;\nuse winit::window;\npub fn f(window: u8) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+        files = {"api.rs": "#[cfg(test)]\nmod tests;", "api/tests.rs": "use glam::*;"}
+        self.assertEqual(self.check(files), [])
+
+    # Issue #382, lỗ 1: `;` trong `[T; N]` hay `{` trong `<{ N }>` cắt chữ ký giữa chừng.
+    def test_semicolon_or_brace_inside_signature_does_not_cut_it(self):
+        for text in (
+            "pub fn f(a: [u8; 4], m: CRATE::TYPE) {}",
+            "pub fn f(a: [[f32; 4]; 4]) -> CRATE::TYPE { todo!() }",
+            "pub fn f(a: W<{ 1 + 1 }>, m: CRATE::TYPE) {}",
+            "pub struct S<const N: usize> where [u8; N]: X { pub m: CRATE::TYPE }",
+            "pub trait T: Into<[u8; 4]> { fn f(&self, m: CRATE::TYPE); }",
+            "pub trait T { fn f(&self, a: [u8; 4], m: CRATE::TYPE); }",
+        ):
+            self.assert_rejected(text)
+
+    def test_signature_still_ends_at_its_own_semicolon(self):
+        text = "pub const A: bool = 1 < 2;\nfn g(m: glam::Mat4) {}\npub type B = [u8; 4];\nfn h(d: wgpu::Device) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    # Issue #382, lỗ 2: bí danh hay `type` khai ở tệp khác.
+    def test_alias_or_type_declared_in_another_file(self):
+        for decl, use in (
+            ("pub type M = CRATE::TYPE;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub type M = CRATE::TYPE;", "pub fn f(m: crate::other::M) {}"),
+            ("use CRATE::TYPE;\npub type M = Vec<TYPE>;", "use super::other::M;\npub struct S { pub m: M }"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub use CRATE as g;", "use crate::other::g;\npub fn f(m: g::TYPE) {}"),
+            ("pub use CRATE as g;", "use crate::other as o;\npub fn f(m: o::g::TYPE) {}"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::*;\npub fn f(m: M) {}"),
+            ("pub type A = CRATE::TYPE;\npub type M = A;", "pub type N = crate::other::M;"),
+        ):
+            src = lambda t: t.replace("CRATE", "glam").replace("TYPE", "Mat4")
+            errs = self.check({"lib.rs": self.LIB + "mod other;\n", "other.rs": src(decl), "api.rs": src(use)})
+            self.assertEqual(len(errs), 1, (decl, use, errs))
+            self.assertIn("api.rs", errs[0])
+
+    def test_pub_use_of_an_alias_from_another_file(self):
+        files = {"lib.rs": self.LIB + "mod other;\n", "other.rs": "pub use glam::Mat4 as M;", "api.rs": "pub use crate::other::M;"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("api.rs:1", errs[0])
+
+    def test_private_type_alias_in_the_same_file(self):
+        self.assert_rejected("type M = CRATE::TYPE;\npub fn f(m: M) {}")
+
+    def test_same_name_elsewhere_is_not_a_leak(self):
+        files = {
+            "lib.rs": self.LIB + "mod other;\nmod own;\n",
+            "other.rs": "pub type M = glam::Mat4;\npub use wgpu::Device;",
+            "own.rs": "pub struct M;\npub struct Device;",
+            "api.rs": "use crate::own::{Device, M};\nuse crate::other::*;\npub fn f(m: M, d: Device) {}",
+        }
+        self.assertEqual(self.check(files), [])
+
+    def test_associated_type_in_impl_does_not_taint_the_name(self):
+        text = "struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    # Issue #382, lỗ 3: `pub use h::*` từ module riêng tư.
+    def test_glob_reexport_of_private_module(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        for files in (
+            {"h.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub struct S { pub m: glam::Mat4 }"},
+            {"h.rs": "pub use glam::Mat4;"},
+            {"h.rs": "mod inner;\npub use inner::*;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "mod inner;\npub use inner::f;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub mod sub;", "h/sub.rs": "pub fn f(m: glam::Mat4) {}"},
+        ):
+            errs = self.check({"lib.rs": lib, "api.rs": "", **files})
+            self.assertEqual(len(errs), 1, (files, errs))
+
+    def test_glob_reexport_in_a_public_module_or_of_an_inline_module(self):
+        files = {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::*;", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(len(self.check(files)), 1)
+        lib = "mod h {\n    pub fn f(m: glam::Mat4) {}\n}\npub use h::*;\n"
+        errs = self.check({"lib.rs": lib})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_clean_or_non_public_glob_is_allowed(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        h = "pub fn f(m: u8) {}\npub(crate) fn g(m: glam::Mat4) {}\nmod inner;\npub(crate) use inner::*;"
+        files = {"lib.rs": lib, "api.rs": "", "h.rs": h, "h/inner.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(self.check(files), [])
+
+    # Issue #385: mục `pub` ở gốc `lib.rs`, trường con trỏ hàm, `pub use` từ module riêng, `pub mod` nội tuyến.
+    def test_pub_item_written_in_the_root_of_lib_rs(self):
+        for text in (
+            "pub fn f(m: CRATE::TYPE) {}",
+            "use CRATE::TYPE;\npub struct S { pub m: TYPE }",
+            "pub type M = CRATE::TYPE;",
+        ):
+            self.assert_rejected(text, "lib.rs")
+
+    def test_non_public_code_in_lib_rs_is_not_api(self):
+        lib = (
+            self.LIB + "pub(crate) fn f(m: glam::Mat4) {}\nfn g(m: glam::Mat4) {}\n"
+            "mod own {\n    pub fn f(m: glam::Mat4) {}\n}\n"
+            "#[cfg(test)]\npub mod t {\n    pub fn f(m: glam::Mat4) {}\n}\n"
+        )
+        self.assertEqual(self.check({"lib.rs": lib}), [])
+
+    def test_fn_pointer_field(self):
+        for text in (
+            "pub struct S { pub f: fn() -> CRATE::TYPE }",
+            "pub struct S { pub a: u8, pub f: Option<fn(u8) -> CRATE::TYPE> }",
+            "pub struct S { pub f: Box<dyn Fn() -> Vec<CRATE::TYPE>> }",
+        ):
+            self.assert_rejected(text)
+
+    def test_private_field_after_a_fn_pointer_field_is_still_private(self):
+        self.assertEqual(self.check({"api.rs": "pub struct S { pub f: fn() -> u8, d: wgpu::Device }"}), [])
+
+    def test_glob_reexport_of_an_enum(self):
+        h = "pub enum E { A(glam::Mat4) }"
+        for files in (
+            {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::E::*;", "h.rs": h},
+            {"lib.rs": "pub mod api;\nmod h;\npub use h::E::*;\n", "api.rs": "", "h.rs": h},
+        ):
+            errs = self.check(files)
+            self.assertEqual(len(errs), 1, (files, errs))
+            self.assertIn("`enum E`", errs[0])
+
+    def test_named_reexport_from_a_public_module(self):
+        for decl in ("pub struct S { pub m: glam::Mat4 }", "pub fn S(m: glam::Mat4) {}"):
+            files = {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::S;", "h.rs": decl}
+            errs = self.check(files)
+            self.assertEqual(len(errs), 1, (decl, errs))
+            self.assertIn("h.rs:1", errs[0])
+        files = {"lib.rs": "mod h;\npub use h::f;\n", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_named_reexport_of_a_module_from_a_public_module(self):
+        files = {
+            "lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::sub;",
+            "h.rs": "pub mod sub;", "h/sub.rs": "pub fn f(m: glam::Mat4) {}",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_named_reexport_in_a_private_module_is_not_api(self):
+        files = {"lib.rs": self.LIB + "mod h;\nmod own;\n", "own.rs": "pub use crate::h::f;", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(self.check(files), [])
+
+    def test_inline_pub_mod_in_lib_rs(self):
+        for text in (
+            "pub mod a {\n    pub fn f(m: CRATE::TYPE) {}\n}",
+            "pub mod a {\n    pub mod b {\n        pub struct S { pub m: CRATE::TYPE }\n    }\n}",
+        ):
+            self.assert_rejected(text, "lib.rs")
+        lib = self.LIB + "mod h;\npub mod a {\n    pub use crate::h::f;\n}\n"
+        errs = self.check({"lib.rs": lib, "h.rs": "pub fn f(m: glam::Mat4) {}"})
+        self.assertEqual(len(errs), 1, errs)
+
+
+class ImplLeaks(unittest.TestCase):
+    """Issue #392: phương thức `impl` của kiểu re-export đích danh từ module riêng tư, và kiểu liên kết."""
+
+    LIB = "pub mod api;\nmod hidden;\npub use hidden::Shown;\n"
+    SHOWN = "pub struct Shown;\n"
+
+    def check(self, files, allow=()):
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_public_api(write_tree(d, {"lib.rs": self.LIB, "api.rs": "", **files}), allow)
+
+    def assert_one(self, files, needle):
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, (files, errs))
+        self.assertIn(needle, errs[0])
+
+    def assert_clean(self, files):
+        self.assertEqual(self.check(files), [], files)
+
+    def test_method_of_named_reexport(self):
+        for body in (
+            "impl Shown {\n    pub fn d(&self) -> wgpu::Device { todo!() }\n}",
+            "use wgpu::Device;\nimpl Shown {\n    pub const fn d(d: &Device) {}\n}",
+            "impl<'a> Shown {\n    pub async fn d(&'a self, w: winit::window::Window) {}\n}",
+        ):
+            self.assert_one({"hidden.rs": self.SHOWN + body}, "`fn d`")
+        self.assert_one({"hidden.rs": self.SHOWN + "impl Shown {\n    pub const D: glam::Mat4 = todo!();\n}"}, "`const D`")
+
+    def test_impl_written_in_another_module(self):
+        for head in ("use super::Shown;\nimpl Shown", "impl super::Shown", "impl crate::hidden::Shown",
+                     "use crate::Shown as S;\nimpl S", "type A = super::Shown;\nimpl A"):
+            child = head + " {\n    pub fn d() -> wgpu::Device { todo!() }\n}"
+            self.assert_one({"hidden.rs": "mod more;\n" + self.SHOWN, "hidden/more.rs": child}, "more.rs")
+
+    def test_method_of_type_named_reexport_from_a_public_module(self):
+        files = {
+            "lib.rs": "pub mod api;\nmod h;\n", "api.rs": "pub use crate::h::S;",
+            "h.rs": "pub struct S;\nimpl S {\n    pub fn d() -> wgpu::Device { todo!() }\n}",
+        }
+        self.assert_one(files, "`fn d`")
+
+    def test_impl_that_is_not_public_api_is_allowed(self):
+        leak = "(d: wgpu::Device) {}"
+        for body in (
+            f"impl Shown {{\n    pub(crate) fn a{leak}\n    fn b{leak}\n}}",
+            f"pub struct Other;\nimpl Other {{\n    pub fn a{leak}\n}}",
+            f"#[cfg(test)]\nimpl Shown {{\n    pub fn a{leak}\n}}",
+            "impl Shown {\n    pub fn a() { let _d: wgpu::Device = todo!(); }\n}",
+            f"pub(crate) trait P {{ fn a{leak[:-3]}; type T; }}\nimpl P for Shown {{\n    type T = wgpu::Device;\n    fn a{leak}\n}}",
+        ):
+            self.assert_clean({"hidden.rs": self.SHOWN + body})
+
+    def test_method_in_a_public_module_is_reported_once(self):
+        self.assert_one({"api.rs": "pub struct W;\nimpl W {\n    pub fn d() -> wgpu::Device { todo!() }\n}"}, "`fn d`")
+
+    def test_associated_type_of_a_trait_impl(self):
+        body = "impl std::ops::Deref for Shown {\n    type Target = wgpu::Device;\n    fn deref(&self) -> &Self::Target { todo!() }\n}"
+        self.assert_one({"hidden.rs": self.SHOWN + body}, "`type Target`")
+        api = "pub struct W;\nuse glam::Mat4;\nimpl Iterator for W {\n    type Item = Vec<Mat4>;\n}"
+        self.assert_one({"api.rs": api}, "`type Item`")
+
+    def test_associated_type_of_a_public_crate_trait(self):
+        files = {
+            "api.rs": "pub trait T { type A; }\n",
+            "hidden.rs": "use crate::api::T;\n" + self.SHOWN + "impl T for Shown {\n    type A = wgpu::Device;\n}",
+        }
+        self.assert_one(files, "`type A`")
+
+    def test_trait_impl_method_signature(self):
+        body = "impl From<wgpu::Error> for Shown {\n    fn from(e: wgpu::Error) -> Self { todo!() }\n}"
+        self.assert_one({"hidden.rs": self.SHOWN + body}, "`fn from`")
+
+    def test_allow_list_applies_to_impl_items(self):
+        body = "impl Shown {\n    pub fn d() -> wgpu::Device { todo!() }\n}"
+        self.assertEqual(self.check({"hidden.rs": self.SHOWN + body}, ["hidden.rs:d"]), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):

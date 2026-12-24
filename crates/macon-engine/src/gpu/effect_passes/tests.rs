@@ -109,7 +109,7 @@ fn frame(steps: &[StepPx], divisors: &[u32], first_slot: u32) -> (Vec<String>, S
     for (i, pass) in plan.passes()[1..=count as usize].iter().enumerate() {
         let PassWork::Effect(EffectPass {
             kind,
-            step,
+            effect,
             divisor,
             uniform_slot,
         }) = pass.work
@@ -117,6 +117,8 @@ fn frame(steps: &[StepPx], divisors: &[u32], first_slot: u32) -> (Vec<String>, S
             panic!("{pass:?}");
         };
         assert_eq!(uniform_slot, first_slot + i as u32);
+        // Các bước của mỗi hàng trong bảng khác nhau từng đôi, nên vị trí là chỉ số bước.
+        let step = steps.iter().position(|s| *s == effect).expect("bước");
         assert_eq!(pass.group, PassGroup::Effect);
         assert_eq!(
             (pass.load, pass.store, pass.resolve_to),

@@ -387,6 +387,11 @@ impl Driver {
                     let Some(((x, y), size)) = viewport_placement(&v.rect, self.scale, 8192) else {
                         continue;
                     };
+                    // Như `Gpu::add_list`: viewport không nhìn thấy không được dựng (issue #239).
+                    let placed = PixelRect::from_clip(&v.rect, self.scale);
+                    if clip.intersect(placed.pixel_box()).is_none() {
+                        continue;
+                    }
                     self.counts.viewports += 1;
                     let full = PixelBox::full(size).expect("cỡ khác 0");
                     let mut inner = Build::default();
@@ -776,7 +781,7 @@ impl Model {
                 Primitive::Viewport(v) if !in_vp => {
                     let q = m_placed(&v.rect, self.s);
                     let (w, h) = (q.2 - q.0, q.3 - q.1);
-                    if w <= 0 || h <= 0 {
+                    if w <= 0 || h <= 0 || m_inter(Some(q), Some(clip)).is_none() {
                         continue;
                     }
                     self.counts.viewports += 1;
@@ -1351,6 +1356,37 @@ fn contains(outer: Option<PixelBox>, inner: B) -> bool {
     outer.is_some_and(|o| o.x0 <= inner.0 && o.y0 <= inner.1 && inner.2 <= o.x1 && inner.3 <= o.y1)
 }
 
+/// Chữ RTL có `max_width` nằm sát mép phải của `max_width`, ngoài bề rộng dòng dài nhất: ước lượng biên
+/// vẫn phải phủ nó.
+#[test]
+fn content_bounds_contains_right_aligned_rtl_ink() {
+    let font = include_bytes!("../../tests/fonts/MaconTestHebrew.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).expect("phông của repo");
+    let clip = (0, 0, 4_000, 4_000);
+    for s in SCALES {
+        let mut list = DisplayList::new();
+        let style = TextStyle::new(16.0).with_max_width(400.0);
+        let origin = Point::new(10.0, 10.0);
+        list.push_text(TextPrimitive::new(
+            origin,
+            "\u{5E9}\u{5DC}",
+            Color::BLACK,
+            style,
+        ));
+        let bounds = content_bounds(&list, s, pixel_box(clip).expect("clip"), Some(&mut system));
+        let mut oracle = InkOracle::default();
+        oracle.walk(&list, s, clip, &mut system);
+        assert_eq!(oracle.text.len(), 2);
+        for b in &oracle.text {
+            assert!(
+                contains(bounds.text_estimate, *b),
+                "scale {s}: mực {b:?} ngoài {:?}",
+                bounds.text_estimate
+            );
+        }
+    }
+}
+
 #[test]
 fn content_bounds_contains_ink() {
     const CASES: usize = 3_000;
@@ -1599,4 +1635,23 @@ fn content_bounds_cost_report() {
         samples[samples.len() - 1],
         per_layer / f64::from(leaves_per_layer),
     );
+}
+
+/// Như `Gpu::add_list` (issue #239): viewport ngoài clip hay ngoài đích không có nút, ở cả bộ lái lẫn mô hình.
+#[test]
+fn plan_tree_skips_viewports_outside_their_clip() {
+    let viewport =
+        |x: f32| ViewportPrimitive::new(rect(x, 0.0, 10.0, 10.0), Color::BLACK, DisplayList::new());
+    let mut hidden = DisplayList::new();
+    hidden.push_viewport(viewport(20.0));
+    let mut list = DisplayList::new();
+    let shape = ClipShape::Rect(rect(0.0, 0.0, 10.0, 10.0));
+    list.push_clip(ClipGroup::new(shape, hidden).expect("clip"));
+    list.push_viewport(viewport(-500.0));
+    for scale in SCALES {
+        let got = drive(&list, scale);
+        assert_eq!(got.targets, [], "scale {scale}");
+        assert_eq!(got.counts.viewports, 0, "scale {scale}");
+        assert_eq!(model(&list, scale), got, "scale {scale}");
+    }
 }

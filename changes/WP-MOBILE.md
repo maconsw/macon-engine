@@ -2,7 +2,7 @@
 
 Nhánh `feat/wp-mobile` (từ `feat/target-check`). Chủ dự án cho viết trước, merge sau. Đường dẫn tính từ `crates/macon-engine/src/`.
 
-**Trạng thái: chưa chạy trên thiết bị hay giả lập nào.** Mọi điều nói về Android và iOS
+**Trạng thái (2026-12-24): Android đã chạy thử trên một điện thoại (arm64, Android 13) với bản vá font cục bộ của issue #410; bản vá trong repo chưa chạy lại trên máy thật. iOS chưa chạy.** Mọi điều nói về Android và iOS
 dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1; phần logic tách ra được thì có test trên host.
 
 `cargo check -p macon-engine --locked --target <target>` trên home1 (2026-12-23; target Rust đã có sẵn ở đó):
@@ -28,8 +28,8 @@ dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1
 | Cửa sổ không xin cỡ (iOS mở cửa sổ đúng cỡ được xin, nhỏ hơn màn hình) | `initial_size` | test host |
 | iOS: cỡ vẽ là cả cửa sổ, không phải vùng an toàn, để khớp với `Resized`, bề mặt và toạ độ chạm | `FrameWindow::inner_size` | đọc mã, chưa kiểm |
 
-Desktop không đổi hành vi: winit không phát `suspended` ở đó, và cảm ứng, cỡ cửa sổ, việc thả bề mặt đều nằm sau `cfg!` di động. Cảm ứng
-trên Windows vẫn chưa được hỗ trợ (issue #242).
+Desktop không đổi hành vi: winit không phát `suspended` ở đó, và cảm ứng, cỡ cửa sổ, việc thả bề mặt đều nằm sau `cfg!` di động. Từ
+issue #242, chạm thành con trỏ cũng bật trên Windows (`changes/ISSUE-242.md`).
 
 ## 2. Quyết định đã chọn
 
@@ -54,7 +54,7 @@ trên Windows vẫn chưa được hỗ trợ (issue #242).
 | M3 | **Xong** (`ci/mobile-targets`, issue #323): job `mobile` chạy `cargo check` (cả `--tests`) cho `aarch64-linux-android` và `aarch64-apple-ios` với `-D warnings`. Chỉ biên dịch, không link | |
 | M4 | Ứng dụng mẫu Android; thử treo, chạy lại, xoay màn hình, chạm, đổi mật độ | M1, M2, công cụ A, giả lập hoặc máy |
 | M5 | Ứng dụng mẫu iOS; thử như M4, và vùng an toàn | Máy Mac, công cụ B, simulator hoặc máy |
-| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu), và vùng an toàn (tai thỏ, thanh hệ thống) | Duyệt API công khai mới |
+| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu). Vùng an toàn (tai thỏ, thanh hệ thống): **xong phần mã**, Experimental (`changes/ISSUE-411.md`), chưa kiểm trên máy | Duyệt API công khai mới; máy Android để kiểm vùng an toàn |
 | M7 | Bàn phím ảo, IME, nút Back | M4, M5 |
 
 NativeActivity (M1) không cần Java hay Kotlin, nhưng IME hạn chế. GameActivity hỗ trợ chữ tốt hơn và cần Gradle. Đề xuất: NativeActivity cho
@@ -96,3 +96,10 @@ Chạy trên iPhone thật cần Apple ID để ký; phát hành cần tài kho�
 3. Xoay màn hình, đổi cỡ hiển thị khi ứng dụng đang nền: `Resized` sau khi quay lại mang cỡ và hệ số tỉ lệ mới.
 4. iOS: chạm đúng vị trí trên máy có tai thỏ; hình không bị kéo giãn.
 5. Chuyển ứng dụng khi đang giữ ngón: không nút nào bị bấm hay kẹt ở trạng thái nhấn.
+6. Android, font (issue #410): ứng dụng khởi động; ba họ generic vẽ đúng tiếng Việt và `0xFF`.
+7. Android, chi phí font, bản release:
+   - Bộ nhớ: sau khung đầu chạy `adb shell dumpsys meminfo <tên gói>`, ghi `TOTAL PSS` và dòng `.ttf mmap`. Rồi hiện một ký tự không font nào có (U+10FFFD) để buộc thử mọi font, đo lại.
+   - Thời gian: ghi giờ trước và sau `TextSystem::new()`.
+   - Tổng kích thước tệp: `TextSystem::stats().system_font_bytes` (byte trên đĩa, không phải RAM).
+   - Nếu lần đo sau tăng nhiều: đề xuất danh sách dự phòng theo hệ chữ cho Android (cosmic-text để trống trên Android nên phải thử lần lượt từng font), làm ở PR riêng.
+8. iOS, font: engine tự nạp `/System/Library/Fonts` (vì `fontdb` 0.23 không đọc nó trên iOS) và đặt generic như Android; CHƯA CHẠY trên iOS. Kiểm: `TextSystem::new()` không lỗi, ba họ generic đúng tên (Helvetica Neue, Times New Roman, Menlo), tiếng Việt và chữ CJK hiện đúng (cosmic-text dùng danh sách dự phòng Unix trên iOS). Simulator có thể đọc font của máy Mac, nên cần máy thật.

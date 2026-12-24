@@ -151,7 +151,7 @@ UNGROUPED = "Chưa xếp nhóm"
 FILE_GROUPS = {
     "gpu": (
         ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "backend", "lock", "scope")),
-        ("Bề mặt cửa sổ và kết quả khung", ("surface", "service", "recovery", "frame", "unpremultiply")),
+        ("Bề mặt cửa sổ và kết quả khung", ("surface", "service", "recovery", "release", "frame", "unpremultiply")),
         ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "image", "clip", "target")),
         ("Kế hoạch khung (`FramePlan`)", ("plan",)),
         ("Pipeline", ("pipeline", "pipeline_tests")),
@@ -164,9 +164,10 @@ FILE_GROUPS = {
             "tests/common/scissor_probe.rs",
         )),
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
-        ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
+        ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("effect_budget", "layer_bounds", "layer_decide", "layer_plan_tests")),
         ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
-            "backdrop_pass", "backdrop_plan", "blur_plan", "effect_bounds", "effect_passes", "effect_plan",
+            "backdrop_pass", "backdrop_plan", "blur_plan", "compose", "effect_bounds", "effect_draw", "effect_passes", "effect_plan",
+            "srgb_probe_tests",
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
@@ -974,14 +975,15 @@ def relative_link_prefix(root, out_dir):
 
 
 def main(argv=None):
+    # Trước argparse: `--help` và lỗi tham số in tiếng Việt ngay trong `parse_args`.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
     ap.add_argument("--out", default=None, help=f"tệp Markdown (mặc định {DEFAULT_OUT.as_posix()} dưới --root); JSON cùng tên đuôi .json")
     ap.add_argument("--check", action="store_true", help="không ghi; so hai tệp TRÊN ĐĨA với bản sinh lại, lệch thì thoát 1 (xác nhận tệp trong commit: dùng checkout sạch)")
     args = ap.parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     root = Path(args.root)
     out_md = Path(args.out) if args.out else root / DEFAULT_OUT
     out_json = out_md.with_suffix(".json")

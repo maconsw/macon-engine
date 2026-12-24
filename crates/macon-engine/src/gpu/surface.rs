@@ -18,6 +18,7 @@ use super::frame::{
 };
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
+use super::release::Retired;
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -42,7 +43,7 @@ pub(crate) struct Card {
 }
 
 impl Card {
-    fn of(info: &wgpu::AdapterInfo) -> Self {
+    pub(crate) fn of(info: &wgpu::AdapterInfo) -> Self {
         Self {
             name: info.name.clone(),
             backend: info.backend.to_string(),
@@ -58,7 +59,7 @@ impl std::fmt::Display for Card {
     }
 }
 
-/// Không tạo được bộ vẽ cửa sổ.
+/// Không tạo được bộ vẽ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CreateError {
     pub(crate) error: Error,
@@ -134,10 +135,14 @@ impl Renderer {
         pollster::block_on(Self::open(window, size, msaa, accept_software))
     }
 
-    /// Thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
-    pub(crate) fn close(self) {
-        let _gpu = lock_gpu();
-        drop(self);
+    /// Bỏ bộ vẽ: phần còn lại giữ bề mặt và device, người gọi thả nó bằng [`Retired::release`].
+    pub(crate) fn retire(self) -> Retired {
+        Retired {
+            surface: self.surface,
+            post: self.post,
+            adapter: self.adapter,
+            gpu: self.gpu,
+        }
     }
 
     /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
@@ -635,7 +640,7 @@ pub(super) struct WindowGpu {
 
 /// Có dùng `card` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
 /// lỗi khi liệt kê), khi đó chỉ còn bộ vẽ phần mềm: chưa nhận nó (`accept_software` là `false`) để lần thử sau gặp lại card.
-fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
+pub(crate) fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
     if card.software && !accept_software {
         return Err(Error::NoAdapter(format!(
             "only the software adapter {card} is available"

@@ -138,6 +138,9 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
     rút tiến độ" tách nhau. Hai mốc kiểm trên `window_gpu`: chờ GPU bằng `poll` của device mà không rút ô tiến độ, đọc
     thống kê, rồi mới rút;
   - `texture_fields_settle_at_the_event_turn` (t4c, trong crate): hàng "lượt phát", chỉ có từ t3f.
+- **T61 đạt qua T60 và T63**, không có hàm test riêng tên `texture_fields_never_overlap`. Cả hai đọc ba trường bằng helper
+  `texture_fields` (`src/gpu/window_texture_tests.rs`); mỗi lần đọc, helper kiểm `texture_bytes + pending_release_bytes` bằng
+  `TextureStore::bytes()` (S2) và không quá `gpu_bytes_held` (S1).
 - `stats_snapshot_is_taken_before_the_event` ở t4c, vì phải tạo texture trong một sự kiện.
 - `fixed_scene_stats_are_pinned` là test đã có nhưng phải **mở rộng**, không chạy lại nguyên trạng. t4a thêm: `textures` và
   `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. Sau Beta, t4b thêm: hai
@@ -155,6 +158,22 @@ P4 (khung không dùng texture) chạy lại ở t4a; ngưỡng và số nền �
 
 `ResourceLedger::snapshot` có một phép cộng theo số phiếu chưa nộp. Kho nộp phiếu ngay khi huỷ nên số đó nhiều nhất là
 một; nếu P8 trượt thì đọc thẳng các tổng có sẵn của sổ.
+
+**P8: CHƯA ĐO** (#380). T62 đã có ở `src/offscreen/texture_tests.rs`. Nó đo `OffscreenRenderer::resource_stats`, tức
+`Gpu::stats`; `Context::resource_stats` chỉ trả ảnh chụp nên không phụ thuộc số texture. Đã chạy thử trên home1 ở bản debug,
+cổng thường (không độc quyền): test chạy được, và một đột biến tạm thêm vòng lặp theo số texture vào `Gpu::stats` cho hiệu
+khoảng +208 µs (bản đúng: −0,2 ns). Số debug không dùng để kết luận.
+
+Cách kiểm P8 (đề xuất, viết trước khi có số bản release; quy tắc lấy theo P2 ở `docs/research/beta-budgets.md` 1.2, 1.3):
+
+- home1, cổng độc quyền, máy vắng (loadavg 1 phút < 0,30, chờ tối đa 30 phút), `LP_NUM_THREADS=4`. Dựng trước bằng
+  `cargo test --release -p macon-engine --locked --lib resource_stats_cost_timing --no-run`.
+- Bảy tiến trình, mỗi tiến trình một lần:
+  `MACON_REQUIRE_GPU=1 taskset -c 24-27 cargo test --release -p macon-engine --locked --lib resource_stats_cost_timing -- --ignored --nocapture`.
+  Tiến trình có tải ngoài ≥ 1 lõi thì loại; cần ≥ 5 tiến trình sạch. Một lượt, không đo lại để chọn số.
+- Mỗi tiến trình, theo khoảng tin cậy của dòng `resource_stats_cost`: đạt khi cận trên ≤ +100 ns; trượt khi cận dưới > +100 ns;
+  còn lại không kết luận được. Khoảng của `resource_stats_control` phải nằm trong ±100 ns, nếu không thì không kết luận được.
+  Mọi tiến trình sạch phải cùng kết luận.
 
 ## 5. Thang bước
 

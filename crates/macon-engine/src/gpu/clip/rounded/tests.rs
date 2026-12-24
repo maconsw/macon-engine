@@ -275,7 +275,7 @@ fn records_are_written_relative_to_the_target_origin() {
         let set = enter(px([x, y, 40.0, 30.0, 9.0]), ALL).1;
         let mut records = ClipRecords::at(origin);
         records.push(set, u64::MAX).expect("trong giới hạn");
-        let bytes = records.contents();
+        let (_, bytes) = records.parts().next().expect("một bản ghi");
         let word = |i: usize| f32::from_ne_bytes(bytes[4 * i..4 * i + 4].try_into().expect("4 B"));
         let radius = word(4 * MAX_ROUNDED_CLIP_DEPTH);
         [word(0), word(1), word(2), word(3), radius].map(f32::to_bits)

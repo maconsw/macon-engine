@@ -1,12 +1,16 @@
 //! `HeadlessRunner` + `InputScript` qua API công khai, chỉ dùng CPU (app không vẽ nên không cần
 //! adapter GPU). Máy không có font hệ thống thì `HeadlessRunner::run` trả `Error::Font`: test in
-//! `SKIPPED` và qua, trừ khi đặt `MACON_REQUIRE_GPU`.
+//! `SKIPPED` và qua, trừ khi đặt `MACON_REQUIRE_GPU`. Riêng module `texture_failure` tạo texture thật nên cần adapter
+//! (phần mềm là đủ).
+
+#[cfg(not(target_arch = "wasm32"))]
+mod common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use macon_engine::Error;
-use macon_engine::geometry::{Point, Size};
+use macon_engine::geometry::{EdgeInsets, Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use std::collections::HashSet;
 
@@ -426,4 +430,335 @@ fn preedit_with_a_valid_cursor_is_delivered_unchanged() {
         return;
     }
     assert_eq!(log.lock().unwrap()[1..], cases);
+}
+
+/// Ghi sự kiện cùng giá trị `Context::safe_area_insets` lúc nhận.
+struct Insets<'a>(&'a mut Vec<(PlatformEvent, EdgeInsets)>);
+
+impl App for Insets<'_> {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        self.0.push((event, ctx.safe_area_insets()));
+    }
+}
+
+#[test]
+fn scripted_safe_area_reaches_the_context_and_stays() {
+    let changed = |insets| PlatformEvent::SafeAreaChanged { insets };
+    let first = EdgeInsets::new(0.0, 24.0, 0.0, 48.0);
+    let second = EdgeInsets::new(48.0, 0.0, 0.0, 0.0);
+    let script = InputScript::new()
+        .with(ms(1), PlatformEvent::PointerLeft)
+        .and_then(|s| s.with(ms(2), changed(first)))
+        .and_then(|s| s.with(ms(3), PlatformEvent::PointerLeft))
+        .and_then(|s| s.with(ms(4), changed(second)))
+        .unwrap();
+    let mut seen = Vec::new();
+    let runner = HeadlessRunner::new(config(ms(10))).with_script(script);
+    if finish(runner.run(Insets(&mut seen), |_| {})).is_none() {
+        return;
+    }
+    assert!(matches!(seen[0].0, PlatformEvent::Resized { .. }));
+    assert_eq!(seen[0].1, EdgeInsets::ZERO);
+    assert_eq!(
+        seen[1..],
+        [
+            (PlatformEvent::PointerLeft, EdgeInsets::ZERO),
+            (changed(first), first),
+            (PlatformEvent::PointerLeft, first),
+            (changed(second), second),
+        ]
+    );
+}
+
+#[test]
+fn invalid_safe_area_insets_are_rejected_by_the_script() {
+    for bad in [-1.0, f32::NAN, f32::INFINITY] {
+        for edge in 0..4 {
+            let mut edges = [0.0; 4];
+            edges[edge] = bad;
+            let [left, top, right, bottom] = edges;
+            let insets = EdgeInsets::new(left, top, right, bottom);
+            let mut script = InputScript::new();
+            let r = script.push(ms(1), PlatformEvent::SafeAreaChanged { insets });
+            assert!(
+                matches!(r, Err(Error::InvalidEvent(_))),
+                "{insets:?}: {r:?}"
+            );
+            assert!(script.is_empty());
+        }
+    }
+}
+
+/// `InputScript::with_texture_failure` (macon-ui#110). Không biên dịch cho `wasm32`: ở đó không có hai hàm `*_blocking`.
+#[cfg(not(target_arch = "wasm32"))]
+mod texture_failure {
+    use macon_engine::graphics::image::DecodedImage;
+    use macon_engine::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
+    use macon_engine::headless::MAX_SCRIPT_EVENTS;
+
+    use super::*;
+
+    const OOM: TextureStatus = TextureStatus::Failed(TextureFailure::OutOfMemory);
+    const INVALID: TextureStatus = TextureStatus::Failed(TextureFailure::Validation);
+    const LOST: TextureStatus = TextureStatus::Failed(TextureFailure::DeviceLost);
+
+    struct Each<'a, F>(&'a mut Vec<PlatformEvent>, F);
+
+    impl<F: FnMut(&PlatformEvent, &mut Context)> App for Each<'_, F> {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if let PlatformEvent::TextureStatus { texture, status } = event {
+                let now = ctx.texture_status(texture);
+                // GPU đang mất thì mọi lời hỏi trả `DeviceLost`, dù sự kiện mang trạng thái nào.
+                let lost = matches!(now, Err(Error::DeviceLost(_)));
+                assert!(lost || now == Ok(status), "lúc phát: {now:?}, {status:?}");
+            }
+            (self.1)(&event, ctx);
+            self.0.push(event);
+        }
+    }
+
+    /// Chạy `f` ở mọi sự kiện; trả các sự kiện đã nhận. `None` khi máy không có adapter hay font.
+    fn run_each(
+        script: Result<InputScript, Error>,
+        f: impl FnMut(&PlatformEvent, &mut Context),
+    ) -> Option<Vec<PlatformEvent>> {
+        // Kiểm adapter trước: lời gọi tạo texture trả `NoAdapter` cho `f`, không cho `run`.
+        common::renderer(true)?;
+        let mut events = Vec::new();
+        let runner = HeadlessRunner::new(config(ms(100)).with_prefer_software(true))
+            .with_script(script.expect("a valid script"));
+        finish(runner.run(Each(&mut events, f), |_| {}))?;
+        Some(events)
+    }
+
+    fn image(width: u32, height: u32) -> DecodedImage {
+        let texels = (width * height) as usize;
+        DecodedImage::from_rgba8(width, height, [10, 20, 30, 255].repeat(texels)).expect("image")
+    }
+
+    fn create(ctx: &mut Context) -> TextureHandle {
+        let texture = ctx.create_texture(&image(2, 2)).expect("accepted");
+        assert_eq!(ctx.texture_status(texture), Ok(TextureStatus::Pending));
+        texture
+    }
+
+    fn statuses(events: &[PlatformEvent]) -> Vec<(TextureHandle, TextureStatus)> {
+        let status = |event: &PlatformEvent| match event {
+            PlatformEvent::TextureStatus { texture, status } => Some((*texture, *status)),
+            _ => None,
+        };
+        events.iter().filter_map(status).collect()
+    }
+
+    /// Mốc 0 ở đầu kịch bản trúng texture tạo ngay ở `Resized` đầu; app không nhận sự kiện nào cho bước này.
+    #[test]
+    fn a_failure_at_time_zero_hits_a_texture_created_in_the_first_event() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with_texture_failure(Duration::ZERO, TextureFailure::OutOfMemory)
+            .inspect(|script| assert_eq!(script.len(), 1));
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                made = vec![create(ctx), create(ctx)];
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(
+            statuses(&events),
+            [(made[0], OOM), (made[1], TextureStatus::Ready)]
+        );
+        assert_eq!(events.len(), 3, "{events:?}");
+    }
+
+    /// Chỉ các bước đứng đầu kịch bản được nạp sớm: sau một sự kiện, kể cả cùng mốc 0, thì theo thứ tự kịch bản.
+    #[test]
+    fn a_failure_after_another_event_waits_for_its_turn() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with(Duration::ZERO, PlatformEvent::FocusChanged(true))
+            .and_then(|s| s.with_texture_failure(Duration::ZERO, TextureFailure::Validation))
+            .and_then(|s| s.with(ms(10), PlatformEvent::FocusChanged(false)));
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| {
+            if !matches!(event, PlatformEvent::TextureStatus { .. }) {
+                made.push(create(ctx));
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(
+            statuses(&events),
+            [
+                (made[0], TextureStatus::Ready),
+                (made[1], TextureStatus::Ready),
+                (made[2], INVALID)
+            ]
+        );
+    }
+
+    /// Nhiều bước: mỗi bước một thao tác, theo thứ tự; cập nhật cũng tiêu một bước.
+    #[test]
+    fn failures_hit_creates_and_updates_in_order_one_each() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with_texture_failure(ms(10), TextureFailure::Validation)
+            .and_then(|s| s.with_texture_failure(ms(10), TextureFailure::OutOfMemory))
+            .and_then(|s| s.with(ms(10), PlatformEvent::FocusChanged(true)))
+            .and_then(|s| s.with_texture_failure(ms(20), TextureFailure::OutOfMemory))
+            .and_then(|s| s.with(ms(20), PlatformEvent::FocusChanged(false)));
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| match event {
+            PlatformEvent::Resized { .. } => made.push(create(ctx)),
+            PlatformEvent::FocusChanged(true) => {
+                made.extend([create(ctx), create(ctx), create(ctx)]);
+            }
+            PlatformEvent::FocusChanged(false) => ctx
+                .update_texture(made[0], (0, 0), &image(1, 1))
+                .expect("accepted"),
+            _ => {}
+        }) else {
+            return;
+        };
+        assert_eq!(
+            statuses(&events),
+            [
+                (made[0], TextureStatus::Ready),
+                (made[1], INVALID),
+                (made[2], OOM),
+                (made[3], TextureStatus::Ready),
+                (made[0], OOM)
+            ]
+        );
+    }
+
+    /// Bản blocking trả `Err` như lỗi GPU thật (ADR 0013 QĐ-9).
+    #[test]
+    fn blocking_calls_return_the_injected_failure() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with_texture_failure(Duration::ZERO, TextureFailure::OutOfMemory)
+            .and_then(|s| s.with_texture_failure(Duration::ZERO, TextureFailure::Validation))
+            .and_then(|s| s.with_texture_failure(ms(10), TextureFailure::OutOfMemory))
+            .and_then(|s| s.with(ms(10), PlatformEvent::FocusChanged(true)));
+        let mut texture = None;
+        run_each(script, |event, ctx| match event {
+            PlatformEvent::Resized { .. } => {
+                let first = ctx.create_texture_blocking(&image(2, 2));
+                assert!(matches!(first, Err(Error::Budget(_))), "{first:?}");
+                let second = ctx.create_texture_blocking(&image(2, 2));
+                assert!(matches!(second, Err(Error::Device(_))), "{second:?}");
+                texture = Some(ctx.create_texture_blocking(&image(2, 2)).expect("created"));
+            }
+            PlatformEvent::FocusChanged(_) => {
+                let texture = texture.expect("created");
+                let updated = ctx.update_texture_blocking(texture, (0, 0), &image(1, 1));
+                assert!(matches!(updated, Err(Error::Budget(_))), "{updated:?}");
+                assert_eq!(ctx.texture_status(texture), Ok(OOM));
+            }
+            _ => {}
+        });
+    }
+
+    /// Lời gọi bị từ chối ngay không tiêu bước nào.
+    #[test]
+    fn a_refused_call_does_not_use_up_the_failure() {
+        let _watchdog = common::watchdog!();
+        let script =
+            InputScript::new().with_texture_failure(Duration::ZERO, TextureFailure::Validation);
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                let refused = ctx.create_texture(&image(1, 100_000));
+                assert!(refused.is_err(), "{refused:?}");
+                made = vec![create(ctx), create(ctx)];
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(
+            statuses(&events),
+            [(made[0], INVALID), (made[1], TextureStatus::Ready)]
+        );
+    }
+
+    /// Bước chưa dùng sống qua lần thay bộ vẽ; lời gọi lúc GPU đang mất không tiêu nó.
+    #[test]
+    fn an_unused_failure_survives_a_gpu_loss() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with_texture_failure(ms(10), TextureFailure::OutOfMemory)
+            .and_then(|s| s.with_gpu_loss(ms(10)));
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| match event {
+            PlatformEvent::Resized { .. } => made.push(create(ctx)),
+            PlatformEvent::Frame(_) => {
+                let refused = ctx.create_texture(&image(2, 2));
+                assert!(matches!(refused, Err(Error::DeviceLost(_))), "{refused:?}");
+            }
+            PlatformEvent::GpuRestored => made.extend([create(ctx), create(ctx)]),
+            _ => {}
+        }) else {
+            return;
+        };
+        assert_eq!(
+            statuses(&events),
+            [
+                (made[0], TextureStatus::Ready),
+                (made[1], OOM),
+                (made[2], TextureStatus::Ready)
+            ]
+        );
+    }
+
+    /// Mất GPU sau khi thao tác đã được nhận: lỗi tiêm giữ nguyên, thao tác còn tốt thành `DeviceLost`.
+    #[test]
+    fn a_later_gpu_loss_keeps_the_injected_failure() {
+        let _watchdog = common::watchdog!();
+        let script = InputScript::new()
+            .with_texture_failure(ms(10), TextureFailure::OutOfMemory)
+            .and_then(|s| s.with(ms(10), PlatformEvent::FocusChanged(true)))
+            .and_then(|s| s.with_gpu_loss(ms(10)));
+        let mut made = Vec::new();
+        let Some(events) = run_each(script, |event, ctx| {
+            if matches!(event, PlatformEvent::FocusChanged(_)) {
+                made = vec![create(ctx), create(ctx)];
+            }
+        }) else {
+            return;
+        };
+        assert_eq!(statuses(&events), [(made[0], OOM), (made[1], LOST)]);
+    }
+
+    /// Không cần adapter: các lỗi khi dựng kịch bản.
+    #[test]
+    fn device_lost_and_a_full_script_are_refused() {
+        let lost = InputScript::new().with_texture_failure(ms(1), TextureFailure::DeviceLost);
+        assert!(
+            matches!(&lost, Err(Error::InvalidEvent(why)) if why.contains("with_gpu_loss")),
+            "{lost:?}"
+        );
+        let mut full = InputScript::new();
+        for _ in 0..MAX_SCRIPT_EVENTS {
+            full.push(ms(1), PlatformEvent::FocusChanged(true)).unwrap();
+        }
+        let over = full.with_texture_failure(ms(1), TextureFailure::OutOfMemory);
+        assert!(matches!(over.map(|s| s.len()), Err(Error::Budget(_))));
+    }
+
+    /// Bước này là một mục của kịch bản, nên không được tách `Key` khỏi `TextInput` của nó (quy tắc a).
+    #[test]
+    fn a_failure_between_a_key_and_its_text_is_refused() {
+        let press = key(Key::Character("a".into()), ButtonState::Pressed).with_text("a");
+        let script = InputScript::new()
+            .with(ms(1), press)
+            .and_then(|s| s.with_texture_failure(ms(1), TextureFailure::Validation))
+            .and_then(|s| s.with(ms(1), PlatformEvent::TextInput("a".into())))
+            .unwrap();
+        let ran = HeadlessRunner::new(config(ms(10)))
+            .with_script(script)
+            .run(Log(Arc::default()), |_| {});
+        assert!(matches!(ran, Err(Error::InvalidEvent(_))), "{ran:?}");
+    }
 }

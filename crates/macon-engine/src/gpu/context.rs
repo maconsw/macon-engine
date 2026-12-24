@@ -20,6 +20,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::clip::pipelines::ClipPipelines;
+use super::effect_draw::EffectState;
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
@@ -77,6 +78,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Pipeline của pass hiệu ứng (`gpu/effect_draw.rs`), tạo lười.
+    pub(super) effects: EffectState,
     /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
     pub(super) image: ImageState,
     /// Pipeline có clip bo góc.
@@ -85,6 +88,9 @@ pub(crate) struct Gpu {
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
+    /// Kho lưới 3D (chỉ test tới khi mở API, WP-3D bước 8): byte vào `fixed_bytes`.
+    #[cfg(test)]
+    pub(super) meshes: super::meshes::MeshStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
@@ -207,6 +213,8 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
+        #[cfg(test)]
+        let meshes = super::meshes::MeshStore::new(&device, Arc::clone(&health));
         let textures = TextureStore::new(
             &device,
             super::target::scene_texture_limit(&device.limits()),
@@ -225,10 +233,13 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            effects: EffectState::new(format),
             image: ImageState::new(format),
             clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
+            #[cfg(test)]
+            meshes,
             timer: None,
             acct: Accounting::default(),
             earlier: ResourceStats::default(),
@@ -433,6 +444,8 @@ impl Gpu {
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.textures.note_submit(&self.core.queue);
+        #[cfg(test)]
+        self.meshes.note_submit(&self.core.queue);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
@@ -770,12 +783,16 @@ impl Gpu {
         self.fixed_bytes().saturating_add(self.textures.bytes())
     }
 
-    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging.
+    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging; trong test
+    /// gồm cả kho lưới 3D.
     fn fixed_bytes(&self) -> u64 {
-        super::text_render::ATLAS_BYTES
+        let fixed = super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
             .saturating_add(self.acct.surface_bytes)
-            .saturating_add(self.acct.staging_bytes)
+            .saturating_add(self.acct.staging_bytes);
+        #[cfg(test)]
+        let fixed = fixed.saturating_add(self.meshes.bytes());
+        fixed
     }
 
     /// Ngân sách cho sổ của kho texture: phần ngân sách tổng chưa dùng bởi tài nguyên khác của bộ vẽ
@@ -872,6 +889,8 @@ impl Gpu {
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
         self.textures.drain_progress();
+        #[cfg(test)]
+        self.meshes.drain_progress();
         self.take_texture_damage()
     }
 
@@ -1297,6 +1316,7 @@ mod tests {
             found,
             [
                 "gpu/context.rs::submit_frame",
+                "gpu/meshes.rs::submit_release",
                 "gpu/textures.rs::submit_release",
                 "gpu/textures.rs::wait_idle"
             ],

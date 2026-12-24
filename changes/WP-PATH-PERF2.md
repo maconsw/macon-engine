@@ -6,7 +6,8 @@ mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `c
 3.6 (`:338-368`, `:391`). Nhánh `docs/wp-path-perf2-plan` từ `origin/main` `2518887`; gộp `origin/main` `1f99b1f`
 ngày 2026-12-21.
 
-**Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
+**Trạng thái: f1 xong; f0 đã đăng ký kit, còn nợ lượt thử trên home1 (mục 9, 2026-12-24); f2..f7 chưa làm, chưa có mã
+sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
 2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Kho GPU thường trú cần
 ADR: chủ dự án đã quyết 2026-12-21, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng riêng ở bảng QĐ-3
 (C-F1). f4 vẫn chưa triển khai: còn chờ f3 và các test resident/MSAA/byte chủ dự án đã duyệt (mục 5, 8.2). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
@@ -835,7 +836,9 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   cỡ đích, `Msaa` (`Off`, `X4`, `Auto`): ảnh có path sau f2, f3 và f4 bằng từng byte ảnh của `main` (A/B 6.2 trên home1, chạy
   với `ResourceBudget::default()` = 1 GiB/1 GiB, `resource/mod.rs:97-101`), ở khung không thường trú, khung nâng lên, khung
   thường trú và khung sau thu hồi (f2: trừ ca chỉ HEAD vẽ được, vốn ngoài phạm vi). A/B ghi Δ`Diagnostics` của từng khung ở
-  cả hai cây; một ca đăng ký mà khác 0 ở một cây là lỗi của A/B (dừng, báo), không bị loại âm thầm. Trên mọi adapter: byte
+  cả hai cây; một ca đăng ký mà khác 0 ở một cây là lỗi của A/B (dừng, báo), không bị loại âm thầm. **Ngoại lệ duy nhất**
+  (đã quyết 2026-12-24, mục 9 (a)): ca mà bộ sinh b7 cố ý sinh path sai có `paths_dropped` **đúng bằng** số path sai đã
+  đăng ký ở cả hai cây, mọi trường khác vẫn 0, và vẫn thuộc phạm vi. Trên mọi adapter: byte
   NDC do `write_ndc` ghi bằng từng bit phần vị trí của `write_mesh` (test CPU), và ảnh qua G-1/G-2. Ngoài phạm vi: I-F10.
 - **I-F2 Byte hạch toán = byte cấp phát.** Δ`instance_bytes` của khung = Σ`(8·V + 4·I + 36)` của path đứng riêng không
   thường trú + `36` mỗi path đứng riêng thường trú + Σ`(12·V + 4·I + 32)` của path trong lượt nhiều path + byte gradient mới.
@@ -1325,7 +1328,8 @@ khỏi phần riêng của cây.
 - **Ngưỡng**: trong phạm vi I-F1 (Δ`Diagnostics` = 0 và `Ok` ở cả hai cây, đọc từ JSON): **100 % giống** (f3, f4), và
   `FrameStats::batches` của A bằng B ở mọi khung đó (I-F11; mọi giai đoạn, cả lượt thử f0). f2:
   giống ở mọi cảnh trừ ca chỉ A vẽ được. Ca thuộc phạm vi I-F1 (mọi cảnh trừ nhóm "ngân sách") mà Δ`Diagnostics` khác 0 ở
-  một cây: dừng, báo (I-F1). Kèm `rt1_ab` 82/82 và bộ đếm (I-F3).
+  một cây: dừng, báo (I-F1). Ngoại lệ (mục 9 (a)): ở ca ngẫu nhiên b7 có path sai cố ý, `paths_dropped` phải đúng bằng số
+  path sai đã đăng ký (không hơn, không kém), mọi trường khác 0. Kèm `rt1_ab` 82/82 và bộ đếm (I-F3).
 - **Kỳ vọng theo giai đoạn** (sửa review r2b: lượt thử f0 có A = B = `main` nên không thể đòi "B `Err`, A `Ok`"). Đăng ký ở
   f0 cùng kit; parser đọc cây A (`store_kind`, có f3 hay chưa: `.bench/config` ghi SHA và bước) rồi áp đúng một hàng:
 
@@ -1597,8 +1601,9 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
     - **So theo từng primitive, không so tổng** (tổng bằng nhau vẫn có thể là hai primitive khác nhau). Không cần móc: phép
       nhận chỗ đi theo thứ tự vẽ và không rút lại quyết định cũ, nên kết cục của primitive `i` là hiệu của
       `paths_dropped` + `rects_dropped` + `glyphs_dropped` + `texts_skipped` + `viewports_skipped` giữa lượt vẽ
-      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: tổng các hiệu phải bằng bộ đếm của list đầy đủ;
-      lệch thì dừng, báo PM.
+      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: không hiệu nào âm, và mọi mức của một cảnh ở
+      cả hai cây có cùng số hiệu; lệch thì dừng, báo PM. (Sửa 2026-12-24: "tổng các hiệu bằng bộ đếm của list đầy đủ"
+      đúng theo cách dựng, vì list đầy đủ là tiền tố cuối, nên không kiểm được gì.)
     - **Mở WP nếu một trong ba**: (1) có cảnh mà `R > 1 %` của `N` cảnh đó; (2) tổng `R` > 10 % tổng `B` của mọi cảnh (tổng
       `B` = 0 mà có hồi quy thì mở); (3) ứng dụng thật có hồi quy tái hiện được.
     - **Báo**: tử và mẫu tuyệt đối `R`/`B`/`N` từng cảnh và tổng, kèm số mức vừa `R` vừa `B`. Không đổi thước sau khi đo. Quét
@@ -1983,6 +1988,45 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
 - 2026-12-24: issue #205, gộp `main` và đối chiếu lại năm mục: `Accounting::totals` không đổi công thức,
   `attach_memory`/`fit_memory` vẫn `pub(crate)`, ADR 0015 vẫn có hàng kho; `model.py --check` qua. Sửa chỗ lỗi thời:
   #171 đã merge; b4 (PR #199) đóng chưa merge (#241); số dòng nêu ở bảng "chưa kiểm chứng". f2..f5 không làm.
+- 2026-12-24: **f1 xong** (issue #175). Test `headless_stops_at_a_path_over_the_work_cap` khẳng định hành vi có sẵn;
+  `docs/SDK.md` mục 5, rustdoc `headless::run` và `HeadlessRunner::run` ghi rõ; chú thích mà mục 5 trích ở
+  `headless.rs:1317` nay nằm ở `headless/resources.rs`.
+- 2026-12-24: **f0, phần đăng ký** (issue #175). Hai kit mới, không sửa kit b9 (parser b9 đòi đúng tập ca của nó, và băm
+  kit gắn với log đã đo): `changes/WP-PATH-PERF2-perf` (T1..T6, bộ đếm D1..D5, D9) và `changes/WP-PATH-PERF2-ab` (6.2, S-Q10).
+  Ngưỡng ở `rules.py`, test so với bảng 7.1..7.4. B0 = `4622479`; B1 chưa ghim nên `prepare.sh abba` và `prepare_ab.sh check`
+  từ chối chạy. **Không lượt đo hay lượt A/B nào đã chạy**: home1 bận một phép đo độc quyền. Đã làm trên home1: biên dịch
+  và in 50 ca gradient (`sq10_cases.txt`, thuần CPU).
+  - **PM chạy để đóng f0** (home1 một mình; cây dựng trên máy dev, từ gốc repo; `H` = HEAD có kit, `B0` như trên; số thời
+    gian của lượt thử không dùng):
+    1. `bash changes/WP-PATH-PERF2-ab/prepare_ab.sh trial <ra1> $B0 $B0`, rồi `remote-check.sh <ra1> <tên>
+       "bash changes/WP-PATH-PERF2-ab/run_ab.sh"`: phải 0 chỗ lệch ở hàng f0.
+    2. Cùng cây: `"MODE=register bash changes/WP-PATH-PERF2-ab/run_ab.sh"`; commit dòng `SQ10_B`, các dòng `SQ10_LEVEL` và
+       `SQ10_LEVELS done` thành `changes/WP-PATH-PERF2-ab/sq10_levels.txt` (SHA của B, `H`, `D`; ghim B1 thì in lại:
+       `MODE=sweep` từ chối mức của cây B khác).
+    3. `bash changes/WP-PATH-PERF2-perf/prepare.sh trial <ra2> $H $B0`, rồi `"ROUNDS=2 bash
+       changes/WP-PATH-PERF2-perf/run.sh"`: bộ đếm phải đúng bảng 7.4.
+    4. `bash changes/WP-PATH-PERF2-perf/prepare.sh probe <ra3> $H`, rồi `"MODE=probe ROUNDS=1 bash
+       changes/WP-PATH-PERF2-perf/run.sh"`: `chart-fill-*` phải là `CHỜ f2`.
+  - **Ở f7** (sau khi ghim B1, LAYER_B4 ở `pins.txt`; `A` = HEAD đo): cây `prepare.sh abba <ra> $A $B1` chạy hai lượt
+    `run.sh` và hai lượt `MODE=abba bash changes/WP-PATH-perf/run.sh` (T6); cây `prepare.sh probe <ra> $A` một lượt
+    `MODE=probe`; kết luận: `parse.py --verdict <lượt 1> <lượt 2> <probe> <b9 lượt 1> <b9 lượt 2>`. Ảnh:
+    `prepare_ab.sh check <ra> $A $B1`, rồi `run_ab.sh` và `MODE=sweep`.
+  - **Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)**: chỗ kế hoạch để ngỏ hay mâu thuẫn, chốt
+    trong kit trước khi đo; không ngưỡng nào đổi.
+    - (a) NHẬN: bộ sinh b7 cố ý sinh path sai nên `paths_dropped` khác 0 ngay ở `main`; số path sai phải đúng bằng số
+      đăng ký, mọi trường khác 0. Ngoại lệ này đã ghi vào I-F1 và 6.2.
+    - (b) GIỮ 53 cảnh. #9, #10, #11 là một cảnh khi vẽ `Off` ở 1x (chỉ khác số mẫu và scale), nên có ba cảnh trùng nhau
+      và cảnh đó nặng gấp ba trong tổng `R`, `B`; khi báo thì kèm tổng `R`/`B` đã bỏ hai cảnh trùng. Muốn đổi tập cảnh
+      hay cách tính ngưỡng thì **chủ dự án** quyết.
+    - (c) NHẬN vòng sạch tối thiểu 8 mỗi lượt (WP-MSAA 7.3) và 3 cho probe (b9): thiếu vòng sạch chỉ ra CHƯA ĐỦ DỮ
+      LIỆU, không thành ĐẠT.
+    - (d) NHẬN: Δ của T3 trừ khung rỗng, của H4 trừ nền có cùng 99 hình xen; nền đó mới tách được phần path.
+    - (e) NHẬN: ngân sách sát đặt ở `max_cpu_bytes`, phần giữ = byte ảnh trả về, như test
+      `short_budget_drops_a_path_and_errs`; engine lấy phần nhỏ hơn của chỗ GPU và chỗ CPU. Phép kiểm
+      `gpu_bytes_held ≤ max_gpu_bytes` vì vậy gần như luôn đúng, nên **f4 cần test trần GPU riêng**.
+    - (f) NHẬN: `path_ab.rs` cần thêm `ab_scenes.rs` (bộ sinh b7 chỉ thấy được trong module của nó); tệp này chỉ vào
+      cây đo.
+    - (g) NHẬN: ca ngẫu nhiên b7 vẽ ở `Off` và `X4`; `Auto` đã có ở các cảnh khác của kit (trừ nhóm ngân sách).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 

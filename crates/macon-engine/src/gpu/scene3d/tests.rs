@@ -5,17 +5,20 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 
 use super::*;
-use crate::gpu::meshes::MeshStatus;
 use crate::gpu::plan::{PlanEnv, PlanPath};
 use crate::gpu::scope::with_frame_scopes;
 use crate::gpu::targets::book::TargetUsage;
 use crate::gpu::targets::output_format;
 use crate::graphics::path_ref::Mode;
 use crate::graphics::scene3d::MeshData;
+use crate::graphics::scene3d::MeshStatus;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::time::Instant;
+
+mod fit;
+mod timing_tests;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (TARGET.width, TARGET.height);
@@ -43,14 +46,18 @@ impl Rig {
 
     fn with_limits(limits: wgpu::Limits) -> Option<Self> {
         let (device, queue) = crate::gpu::format_tests::software_device_with(limits)?;
+        Some(Self::on(device, queue))
+    }
+
+    fn on(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let output = output_format(FORMAT).unwrap();
-        Some(Self {
+        Self {
             pool: TargetPool::new(&device, FORMAT, output),
             meshes: MeshStore::new(&device, Arc::new(GpuHealth::default())),
             pass: ScenePass::new(FORMAT),
             device,
             queue,
-        })
+        }
     }
 
     fn mesh(&mut self, mesh: &MeshData) -> MeshHandle {
@@ -375,13 +382,9 @@ fn a_scene_whose_records_exceed_the_device_buffer_limit_is_refused_before_the_gp
     }
 }
 
-/// Lưới ở đúng trần (ADR 0020 QĐ-4): tạo được trên device giới hạn mặc định và vẽ được. Chạy tay: tốn khoảng 0,5 GB RAM.
-#[test]
-#[ignore = "lưới 144 MiB"]
-fn the_largest_mesh_can_be_created_and_drawn() {
+/// Lưới phẳng ở đúng trần, 2²² đỉnh và 2²² tam giác, phủ hình vuông [-1, 1]² ở z = 0.
+fn largest_mesh() -> MeshData {
     use crate::graphics::scene3d::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES};
-    let _gpu = crate::gpu::test_gpu();
-    let Some(mut rig) = Rig::new() else { return };
     const SIDE: u32 = 2048;
     let at = |i: u32| i as f32 / (SIDE - 1) as f32 * 2.0 - 1.0;
     let positions: Vec<_> = (0..SIDE * SIDE)
@@ -396,6 +399,16 @@ fn the_largest_mesh_can_be_created_and_drawn() {
     let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
     let mesh = MeshData::new(positions, normals, indices).unwrap();
     assert_eq!(mesh.triangles().len(), MAX_MESH_TRIANGLES);
+    mesh
+}
+
+/// Lưới ở đúng trần (ADR 0020 QĐ-4): tạo được trên device giới hạn mặc định và vẽ được. Chạy tay: tốn khoảng 0,5 GB RAM.
+#[test]
+#[ignore = "lưới 144 MiB"]
+fn the_largest_mesh_can_be_created_and_drawn() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut rig) = Rig::new() else { return };
+    let mesh = largest_mesh();
     let handle = rig.mesh(&mesh);
     assert_eq!(rig.meshes.status(handle).unwrap(), MeshStatus::Ready);
     assert_eq!(rig.meshes.bytes(), 144 << 20);

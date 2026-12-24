@@ -83,7 +83,7 @@ impl Gpu {
             path,
             // Giữ: thiết bị, pool target và pin của khung (`FramePins` không bỏ pin được, 3.6 (iv)), encoder và trạng
             // thái kế hoạch, texture của ứng dụng, pipeline và sampler ảnh (`ImageState` không đếm gì), pipeline của clip bo
-            // góc (không đếm gì), timer.
+            // góc và của hiệu ứng (không đếm gì), timer.
             core: _,
             targets: _,
             frame_pins: _,
@@ -92,6 +92,7 @@ impl Gpu {
             textures: _,
             image: _,
             clip: _,
+            effects: _,
             timer: _,
             frame_timer: _,
             gpu_groups: _,
@@ -140,6 +141,9 @@ impl Gpu {
                 frame_timer_inits: _,
             #[cfg(test)]
                 attachment_fault: _,
+            // Giữ: kho lưới 3D (dựng khung không tạo hay huỷ lưới).
+            #[cfg(test)]
+                meshes: _,
         } = self;
         ReplayMark {
             acct: acct.replay_mark(),
