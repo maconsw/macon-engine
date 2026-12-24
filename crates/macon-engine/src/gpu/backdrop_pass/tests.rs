@@ -322,7 +322,7 @@ fn reference_blur(image: &Image, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
 /// bộ lọc đồng nhất và đủ, trên nền trong suốt một phần. Ngoài hình, `fs_backdrop_solid` là nội dung tràn.
 ///
 /// Phép tính của shader kiểm bằng ảnh vào `Rgba32Float`. Với ảnh vào sRGB như khi chạy thật, sai số giải mã của adapter
-/// được bão hoà khuếch đại (llvmpipe: hai pixel lệch 2 mã), nên ca đó chỉ in số; cổng của nó là G-K2 ở bk6.
+/// được bão hoà khuếch đại (llvmpipe: hai pixel lệch 2 mã), nên trần của riêng ca đó là 2 mã.
 #[test]
 fn backdrop_shader_matches_reference() {
     let _gpu = lock_gpu();
@@ -416,7 +416,7 @@ fn backdrop_shader_matches_reference() {
                             let diff = diff.expect("bốn kênh");
                             worst = worst.max(diff);
                             assert!(
-                                diff <= 1 || amplified,
+                                diff <= if amplified { 2 } else { 1 },
                                 "{format:?}, {case:?}, đặc {solid}, pixel {p:?}: {code:?}, cần {want:?}"
                             );
 
