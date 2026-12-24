@@ -1,7 +1,7 @@
 //! Pass hiệu ứng của một lớp trong kế hoạch khung (WP-BLUR 3.5, bảng P-B): từ các bước đã chọn bậc (`effect_plan`) và
 //! target đã khai tới danh sách `PassWork::Effect`. Thuần dữ liệu; `FramePlan::validate` kiểm như pass vẽ.
 //!
-//! Chưa có bộ vẽ gọi (bl5 cấp target, encode và ghép ảnh cuối vào cha).
+//! Bộ vẽ encode được các pass này (`gpu/effect_draw.rs`); chưa có bộ dựng gọi (bl5 cấp target và ghép ảnh cuối vào cha).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -32,7 +32,7 @@ pub(crate) fn push_effect_passes(
     use EffectPassKind::{Down, H, Merge, Up, V};
     let mut current = content;
     let mut other = targets.x;
-    for (step, (effect, &d)) in (0u32..).zip(steps.iter().zip(divisors)) {
+    for (effect, &d) in steps.iter().zip(divisors) {
         let mut push = |kind, reads: Vec<TargetRef>, target, scale: u32| {
             plan.push(PassDesc {
                 target,
@@ -44,7 +44,7 @@ pub(crate) fn push_effect_passes(
                 reads,
                 work: PassWork::Effect(EffectPass {
                     kind,
-                    step,
+                    effect: *effect,
                     divisor: d,
                     uniform_slot: *next_slot,
                 }),

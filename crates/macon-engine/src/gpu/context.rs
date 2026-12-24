@@ -20,6 +20,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::clip::pipelines::ClipPipelines;
+use super::effect_draw::EffectState;
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
@@ -74,6 +75,8 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Pipeline của pass hiệu ứng (`gpu/effect_draw.rs`), tạo lười.
+    pub(super) effects: EffectState,
     /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
     pub(super) image: ImageState,
     /// Pipeline có clip bo góc.
@@ -221,6 +224,7 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            effects: EffectState::new(format),
             image: ImageState::new(format),
             clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),

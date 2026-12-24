@@ -91,6 +91,9 @@ use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
+#[cfg(test)]
+mod effect_tests;
+
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
 /// mẫu; khi vẽ nhiều mẫu, chúng là đích resolve (WP-MSAA 3.3).
 const SURFACE_SAMPLES: u32 = 1;
@@ -448,13 +451,13 @@ fn every_pass_requests(msaa: Msaa) -> bool {
 }
 
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
-fn clear_rgba(color: Color) -> [f64; 4] {
+pub(super) fn clear_rgba(color: Color) -> [f64; 4] {
     let c = clear_value(color);
     [c.r, c.g, c.b, c.a]
 }
 
 /// Thao tác nạp của render pass theo kế hoạch.
-fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
+pub(super) fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
     match load {
         Load::Clear([r, g, b, a]) => wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
         Load::Load => wgpu::LoadOp::Load,
@@ -462,7 +465,7 @@ fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
 }
 
 /// Thao tác lưu của render pass theo kế hoạch.
-fn store_op(store: Store) -> wgpu::StoreOp {
+pub(super) fn store_op(store: Store) -> wgpu::StoreOp {
     match store {
         Store::Store => wgpu::StoreOp::Store,
         Store::Discard => wgpu::StoreOp::Discard,
@@ -1193,8 +1196,9 @@ impl Gpu {
         let draws = plan
             .passes()
             .iter()
-            .filter(|pass| matches!(pass.work, PassWork::Draw(_)))
+            .filter(|pass| !matches!(pass.work, PassWork::Copy { .. }))
             .count();
+        let uniforms = self.effect_uniforms(plan);
         let mark = self.timer_mark();
         let mut encoder = self.open_frame(u32::try_from(draws).unwrap_or(u32::MAX));
         for pass in plan.passes() {
@@ -1241,8 +1245,9 @@ impl Gpu {
                         self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
-                // Chưa nơi nào lập pass hiệu ứng cho khung thật (WP-BLUR bl5 encode).
-                PassWork::Effect(_) => debug_assert!(false, "pass hiệu ứng chưa có bộ vẽ"),
+                PassWork::Effect(effect) => {
+                    self.encode_effect(&mut encoder, plan, pass, effect, uniforms.as_ref());
+                }
             }
         }
         self.hold_frame(encoder, mark);

@@ -6,6 +6,7 @@
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
 
 use super::clip::PixelRect;
+use super::effect_plan::StepPx;
 use super::targets::book::{
     FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind,
     TargetOwner, TargetUsage,
@@ -71,11 +72,11 @@ pub(crate) enum EffectPassKind {
 
 /// Một pass hiệu ứng: một tam giác phủ cả đích, 1 mẫu. Nguồn nằm ở `PassDesc::reads` theo thứ tự lấy mẫu: ảnh nguồn,
 /// rồi ảnh bóng (chỉ `Merge`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct EffectPass {
     pub(crate) kind: EffectPassKind,
-    /// Chỉ số bước trong chuỗi hiệu dụng `E*` của lớp.
-    pub(crate) step: u32,
+    /// Bước của chuỗi hiệu dụng `E*` mà pass thuộc về: tham số của shader.
+    pub(crate) effect: StepPx,
     /// Bậc `d` của bước.
     pub(crate) divisor: u32,
     /// Ô uniform trong khung, đánh liên tiếp theo thứ tự pass (3.7).
@@ -83,13 +84,13 @@ pub(crate) struct EffectPass {
 }
 
 /// Việc của pass (C-8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PassWork {
     /// Vẽ một lớp đã dựng vào `target` (render pass).
     Draw(LayerIndex),
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
-    /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
+    /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
 }
 
@@ -104,7 +105,7 @@ pub(crate) enum PassGroup {
     /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
     /// không trộn.
     Layer,
-    /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
+    /// Pass hiệu ứng của lớp (WP-BLUR 3.5).
     Effect,
 }
 
