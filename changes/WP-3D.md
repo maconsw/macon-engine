@@ -50,7 +50,8 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
   vẫn không có mã đọc tệp và không kéo `gltf`. Đã quyết (mục 9, S5): chuyển ra ứng dụng mẫu ở bước 9, trước đó chỉ trong test.
 - `gltf` 1.4.1 panic ở hai chỗ với tệp hỏng, bộ đọc kiểm trước: độ dài `.glb` nhỏ hơn 12; `POSITION` trỏ ra ngoài `accessors`. Accessor được
   đọc bằng mã riêng có kiểm biên, không qua `Reader` của `gltf`.
-- Trần (đề xuất, chưa đo): tệp 256 MiB, 4.096 vật; đỉnh và tam giác của cả mô hình bằng trần của một lưới (2²²).
+- Trần (đề xuất, chưa đo): tệp 256 MiB, khối JSON 4 MiB (kiểm trước khi giải mã, issue #332), 4.096 vật; đỉnh và tam giác của cả mô hình
+  bằng trần của một lưới (2²²).
 - Texture bị bỏ qua, không báo lỗi; vật lấy `baseColorFactor`.
 - Tệp mẫu của test được dựng bằng mã, không có tệp mô hình nào trong repo.
 - `serde_json` (đi theo `gltf`) thêm `impl PartialEq<Value>` cho số, làm một `assert_eq!` với `[]` ở test texture không suy được kiểu; đã ghi kiểu rõ.
