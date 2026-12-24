@@ -1,5 +1,5 @@
 //! Phép đo của mốc 1.5 (`changes/WP-GAME3D.md`): thời gian một ô 3D với 100, 1.000, 10.000 vật và với lưới ở trần 2²².
-//! Đăng ký 2026-12-24, TRƯỚC lần chạy đầu; đổi luật sau khi có số thì phải ghi vào `changes/WP-3D.md` mục 12.
+//! Đăng ký 2026-12-24, TRƯỚC lần chạy đầu; đổi luật sau khi có số thì phải ghi vào `changes/WP-3D.md` mục 14.
 //!
 //! **Chạy.** Chỉ bản release, trên GPU thật, máy không chạy việc khác:
 //! `cargo test --release -p macon-engine --lib --locked gpu::scene3d::tests::timing_tests::scene3d_frame_times -- --ignored --exact

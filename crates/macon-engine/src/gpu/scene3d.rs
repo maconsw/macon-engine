@@ -13,11 +13,11 @@
 
 use glam::{DMat3, DMat4, Mat4};
 
-use crate::graphics::scene3d::{Camera, Light, VERTEX_BYTES, usable_model};
+use crate::graphics::scene3d::{Camera, Light, MeshHandle, VERTEX_BYTES, usable_model};
 use crate::resource::{Accounting, BYTES_PER_QUAD};
 
 use super::clip::PixelRect;
-use super::meshes::{MeshHandle, MeshStore};
+use super::meshes::MeshStore;
 use super::pipeline::{PerSamples, multisample, pipeline_layout};
 use super::plan::{
     DeclareError, FramePlan, LayerIndex, Load, PassDesc, PassGroup, PassWork, Store, TargetRef,
