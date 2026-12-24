@@ -18,7 +18,7 @@ const STATE: &str = "data-macon-state";
 const ERROR: &str = "data-macon-error";
 
 /// Chạy `app` trên `<canvas id="canvas_id">` của trang, vẽ bằng WebGPU. Chỉ có trên `wasm32`.
-/// **Experimental**: có thể đổi ở bản sau. Chưa mở trong trình duyệt nào.
+/// **Experimental**: có thể đổi ở bản sau. Mới thử khởi tạo và cảnh đầu trong Chrome trên Windows.
 ///
 /// Hàm trả về ngay; vòng lặp chạy tiếp theo sự kiện của trình duyệt tới khi `App` gọi `exit`. GPU được xin bất đồng bộ:
 /// `App` nhận sự kiện đầu tiên (`Resized`) khi GPU đã sẵn sàng, sự kiện của trang trước lúc đó bị bỏ. `config.size` đặt cỡ

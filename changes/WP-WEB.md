@@ -3,7 +3,9 @@
 ADR 0018 (E-W1, E-W1b, E-W2). Mục tiêu nhìn thấy được: một trang mở trong Chrome vẽ được cảnh đơn giản bằng engine qua
 WebGPU. Nhánh `feat/wp-web-runtime`. Hành vi native không đổi.
 
-Trạng thái: **bước w1 đã viết, chưa mở trong trình duyệt nào** (thiếu công cụ ở mục 4).
+Trạng thái: **bước w1 đã viết.** Bản build từ `main` đã chạy trong Chrome trên Windows (GPU NVIDIA, ghi ở issue
+#320): `starting` rồi `ready`, cảnh vẽ đúng; chưa thử chạm và tương tác. Chrome ẩn (headless) dừng ở `starting`. Phần sửa sau
+đó (mục 5) chưa chạy trên trình duyệt nào.
 
 ## 1. Các bước
 
@@ -23,6 +25,7 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 |---|---|---|
 | A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-1c | Hành vi thêm của A-1/A-1b (issue #320), không thêm mục API: yêu cầu GPU không được trả lời trong 30 s thì `failed`; lỗi `run_on_canvas` trả ngay cũng đặt `failed`; chạm đóng vai con trỏ | Đã duyệt (2026-12-23) |
+| A-1d | Hai hành vi thêm của A-1 (issue #320), không thêm mục API: canvas được đặt `touch-action: none` trừ khi `style` của nó đã khai; `run_on_canvas` đặt một móc panic (gọi tiếp móc đã có) để panic thành `failed` | **Chờ duyệt** |
 | A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
 | A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
@@ -72,7 +75,7 @@ Giới hạn của phần đã duyệt:
 
 ## 4. Dựng và mở trang
 
-Công cụ còn thiếu, **cần chủ dự án cho cài** (chưa cài ở đâu):
+Công cụ cần có:
 
 | Công cụ | Phiên bản | Lệnh |
 |---|---|---|
@@ -91,15 +94,34 @@ python -m http.server 8080 --bind 127.0.0.1 --directory target/web_canvas
 
 Rồi mở `http://localhost:8080/`. WebGPU cần `https` hoặc `localhost`; mở tệp trực tiếp (`file://`) không chạy.
 
+home1 có target và `wasm-bindgen` 0.2.130 nhưng **không có trình duyệt nào** (đã tìm Chrome, Chromium, Firefox, `node`,
+Xvfb), nên nó chỉ dựng được gói. Kiểm trên trình duyệt là kiểm tay, trên máy có Chrome và có màn hình:
+
+1. Chép ba tệp của `target/web_canvas/` (`index.html`, `web_canvas.js`, `web_canvas_bg.wasm`) sang máy đó, phục vụ bằng lệnh
+   `python -m http.server` ở trên. Dùng cửa sổ Chrome thường, không dùng chế độ ẩn (headless): nó không trả lời yêu cầu GPU.
+2. Mở F12, rồi mở trang. Đúng khi: dòng trạng thái thành "Đang chạy.", cảnh vẽ ra, console không có lỗi.
+3. Chuột: nhấn thì đổi nền. Đổi cỡ cửa sổ và thu phóng trang: hình vẫn nét, không méo.
+4. Chạm (màn cảm ứng, hoặc thanh thiết bị của DevTools): chạm thì đổi nền; kéo ngón trên canvas thì trang không cuộn;
+   `getComputedStyle(macon).touchAction` là `none`.
+5. Mất GPU: mở `chrome://gpucrash` ở tab khác rồi quay lại. Console có các dòng `GPU recovery attempt` hoặc `GPU restored`,
+   cảnh vẽ lại.
+6. Hết hạn chờ: chạy bằng Chrome ẩn. Sau 30 s, `data-macon-state` là `failed` và `data-macon-error` nói trình duyệt không trả
+   lời.
+7. Panic: chưa có cách gây ra từ trang của ví dụ; cần sửa tạm `examples/web_canvas/main.rs` cho `panic!` khi nhấn, rồi kiểm
+   `data-macon-state=failed` và thông báo ở console.
+
 ## 5. Chưa kiểm
 
-- Mọi thứ lúc chạy trên trình duyệt: khởi tạo, màu, shader WGSL qua bộ biên dịch của Chrome, đổi cỡ, chuột, nhịp khung,
-  mất GPU rồi phục hồi, rời trang rồi quay lại. Phần chờ của việc phục hồi chỉ có test với bộ vẽ giả trên native.
+- Lúc chạy trên trình duyệt: màu so với native, đổi cỡ, chuột, chạm, nhịp khung, mất GPU rồi phục hồi, rời trang rồi quay
+  lại. Phần chờ của việc phục hồi chỉ có test với bộ vẽ giả trên native. (Khởi tạo và cảnh đầu đã thấy chạy, xem đầu tệp.)
 - Bộ nhớ GPU của bộ vẽ cũ sau khi thay: `wgpu` trên web không huỷ device lúc thả, trình duyệt tự dọn.
 - Issue #320, đã sửa trong mã nhưng chỉ kiểm biên dịch `wasm32` và test logic native: hạn chờ 30 s khi trình duyệt không
   trả lời yêu cầu GPU (cả lần đầu lẫn phục hồi), `data-macon-state=failed` cho lỗi trước khi xin GPU, nhật ký phục hồi ra
   console, chạm đóng vai con trỏ.
-- Panic của `App` hay engine trên web không đổi `data-macon-state`. Phục hồi GPU bỏ cuộc (`GpuUnavailable`) cũng giữ
+- Panic của `App` hay engine nay đặt `data-macon-state=failed`, và canvas được đặt `touch-action: none` (A-1d): chỉ kiểm biên
+  dịch `wasm32` và test quyết định trên native (`platform/page.rs`).
+- Lần thử phục hồi GPU sau một lần kéo dài vẫn giữ khoảng cách (issue #349): test trên native, chưa chạy trên web.
+- Phục hồi GPU bỏ cuộc (`GpuUnavailable`) cũng giữ
   `ready`: `App` là bên được báo.
 - Kích thước gói sau `wasm-bindgen`, hiệu năng.
 - Trình duyệt ngoài Chrome.
