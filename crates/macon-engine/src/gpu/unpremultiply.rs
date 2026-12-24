@@ -197,6 +197,8 @@ impl PostMultipliedOutput {
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
         if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
             gpu.textures.submit_release(&gpu.core.queue);
+            #[cfg(test)]
+            gpu.meshes.submit_release(&gpu.core.queue);
             if over(gpu) {
                 return None;
             }
@@ -234,6 +236,8 @@ impl PostMultipliedOutput {
     /// được tính vào giới hạn lỗi liên tiếp làm vòng `Continuous` dừng (issue #281).
     pub(super) fn refusal(&self, gpu: &Gpu, size: (u32, u32)) -> Refusal {
         let pending = gpu.textures.pending_release();
+        #[cfg(test)]
+        let pending = pending.saturating_add(gpu.meshes.pending_release());
         let held = gpu.gpu_bytes_held().saturating_sub(pending);
         let bytes = staging_bytes(self.bytes_per_pixel, size);
         if gpu.acct.gpu_over_budget(held.saturating_add(bytes)) {

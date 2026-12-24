@@ -1,13 +1,13 @@
 //! Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công
-//! khai, hiện có [`BackdropFilter`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng
-//! chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
+//! khai: [`BackdropFilter`], [`ColorMatrix`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng,
+//! nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
 //!
-//! Chỉ là dữ liệu: bộ vẽ chưa đọc `BackdropFilter` hay `Noise`. `ColorMatrix` (WP-GLASS `gl2`) chưa có: trần hệ số của nó
-//! (Q-G12) còn chờ bổ sung ADR 0019 QĐ-6.
+//! Chỉ là dữ liệu: bộ vẽ chưa đọc ba hiệu ứng này.
 
 // Tới bk5 chỉ test dựng và đọc.
 #![cfg_attr(not(test), allow(dead_code))]
 
+use super::color_matrix::ColorMatrix;
 use super::{Effect, EffectKind, clamp_sigma};
 use crate::geometry::Color;
 
@@ -24,7 +24,7 @@ fn clamp_gain(gain: f32) -> f32 {
 }
 
 /// Biên độ vào `[0, 1]`; NaN thành 0.
-fn clamp_unit(amount: f32) -> f32 {
+pub(super) fn clamp_unit(amount: f32) -> f32 {
     if amount.is_nan() {
         0.0
     } else {
@@ -193,6 +193,8 @@ pub(crate) enum EffectEntry {
     Effect(Effect),
     /// Bộ lọc nền.
     Backdrop(BackdropFilter),
+    /// Ma trận màu trên nội dung.
+    ColorMatrix(ColorMatrix),
     /// Hạt trên nội dung.
     Noise(Noise),
 }
@@ -203,6 +205,7 @@ impl EffectEntry {
         match self {
             Self::Effect(effect) => Self::Effect(effect.effective()),
             Self::Backdrop(filter) => Self::Backdrop(filter.effective()),
+            Self::ColorMatrix(matrix) => Self::ColorMatrix(matrix.effective()),
             Self::Noise(noise) => Self::Noise(noise.effective()),
         }
     }
@@ -212,6 +215,7 @@ impl EffectEntry {
         match self {
             Self::Effect(effect) => effect.kind(),
             Self::Backdrop(_) => EffectKind::Backdrop,
+            Self::ColorMatrix(_) => EffectKind::ColorMatrix,
             Self::Noise(_) => EffectKind::Noise,
         }
     }
@@ -223,7 +227,7 @@ impl EffectEntry {
             Self::Backdrop(filter) => std::iter::once(filter.tint)
                 .chain(filter.fallback)
                 .all(|c| [c.r, c.g, c.b, c.a].iter().all(|v| v.is_finite())),
-            Self::Noise(_) => true,
+            Self::ColorMatrix(_) | Self::Noise(_) => true,
         }
     }
 }
@@ -237,6 +241,12 @@ impl From<Effect> for EffectEntry {
 impl From<BackdropFilter> for EffectEntry {
     fn from(filter: BackdropFilter) -> Self {
         Self::Backdrop(filter)
+    }
+}
+
+impl From<ColorMatrix> for EffectEntry {
+    fn from(matrix: ColorMatrix) -> Self {
+        Self::ColorMatrix(matrix)
     }
 }
 
@@ -260,7 +270,7 @@ impl EffectList {
     pub(crate) fn new(entries: Vec<EffectEntry>) -> Self {
         let public = entries.iter().filter_map(|entry| match entry {
             EffectEntry::Effect(effect) => Some(*effect),
-            EffectEntry::Backdrop(_) | EffectEntry::Noise(_) => None,
+            EffectEntry::Backdrop(_) | EffectEntry::ColorMatrix(_) | EffectEntry::Noise(_) => None,
         });
         Self {
             public: public.collect(),
