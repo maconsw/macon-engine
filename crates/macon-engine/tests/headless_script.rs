@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use macon_engine::Error;
-use macon_engine::geometry::{Point, Size};
+use macon_engine::geometry::{EdgeInsets, Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use std::collections::HashSet;
 
@@ -430,6 +430,63 @@ fn preedit_with_a_valid_cursor_is_delivered_unchanged() {
         return;
     }
     assert_eq!(log.lock().unwrap()[1..], cases);
+}
+
+/// Ghi sự kiện cùng giá trị `Context::safe_area_insets` lúc nhận.
+struct Insets<'a>(&'a mut Vec<(PlatformEvent, EdgeInsets)>);
+
+impl App for Insets<'_> {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        self.0.push((event, ctx.safe_area_insets()));
+    }
+}
+
+#[test]
+fn scripted_safe_area_reaches_the_context_and_stays() {
+    let changed = |insets| PlatformEvent::SafeAreaChanged { insets };
+    let first = EdgeInsets::new(0.0, 24.0, 0.0, 48.0);
+    let second = EdgeInsets::new(48.0, 0.0, 0.0, 0.0);
+    let script = InputScript::new()
+        .with(ms(1), PlatformEvent::PointerLeft)
+        .and_then(|s| s.with(ms(2), changed(first)))
+        .and_then(|s| s.with(ms(3), PlatformEvent::PointerLeft))
+        .and_then(|s| s.with(ms(4), changed(second)))
+        .unwrap();
+    let mut seen = Vec::new();
+    let runner = HeadlessRunner::new(config(ms(10))).with_script(script);
+    if finish(runner.run(Insets(&mut seen), |_| {})).is_none() {
+        return;
+    }
+    assert!(matches!(seen[0].0, PlatformEvent::Resized { .. }));
+    assert_eq!(seen[0].1, EdgeInsets::ZERO);
+    assert_eq!(
+        seen[1..],
+        [
+            (PlatformEvent::PointerLeft, EdgeInsets::ZERO),
+            (changed(first), first),
+            (PlatformEvent::PointerLeft, first),
+            (changed(second), second),
+        ]
+    );
+}
+
+#[test]
+fn invalid_safe_area_insets_are_rejected_by_the_script() {
+    for bad in [-1.0, f32::NAN, f32::INFINITY] {
+        for edge in 0..4 {
+            let mut edges = [0.0; 4];
+            edges[edge] = bad;
+            let [left, top, right, bottom] = edges;
+            let insets = EdgeInsets::new(left, top, right, bottom);
+            let mut script = InputScript::new();
+            let r = script.push(ms(1), PlatformEvent::SafeAreaChanged { insets });
+            assert!(
+                matches!(r, Err(Error::InvalidEvent(_))),
+                "{insets:?}: {r:?}"
+            );
+            assert!(script.is_empty());
+        }
+    }
 }
 
 /// `InputScript::with_texture_failure` (macon-ui#110). Không biên dịch cho `wasm32`: ở đó không có hai hàm `*_blocking`.
