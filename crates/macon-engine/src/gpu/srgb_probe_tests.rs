@@ -184,13 +184,15 @@ fn texture(
     })
 }
 
-/// Chép từng pixel của ảnh `bytes` (định dạng `from`) sang target `to` bằng một lượt vẽ không trộn, trả byte của target.
-/// Bề rộng phải cho hàng là bội của 256 byte.
+/// Chép từng pixel của ảnh `bytes` (định dạng `from`) sang target `to` bằng một lượt vẽ, trả byte của target. `under` là
+/// byte có sẵn của target: có thì trộn src-over premultiplied lên nó, không thì ghi thẳng. Bề rộng phải cho hàng là bội
+/// của 256 byte.
 fn copy(
     (device, queue): (&wgpu::Device, &wgpu::Queue),
     size: (u32, u32),
     (from, bytes): (wgpu::TextureFormat, &[u8]),
     to: wgpu::TextureFormat,
+    under: Option<&[u8]>,
 ) -> Vec<u8> {
     let row = |format: wgpu::TextureFormat| {
         let texel = format.block_copy_size(None).expect("định dạng màu");
@@ -203,6 +205,9 @@ fn copy(
     let source = texture(device, size, from);
     let target = texture(device, size, to);
     queue.write_texture(source.as_image_copy(), bytes, row(from), source.size());
+    if let Some(under) = under {
+        queue.write_texture(target.as_image_copy(), under, row(to), target.size());
+    }
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("srgb probe"),
         source: wgpu::ShaderSource::Wgsl(COPY.into()),
@@ -240,7 +245,7 @@ fn copy(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: to,
-                blend: None,
+                blend: under.map(|_| wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -275,7 +280,10 @@ fn copy(
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load: match under {
+                        Some(_) => wgpu::LoadOp::Load,
+                        None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -338,6 +346,7 @@ fn measure_decode(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureForma
         size,
         (format, &bytes),
         wgpu::TextureFormat::Rgba32Float,
+        None,
     ));
     let mut signed = [0.0_f64; 256];
     let mut seen = [(f64::INFINITY, f64::NEG_INFINITY); 256];
@@ -382,6 +391,7 @@ fn measure_store(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureFormat
         size,
         (wgpu::TextureFormat::Rgba32Float, &bytes),
         format,
+        None,
     );
     // Độ dời có dấu của ngưỡng giữa `k` và `k + 1`: dương là GPU đổi mã muộn.
     let mut shift = [0.0_f64; 256];
@@ -442,7 +452,7 @@ fn srgb_errors_of_the_software_adapter() {
         store = store.max(s);
         alpha = alpha.max(s_alpha);
         let codes: Vec<u8> = (0..=255).flat_map(|c| [c; 4]).collect();
-        let back = copy(gpu, (256, 1), (format, &codes), format);
+        let back = copy(gpu, (256, 1), (format, &codes), format, None);
         let moved = codes.iter().zip(&back).filter(|(a, b)| a != b).count();
         println!("MEASURED đọc rồi ghi {format:?}: {moved}/1024 kênh đổi mã");
     }
@@ -451,4 +461,96 @@ fn srgb_errors_of_the_software_adapter() {
         limit.cover(decode, store) && alpha <= STORE_EPS_ALPHA,
         "δ {decode:.5}, ε_q màu {store:.5} (trần {limit:?}), ε_q alpha {alpha:.6} (trần {STORE_EPS_ALPHA})"
     );
+}
+
+/// Nguồn của một lượt trộn.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// Màu quét, alpha cố định.
+    Alpha(f32),
+    /// Trắng premultiplied: màu và alpha cùng quét.
+    White,
+}
+
+/// `ε_q` khi ghi có trộn src-over lên target phẳng mã `under` (cả bốn kênh): `STEPS` giá trị nguồn giữa mỗi hai mã kề.
+/// Số màu gộp cả sai số giải mã target của adapter; `under` 0 thì không có phần đó. Trả `(màu, alpha)`.
+fn measure_blend(
+    gpu: (&wgpu::Device, &wgpu::Queue),
+    format: wgpu::TextureFormat,
+    source: Source,
+    under: u8,
+) -> (f64, f64) {
+    let size = (STEPS, 255);
+    let texels: Vec<[f32; 2]> = (0..size.1)
+        .flat_map(|k| {
+            (0..STEPS).map(move |i| f64::from(k) + (f64::from(i) + 0.5) / f64::from(STEPS))
+        })
+        .map(|p| match source {
+            Source::Alpha(a) => [layer_ref::decode(p / 255.0) as f32, a],
+            Source::White => [(p / 255.0) as f32; 2],
+        })
+        .collect();
+    let bytes: Vec<u8> = texels
+        .iter()
+        .flat_map(|[v, a]| [*v, *v, *v, *a])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let stored = copy(
+        gpu,
+        size,
+        (wgpu::TextureFormat::Rgba32Float, &bytes),
+        format,
+        Some(&vec![under; bytes.len() / 4]),
+    );
+    let linear = f64::from(under) / 255.0;
+    let (mut color, mut alpha, mut off, mut count) = ((0.0_f64, 0.0, 0), 0.0_f64, 0, 0);
+    for ([v, a], got) in texels.iter().zip(stored.as_chunks::<4>().0) {
+        let (v, a) = (f64::from(*v), f64::from(*a));
+        alpha = alpha.max(store_eps(255.0 * (a + (1.0 - a) * linear), got[3]));
+        let sum = v + (1.0 - a) * layer_ref::decode(linear);
+        // Trên 1 thì target kẹp, không đo được chỗ làm tròn.
+        if sum > 1.0 {
+            continue;
+        }
+        let want = 255.0 * layer_ref::encode(sum);
+        for code in &got[..3] {
+            let eps = store_eps(want, *code);
+            if eps > color.0 {
+                color = (eps, want, *code);
+            }
+            off += usize::from(eps > 0.0);
+            count += 1;
+        }
+    }
+    assert!(count > 0, "{source:?} trên mã {under}: không mẫu nào");
+    println!(
+        "MEASURED blend {format:?}, {source:?} trên mã {under}: ε_q màu {:.5} (giá trị {:.4}, GPU {}), {off}/{count} giá \
+         trị khác làm tròn đúng, ε_q alpha {alpha:.6}",
+        color.0, color.1, color.2
+    );
+    (color.0, alpha)
+}
+
+/// `ε_q` khi ghi có trộn (ghép blit của WP-BLUR `bl5`, #325). Chỉ in số, chưa so trần nào: chưa có trần đã quyết cho lần
+/// ghi có trộn trên từng adapter.
+#[test]
+fn blended_store_errors_of_the_software_adapter() {
+    let _gpu = lock_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let info = device.adapter_info();
+    for format in FORMATS {
+        let (mut color, mut alpha) = (0.0_f64, 0.0_f64);
+        for source in [Source::Alpha(0.0), Source::Alpha(0.5), Source::White] {
+            for under in [0, 30, 96, 188] {
+                let (c, a) = measure_blend((&device, &queue), format, source, under);
+                (color, alpha) = (color.max(c), alpha.max(a));
+            }
+        }
+        println!(
+            "MEASURED blend {format:?} trên \"{}\" {:?}: ε_q màu lớn nhất {color:.5}, alpha {alpha:.6}",
+            info.name, info.backend
+        );
+    }
 }
