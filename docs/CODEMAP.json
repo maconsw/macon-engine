@@ -7696,7 +7696,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 989,
+          "line": 990,
           "name": "HeadlessRunner",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -7720,7 +7720,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 1041,
+          "line": 1042,
           "name": "run",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -7901,23 +7901,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 994,
+          "line": 995,
           "methods": [
             {
               "class": "production",
-              "line": 996,
+              "line": 997,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1004,
+              "line": 1005,
               "name": "with_script",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1018,
+              "line": 1019,
               "name": "run",
               "vis": "pub"
             }
@@ -8130,7 +8130,7 @@
             "tests": 5
           }
         ],
-        "unit": 110
+        "unit": 111
       },
       "used_by": [],
       "visibility": "pub"
@@ -14111,7 +14111,7 @@
       ]
     }
   ],
-  "src_tests": 1834,
+  "src_tests": 1835,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

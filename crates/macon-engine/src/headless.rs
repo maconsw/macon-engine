@@ -955,7 +955,8 @@ impl InputScript {
 /// chạy: ở [`TimeMode::Virtual`] các lần thử đi liền nhau, không chờ thật. Lúc đó các việc khác vẫn được phát, trừ khung.
 ///
 /// Thôi thử thì ứng dụng nhận [`PlatformEvent::GpuUnavailable`], rồi [`run`](Self::run) trả chính lỗi đó. Hết `duration` khi GPU
-/// chưa có lại thì `run` trả [`Error::DeviceLost`]. Ứng dụng gọi `exit` thì `run` vẫn trả `Ok`. GPU hết bộ nhớ trong một khung vẫn
+/// chưa có lại thì `run` trả [`Error::DeviceLost`]. Ứng dụng gọi `exit` thì `run` trả `Ok`, trừ khi chính khung
+/// được vẽ trong lần gọi đó mất GPU: khi đó `run` trả [`Error::DeviceLost`]. GPU hết bộ nhớ trong một khung vẫn
 /// kết thúc lần chạy bằng [`Error::Budget`], kể cả khi thiết bị mất theo.
 ///
 /// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
@@ -1334,7 +1335,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             Ok(Some(image)) => (self.on_frame)(&image),
             Ok(None) => {}
             // GPU mất: khung này không có ảnh; vòng phát báo ứng dụng và thay bộ vẽ (`serve_gpu`).
-            Err(Error::DeviceLost(_)) if self.resources.broken().is_some() => {}
+            // App vừa gọi `exit` thì không còn vòng nào để báo, nên khung mất GPU này là lỗi của lần chạy.
+            Err(Error::DeviceLost(_)) if self.resources.broken().is_some() && !commands.exit => {}
             Err(e) => return Err(e),
         }
         // Khung vừa vẽ có path bị hoãn và van còn cho xin (WP-PATH I-P11): tự xin khung kế tiếp, như cửa sổ.

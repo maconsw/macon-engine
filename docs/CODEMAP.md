@@ -540,14 +540,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/headless/resource_tests.rs`: T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát `PlatformEvent::TextureStatus`; T56, số đo qua API công khai.
   - `src/headless/resources.rs`: Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng (`changes/WP-T3.md` mục 4.1, H1 và H2). GPU mất thì bộ vẽ được thay theo quy tắc của cửa sổ (`platform/gpu_slot.rs`; ADR 0014 mục 9.13): thả cái cũ TRƯỚC, tạo cái mới SAU, lúc nào thử là việc của [`GpuRecovery`].
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
-  - struct: `HeadlessConfig` [L66](../crates/macon-engine/src/headless.rs#L66), `HeadlessRunner` [L989](../crates/macon-engine/src/headless.rs#L989), `InputScript` [L372](../crates/macon-engine/src/headless.rs#L372)
+  - struct: `HeadlessConfig` [L66](../crates/macon-engine/src/headless.rs#L66), `HeadlessRunner` [L990](../crates/macon-engine/src/headless.rs#L990), `InputScript` [L372](../crates/macon-engine/src/headless.rs#L372)
   - enum: `TimeMode` [L44](../crates/macon-engine/src/headless.rs#L44)
-  - fn: `run` [L1041](../crates/macon-engine/src/headless.rs#L1041)
+  - fn: `run` [L1042](../crates/macon-engine/src/headless.rs#L1042)
   - const: `DEFAULT_MAX_EVENTS` [L87](../crates/macon-engine/src/headless.rs#L87), `MAX_SCRIPT_EVENTS` [L94](../crates/macon-engine/src/headless.rs#L94)
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:96`): `new` L122, `with_scale_factor` L136, `with_time` L143, `with_duration` L150, `with_prefer_software` L157, `with_max_events` L164, `with_msaa` L172
   - `InputScript` (`src/headless.rs:461`): `new` L463, `push` L500, `with` L558, `type_text` L583, `with_key` L659, `with_ime_commit` L707, `with_gpu_loss` L754, `len` L877, `is_empty` L882
-  - `HeadlessRunner` (`src/headless.rs:994`): `new` L996, `with_script` L1004, `run` L1018
+  - `HeadlessRunner` (`src/headless.rs:995`): `new` L997, `with_script` L1005, `run` L1019
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:187`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:208`): `now`, `wait`
@@ -557,7 +557,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextureTurns for HeadlessResources` (`src/headless/resources.rs:345`): `open_turn`, `next_event`, `has_work`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 110
+- Test đơn vị trong module (`#[test]`): 111
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 8 test)
   - `headless_clipboard.rs` (theo tên; 7 test)

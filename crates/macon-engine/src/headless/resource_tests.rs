@@ -1247,6 +1247,28 @@ fn a_run_that_ends_without_a_gpu_reports_the_loss_unless_the_app_exits() {
     }
 }
 
+/// Issue #291: vẽ rồi `exit` ngay trong khung đó (kiểu chụp một ảnh) mà khung mất GPU thì không có ảnh và ứng dụng chưa
+/// được báo, nên `run` phải trả lỗi.
+#[test]
+fn exiting_from_the_frame_that_loses_the_gpu_is_still_an_error() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, frames) = run_events(100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => ctx.request_redraw(),
+        PlatformEvent::RedrawRequested => {
+            lose(ctx);
+            ctx.draw(DisplayList::new());
+            ctx.exit();
+        }
+        _ => {}
+    });
+    assert!(matches!(ran, Err(Error::DeviceLost(_))), "{ran:?}");
+    assert_eq!(kinds(&events), ["Resized", "Redraw"]);
+    assert_eq!(frames, 0);
+}
+
 /// Issue #291 (như #311 ở cửa sổ): wgpu panic lúc thả bộ vẽ đã mất GPU thành lỗi của lần chạy, và không device nào được tạo nữa.
 #[test]
 fn a_panic_while_releasing_the_lost_gpu_ends_the_run_with_an_error() {
