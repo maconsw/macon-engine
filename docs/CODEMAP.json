@@ -7746,7 +7746,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, camera xoay quanh vật, tia chọn vật.",
+          "doc": "Dữ liệu 3D ở CPU (ADR 0020): lưới có kiểm hợp lệ, camera, tia chọn vật.",
           "doc_items": [],
           "path": "src/graphics/scene3d.rs"
         },
@@ -7767,7 +7767,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, camera xoay quanh vật, tia chọn vật.",
+          "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, tia chọn vật.",
           "doc_items": [],
           "path": "src/graphics/scene3d/tests.rs"
         },
@@ -8607,7 +8607,7 @@
             "tests": 5
           }
         ],
-        "unit": 379
+        "unit": 373
       },
       "used_by": [
         "damage",
@@ -15263,8 +15263,12 @@
       ]
     }
   ],
-  "src_tests": 2072,
+  "src_tests": 2066,
   "unmatched_integration_tests": [
+    {
+      "file": "tests/model_viewer.rs",
+      "tests": 0
+    },
     {
       "file": "tests/packaging.rs",
       "tests": 1
