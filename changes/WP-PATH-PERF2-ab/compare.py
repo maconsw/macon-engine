@@ -160,9 +160,10 @@ def compare(row, a, b):
 def load_sweep(folder):
     out = {}
     for x in read_lines(os.path.join(folder, "sweep.jsonl")):
-        if sum(x["dropped"]) != x["total"] or min(x["dropped"]) < 0:
-            raise DataError(f"{folder}: {x['scene']} ở {x['budget']} B: tổng hiệu khác bộ đếm của list đầy đủ, hay có hiệu "
-                            f"âm: phép nhận chỗ không theo thứ tự vẽ, dừng và báo PM")
+        # Tổng các hiệu bằng `total` theo cách kit dựng chúng (hiệu của các tiền tố liền nhau), nên không so ở đây.
+        if min(x["dropped"]) < 0:
+            raise DataError(f"{folder}: {x['scene']} ở {x['budget']} B: có hiệu âm: phép nhận chỗ không theo thứ tự vẽ, "
+                            f"dừng và báo PM")
         if out.setdefault(x["scene"], {}).setdefault(x["budget"], x) is not x:
             raise DataError(f"{folder}: {x['scene']} ở {x['budget']} B lặp lại")
     counted = [s for s in out if s not in BUDGET_SCENES]
@@ -177,6 +178,8 @@ def tally(head, main):
     if {s: list(v) for s, v in head.items()} != {s: list(v) for s, v in main.items()}:
         raise DataError("hai cây quét khác cảnh hay khác mức")
     for scene, levels in head.items():
+        if len({len(x["dropped"]) for tree in (levels, main[scene]) for x in tree.values()}) != 1:
+            raise DataError(f"{scene}: số hiệu không bằng nhau ở mọi mức của hai cây (mỗi primitive đúng một hiệu)")
         r = b = both = r_ok = 0
         for level, x in levels.items():
             pairs = list(zip(x["dropped"], main[scene][level]["dropped"], strict=True))

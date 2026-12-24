@@ -131,10 +131,17 @@ class Sweep(unittest.TestCase):
     def test_the_self_check_stops_the_count(self):
         with tempfile.TemporaryDirectory() as folder:
             with open(os.path.join(folder, "sweep.jsonl"), "w", encoding="utf-8") as f:
-                f.write(json.dumps({"scene": "s", "budget": 1, "dropped": [1, 0], "total": 2, "result": "ok"}))
+                f.write(json.dumps({"scene": "s", "budget": 1, "dropped": [1, -1], "total": 0, "result": "ok"}))
             with self.assertRaisesRegex(compare.DataError, "báo PM"):
                 compare.load_sweep(folder)
 
+
+    def test_every_level_has_one_difference_per_primitive(self):
+        two, one = self.level([0, 0]), self.level([0])
+        # Số hiệu lệch giữa hai mức của một cảnh, rồi giữa hai cây: dữ liệu hỏng (mã 2), không phải "chạm ngưỡng".
+        for head, main in (({1: two, 2: one}, {1: two, 2: one}), ({1: two}, {1: one})):
+            with self.assertRaisesRegex(compare.DataError, "số hiệu"):
+                compare.tally({"s": head}, {"s": main})
 
     def test_the_report_counts_skipped_effects_apart(self):
         names = [*compare.BUDGET_SCENES[1:], *(f"s{i}" for i in range(compare.SWEEP_CASES))]

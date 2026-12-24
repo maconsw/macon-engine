@@ -1601,8 +1601,9 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
     - **So theo từng primitive, không so tổng** (tổng bằng nhau vẫn có thể là hai primitive khác nhau). Không cần móc: phép
       nhận chỗ đi theo thứ tự vẽ và không rút lại quyết định cũ, nên kết cục của primitive `i` là hiệu của
       `paths_dropped` + `rects_dropped` + `glyphs_dropped` + `texts_skipped` + `viewports_skipped` giữa lượt vẽ
-      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: tổng các hiệu phải bằng bộ đếm của list đầy đủ;
-      lệch thì dừng, báo PM.
+      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: không hiệu nào âm, và mọi mức của một cảnh ở
+      cả hai cây có cùng số hiệu; lệch thì dừng, báo PM. (Sửa 2026-12-24: "tổng các hiệu bằng bộ đếm của list đầy đủ"
+      đúng theo cách dựng, vì list đầy đủ là tiền tố cuối, nên không kiểm được gì.)
     - **Mở WP nếu một trong ba**: (1) có cảnh mà `R > 1 %` của `N` cảnh đó; (2) tổng `R` > 10 % tổng `B` của mọi cảnh (tổng
       `B` = 0 mà có hồi quy thì mở); (3) ứng dụng thật có hồi quy tái hiện được.
     - **Báo**: tử và mẫu tuyệt đối `R`/`B`/`N` từng cảnh và tổng, kèm số mức vừa `R` vừa `B`. Không đổi thước sau khi đo. Quét
