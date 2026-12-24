@@ -35,6 +35,8 @@ MUTANTS = [
     ("sạch tới sau khi lần thử thất bại vẫn nâng",
      "let settles = self.open.is_some() && label.probe == self.open;",
      "let settles = label.probe.is_some() && !self.stack.is_empty();"),
+    ("OOM của lần thử đã thất bại tính thất bại lần nữa", "FrameResult::Oom { .. } if settles => {",
+     "FrameResult::Oom { .. } if settles || (label.probe == Some(self.probes) && self.failures > 0) => {"),
     ("không huỷ lần thử khi khung cũ OOM", "if used > 0 && current {\n                    self.open = None;",
      "if used > 0 && current {"),
     ("P_sạch theo thứ tự tới", "is_none_or(|frame| label.frame > frame)", "is_none_or(|_| true)"),
