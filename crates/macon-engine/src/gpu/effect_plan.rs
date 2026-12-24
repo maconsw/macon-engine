@@ -201,50 +201,56 @@ pub(crate) fn plan_effects(
         too_large,
         skipped: 1 + steps.len() as u32,
     };
-    let side = |length: i64| {
-        u32::try_from(length)
-            .ok()
-            .filter(|v| *v <= limits.max_dimension)
-    };
-    let (Some(w), Some(h)) = (side(target.x1 - target.x0), side(target.y1 - target.y0)) else {
+    let Some(size) = target_size(target, limits.max_dimension) else {
         return fallback(true);
     };
     for running in (0..=steps.len()).rev() {
-        let steps_run = &steps[..running];
         let mut previous = None;
         for level in 0..=blur_plan::MAX_DIVISOR.ilog2() {
-            let divisors: Vec<u32> = steps_run.iter().map(|s| s.divisor(level)).collect();
-            if previous.as_ref() == Some(&divisors) {
+            let plan = plan_level(steps, running, level, size, limits);
+            if previous.as_ref() == Some(&plan.divisors) {
                 break;
             }
-            let passes = steps_run
-                .iter()
-                .zip(&divisors)
-                .map(|(s, &d)| s.passes(d))
-                .sum();
-            let demand = Demand {
-                gpu: target_bytes(steps_run, &divisors, (w, h), limits.format),
-                instance: u64::from(passes) * limits.uniform_stride,
-            };
-            if fits(demand) {
-                let degraded = steps_run
-                    .iter()
-                    .zip(&divisors)
-                    .map(|(s, d)| (d / s.divisor(0)).ilog2())
-                    .sum();
-                return EffectOutcome::Plan(EffectPlan {
-                    level,
-                    divisors,
-                    demand,
-                    passes,
-                    degraded,
-                    skipped: (steps.len() - running) as u32,
-                });
+            if fits(plan.demand) {
+                return EffectOutcome::Plan(plan);
             }
-            previous = Some(divisors);
+            previous = Some(plan.divisors);
         }
     }
     fallback(false)
+}
+
+/// Cỡ texture của hộp `target`; `None` khi có cạnh vượt `max_dimension`.
+pub(crate) fn target_size(target: PixelBox, max_dimension: u32) -> Option<(u32, u32)> {
+    let side = |length: i64| u32::try_from(length).ok().filter(|v| *v <= max_dimension);
+    Some((side(target.x1 - target.x0)?, side(target.y1 - target.y0)?))
+}
+
+/// Kế hoạch `P(m, k)` (3.6): `running` bước đầu của `steps` chạy ở nấc `level`, trên target cỡ `size`.
+pub(crate) fn plan_level(
+    steps: &[StepPx],
+    running: usize,
+    level: u32,
+    size: (u32, u32),
+    limits: EffectLimits,
+) -> EffectPlan {
+    let steps_run = &steps[..running];
+    let divisors: Vec<u32> = steps_run.iter().map(|s| s.divisor(level)).collect();
+    let with_divisors = || steps_run.iter().zip(&divisors);
+    let passes = with_divisors().map(|(s, &d)| s.passes(d)).sum();
+    EffectPlan {
+        level,
+        demand: Demand {
+            gpu: target_bytes(steps_run, &divisors, size, limits.format),
+            instance: u64::from(passes) * limits.uniform_stride,
+        },
+        passes,
+        degraded: with_divisors()
+            .map(|(s, d)| (d / s.divisor(0)).ilog2())
+            .sum(),
+        skipped: (steps.len() - running) as u32,
+        divisors,
+    }
 }
 
 /// Target trung gian của một lớp (3.5), dùng chung cho mọi bước. `T` là mô tả target khi tính, tham chiếu trong kế hoạch
