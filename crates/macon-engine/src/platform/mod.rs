@@ -239,6 +239,31 @@ fn finish_turn<W: FrameWindow>(
     Some(frame.command(&menu.window(window), command, shown))
 }
 
+/// Phía vòng lặp của một `user_event`. Tách khỏi winit để test chạy đúng `serve_message` mà cửa sổ dùng.
+trait MessageHost {
+    type Window: FrameWindow;
+    fn menu(&self) -> &MenuQueue<Self::Window>;
+    /// Xử lý bộ vẽ đang mở và yêu cầu từ `Proxy`.
+    fn take_requests(&mut self);
+    /// Ứng dụng đang thoát.
+    fn leaving(&self) -> bool;
+    /// Phát các hẹn đến hạn, rồi phần việc theo giờ của engine.
+    fn serve_deadlines(&mut self);
+    /// Đặt chuông theo hẹn gần nhất.
+    fn set_alarm(&mut self);
+}
+
+/// Một `user_event`. Trong vòng lặp riêng của Windows (menu, kéo cửa sổ) không có `new_events`: lời đánh thức của chuông xử
+/// lý hẹn đến hạn ở đây. Lúc khác thì `new_events` vừa chạy, thường không còn gì đến hạn.
+fn serve_message(host: &mut impl MessageHost) {
+    host.menu().drop_stale();
+    host.take_requests();
+    if !host.leaving() {
+        host.serve_deadlines();
+    }
+    host.set_alarm();
+}
+
 /// Cỡ vùng client của `window` (dp), để dò dải mép dưới con trỏ (không có khi thu nhỏ). Cỡ để vẽ hoặc báo ứng dụng thì
 /// dùng `FrameState::physical_size`.
 fn client_size(window: &Window) -> Size {
@@ -910,7 +935,7 @@ impl<A: App> Runner<A> {
         serve_gpu(&mut self.host(event_loop));
     }
 
-    /// Vòng lặp này nhìn từ `gpu_slot` và `suspend`.
+    /// Vòng lặp này nhìn từ `gpu_slot`, `suspend` và `serve_message`.
     fn host<'r>(&'r mut self, event_loop: &'r ActiveEventLoop) -> WindowHost<'r, A> {
         WindowHost {
             runner: self,
@@ -935,7 +960,7 @@ impl<A: App> Runner<A> {
     }
 }
 
-/// Vòng lặp cửa sổ nhìn từ việc thay bộ vẽ, treo và chạy lại.
+/// Vòng lặp cửa sổ nhìn từ việc thay bộ vẽ, treo và chạy lại, và từ một `user_event`.
 struct WindowHost<'r, A: App> {
     runner: &'r mut Runner<A>,
     event_loop: &'r ActiveEventLoop,
@@ -1013,6 +1038,34 @@ impl<A: App> SuspendHost for WindowHost<'_, A> {
     }
 }
 
+impl<A: App> MessageHost for WindowHost<'_, A> {
+    type Window = Window;
+
+    fn menu(&self) -> &MenuQueue<Window> {
+        &self.runner.menu
+    }
+
+    fn take_requests(&mut self) {
+        self.runner.poll_opening(self.event_loop);
+        self.runner.drain_proxy(self.event_loop);
+    }
+
+    fn leaving(&self) -> bool {
+        self.event_loop.exiting()
+    }
+
+    fn serve_deadlines(&mut self) {
+        self.runner.fire_due_timers(self.event_loop);
+        self.runner
+            .update_pressure(self.event_loop, SystemClock.now());
+        self.runner.serve_gpu(self.event_loop);
+    }
+
+    fn set_alarm(&mut self) {
+        self.runner.arm_alarm();
+    }
+}
+
 /// Mốc sớm hơn trong hai mốc, bỏ qua mốc không có.
 fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
     a.into_iter().chain(b).min()
@@ -1048,17 +1101,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
-        self.menu.drop_stale();
-        self.poll_opening(event_loop);
-        self.drain_proxy(event_loop);
-        // Trong vòng lặp riêng của Windows không có `new_events`: lời đánh thức của chuông xử lý hẹn đến hạn ở đây. Lúc
-        // khác thì `new_events` vừa chạy, thường không còn gì đến hạn.
-        if !event_loop.exiting() {
-            self.fire_due_timers(event_loop);
-            self.update_pressure(event_loop, SystemClock.now());
-            self.serve_gpu(event_loop);
-        }
-        self.arm_alarm();
+        serve_message(&mut self.host(event_loop));
     }
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
@@ -1315,7 +1358,7 @@ mod tests {
     use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::resources::tests::CpuTextures;
-    use crate::runtime::scheduler::TimerId;
+    use crate::runtime::scheduler::{TimerId, TimerKind};
 
     #[test]
     fn a_mobile_window_does_not_ask_for_a_size() {
@@ -1654,6 +1697,7 @@ mod tests {
             PlatformEvent::TextInput(_) => "Text",
             PlatformEvent::Resized { .. } => "Resized",
             PlatformEvent::Woken => "Woken",
+            PlatformEvent::Timer(_) => "Timer",
             _ => "Other",
         }
     }
@@ -1694,6 +1738,8 @@ mod tests {
         /// Như `Runner::menu`; `posted` đếm lời đánh thức đang nằm trong hàng thông điệp.
         menu: MenuQueue<FakeWindow>,
         posted: Arc<AtomicU32>,
+        /// Mốc chuông đặt lần cuối (`Runner::alarm`).
+        alarm: Option<Instant>,
         frame_state: FrameState,
         /// Kết quả lần thử khung mà "bộ vẽ" báo cho mỗi `RedrawRequested`.
         attempt: FrameAttemptOutcome,
@@ -1721,6 +1767,7 @@ mod tests {
             Self {
                 menu,
                 posted,
+                alarm: None,
                 app,
                 text: TextSystem::deterministic(),
                 memory: MemoryLedger::new(),
@@ -1793,12 +1840,17 @@ mod tests {
                 if !modal {
                     self.menu.show_pending();
                 }
-                // Như `Runner::user_event`.
-                self.menu.drop_stale();
-                if self.proxy.take().woken {
-                    self.dispatch(PlatformEvent::Woken);
-                }
+                // Đúng hàm của `Runner::user_event`.
+                serve_message(self);
             }
+        }
+
+        /// Một hẹn của app đến hạn và chuông reo.
+        fn ring(&mut self) {
+            self.timers
+                .after(Instant::now(), Duration::ZERO, TimerKind::Notify)
+                .unwrap();
+            self.posted.fetch_add(1, Ordering::SeqCst);
         }
 
         /// Như nhánh `WindowEvent::MouseInput` với nút trái.
@@ -1877,6 +1929,33 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+    }
+
+    impl MessageHost for ClipboardSim {
+        type Window = FakeWindow;
+
+        fn menu(&self) -> &MenuQueue<FakeWindow> {
+            &self.menu
+        }
+
+        fn take_requests(&mut self) {
+            if self.proxy.take().woken {
+                self.dispatch(PlatformEvent::Woken);
+            }
+        }
+
+        fn leaving(&self) -> bool {
+            self.loop_state.has_exited()
+        }
+
+        fn serve_deadlines(&mut self) {
+            let (events, _) = due_events(&mut self.timers, Instant::now());
+            dispatch_in_order(events, |event| self.dispatch(event));
+        }
+
+        fn set_alarm(&mut self) {
+            self.alarm = self.timers.next_deadline();
         }
     }
 
@@ -2109,11 +2188,11 @@ mod tests {
         assert_eq!(sim.window.take(), ["leave modal"]);
     }
 
-    /// Ứng dụng xin menu khi nhận `Woken` và khi đổi focus; `exit_on` như ở `ClipApp`.
+    /// Ứng dụng xin menu khi nhận `Woken`, `Timer` và khi đổi focus; `exit_on` như ở `ClipApp`.
     fn menu_sim(exit_on: &'static [&'static str]) -> ClipboardSim {
         let menu = WindowCommand::show_menu(Point::new(3.0, 4.0));
         let mut app = ClipApp::new(&[], exit_on);
-        app.window_commands = vec![("Woken", menu), ("Focus", menu)];
+        app.window_commands = vec![("Woken", menu), ("Timer", menu), ("Focus", menu)];
         let mut sim = ClipboardSim::new(app, "x");
         sim.shown = true;
         sim
@@ -2154,6 +2233,47 @@ mod tests {
         assert!(sim.dispatch(PlatformEvent::Woken));
         sim.deliver_posted(false);
         assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    #[test]
+    fn a_timer_that_exits_inside_a_windows_loop_ends_that_loop() {
+        let mut sim = menu_sim(&["Timer"]);
+        // Hai hẹn cùng đến hạn: hẹn sau không được phát nữa.
+        sim.ring();
+        sim.ring();
+        sim.deliver_posted(true);
+        assert_eq!(sim.kinds(), ["Timer"]);
+        assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    #[test]
+    fn a_timer_asking_for_a_menu_during_a_drag_opens_nothing_later() {
+        let mut sim = menu_sim(&[]);
+        sim.app
+            .window_commands
+            .push(("Button", WindowCommand::Drag));
+        sim.left(ButtonState::Pressed);
+        sim.ring();
+        sim.deliver_posted(true);
+        assert_eq!(sim.kinds(), ["Button", "Release", "Timer"]);
+        // Thả chuột: vòng lặp ngoài chạy lại.
+        sim.menu.show_pending();
+        assert_eq!(sim.window.take(), ["drag"], "menu bật ra muộn");
+        // Cùng hẹn đó ở vòng lặp ngoài thì mở menu.
+        sim.ring();
+        sim.deliver_posted(false);
+        assert_eq!(sim.window.take(), ["menu 3 4"]);
+    }
+
+    #[test]
+    fn the_alarm_follows_the_next_timer_inside_a_windows_loop() {
+        let mut sim = menu_sim(&[]);
+        let later = Instant::now() + Duration::from_secs(3600);
+        sim.timers.at(later, TimerKind::Notify).unwrap();
+        sim.ring();
+        sim.deliver_posted(true);
+        assert_eq!(sim.kinds(), ["Timer"]);
+        assert_eq!(sim.alarm, Some(later));
     }
 
     #[test]
