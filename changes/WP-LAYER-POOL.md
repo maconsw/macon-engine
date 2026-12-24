@@ -155,9 +155,9 @@ khoảng sống của kế hoạch thật.
   như chưa từng bị lấy) hoặc bỏ (ô ảo). Chỉ ô ảo còn dùng mới được tạo texture (`TargetPool::acquire` cũ, tách phần tạo).
   Theo lớp mô tả, quét tuyến tính theo điểm đầu là **tối ưu** (đồ thị khoảng là đồ thị hoàn hảo): số ô của một khoá = độ
   chồng lớn nhất của khoá đó. Mô hình A.1 `assert` điều này ở 16.687 cây × 2 thứ tự (`check_assignment`).
-- **Kiểm (K12 → K14).** `declare` thôi trả `SlotShared`. `validate` thêm K14 `AliasOverlap`: hai `TargetId` cùng một ô thì
+- **Kiểm (K12 → K15).** `declare` thôi trả `SlotShared`. `validate` thêm K15 `AliasOverlap`: hai `TargetId` cùng một ô thì
   khoảng sống rời nhau. K2/K4 theo id vẫn giữ (id sau phải được ghi trước khi đọc; `Load` trên id chưa có nội dung là K4),
-  K3 theo ô vật lý giữ (một pass không đọc và ghi cùng ô). Gán lỗi ⇒ K14 đỏ ⇒ đường lùi có sẵn của `sealed_plan`
+  K3 theo ô vật lý giữ (một pass không đọc và ghi cùng ô). Gán lỗi ⇒ K15 đỏ ⇒ đường lùi có sẵn của `sealed_plan`
   (`gpu/draw.rs:864-970`); bản debug `debug_assert`.
 - **Encode.** `encode_plan` lấy ô của lượt ghép con từ `TargetId` của kế hoạch (`plan.transients()[id].slot`), không từ
   `ChildLayer.slot` (`:1146-1151`), vì hai con có thể dùng chung ô ở hai thời điểm. Mọi ô dùng trong khung bị pin tới
@@ -214,7 +214,7 @@ I-P3). Mô hình A.1: chọn tách ở 67,3 % cây ngẫu nhiên, byte trung bì
   `targets_created`, `viewport_textures` (A1, Q-P12), `viewport_textures_created` (A1, Q-P14
   đã duyệt), `transient_physical_bytes` (A1, `pub(crate)`) và `passes`, `transient_peak_bytes`,
   `gpu_passes_untimed` (A2, chỉ khi SP chọn tách; Q-P1), mỗi số bằng mô hình.
-- **I-P4** Không pass nào đọc một ô mà pass sau trong cùng khung ghi lại trước khi lần đọc đó được encode (K3 + K14).
+- **I-P4** Không pass nào đọc một ô mà pass sau trong cùng khung ghi lại trước khi lần đọc đó được encode (K3 + K15).
 
 ### 3.3 Phần B (#179): pool qua `ResourceLedger`
 
@@ -743,7 +743,7 @@ wasm32-unknown-unknown`, GPU tuần tự `MACON_REQUIRE_GPU=1`).
 | Bước | Nội dung và tệp | Test đỏ trước | Cần | Cỡ |
 |---|---|---|---|---|
 | **pa0** | Đo baseline trên home1, không đổi sản phẩm: S20, S20 gốc 4 mẫu, S10x2 (cần lớp lồng của WP-LAYER b6) trên `main`: `transient_peak_bytes`, Σ ô (`TargetPool::book`), `targets_created`, `passes`, `encode_ns`/`render` ABBA; 82 sha256 + bộ đếm `rt1_ab`. Đăng ký ngân sách 7 **trước** khi đo | — | WP-LAYER b8 | S |
-| **pa1** | `gpu/targets/alias.rs` (thuần), `FramePlan::spans`, K12 → K14 trong `gpu/plan.rs`; chưa nối vào bộ vẽ | `alias_matches_interval_model` (≥ 10.000 kế hoạch ngẫu nhiên; oracle: độ chồng lớn nhất theo khoá, viết riêng trong test), `alias_never_same_pass`, `alias_keeps_full_key`, `k14_rejects_overlap`, `k14_accepts_disjoint`, `declare_allows_shared_slot` | WP-LAYER b3 | M |
+| **pa1** | **Xong** (mục 10). `gpu/targets/alias.rs` (thuần), `FramePlan::spans`, K12 → K15 trong `gpu/plan.rs`; chưa nối vào bộ vẽ | `alias_matches_interval_model` (≥ 10.000 kế hoạch ngẫu nhiên; oracle: độ chồng lớn nhất theo khoá, viết riêng trong test), `alias_never_same_pass`, `alias_keeps_full_key`, `k15_rejects_overlap`, `k15_accepts_disjoint`, `declare_allows_shared_slot` | WP-LAYER b3 | M |
 | **pa2a** | `TargetPool::claim` + ô ảo, `bytes_transient` gồm ô ảo; bộ vẽ gọi `claim` rồi gán **một-một** (chưa dùng chung): tái cấu trúc thuần | A/B 82/82 ảnh **và** mọi bộ đếm bằng pa0; `claim_bytes_equal_acquire` (bản ghi `admit_log` từng mục bằng `main` trên bộ cảnh WP-LAYER); `claim_reuses_idle_like_acquire` | pa1, WP-LAYER b7 | M |
 | **pa2b** | Bật gán theo khoảng sống (A1); `encode_plan` lấy ô theo `TargetId`; `transient_physical_bytes`; bảng bộ đếm trước/sau (Q-P12) | `alias_cousins_share_slot` (S10x2: 4.920.000 B), `alias_s20_single_pass_no_gain` (21.600.000 B), `alias_decisions_unchanged` (I-P1: cùng trạng thái đầu khung, móc tắt/bật A1), `alias_multi_frame_frame_start_bytes` (byte đầu/cuối pha 1 khung 2 = A.1; Q-P13 (a)), `alias_images_unchanged` (I-P3), `alias_child_fallback_into_msaa_parent` (P-C3 ca 2 của 3.2.1), `alias_multi_frame_near_budget` (QC 6.8) | pa2a | M |
 | **pa3a** | Kế hoạch tách (Q-P1): `PassWork::Draw` mang khoảng batch, `FramePlan::tree` tách cha 1 mẫu, chính sách SP (CPU) | `split_plan_matches_model` (≥ 10.000 cây: pass, đỉnh, byte vật lý = A.1), `split_never_on_four_samples`, `sp_ties_keep_single_pass`, `split_segments_cover_batches_once` | pa2b | M |
@@ -825,7 +825,7 @@ khi được xin, như `retry_schedule_wake_only_after_p3` của WP-LAYER).
 
 | # | Đột biến | Test bắt |
 |---|---|---|
-| PP-1 | Trả ô **trước** pass dùng cuối (cùng pass dùng lại) | `alias_never_same_pass`, K14/K3 |
+| PP-1 | Trả ô **trước** pass dùng cuối (cùng pass dùng lại) | `alias_never_same_pass`, K15/K3 |
 | PP-2 | Gán ô khác khoá (chỉ so cỡ) | `alias_keeps_full_key`, K11 |
 | PP-3 | `claim` cộng byte cả khi giữ ô `Idle` | `claim_bytes_equal_acquire` |
 | PP-4 | Cha dùng lại ô của chính con nó | `alias_matches_interval_model`, K3 |
@@ -1243,6 +1243,16 @@ trong mô tả PR. Không điểm nào cần mục `pub` mới; nếu bước m�
   8.5); gỡ chặn merge pb1/pc1 với điều kiện native đạt và hai lệnh `cargo check` wasm32 xanh; test trình duyệt WebGPU
   thật thành cổng nghiệm thu WP (issue #204), chưa chạy, không miễn, không ghi PASS. Hai câu ghi trạng thái cũ ở fix8 và
   fix9 giữ nguyên vì là lịch sử. Không đổi thiết kế, mô hình hay phạm vi E-W1.
+- 2026-12-24 (pa1, nhánh `feat/layer-pure-steps`, làm trước PR #379): điều kiện vào đạt, WP-LAYER b3 đã có trong `main`.
+  - **Đã làm:** `alias::assign` (chưa có bộ vẽ gọi), `FramePlan::spans` (`validate` dùng chung), `declare` nhận hai target cùng
+    ô, `validate` kiểm khoảng sống của chúng.
+  - **Đổi nhãn luật:** kế hoạch gọi luật mới là K14, nhưng ADR 0020 đã dùng K14 cho depth. Luật mới là **K15**
+    `AliasOverlap`, chạy sau K10; hai test đổi tên theo.
+  - **Kiểm:** 10.000 cây ngẫu nhiên và 10.000 bộ khoảng ngẫu nhiên đạt số ô ít nhất; 8.123 cây dùng ít byte hơn. Ba cảnh S20,
+    S20 gốc 4 mẫu, S10x2 ra đúng số A1 của bảng ở mục 2. Bản Rust dùng bộ sinh số khác Python, nên chỉ ba cảnh cố định
+    khớp từng số với A.1; tỉ lệ trung bình của cây ngẫu nhiên không so.
+  - **Để lại cho pa2a:** sửa chú thích "hay ô đã khai" ở `gpu/draw.rs` (`msaa_attachments`), vì PR #379 đang sửa tệp đó;
+    `declare` nhận `ClaimId` cũng thuộc pa2a.
 
 ## Phụ lục A. Mô hình Python (tệp trong `changes/WP-LAYER-POOL-model/`, chạy trên home1)
 
