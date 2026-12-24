@@ -317,6 +317,10 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 - So kế hoạch của mọi khung trong 360 test có ở cả hai cây, trước khi nối (`87745702`) và sau sửa 2026-12-25 (`5d52431a`): 25.307 kế hoạch, cùng
   đường vẽ và cùng nút bị bỏ, không cái nào khác. Kit và cách chạy lại: [`WP-3D-plans/compare.py`](WP-3D-plans/compare.py) (mỗi cây khoảng
   9 phút trên lavapipe). Số 24.643 của bản trước lấy bằng một kit không commit nên bỏ.
+- Chạy lại sau việc damage và hai lỗi của mục 14 (`87745702` và `00ddb6f5`, laptop): 360 test, 25.307 kế hoạch, ba test khác.
+  - `random_image_frames_match_a_full_redraw`: 235 cặp. Chính test đổi, nay cho phép đường C ở khung có viewport.
+  - `every_primitive_kind_is_clipped`: 2 cặp trong 216; `window_timer_samples_arrive_without_polling_the_device`: 2 và 3 khung. Chạy riêng năm lần mỗi cây thì
+    trùng hết. Cặp đọc được nguyên văn chỉ khác chỉ số ô của pool: ô rảnh hết tuổi 1 giây khi máy tải nặng.
 - Mọi golden đạt, không sửa ảnh nào. `a_frame_without_3d_uses_nothing_of_3d`: không pipeline, target hay pass 3D.
 - Chạy trên lavapipe (laptop), bản test. Bản phát hành chưa biên dịch phần 3D nào.
 
