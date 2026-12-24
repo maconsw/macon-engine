@@ -12,6 +12,7 @@ use crate::display_list::{
     SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
+use crate::gpu::MAPPED_BYTES;
 use crate::gpu::damage_tests::FONT;
 use crate::gpu::msaa_probe_tests::scissor_probe::{Verdict, line, probe_scissor};
 use crate::graphics::clip_ref::{ShapePx, center};
@@ -509,4 +510,36 @@ fn clip_buffers_do_not_accumulate() {
     }
     // Hình và ghép viewport, đều ở 1 mẫu; clip trong viewport chỉ có hình.
     assert_eq!(r.gpu.clip.created(), 1);
+}
+
+/// #367: mỗi bản ghi clip chỉ ghi 96 byte mà shader đọc vào buffer, không ghi phần đệm tới bước 256. Cảnh P4: 200 thẻ.
+#[test]
+fn clip_records_write_only_the_bytes_the_shader_reads() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(false, Msaa::Off) else {
+        return;
+    };
+    let mut written = |radius: Option<f32>| {
+        let mut list = DisplayList::new();
+        for i in 0..200_u8 {
+            let (x, y) = (f32::from(i % 20) * 12.0, f32::from(i / 20) * 12.0);
+            let area = [x, y, 10.0, 10.0];
+            let content = only(fill(area, INK));
+            let card = match radius {
+                Some(radius) => rounded(area, radius, content),
+                None => clipped(ClipShape::Rect(rect(area)), content),
+            };
+            for primitive in card.iter() {
+                list.push(primitive.clone());
+            }
+        }
+        let before = MAPPED_BYTES.get();
+        let (_, work) = draw(&mut r, &list, (Size::new(240.0, 120.0), 1.0, PAGE), None);
+        (MAPPED_BYTES.get() - before, work.instance_bytes)
+    };
+    let (plain, plain_size) = written(None);
+    let (clip, clip_size) = written(Some(3.0));
+    // Cỡ buffer (P3) không đổi: 256 byte mỗi bản ghi.
+    assert_eq!(clip_size - plain_size, 200 * 256);
+    assert_eq!(clip - plain, 200 * 96);
 }

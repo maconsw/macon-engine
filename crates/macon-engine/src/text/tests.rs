@@ -533,6 +533,7 @@ mod color_glyphs {
     const COLR_V0: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV0.ttf");
     const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1.ttf");
     const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
+    const HYBRID: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrHybrid.ttf");
     const SVG: &[u8] = include_bytes!("../../tests/fonts/MaconTestSvg.ttf");
     const MULTI: &[u8] = include_bytes!("../../tests/fonts/MaconTestMulti.ttf");
     const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
@@ -645,6 +646,56 @@ mod color_glyphs {
     fn colr_v1_and_svg_glyphs_are_unsupported_not_a_silent_mono_box() {
         assert!(matches!(raster(COLR_V1, BOX), Raster::Unsupported));
         assert!(matches!(raster(SVG, BOX), Raster::Unsupported));
+    }
+
+    /// Bảng COLR phiên bản 1 mà glyph có cả bản ghi v0 (cấu trúc của Segoe UI Emoji trên Windows 11):
+    /// vẽ bằng lớp v0 (đỏ, xanh dương), không dùng paint v1 (xanh lá). Glyph chỉ có v1 trong cùng font
+    /// vẫn là "không hỗ trợ".
+    #[test]
+    fn a_colr_v1_table_with_v0_records_is_drawn_from_the_v0_layers() {
+        let Raster::Color(bitmap) = raster(HYBRID, BOX) else {
+            panic!("glyph có bản ghi v0 phải ra ảnh màu");
+        };
+        let px = pixels(&bitmap);
+        assert!(px.iter().any(|p| p[0] > 200 && p[3] > 200), "lớp đỏ");
+        assert!(px.iter().any(|p| p[2] > 200 && p[3] > 200), "lớp xanh");
+        assert!(px.iter().all(|p| p[1] == 0), "không dùng paint v1");
+        assert!(matches!(raster(HYBRID, "\u{E001}"), Raster::Unsupported));
+    }
+
+    /// Không font nào có emoji: luôn đếm là thiếu, và vẽ glyph `.notdef` của font: ô vuông ở font Hebrew
+    /// thử nghiệm, khoảng trống ở Be Vietnam Pro (`.notdef` của nó không có nét).
+    #[test]
+    fn an_emoji_no_font_has_is_counted_and_drawn_as_the_notdef_of_the_font() {
+        const HEBREW: &[u8] = include_bytes!("../../tests/fonts/MaconTestHebrew.ttf");
+        for font in [HEBREW, BEVIETNAM] {
+            let mut system = TextSystem::with_font_data(font.to_vec()).unwrap();
+            let layout = system
+                .layout_text("😀", &TextStyle::new(32.0), &[])
+                .unwrap();
+            assert_eq!(layout.glyph_report().missing, 1);
+        }
+        assert!(matches!(raster(HEBREW, "😀"), Raster::Mask(_)));
+        assert!(matches!(raster(BEVIETNAM, "😀"), Raster::Empty));
+    }
+
+    /// Font emoji thật của Windows ra ảnh màu. Chỉ biên dịch trên Windows: `SKIPPED:` ở máy khác là lỗi theo bộ canh của CI.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_emoji_font_is_drawn_in_colour() {
+        let mut system = TextSystem::new().unwrap();
+        let Some(font) = system.system_font("Segoe UI Emoji") else {
+            eprintln!("SKIPPED: không có Segoe UI Emoji");
+            return;
+        };
+        let style = TextStyle::new(32.0).with_family(FontFamily::Font(font));
+        for text in ["😀", "❤\u{FE0F}", "👍🏽"] {
+            let placed = system.layout(text, &style, 1.0);
+            let colour = placed
+                .iter()
+                .any(|g| matches!(system.rasterize(g.key), Raster::Color(_)));
+            assert!(colour, "{text:?}");
+        }
     }
 
     #[test]
