@@ -13,7 +13,10 @@ use crate::gpu::frame_fault;
 pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không import `gpu`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
-use crate::gpu::{Gpu, check_card, checked_target_size, lock_gpu, require_msaa, wgpu_instance};
+use crate::gpu::{
+    Gpu, Released, check_card, checked_target_size, lock_gpu, require_msaa, safe_to_drop,
+    wgpu_instance,
+};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
@@ -110,6 +113,23 @@ impl Drop for Serialized {
     fn drop(&mut self) {
         let _guard = lock_gpu();
         drop(self.0.take());
+    }
+}
+
+impl Serialized {
+    /// Thả `Gpu` đã mất device, hoặc để rò nó nếu thả sẽ làm sập hay treo tiến trình (`gpu/release.rs`).
+    fn release(mut self) -> Released {
+        let Some(gpu) = self.0.take() else {
+            return Ok(());
+        };
+        let _guard = lock_gpu();
+        let safe = safe_to_drop(&gpu.core.device);
+        if safe.is_ok() {
+            drop(gpu);
+        } else {
+            std::mem::forget(gpu);
+        }
+        safe
     }
 }
 
@@ -663,6 +683,11 @@ impl OffscreenRenderer {
     /// Card mà bộ vẽ chạy trên đó.
     pub(crate) fn card(&self) -> &Card {
         &self.card
+    }
+
+    /// Thả bộ vẽ đã mất GPU. `Err`: thả sẽ làm sập hay treo tiến trình nên device bị để rò, vì lý do này.
+    pub(crate) fn release(self) -> Released {
+        self.gpu.release()
     }
 
     /// Phần được chép sang bộ vẽ thay bộ vẽ này.

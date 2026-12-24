@@ -3,6 +3,7 @@
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
+//! - `release`: thả device của một GPU đã mất mà không làm sập hay treo tiến trình.
 //! - `backend`: backend đồ hoạ xin của wgpu (`WGPU_BACKEND`).
 //! - `scope`: error scope đồng bộ (hết bộ nhớ, validation) quanh một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
@@ -98,6 +99,7 @@ mod pipeline;
 mod pipeline_tests;
 mod plan;
 mod recovery;
+mod release;
 mod retained;
 mod samples;
 #[cfg(test)]
@@ -149,6 +151,7 @@ pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, wri
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
+pub(crate) use release::{Released, panic_text, safe_to_drop};
 #[cfg(test)]
 pub(crate) use retained::policy::{
     MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,

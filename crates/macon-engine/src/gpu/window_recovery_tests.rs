@@ -7,6 +7,7 @@ use std::sync::{Arc, Weak};
 
 use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
+use super::release::safe_to_drop;
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -450,6 +451,19 @@ fn nothing_keeps_a_device_lost_in_the_middle_of_a_frame() {
         assert!(!disarm(), "{stage:?}: khung không tới điểm tiêm");
         assert!(window.close().upgrade().is_none(), "{stage:?}");
     }
+}
+
+/// Câu hỏi trước khi thả (issue #311): GPU phần mềm còn khoẻ, và device đã mất ở tầng wgpu, đều được thả.
+#[test]
+fn a_device_that_answers_may_be_dropped() {
+    let _gpu = super::test_gpu();
+    let Some(window) = Window::open(&MemoryLedger::new()) else {
+        return;
+    };
+    assert_eq!(safe_to_drop(&window.gpu.core.device), Ok(()));
+    lose(&window.gpu.core.device, &window.health);
+    assert_eq!(safe_to_drop(&window.gpu.core.device), Ok(()));
+    assert!(window.close().upgrade().is_none());
 }
 
 /// Đối chứng của hai test trên: một bản sao `wgpu::Device` còn sống thì dấu vết còn sống.

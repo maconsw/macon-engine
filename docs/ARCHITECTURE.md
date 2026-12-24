@@ -173,7 +173,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   mới chỉ nhận ngân sách và bộ đếm cộng dồn (`Handover`); lúc chưa có nó, `LostGpu` trả lời các lời gọi texture. Bề mặt không
   cứu được (`rebuild_reason`, `restore_surface`, `gpu/surface.rs`) đi cùng đường. Ứng dụng bị treo (di động) thì lịch thử dừng tới
   lúc chạy lại (`platform/suspend.rs`: thứ tự các bước lúc treo và chạy lại). Tạo bộ vẽ (native), và thả bộ vẽ đã mất
-  GPU, giữ khoá GPU; wgpu panic lúc thả thì `GpuSlot::discard` bắt lại và thôi hẳn. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU
+  GPU, giữ khoá GPU; bộ vẽ cũ được thả ở luồng riêng (`platform/release.rs`; Vulkan, D3D12 trên desktop) sau khi
+  hỏi driver có hạn (`gpu/release.rs`), `GpuSlot::finish_release` hỏi kết quả và thôi hẳn nếu thả hỏng hay quá hạn. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU
   được xin (`Runner::poll_renderer`), lần thử đó được hỏi lại khi `Waker` đánh thức vòng lặp. Trình duyệt không trả lời trong `ANSWER_LIMIT` (30 s,
   `platform/opening.rs`; không tính thời gian trang bị treo) thì lần đó hỏng với `Error::Device`.
 - Tự phục hồi ở headless: `Driver::serve_gpu` (`headless.rs`), gọi ở đầu mỗi bước, cùng thứ tự và cùng `GpuRecovery`;

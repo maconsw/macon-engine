@@ -89,8 +89,8 @@ impl HeadlessResources {
         self.renderer.as_ref()?.check_device().err()
     }
 
-    /// Thả bộ vẽ đã mất GPU vì `reason`. `Err`: không thử tạo lại, vì lỗi này. Như `GpuSlot::discard` của cửa sổ, kể cả việc bắt
-    /// panic của wgpu lúc thả.
+    /// Thả bộ vẽ đã mất GPU vì `reason`. `Err`: không thử tạo lại, vì lỗi này. Như `GpuSlot::finish_release` của cửa sổ, kể cả
+    /// việc bắt panic của wgpu; khác: thả ngay trên luồng gọi, vì headless không có vòng lặp cửa sổ nào để giữ sống.
     pub(super) fn discard(&mut self, reason: Error, now: Instant) -> Result<(), Error> {
         self.lost = Some(match &reason {
             Error::DeviceLost(reason) => reason.clone(),
@@ -100,10 +100,15 @@ impl HeadlessResources {
             self.handover = old.handover();
             self.card = Some(old.card().clone());
             self.attached = false;
-            if catch_unwind(AssertUnwindSafe(|| close(old))).is_err() {
+            let closed = catch_unwind(AssertUnwindSafe(|| close(old)));
+            let failed = match closed {
+                Ok(released) => released.err(),
+                Err(_) => Some("the graphics library panicked".into()),
+            };
+            if let Some(why) = failed {
                 self.recovery.abandon();
                 return Err(Error::Device(format!(
-                    "the lost GPU could not be released, restart the application ({reason})"
+                    "the lost GPU could not be released, restart the application ({reason}; {why})"
                 )));
             }
         }
@@ -268,13 +273,14 @@ fn create(
 }
 
 /// Thả bộ vẽ (nó tự giữ khoá GPU lúc huỷ device). Có thể panic nếu driver báo lỗi lạ.
-fn close(renderer: OffscreenRenderer) {
-    drop(renderer);
+fn close(renderer: OffscreenRenderer) -> Result<(), String> {
+    let released = renderer.release();
     #[cfg(test)]
     assert!(
         !CLOSE_PANICS.with(std::cell::Cell::take),
         "injected by a test"
     );
+    released
 }
 
 /// Chưa có bộ vẽ thì mọi tay cầm chắc chắn không thuộc về nó.

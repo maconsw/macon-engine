@@ -21,6 +21,7 @@ mod menu;
 mod opening;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
+mod release;
 mod suspend;
 mod touch;
 #[cfg(target_arch = "wasm32")]

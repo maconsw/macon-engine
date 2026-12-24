@@ -18,6 +18,7 @@ use super::frame::{
 };
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
+use super::release::Retired;
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -134,10 +135,14 @@ impl Renderer {
         pollster::block_on(Self::open(window, size, msaa, accept_software))
     }
 
-    /// Thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
-    pub(crate) fn close(self) {
-        let _gpu = lock_gpu();
-        drop(self);
+    /// Bỏ bộ vẽ: phần còn lại giữ bề mặt và device, người gọi thả nó bằng [`Retired::release`].
+    pub(crate) fn retire(self) -> Retired {
+        Retired {
+            surface: self.surface,
+            post: self.post,
+            adapter: self.adapter,
+            gpu: self.gpu,
+        }
     }
 
     /// Tạo bộ vẽ mà không chặn luồng (ADR 0018 QĐ-3); tham số và lỗi như [`new`](Self::new).
