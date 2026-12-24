@@ -1261,6 +1261,10 @@ impl Gpu {
         };
         // Cây nút có target, hậu tố (WP-LAYER 3.5): pass của con trước pass của cha, cha đọc target của con.
         let output = self.targets.output();
+        // C chép `R`, vốn đã có ảnh của mọi nút: không nút nào có pass, và bỏ chúng ở đây không phải là mất nội dung.
+        if path == PlanPath::Cached {
+            skipped.fill(true);
+        }
         let nodes: Vec<TreeNode> = children
             .iter()
             .map(|child| TreeNode {

@@ -1279,7 +1279,6 @@ fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
 /// Đường P và C chỉ đúng khi mọi pixel đổi nằm trong damage. Bật chúng cho sản phẩm (E-D3b) là một quyết định phải đi cùng
 /// bằng chứng. Đổi mặc định của `PathCaps` mà chưa đủ các việc sau thì đỏ ở đây:
 /// - đường P vẽ đúng vùng hỏng và xoá nền trong vùng đó (P của E-D3a vẽ lại cả danh sách lên nội dung cũ);
-/// - đường C nhận khung có viewport (kế hoạch của E-D3a từ chối nó: `UnusedTransient`, texture viewport không ai đọc);
 /// - lần thử lỗi SAU khi tính damage đã dùng hết dấu của texture: khung kế tiếp có damage rỗng dù `R` có thể còn ảnh cũ, nên
 ///   [`a_failure_after_the_damage_is_followed_by_a_full_redraw`] phải giữ xanh khi P cũng bật;
 /// - [`texture_change_never_selects_the_copy_path`] và [`random_image_frames_match_a_full_redraw`] chạy với năng lực thật, ở
@@ -1294,8 +1293,8 @@ fn partial_and_copy_paths_stay_off_until_they_are_proven() {
 }
 
 /// I25, V14, D1: `R` Hợp lệ và danh sách không đổi thì đường C được chọn (đối chứng: năng lực ép có hiệu lực); texture đổi,
-/// hỏng hay bị huỷ thì không bao giờ C, và ảnh ra đúng. Đường P ép cũng được chọn khi cập nhật, với damage phủ ảnh. Không có
-/// ca viewport: C chưa nhận khung có viewport; damage khác rỗng ở đó là việc của [`texture_damage_matches_the_contract`].
+/// hỏng hay bị huỷ thì không bao giờ C, và ảnh ra đúng. Đường P ép cũng được chọn khi cập nhật, với damage phủ ảnh. Ca
+/// viewport: [`random_image_frames_match_a_full_redraw`] và [`texture_damage_matches_the_contract`].
 #[test]
 fn texture_change_never_selects_the_copy_path() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1369,7 +1368,7 @@ fn texture_change_never_selects_the_copy_path() {
 
 // --- I26: chuỗi ngẫu nhiên --------------------------------------------------------------------------------------------
 
-/// Một trong hai bộ vẽ chạy cùng chuỗi việc: bộ được thử có `R`, ghi damage và ép đường C ở danh sách không có viewport; bộ
+/// Một trong hai bộ vẽ chạy cùng chuỗi việc: bộ được thử có `R`, ghi damage và được phép đi đường C; bộ
 /// đối chiếu không có `R`, không ghi gì, luôn vẽ thẳng toàn bộ. Tay cầm khác nhau, nên mỗi bên có danh sách riêng.
 struct Twin {
     r: OffscreenRenderer,
@@ -1473,7 +1472,7 @@ fn random_image_frames_match_a_full_redraw() {
                     }
                     if step % 2 == 0 {
                         // Một khung vẽ danh sách cũ với tay cầm chết, trước khi có danh sách mới.
-                        twins[0].r.gpu.path_caps.copy_only = shown == 0;
+                        twins[0].r.gpu.path_caps.copy_only = true;
                         let [now, direct] = twins.each_mut().map(|t| {
                             t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
                                 .unwrap_or_else(|e| panic!("{case}: {e}"))
@@ -1524,7 +1523,7 @@ fn random_image_frames_match_a_full_redraw() {
                     if rng.chance(1, 3) {
                         shown = rng.below(3);
                     }
-                    twins[0].r.gpu.path_caps.copy_only = shown == 0;
+                    twins[0].r.gpu.path_caps.copy_only = true;
                     let [now, direct] = twins.each_mut().map(|t| {
                         t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
                             .unwrap_or_else(|e| panic!("{case}: {e}"))
