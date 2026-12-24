@@ -1037,7 +1037,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
-| **b9** | QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b9** | **Lịch thuần xong** (mục 10); phần nối chờ b8. QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
@@ -1620,6 +1620,7 @@ b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) 
 5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
 
 - 2026-12-20: b3 (nhánh `feat/wp-layer-b3`), ghi chú thực thi bên dưới.
+- 2026-12-24: lịch thuần của b9 (nhánh `feat/layer-pure-steps-2`, làm trước PR #379), ghi chú thực thi ở cuối mục này.
 
 **Ghi chú thực thi b3 (thực thi, không đổi phạm vi; mọi mục mới `pub(crate)`, không vẽ lớp).**
 Cây: `frame_plan` dựng dãy nút hậu tố `TreeNode` (`gpu/plan.rs`; loại `Viewport | Layer`, số con trực tiếp) và gọi
@@ -1647,6 +1648,20 @@ lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh
 `plan_tree_matches_model` (10.000 cây): 19.481 lớp, trong đó 3.816 có target, 2.013 phẳng, 12.167 cull, 1.485 fallback,
 314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
 2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
+
+**Ghi chú thực thi b9, lịch thuần (2026-12-24).** `gpu/retry.rs` có đủ bảng R-L, đồng hồ do người gọi đưa vào; chưa khung nào
+gọi. Điều kiện vào của b9 (b8) chưa đạt, nhưng phần này không cần bộ vẽ.
+
+| Phần của b9 | Trạng thái |
+|---|---|
+| Bốn test I-L10 và chín test lịch R-L | Xong, đúng mọi thời điểm của A.8 |
+| Bất biến 1–6 | Xong: 20.000 chuỗi so với cài đặt thứ hai, đủ mọi dòng (A.8 bản Python chạy 100.000) |
+| Đột biến PL-29 đến PL-35, PL-41, PL-45, PL-46, PL-47, PL-55 | Đều bị bắt (`changes/WP-LAYER-b9/mut.py`, gồm cả đột biến của `retry::book`) |
+| PL-44 (danh tính gồm biên) | Không còn chỗ để sai: module chỉ nhận `LayerOrdinal`, không nhận biên |
+| `retry_identity_*`, `retry_headless_wake_after_p3`, X15 (b), (c), (e) | Chưa làm: cần bộ vẽ lớp và vòng lặp |
+| Điểm tiêm OOM, `effects_deficient`, `effects_retried` | Chưa làm: cần bản ghi khung |
+
+Người gọi giữ vé của khung (`FrameTicket`) và trả lại khi có kết quả, nên `t` và `g` luôn là của lúc lập khung.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

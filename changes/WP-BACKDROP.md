@@ -1257,12 +1257,12 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | Bước | Trạng thái | Chặn bởi |
 |---|---|---|
 | `bk0` | Chưa làm. D-2 (cỡ kiểu) đã thay bằng test cỡ ở `bk2` | D-1, D-3, D-4, D-5, D-6 cần `L-b4` và `bl5` để có mã mà đo |
-| `bk1` | **Xong** (`0fd5cc78`) | |
+| `bk1` | **Xong** (`0fd5cc78`); thêm `δ`, `ε_q` đã đo (#384) và cảnh (f) ở `8d82b873` | |
 | `bk2` | **Xong** (`e43fd5b2`) | |
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
-| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: đưa `δ` và cảnh (f) vào `backdrop_ref`, trả lời câu hỏi ngưỡng 24 ở 11.3 |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cảnh (c) vẫn vượt ngưỡng 24, nên bước này phải kiểm từng pass (11.3) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
 
@@ -1287,7 +1287,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
 - **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
   `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
-  `backdrop_ref` (Rust) chưa có `δ` và cảnh (f): làm trước `bk6`, ngoài phạm vi của lượt chỉ sửa `changes/**` này.
+  `backdrop_ref` (Rust) nay có cảnh (f) và cổng `Precision::GATE` theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
+  dùng cùng số đo. Test `backdrop_ref_scene_c_exceeds_the_interval_limit` ghi rõ cảnh (c) vượt ngưỡng.
 - **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
   chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
   ghi `*Srgb` (`EPS_Q = 0,4` đang là số tạm). Chạy thử ở cảnh (c), `δ = 0`: `ε_q` 0,4 / 0,2 / 0,1 cho 30 / 24 / 11 mã; `ε_q` 0,2 với
