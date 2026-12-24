@@ -22,7 +22,7 @@ use std::sync::Arc;
 use super::{ClipDepths, DisplayList, SegmentKey};
 use crate::error::Error;
 use crate::geometry::Rect;
-use crate::graphics::effect::{Effect, collect_chain};
+use crate::graphics::effect::{BackdropFilter, Effect, EffectEntry, EffectList, collect_chain};
 
 #[cfg(test)]
 mod effect_tests;
@@ -98,9 +98,9 @@ pub struct LayerPrimitive {
     pub(super) depth: usize,
     /// Độ sâu clip lớn nhất của `content` (như `SegmentPrimitive::clip_depths`); tính lại khi kẹp nội dung.
     pub(super) clip_depths: ClipDepths,
-    /// Danh sách hiệu ứng đã kẹp và đã kiểm (`with_effects`); `None` là rỗng. `Arc` để `clone` rẻ và `Primitive` không
-    /// lớn thêm.
-    effects: Option<Arc<[Effect]>>,
+    /// Danh sách hiệu ứng đã kẹp và đã kiểm (`with_effect_entries`); `None` là rỗng. `Arc` để `clone` rẻ và `Primitive`
+    /// không lớn thêm.
+    effects: Option<Arc<EffectList>>,
 }
 
 impl LayerPrimitive {
@@ -152,30 +152,53 @@ impl LayerPrimitive {
         self
     }
 
-    /// Đặt danh sách hiệu ứng, áp theo thứ tự (thay danh sách cũ; rỗng thì bỏ hết). Lưu bản đã kẹp (`Effect::effective`),
-    /// nên mọi số trong `effects()` hữu hạn và `==` của lớp ổn định (I-B14).
-    ///
-    /// Lỗi `Error::InvalidEffect` khi danh sách trái luật của `check_chain` (hơn `MAX_EFFECTS_PER_LAYER` bộ lọc) hoặc
-    /// màu `DropShadow` có kênh không hữu hạn.
+    /// Đặt danh sách hiệu ứng, áp theo thứ tự (thay danh sách cũ; rỗng thì bỏ hết): `with_effect_entries` cho danh sách
+    /// chỉ gồm `Effect`.
     pub(crate) fn with_effects(
-        mut self,
+        self,
         effects: impl IntoIterator<Item = Effect>,
     ) -> Result<Self, Error> {
-        let effects = effects.into_iter().map(Effect::effective);
-        let effects = collect_chain(effects, Effect::kind, self.shape.is_some())
+        self.with_effect_entries(effects.into_iter().map(EffectEntry::from))
+    }
+
+    /// Đặt danh sách hiệu ứng, kể cả loại chưa công khai; cửa duy nhất vào danh sách. Lưu bản đã kẹp
+    /// (`EffectEntry::effective`), nên mọi số trong `effect_entries()` hữu hạn và `==` của lớp ổn định (I-B14, I-K15).
+    ///
+    /// Lỗi `Error::InvalidEffect` khi danh sách trái luật của `check_chain` (hơn `MAX_EFFECTS_PER_LAYER` bộ lọc, hai
+    /// `Backdrop`, `Backdrop` khi lớp chưa có hình) hoặc có kênh màu không hữu hạn (`EffectEntry::has_finite_color`).
+    pub(crate) fn with_effect_entries(
+        mut self,
+        entries: impl IntoIterator<Item = EffectEntry>,
+    ) -> Result<Self, Error> {
+        let entries = entries.into_iter().map(EffectEntry::effective);
+        let entries = collect_chain(entries, EffectEntry::kind, self.shape.is_some())
             .map_err(|reason| Error::InvalidEffect(format!("layer effects: {reason}")))?;
-        if let Some(bad) = effects.iter().find(|e| !e.has_finite_color()) {
+        if let Some(bad) = entries.iter().find(|e| !e.has_finite_color()) {
             return Err(Error::InvalidEffect(format!(
                 "layer effect color must be finite: {bad:?}"
             )));
         }
-        self.effects = (!effects.is_empty()).then(|| effects.into());
+        self.effects = (!entries.is_empty()).then(|| Arc::new(EffectList::new(entries)));
         Ok(self)
     }
 
-    /// Danh sách hiệu ứng đã kẹp, theo thứ tự áp.
+    /// Các phần tử `Effect` của danh sách, đã kẹp, theo thứ tự áp (I-K18). Thiếu loại chưa công khai: mã trong crate cần
+    /// cả danh sách thì đọc `effect_entries()`.
     pub(crate) fn effects(&self) -> &[Effect] {
-        self.effects.as_deref().unwrap_or_default()
+        self.effects.as_ref().map_or(&[], |list| &list.public)
+    }
+
+    /// Cả danh sách hiệu ứng, đã kẹp, theo thứ tự áp.
+    pub(crate) fn effect_entries(&self) -> &[EffectEntry] {
+        self.effects.as_ref().map_or(&[], |list| &list.entries)
+    }
+
+    /// Bộ lọc nền của lớp, nếu có (nhiều nhất một, `check_chain`).
+    pub(crate) fn backdrop(&self) -> Option<&BackdropFilter> {
+        self.effect_entries().iter().find_map(|entry| match entry {
+            EffectEntry::Backdrop(filter) => Some(filter),
+            EffectEntry::Effect(_) => None,
+        })
     }
 
     /// Nội dung.
@@ -203,7 +226,7 @@ impl LayerPrimitive {
         self.shape == other.shape
             && self.opacity == other.opacity
             && self.cache_hint == other.cache_hint
-            && self.effects() == other.effects()
+            && self.effect_entries() == other.effect_entries()
     }
 }
 

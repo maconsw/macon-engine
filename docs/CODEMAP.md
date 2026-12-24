@@ -107,7 +107,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/display_list/layer/effect_tests.rs` (test-only): Test danh sách hiệu ứng của lớp (WP-BLUR bl3: `LayerPrimitive::with_effects`, `effects()`, `==`): thuần dữ liệu, không GPU. Luật cấu trúc theo thẻ (`check_chain`) có test ở `graphics/effect.rs`.
   - `src/display_list/layer_tests.rs` (test-only): Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` [L94](../crates/macon-engine/src/display_list.rs#L94), `ClipGroup` [L611](../crates/macon-engine/src/display_list.rs#L611), `DisplayList` [L1043](../crates/macon-engine/src/display_list.rs#L1043), `ImagePrimitive` [L828](../crates/macon-engine/src/display_list.rs#L828), `PathPrimitive` [L360](../crates/macon-engine/src/display_list.rs#L360), `RectPrimitive` [L154](../crates/macon-engine/src/display_list.rs#L154), `SegmentKey` [L690](../crates/macon-engine/src/display_list.rs#L690), `SegmentPrimitive` [L744](../crates/macon-engine/src/display_list.rs#L744), `TextPrimitive` [L432](../crates/macon-engine/src/display_list.rs#L432), `ViewportPrimitive` [L482](../crates/macon-engine/src/display_list.rs#L482)
+  - struct: `Border` [L94](../crates/macon-engine/src/display_list.rs#L94), `ClipGroup` [L611](../crates/macon-engine/src/display_list.rs#L611), `DisplayList` [L1051](../crates/macon-engine/src/display_list.rs#L1051), `ImagePrimitive` [L828](../crates/macon-engine/src/display_list.rs#L828), `PathPrimitive` [L360](../crates/macon-engine/src/display_list.rs#L360), `RectPrimitive` [L154](../crates/macon-engine/src/display_list.rs#L154), `SegmentKey` [L690](../crates/macon-engine/src/display_list.rs#L690), `SegmentPrimitive` [L744](../crates/macon-engine/src/display_list.rs#L744), `TextPrimitive` [L432](../crates/macon-engine/src/display_list.rs#L432), `ViewportPrimitive` [L482](../crates/macon-engine/src/display_list.rs#L482)
   - enum: `ClipShape` [L528](../crates/macon-engine/src/display_list.rs#L528), `ImageSampling` [L792](../crates/macon-engine/src/display_list.rs#L792), `Primitive` [L915](../crates/macon-engine/src/display_list.rs#L915)
   - const: `MAX_CLIP_DEPTH` [L43](../crates/macon-engine/src/display_list.rs#L43), `MAX_ROUNDED_CLIP_DEPTH` [L50](../crates/macon-engine/src/display_list.rs#L50), `MAX_SEGMENT_DEPTH` [L89](../crates/macon-engine/src/display_list.rs#L89)
 - Phương thức (`impl Type`):
@@ -119,16 +119,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipGroup` (`src/display_list.rs:620`): `new` L625, `shape` L676, `content` L681
   - `SegmentPrimitive` (`src/display_list.rs:752`): `new` L755, `key` L766, `content` L771
   - `ImagePrimitive` (`src/display_list.rs:841`): `new` L843, `with_source` L854, `with_sampling` L860, `with_opacity` L866
-  - `DisplayList` (`src/display_list.rs:1148`): `new` L1150, `push` L1159, `push_rect` L1185, `push_text` L1190, `push_path` L1195, `push_image` L1220, `push_viewport` L1225, `push_clip` L1230, `push_segment` L1235, `depth` L1246, `iter` L1343, `iter_flat` L1389, `len` L1417, `is_empty` L1422, `clear` L1427
+  - `DisplayList` (`src/display_list.rs:1159`): `new` L1161, `push` L1170, `push_rect` L1199, `push_text` L1204, `push_path` L1209, `push_image` L1234, `push_viewport` L1239, `push_clip` L1244, `push_segment` L1249, `depth` L1260, `iter` L1368, `iter_flat` L1414, `len` L1442, `is_empty` L1447, `clear` L1452
 - `impl Trait for Type`:
   - `PartialEq for SegmentPrimitive` (`src/display_list.rs:776`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:1058`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:1086`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1481`): `next`
-  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:210`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:1069`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:1097`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1507`): `next`
+  - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:233`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 48
+- Test đơn vị trong module (`#[test]`): 54
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
@@ -461,6 +461,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/clip_ref.rs` (test-only): Tham chiếu CPU của clip bo góc (WP-CLIP c0, `changes/WP-CLIP.md` 3.2, 3.3; chỉ test, không thuộc API, không gọi mã vẽ của engine).
   - `src/graphics/clip_ref/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/effect.rs`: Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`). Bộ lọc nội dung của lớp (`Effect`: `Blur`, `DropShadow`, WP-BLUR) chưa công khai: mới có kiểu dữ liệu và luật danh sách.
+  - `src/graphics/effect/entry.rs`: Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện chỉ có [`BackdropFilter`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
   - `src/graphics/glass_ref.rs` (test-only): Tham chiếu CPU của vật liệu kính (WP-GLASS `gl1`, `changes/WP-GLASS.md` A.3, C.6–C.8; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch và ADR 0019 (QĐ-3, QĐ-5, QĐ-6).
   - `src/graphics/glass_ref/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/golden_cpu.rs` (test-only): Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU. Ảnh gradient đã là đích của bộ vẽ GPU (`tests/offscreen/paint.rs` dựng lại tám ô bằng `RectPrimitive::with_paint`); ảnh path chờ phần GPU của E5.4. Test này khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
@@ -487,6 +488,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - mod: `effect` [L3](../crates/macon-engine/src/graphics/mod.rs#L3), `gradient` [L4](../crates/macon-engine/src/graphics/mod.rs#L4), `image` [L5](../crates/macon-engine/src/graphics/mod.rs#L5), `msaa` [L6](../crates/macon-engine/src/graphics/mod.rs#L6), `path` [L7](../crates/macon-engine/src/graphics/mod.rs#L7), `texture` [L11](../crates/macon-engine/src/graphics/mod.rs#L11)
 - Phương thức (`impl Type`):
   - `BoxShadow` (`src/graphics/effect.rs:99`): `new` L101, `css` L112, `with_spread` L124
+  - `BackdropFilter` (`src/graphics/effect/entry.rs:63`): `new` L65, `css` L79, `with_saturation` L85, `with_brightness` L92, `with_tint` L99, `with_fallback` L106, `effective_fallback` L112
   - `GradientStop` (`src/graphics/gradient.rs:45`): `new` L47
   - `LinearGradient` (`src/graphics/gradient.rs:193`): `new` L196, `start` L222, `end` L227, `stops` L232, `spread` L237, `interpolation` L242, `sample` L261
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
@@ -496,8 +498,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Path` (`src/graphics/path.rs:403`): `segment_count` L405
   - `StrokeStyle` (`src/graphics/path.rs:902`): `new` L906, `with_join` L922, `with_cap` L929, `with_miter_limit` L935
 - `impl Trait for Type`:
-  - `From<Blur> for Effect` (`src/graphics/effect.rs:207`): `from`
-  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:213`): `from`
+  - `From<Blur> for Effect` (`src/graphics/effect.rs:211`): `from`
+  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:217`): `from`
+  - `From<Effect> for EffectEntry` (`src/graphics/effect/entry.rs:168`): `from`
+  - `From<BackdropFilter> for EffectEntry` (`src/graphics/effect/entry.rs:174`): `from`
   - `From<Color> for Paint` (`src/graphics/gradient.rs:369`): `from`
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
@@ -512,7 +516,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 336
+- Test đơn vị trong module (`#[test]`): 338
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 12 test)

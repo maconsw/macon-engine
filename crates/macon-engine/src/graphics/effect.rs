@@ -138,6 +138,10 @@ impl BoxShadow {
     }
 }
 
+mod entry;
+
+pub(crate) use entry::{BackdropFilter, EffectEntry, EffectList};
+
 /// Số bộ lọc nội dung tối đa trong danh sách hiệu ứng của một lớp (ADR 0019 QĐ-6, đề xuất Q17). `Backdrop` và
 /// `Refraction` không tính vào trần này.
 pub(crate) const MAX_EFFECTS_PER_LAYER: usize = 4;
@@ -297,8 +301,7 @@ pub(crate) enum EffectKind {
     Blur,
     /// [`DropShadow`].
     DropShadow,
-    /// Bộ lọc nền (WP-BACKDROP).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`BackdropFilter`], chưa ở [`Effect`].
     Backdrop,
     /// Ma trận màu (WP-GLASS).
     #[cfg_attr(not(test), allow(dead_code))]

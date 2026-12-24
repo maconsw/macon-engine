@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use super::LayerPrimitive;
+use super::{LayerPrimitive, LayerShape};
 use crate::display_list::{DisplayList, Primitive};
 use crate::error::Error;
-use crate::geometry::{Color, Point};
+use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::{
-    Blur, DropShadow, Effect, MAX_EFFECT_SIGMA_DP, MAX_EFFECTS_PER_LAYER,
+    BackdropFilter, Blur, DropShadow, Effect, EffectEntry, EffectList, MAX_EFFECT_SIGMA_DP,
+    MAX_EFFECTS_PER_LAYER,
 };
 
 const RED: Color = Color::new(1.0, 0.0, 0.0, 0.5);
@@ -141,6 +142,151 @@ fn with_effects_replaces_list() {
     let none = two.with_effects([]).expect("rỗng");
     assert!(none.effects().is_empty());
     assert_eq!(none, l);
+}
+
+/// Lớp rỗng có hình: điều kiện của `Backdrop`.
+fn shaped() -> LayerPrimitive {
+    let rect = Rect::new(Point::new(0.0, 0.0), Size::new(10.0, 10.0));
+    layer().with_shape(LayerShape::rounded_rect(rect, 2.0).expect("hình"))
+}
+
+/// I-K18: `effects()` là dãy con các `Effect`, `effect_entries()` đủ danh sách; `==` so cả phần chưa công khai.
+#[test]
+fn effect_entry_projection() {
+    let build = |sigma: f32| {
+        shaped()
+            .with_effect_entries([
+                blur(1.0).into(),
+                BackdropFilter::new(sigma).into(),
+                shadow(RED).into(),
+            ])
+            .expect("ba hiệu ứng")
+    };
+    let l = build(8.0);
+    assert_eq!(l.effects(), [blur(1.0), shadow(RED)]);
+    assert_eq!(
+        l.effect_entries(),
+        [
+            EffectEntry::from(blur(1.0)),
+            BackdropFilter::new(8.0).into(),
+            shadow(RED).into(),
+        ]
+    );
+    assert_eq!(l.backdrop(), Some(&BackdropFilter::new(8.0)));
+    assert_eq!(l, build(8.0));
+    assert_ne!(l, build(9.0), "chỉ khác Backdrop");
+    let public = shaped()
+        .with_effects([blur(1.0), shadow(RED)])
+        .expect("công khai");
+    assert_ne!(l, public, "có và không Backdrop");
+    assert_eq!(public.effects(), [blur(1.0), shadow(RED)]);
+    let wrapped: Vec<EffectEntry> = public.effects().iter().map(|e| (*e).into()).collect();
+    assert_eq!(public.effect_entries(), wrapped);
+    assert_eq!(public.backdrop(), None);
+}
+
+/// X2 (phần `Backdrop`): hai `Backdrop`, `Backdrop` trên lớp không hình; `Backdrop` không tính vào trần bộ lọc.
+#[test]
+fn with_effect_entries_backdrop_errors() {
+    let glass = EffectEntry::from(BackdropFilter::new(8.0));
+    for (case, result, reason) in [
+        (
+            "hai Backdrop",
+            shaped().with_effect_entries([glass, blur(1.0).into(), glass]),
+            "more than one Backdrop",
+        ),
+        (
+            "không hình",
+            layer().with_effect_entries([glass]),
+            "needs a layer shape",
+        ),
+    ] {
+        match result {
+            Err(Error::InvalidEffect(detail)) => {
+                assert!(detail.contains(reason), "{case}: {detail}");
+            }
+            other => panic!("{case}: {other:?}"),
+        }
+    }
+    let mut full = vec![EffectEntry::from(blur(1.0)); MAX_EFFECTS_PER_LAYER];
+    full.push(glass);
+    let l = shaped()
+        .with_effect_entries(full)
+        .expect("bốn bộ lọc và nền");
+    assert_eq!(l.effect_entries().len(), 5);
+}
+
+/// Q-K2: `tint` (bốn kênh) và RGB của `fallback` không hữu hạn bị từ chối. Kênh hữu hạn ngoài `[0, 1]` giữ đúng bit.
+#[test]
+fn with_effect_entries_rejects_non_finite_backdrop_color() {
+    let store = |filter: BackdropFilter| shaped().with_effect_entries([filter.into()]);
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let tints = (0..4).map(|c| BackdropFilter::new(8.0).with_tint(with_channel(c, value)));
+        let fallbacks = (0..3).map(|c| {
+            let mut filter = BackdropFilter::new(8.0);
+            filter.fallback = Some(with_channel(c, value));
+            filter
+        });
+        for filter in tints.chain(fallbacks) {
+            match store(filter) {
+                Err(Error::InvalidEffect(detail)) => {
+                    assert!(detail.contains("color"), "{detail}");
+                }
+                other => panic!("{filter:?}: {other:?}"),
+            }
+        }
+    }
+    for channel in 0..4 {
+        for value in [-0.0, -0.5, 1.5] {
+            let tint = with_channel(channel, value);
+            let l = store(BackdropFilter::new(8.0).with_tint(tint)).expect("hữu hạn");
+            assert_eq!(bits(l.backdrop().expect("có").tint), bits(tint));
+            assert_eq!(l, l.clone());
+        }
+    }
+}
+
+/// X4, I-K15: trường gán thẳng được kẹp lại lúc lưu; alpha của `fallback` luôn thành 1, kể cả từ NaN.
+#[test]
+fn with_effect_entries_forces_fallback_alpha() {
+    for alpha in [0.0, 0.3, f32::NAN, f32::INFINITY] {
+        let mut raw = BackdropFilter::new(8.0);
+        raw.fallback = Some(with_channel(3, alpha));
+        raw.sigma = f32::NAN;
+        raw.saturation = f32::NAN;
+        raw.brightness = f32::INFINITY;
+        raw.noise = f32::NAN;
+        raw.highlight = 7.0;
+        let l = shaped()
+            .with_effect_entries([raw.into()])
+            .expect("kẹp, không lỗi");
+        let stored = l.backdrop().expect("có");
+        assert_eq!(stored.fallback, Some(with_channel(3, 1.0)), "{alpha}");
+        assert_eq!(
+            [stored.sigma, stored.saturation, stored.brightness],
+            [0.0, 1.0, 4.0]
+        );
+        assert_eq!([stored.noise, stored.highlight], [0.0, 1.0]);
+        assert_eq!(l, l.clone());
+    }
+}
+
+/// WP-BACKDROP 3.1, bảng `effect_ram` mốc `bk2` (cận đăng ký trước, không nới ở đây): cỡ kiểu và byte cấp cho danh sách
+/// dài nhất, gồm đầu `Arc`.
+#[test]
+fn effect_list_stays_within_the_registered_memory() {
+    use std::mem::size_of;
+    let (effect, entry, list) = (
+        size_of::<Effect>(),
+        size_of::<EffectEntry>(),
+        size_of::<EffectList>(),
+    );
+    let bytes = 2 * size_of::<usize>() + list + 5 * entry + MAX_EFFECTS_PER_LAYER * effect;
+    eprintln!(
+        "MEASURED size_of: Effect {effect} B, EffectEntry {entry} B, EffectList {list} B, LayerPrimitive {} B; mỗi lớp {bytes} B",
+        size_of::<LayerPrimitive>()
+    );
+    assert!(effect <= 32 && entry <= 60 && bytes <= 492);
 }
 
 /// `==` của lớp và của display list gồm hiệu ứng: tham số, số phần tử và thứ tự.
