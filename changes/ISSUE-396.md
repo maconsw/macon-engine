@@ -67,5 +67,11 @@ quyết định phần quét font.
 
 ## 4. `#[deprecated]` cho `TextStyle::family` và `wrapped`
 
-Chưa gắn. macon-ui (bản làm việc ngày 2026-12-24) còn 19 chỗ gọi `.family(` hoặc `.wrapped(`: `src/layouts.rs` 15, `src/themes.rs` 1,
-`tests/engine_contract.rs` 3. Gắn sau khi macon-ui chuyển sang `with_family`/`with_max_width`.
+Chưa gắn. `main` của macon-ui (2026-12-24) còn một chỗ gọi `.family(`: `crates/macon-ui/src/widgets/tabs.rs`. Gắn sau khi chỗ đó và các
+ứng dụng dùng engine đã chuyển (ADR 0016 QĐ-12).
+
+## Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)
+
+- `TextAlign` làm trước, `TextDirection` sau, khi cosmic-text nhận mức đoạn. Cả hai trái mục "Phi mục tiêu" của ADR 0016, nên cần PR ADR
+  riêng do chủ dự án duyệt trước khi viết mã.
+- COLR v1: để sau, khi hỗ trợ Linux; đổi đường rasterize nên cũng cần ADR. SVG: không làm.
