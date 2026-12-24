@@ -1698,7 +1698,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 180,
+          "line": 183,
           "name": "non_test_lines",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1706,7 +1706,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 70,
+          "line": 72,
           "name": "damage_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1714,7 +1714,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 80,
+          "line": 83,
           "name": "frame_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1722,7 +1722,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 94,
+          "line": 97,
           "name": "msaa_probe_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1730,7 +1730,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 128,
+          "line": 131,
           "name": "AdmitItem",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1738,7 +1738,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "Card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1746,7 +1746,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "CreateError",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1754,7 +1754,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 148,
+          "line": 151,
           "name": "FRAME_TESSELLATION_UNITS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1762,7 +1762,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "Fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1770,7 +1770,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "FaultPoint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1778,7 +1778,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 134,
+          "line": 137,
           "name": "Gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1786,7 +1786,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "MAX_CHAIN_RESTARTS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1794,7 +1794,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 153,
+          "line": 156,
           "name": "MAX_FRAME_RETRIES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1802,7 +1802,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "MAX_PENDING_UPLOAD_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1810,7 +1810,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "MSAA_SAMPLES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1818,7 +1818,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "MUTATION",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1826,7 +1826,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "Mutation",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1834,7 +1834,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 175,
+          "line": 178,
           "name": "Observed",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1842,7 +1842,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 147,
+          "line": 150,
           "name": "PaintFallback",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1850,7 +1850,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "PathCaps",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1858,7 +1858,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "PathCounters",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1866,7 +1866,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 136,
+          "line": 139,
           "name": "PlanFault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1874,7 +1874,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 155,
+          "line": 158,
           "name": "REFUSE_DROP",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1882,7 +1882,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "RETRY_AFTER_FRAMES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1890,7 +1890,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "Released",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1898,7 +1898,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "Renderer",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1906,7 +1906,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "SCENE_TARGET_NAME",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1914,7 +1914,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "TargetDesc",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1922,7 +1922,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "TargetUsage",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1930,7 +1930,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 130,
+          "line": 133,
           "name": "admit_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1938,7 +1938,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 132,
+          "line": 135,
           "name": "admit_probe",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1946,7 +1946,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "arm_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1954,7 +1954,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "check_card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1962,7 +1962,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 170,
+          "line": 173,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1970,7 +1970,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 137,
+          "line": 140,
           "name": "drawn_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1978,7 +1978,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "effective_tolerance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1986,7 +1986,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 142,
+          "line": 145,
           "name": "lock_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1994,7 +1994,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 137,
+          "line": 140,
           "name": "offscreen_result",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2002,7 +2002,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "panic_text",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2010,7 +2010,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "presented_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2018,7 +2018,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 153,
+          "line": 156,
           "name": "recovery_after",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2026,7 +2026,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 173,
+          "line": 176,
           "name": "require_msaa",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2034,7 +2034,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "retained_mutated",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2042,7 +2042,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "safe_to_drop",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2050,7 +2050,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "scene_drop_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2058,7 +2058,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "scene_select_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2066,7 +2066,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "set_destroy_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2074,7 +2074,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "set_lock_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2082,7 +2082,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 164,
+          "line": 167,
           "name": "set_reserve_first",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2090,7 +2090,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 136,
+          "line": 139,
           "name": "set_test_blit_tint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2098,7 +2098,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 168,
+          "line": 171,
           "name": "shadow_model",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2106,7 +2106,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "surface_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2114,7 +2114,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "surface_failure_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2122,7 +2122,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "test_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2130,7 +2130,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "test_watchdog",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2138,7 +2138,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 133,
+          "line": 136,
           "name": "wgpu_instance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2146,7 +2146,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "write_mesh",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2186,6 +2186,7 @@
         "`plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.",
         "`samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp attachment lỗi.",
         "`layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.",
+        "`effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật (`B_eff`, ADR 0019 8.2).",
         "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
         "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
         "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
@@ -2288,6 +2289,8 @@
             "src/gpu/samples.rs",
             "src/gpu/samples/tests.rs",
             "src/gpu/targets.rs",
+            "src/gpu/targets/alias.rs",
+            "src/gpu/targets/alias/tests.rs",
             "src/gpu/targets/book.rs",
             "src/gpu/targets/tests.rs",
             "src/gpu/window_msaa_tests.rs",
@@ -2308,6 +2311,8 @@
         },
         {
           "files": [
+            "src/gpu/effect_budget.rs",
+            "src/gpu/effect_budget/tests.rs",
             "src/gpu/layer_bounds.rs",
             "src/gpu/layer_bounds/effect_tests.rs",
             "src/gpu/layer_decide.rs",
@@ -2534,6 +2539,20 @@
         {
           "class": "production",
           "declared": true,
+          "doc": "Ngân sách hiệu dụng `B_eff` của target hiệu ứng sau OOM thật (WP-LAYER b10, `changes/WP-LAYER.md` 3.11; ADR 0019 8.2): máy trạng thái Bình thường → Hạ sau OOM thật → Phục hồi, nhãn ngân sách của khung và quy tắc xét kết quả tới muộn.",
+          "doc_items": [],
+          "path": "src/gpu/effect_budget.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test X18 (ADR 0019 mục 8) chạy được trên mô hình, không cần bộ vẽ: (1)–(4), phần thứ tự tới của (6) gồm T1–T9, và mô hình ngẫu nhiên (8). Phần cần khung thật để lại cho bước nối: (5) không thu hồi target đang pin, (7) offscreen, và vế \"từ chối của sổ, `held_over_budget`\" của (4) (người gọi không báo chúng cho máy). Kit đột biến (9): `changes/WP-LAYER-b10/mut.py`.",
+          "doc_items": [],
+          "path": "src/gpu/effect_budget/tests.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
           "doc": "Vẽ pass hiệu ứng của kế hoạch khung (WP-BLUR 3.7): tham số mỗi pass, bố trí ô uniform U-B, pipeline tạo lười, và encode một `PassWork::Effect`. Danh sách pass: `gpu/effect_passes.rs`; shader: `gpu/effect.wgsl`.",
           "doc_items": [],
           "path": "src/gpu/effect_draw.rs"
@@ -2713,6 +2732,7 @@
             "`plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.",
             "`samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp attachment lỗi.",
             "`layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.",
+            "`effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật (`B_eff`, ADR 0019 8.2).",
             "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
             "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
             "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
@@ -2771,7 +2791,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11 và K13 của WP-MSAA 3.4; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).",
+          "doc": "Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11 và K13 của WP-MSAA 3.4, K14 của ADR 0020, K15 của WP-LAYER-POOL), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).",
           "doc_items": [],
           "path": "src/gpu/plan.rs"
         },
@@ -2914,6 +2934,20 @@
           "doc": "Pool target của bộ vẽ (ADR 0015 QĐ-7, WP-RT1 3.2): `TargetPool` giữ texture, view và bind group của từng ô cùng pipeline ghép viewport; sổ thuần CPU (`book`) quyết ô nào được cấp, giữ hay thả. Thay `ViewportPool` (RT1-b bước b2). Từ bước b4, render target bền vững `R` cũng là một ô của pool: ô bền `TargetOwner::Scene` (3.9), do `Retained` quyết sống chết; pool giữ texture của nó và đếm byte của nó đúng một lần (B-1).",
           "doc_items": [],
           "path": "src/gpu/targets.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Gán ô vật lý cho target tạm theo khoảng sống trong khung (WP-LAYER-POOL 3.2.2, pha 2 của A1; issue #174).",
+          "doc_items": [],
+          "path": "src/gpu/targets/alias.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của phép gán ô (WP-LAYER-POOL pa1): so với mô hình tính thẳng từ cây (bản Rust của `changes/WP-LAYER-POOL-model/pool_model.py`, thứ tự \"single\"), không gọi `alias.rs` hay `FramePlan` trong mô hình.",
+          "doc_items": [],
+          "path": "src/gpu/targets/alias/tests.rs"
         },
         {
           "class": "production",
@@ -3994,6 +4028,80 @@
         {
           "class": "production",
           "impl": "inherent",
+          "line": 47,
+          "methods": [
+            {
+              "class": "production",
+              "line": 49,
+              "name": "budget",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 54,
+              "name": "is_probe",
+              "vis": "pub(crate)"
+            }
+          ],
+          "path": "src/gpu/effect_budget.rs",
+          "trait": null,
+          "type": "BudgetLabel"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 114,
+          "methods": [
+            {
+              "class": "production",
+              "line": 118,
+              "name": "plan",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 141,
+              "name": "settle",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 209,
+              "name": "device_lost",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 223,
+              "name": "outside_budget_changed",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 228,
+              "name": "next_retry_at",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 250,
+              "name": "generation",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 255,
+              "name": "counters",
+              "vis": "pub(crate)"
+            }
+          ],
+          "path": "src/gpu/effect_budget.rs",
+          "trait": null,
+          "type": "EffectBudget"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
           "line": 268,
           "methods": [
             {
@@ -4782,73 +4890,79 @@
             },
             {
               "class": "production",
-              "line": 379,
+              "line": 378,
               "name": "declare",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 400,
+              "line": 396,
               "name": "push",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 401,
               "name": "passes",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 411,
+              "line": 407,
               "name": "passes_mut",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 416,
+              "line": 412,
               "name": "transients",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 424,
+              "line": 420,
               "name": "viewport",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 444,
+              "line": 440,
               "name": "node",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 476,
+              "line": 472,
               "name": "tree",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 545,
+              "line": 541,
               "name": "draw_last_through",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 553,
+              "line": 549,
               "name": "root_samples",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 570,
+              "line": 566,
               "name": "root",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 625,
+              "line": 619,
+              "name": "spans",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 654,
               "name": "validate",
               "vis": "pub(crate)"
             }
@@ -4860,11 +4974,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 961,
+          "line": 987,
           "methods": [
             {
               "class": "production",
-              "line": 963,
+              "line": 989,
               "name": "step",
               "vis": "pub(crate)"
             }
@@ -5492,203 +5606,203 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 105,
+          "line": 106,
           "methods": [
             {
               "class": "production",
-              "line": 108,
+              "line": 109,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 137,
+              "line": 138,
               "name": "ensure_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 153,
+              "line": 154,
               "name": "msaa_desc",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 164,
+              "line": 165,
               "name": "attach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 182,
               "name": "detach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 187,
+              "line": 188,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 197,
+              "line": 198,
               "name": "acquire",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 220,
+              "line": 221,
               "name": "ensure_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 253,
+              "line": 254,
               "name": "drop_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 262,
+              "line": 263,
               "name": "scene_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 274,
+              "line": 275,
               "name": "scene_view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 280,
+              "line": 281,
               "name": "copy_scene_to",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 396,
+              "line": 397,
               "name": "release_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 406,
               "name": "release_next_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 413,
+              "line": 414,
               "name": "idle_reclaimable",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 418,
+              "line": 419,
               "name": "release_idle_msaa",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 428,
+              "line": 429,
               "name": "unreserve_msaa",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 436,
+              "line": 437,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 448,
+              "line": 449,
               "name": "fit_to_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 454,
+              "line": 455,
               "name": "idle_deadline",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 460,
+              "line": 461,
               "name": "over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 465,
+              "line": 466,
               "name": "format",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 472,
+              "line": 473,
               "name": "set_transient_attachments",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 478,
+              "line": 479,
               "name": "slot_of",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 488,
+              "line": 489,
               "name": "output",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 493,
+              "line": 494,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 498,
+              "line": 499,
               "name": "bytes_transient",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 503,
+              "line": 504,
               "name": "viewport_count",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 508,
+              "line": 509,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 513,
+              "line": 514,
               "name": "viewport_created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 518,
+              "line": 519,
               "name": "book",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 530,
+              "line": 531,
               "name": "view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 535,
+              "line": 536,
               "name": "bind_group",
               "vis": "pub(crate)"
             }
@@ -7071,7 +7185,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 567
+        "unit": 594
       },
       "used_by": [
         "offscreen",
@@ -14204,7 +14318,7 @@
         {
           "class": "production",
           "item": "TargetPool::ensure_pipeline",
-          "line": 144,
+          "line": 145,
           "module": "gpu",
           "path": "src/gpu/targets.rs"
         },
@@ -14657,7 +14771,7 @@
       ]
     }
   ],
-  "src_tests": 1921,
+  "src_tests": 1948,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
