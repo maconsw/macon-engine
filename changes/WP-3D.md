@@ -233,3 +233,60 @@ Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh m�
 
 Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
 `scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
+
+## 11. Kiểu của mục 9, chưa công khai (bước 8, phần không cần S1)
+
+`graphics/scene3d.rs`, đều `pub(crate)` và chỉ biên dịch trong test. S1 vẫn chờ chủ dự án: `Primitive`, `Error`, `Diagnostics` không đổi,
+`glam` vẫn ở `[dev-dependencies]`.
+
+- Đã có từ trước, dùng lại: `MeshData` và phép kiểm của nó, phép chiếu `Camera`, `usable_model`.
+- Chuyển từ `gpu/meshes.rs` sang: `MeshHandle`, `MeshStatus`, `MeshFailure`. Thêm `MeshStatus::Pending`; kho vẽ lưới `Pending` như lưới `Ready` (S3).
+- Mới: `Camera3d`, `Light3d`, `Object3d`, `Scene3dPrimitive`. Mỗi kiểu có một hàm nội bộ trả dữ liệu cho bộ vẽ; quy tắc về dữ liệu xấu nằm ở đó:
+
+| Dữ liệu | Kết quả |
+|---|---|
+| `Camera3d`: tham số không cho phép chiếu | Lỗi ngay ở `new`, nêu tham số nào sai |
+| `Light3d`: `diffuse`, `ambient` âm hoặc không hữu hạn | Tính là 0, từng số riêng |
+| `Light3d`: `to_light` không hữu hạn hoặc dài 0 | Chỉ còn ánh sáng nền (đề xuất; mục 9 chưa nêu) |
+| `Object3d`: ma trận không hữu hạn hoặc hàng cuối khác (0, 0, 0, 1) | Bỏ vật và đếm (ADR 0020 QĐ-7) |
+| `Object3d`: ma trận suy biến hoặc soi gương | Hợp lệ (ADR 0020 QĐ-2) |
+
+**Lệch chữ ký mục 9, có chủ đích:** `MeshData::new` trả `MeshError`, `Camera3d::new` trả `CameraError`, không phải `Error`, vì `Error::InvalidScene` là API
+công khai còn chờ duyệt. Đề xuất khi mở: đổi kiểu trả về thành `Error` và bọc chuỗi của hai lỗi này; chuỗi đã bắt đầu bằng "mesh" hoặc "camera".
+
+Việc 1 của bước 8 vì vậy còn: đổi `pub(crate)` thành `pub`, đổi kiểu lỗi, chuyển `glam`. Đổi `Color` sang tuyến tính làm khi nối vào bộ vẽ (việc 3),
+bằng hàm `gpu` đang dùng cho 2D.
+
+## 12. Nội dung đề nghị cho PR ADR riêng: ngoại lệ của ADR 0015 QĐ-10
+
+Chưa sửa ADR nào. PR này chờ chủ dự án duyệt, và phải vào trước khi nối pass 3D vào khung (việc 3 của bước 8).
+
+**Mâu thuẫn.** ADR 0015 QĐ-10, gạch "MSAA", ghi: "Ở `Off` và `X4`, mọi pass vẽ hình của một khung cùng số mẫu". ADR 0020 QĐ-6 cho ô 3D hạ về 1 mẫu khi thiếu
+chỗ, và `SceneCell::fit` (mục 10) chọn số mẫu cho từng ô. Ở `X4`, một khung vì vậy có thể có ô 3D 1 mẫu cạnh pass 2D 4 mẫu. Chiều ngược lại cũng có thể: `fit`
+chạy trước phép chọn số mẫu của khung 2D, nên ô 3D giữ 4 mẫu mà phần 2D phải về 1.
+
+**Câu đề nghị thêm vào cuối gạch "MSAA" của ADR 0015 QĐ-10:**
+
+> **Ngoại lệ, pass 3D (ADR 0020 QĐ-6):** ở `X4` và `Auto`, mỗi ô `Scene3d` xin 4 mẫu, thiếu chỗ thì 1, độc lập với pass 2D và với ô 3D khác. Ở `Off`, ô 3D luôn 1 mẫu.
+> Luật "cùng số mẫu" vẫn áp cho mọi pass vẽ hình 2D của khung. Trong một pass 3D, attachment màu, depth và pipeline vẫn phải cùng số mẫu (K14).
+
+**Vì sao chấp nhận được**
+
+- Ô 3D vẽ vào target riêng và luôn trả ảnh 1 mẫu; lớp cha chỉ ghép ảnh đó. Không pass nào đọc target nhiều mẫu của pass khác, nên lệch số mẫu không
+  làm sai kế hoạch khung: luật K kiểm số mẫu trong từng pass, không so giữa các pass.
+- Ô 3D ở 4 mẫu tốn 36 byte mỗi pixel, ở 1 mẫu tốn 8. Bắt cả khung cùng số mẫu thì một ô 3D lớn kéo mọi path 2D về 1 mẫu, hoặc bị bỏ dù còn đủ chỗ cho 1 mẫu.
+- Cái giá: mép của ô bị hạ có răng cưa cạnh nội dung 2D mịn. Ứng dụng biết qua `effects_degraded`.
+
+**Các chỗ khác của ADR 0015 cần nói rõ trong cùng PR**
+
+| Chỗ | Đề nghị |
+|---|---|
+| QĐ-10, "MSAA và vẽ một phần": "MSAA bật" xét theo pass gốc | Giữ nguyên. Số mẫu của ô 3D không tính vào phép xét này: ô 3D là khối nguyên với damage (ADR 0020 QĐ-8) và được ghép như ảnh |
+| QĐ-10, câu nói `Auto` chưa có mã | Sửa: `Msaa::Auto` đã có mã; với ô 3D nó xin 4 mẫu như `X4` |
+| QĐ-3, hàng `MsaaAttachment`: thiếu chỗ thì "khung đó vẽ 1 mẫu"; QĐ-4 bước 5 | Nói rõ hai câu này là của phần 2D; ô 3D hạ riêng từng ô, theo thang ở mục 10 |
+| QĐ-15, chất lượng thực tế và lịch thử lại | Ô 3D bị hạ mẫu hoặc bị bỏ phải được ghi như phần tử thiếu chất lượng, để được thử lại khi ngân sách đổi. Nếu không, cảnh đứng yên giữ ảnh 1 mẫu mãi |
+
+**Phương án khác.** (B) Hạ cả khung về 1 mẫu khi một ô 3D thiếu chỗ: giữ được luật cũ, nhưng 2D xấu đi vì 3D. (C) Bỏ ô 3D thay vì hạ mẫu: giữ được luật cũ,
+nhưng trái ADR 0020 QĐ-6 và mất cả cảnh. Đề nghị chọn ngoại lệ ở trên.
+
+**Dòng lịch sử đề nghị cho ADR 0015:** "sửa N: QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi."

@@ -63,6 +63,8 @@ mod backdrop_pass;
 mod backdrop_plan;
 mod backend;
 mod batch;
+#[cfg(test)]
+pub(crate) use batch::MAPPED_BYTES;
 mod blur_plan;
 mod clip;
 mod context;
