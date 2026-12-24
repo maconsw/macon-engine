@@ -2,7 +2,8 @@
 # Chạy kit A/B ảnh từ gốc một cây do prepare_ab.sh dựng, trên home1. Hai cây chạy nối tiếp, một tiến trình GPU mỗi lúc.
 #   MODE=ab (mặc định): vẽ mọi cảnh ở A rồi B, so bằng `compare.py ab`.
 #   MODE=build: chỉ biên dịch bản test của hai cây.          MODE=list: chỉ số 50 ca gradient của S-Q10 (CPU).
-#   MODE=register: `H`, `D` của các cảnh S-Q10 ở cây B (dán đầu ra vào sq10_levels.txt, commit trước lượt quét đầu tiên).
+#   MODE=register: SHA của cây B và `H`, `D` của các cảnh S-Q10 ở cây đó (dán mọi dòng `SQ10_` vào sq10_levels.txt, commit
+#                 trước lượt quét đầu tiên; MODE=sweep từ chối mức của cây B khác).
 #   MODE=sweep: quét S-Q10 ở A rồi B với sq10_levels.txt, so bằng `compare.py sweep`.
 set -euo pipefail
 kit=changes/WP-PATH-PERF2-ab
@@ -27,7 +28,7 @@ case $MODE in
     done
     ;;
   list) run B path_ab_list; grep "^SQ10_CASE" "$top/target/ab/B/path_ab_list.log" ;;
-  register) run B path_ab_register; grep "^SQ10_LEVEL" "$top/target/ab/B/path_ab_register.log" ;;
+  register) run B path_ab_register; echo "SQ10_B $(sed -n "s/^b=//p" .bench/ab)"; grep "^SQ10_LEVEL" "$top/target/ab/B/path_ab_register.log" ;;
   ab)
     [ ! -e target/ab ] || { echo "target/ab đã có: dựng cây mới cho mỗi lượt"; exit 3; }
     run A path_ab_run
@@ -35,7 +36,7 @@ case $MODE in
     python3 -B "$kit/compare.py" ab "$(sed -n "s/^row=//p" .bench/ab)" target/ab/A target/ab/B
     ;;
   sweep)
-    grep -q "^SQ10_LEVELS done" "$kit/sq10_levels.txt" || { echo "sq10_levels.txt chưa đăng ký H, D"; exit 3; }
+    python3 -B "$kit/compare.py" levels "$kit/sq10_levels.txt" .bench/ab
     run A path_ab_sweep
     run B path_ab_sweep
     python3 -B "$kit/compare.py" sweep target/ab/A target/ab/B

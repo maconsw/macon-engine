@@ -1999,8 +1999,9 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
     gian của lượt thử không dùng):
     1. `bash changes/WP-PATH-PERF2-ab/prepare_ab.sh trial <ra1> $B0 $B0`, rồi `remote-check.sh <ra1> <tên>
        "bash changes/WP-PATH-PERF2-ab/run_ab.sh"`: phải 0 chỗ lệch ở hàng f0.
-    2. Cùng cây: `"MODE=register bash changes/WP-PATH-PERF2-ab/run_ab.sh"`; commit các dòng `SQ10_LEVEL` và
-       `SQ10_LEVELS done` thành `changes/WP-PATH-PERF2-ab/sq10_levels.txt` (`H`, `D`; ghim B1 thì in lại).
+    2. Cùng cây: `"MODE=register bash changes/WP-PATH-PERF2-ab/run_ab.sh"`; commit dòng `SQ10_B`, các dòng `SQ10_LEVEL` và
+       `SQ10_LEVELS done` thành `changes/WP-PATH-PERF2-ab/sq10_levels.txt` (SHA của B, `H`, `D`; ghim B1 thì in lại:
+       `MODE=sweep` từ chối mức của cây B khác).
     3. `bash changes/WP-PATH-PERF2-perf/prepare.sh trial <ra2> $H $B0`, rồi `"ROUNDS=2 bash
        changes/WP-PATH-PERF2-perf/run.sh"`: bộ đếm phải đúng bảng 7.4.
     4. `bash changes/WP-PATH-PERF2-perf/prepare.sh probe <ra3> $H`, rồi `"MODE=probe ROUNDS=1 bash

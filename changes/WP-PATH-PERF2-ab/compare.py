@@ -2,6 +2,7 @@
 
   compare.py ab <hàng> <thư mục A> <thư mục B>     hàng: f0, f2, lone (cây f3) hay store (cây f4) của bảng kỳ vọng 6.2
   compare.py sweep <thư mục A> <thư mục B>         `R`, `B`, `N` từng cảnh và điều kiện mở WP
+  compare.py levels <sq10_levels.txt> <.bench/ab>  mức S-Q10 đã đăng ký đủ và đúng SHA của cây B
 Mã thoát: 0 đúng kỳ vọng (sweep: chưa chạm ngưỡng), 1 lệch (sweep: chạm ngưỡng), 2 dữ liệu thiếu hay sai.
 
 Kỳ vọng đăng ký trước mọi lượt chạy; lệch thì dừng và báo PM, không sửa bảng. Một chỗ làm rõ so với 6.2: bộ sinh b7 cố ý
@@ -208,6 +209,22 @@ def sweep_report(counts):
     return 1 if why else 0
 
 
+def check_levels(levels, ab):
+    """`sq10_levels.txt` đã đăng ký đủ, và `H`, `D` trong đó đọc ở đúng cây B của `.bench/ab`."""
+    try:
+        with open(levels, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        with open(ab, encoding="utf-8") as f:
+            b = dict(line.split("=", 1) for line in f.read().splitlines())["b"]
+    except (OSError, ValueError, KeyError) as e:
+        raise DataError(f"{levels}, {ab}: {e!r}") from None
+    if "SQ10_LEVELS done" not in lines:
+        raise DataError(f"{levels}: chưa đăng ký H, D")
+    got = [line.split(" ", 1)[1] for line in lines if line.startswith("SQ10_B ")]
+    if got != [b]:
+        raise DataError(f"{levels}: mức đăng ký ở cây B {got}, cây B của lượt này là {b}: chạy lại MODE=register")
+
+
 def main(argv):
     try:
         if len(argv) == 4 and argv[0] == "ab":
@@ -218,6 +235,9 @@ def main(argv):
             return 1 if problems else 0
         if len(argv) == 3 and argv[0] == "sweep":
             return sweep_report(tally(load_sweep(argv[1]), load_sweep(argv[2])))
+        if len(argv) == 3 and argv[0] == "levels":
+            check_levels(argv[1], argv[2])
+            return 0
     except DataError as e:
         print(f"compare.py: {e}", file=sys.stderr)
         return 2

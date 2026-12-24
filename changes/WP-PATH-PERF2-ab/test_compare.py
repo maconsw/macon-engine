@@ -1,5 +1,7 @@
 """Test của kit WP-PATH-PERF2-ab: `python -m unittest discover -s changes/WP-PATH-PERF2-ab -p "test_*.py"`."""
+import contextlib
 import copy
+import io
 import json
 import os
 import re
@@ -134,6 +136,29 @@ class Sweep(unittest.TestCase):
                 compare.load_sweep(folder)
 
 
+
+class Levels(unittest.TestCase):
+    B, OLD = "b" * 40, "a" * 40
+
+    def code(self, *lines):
+        with tempfile.TemporaryDirectory() as folder:
+            levels, ab = os.path.join(folder, "sq10_levels.txt"), os.path.join(folder, "ab")
+            with open(levels, "w", encoding="utf-8") as f:
+                f.write("".join(f"{line}\n" for line in lines))
+            with open(ab, "w", encoding="utf-8") as f:
+                f.write(f"row=f2\na={self.OLD}\nb={self.B}\ntools={self.OLD}\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                return compare.main(["levels", levels, ab])
+
+    def test_levels_are_tied_to_the_sha_of_tree_b(self):
+        level, done = "SQ10_LEVEL scene=s h=1 d=2", "SQ10_LEVELS done"
+        self.assertEqual(self.code("# chú thích", f"SQ10_B {self.B}", level, done), 0)
+        self.assertEqual(self.code(f"SQ10_B {self.OLD}", level, done), 2)
+        self.assertEqual(self.code(level, done), 2)
+        self.assertEqual(self.code(f"SQ10_B {self.B}", f"SQ10_B {self.OLD}", level, done), 2)
+        self.assertEqual(self.code(f"SQ10_B {self.B}", level), 2)
+
+
 class Registered(unittest.TestCase):
     def read(self, *parts):
         with open(os.path.join(HERE, *parts), encoding="utf-8") as f:
@@ -147,6 +172,13 @@ class Registered(unittest.TestCase):
         self.assertIn("tập S-Q10 đăng ký 53 cảnh", plan)
         for scene in [*compare.BUDGET_SCENES, "H4", "S1", "H5-culled", "H5-text", "H5-clip"]:
             self.assertIn(f'"{scene}"', driver)
+
+    def test_the_runner_writes_and_checks_the_sha_of_the_levels(self):
+        runner = self.read("run_ab.sh")
+        register = re.search(r"^  register\) (.*)$", runner, re.M).group(1)
+        self.assertIn('echo "SQ10_B $(sed -n "s/^b=//p" .bench/ab)"', register)
+        sweep = runner[runner.index("\n  sweep)"):]
+        self.assertLess(sweep.index('compare.py" levels "$kit/sq10_levels.txt" .bench/ab'), sweep.index("run A"))
 
     def test_hooks_have_the_four_functions(self):
         for name in os.listdir(HERE):
