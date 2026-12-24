@@ -979,7 +979,7 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
 - **Bề rộng khoảng** (mô hình, khoá `interval_rows`; cách chạy như `backdrop_ref/tests.rs`: σ ∈ {0, 4, 12, 24, 48, 128} px,
   bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Cổng dùng số đo trên llvmpipe (11.3): `δ = 0,35`,
   `ε_q = 0,16`. Hai cột còn lại chỉ báo số: `backdrop_ref` (Rust) như hiện tại, và khoảng khi thay `±δ` bằng độ lệch đo
-  được của từng mã (đề xuất ở 11.3, chưa duyệt).
+  được của từng mã (đã bác làm cổng, xem 11.3).
   Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c); năm cảnh
   còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
 
@@ -1309,9 +1309,11 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   `layer_ref::EPS_Q` và `backdrop_ref` (Rust) giữ 0,4.
 - **Kết quả: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
-- **Đề xuất, cần PM hoặc chủ dự án quyết:** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
+- **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
   `±δ` bằng độ lệch đo được của từng mã (`SRGB_DECODE_MEASURED`). Khi đó cảnh (c) rộng 22 mã và mọi cảnh ≤ 24, G-K2 cộng dồn dùng
   được mà không nới ngưỡng. Đổi lại, cổng gắn với đúng phiên bản Mesa đã đo: adapter khác phải đo lại bảng trước khi so.
+  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24; WARP và lavapipe của
+  CI chưa đo. Số 0,16 ở đây là số đo riêng của llvmpipe.
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.
