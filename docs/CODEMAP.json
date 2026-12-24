@@ -10138,7 +10138,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.",
+          "doc": "Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. CI chỉ kiểm biên dịch (`changes/WP-MOBILE.md`).",
           "doc_items": [],
           "path": "src/platform/android.rs"
         },
@@ -10796,7 +10796,7 @@
             "tests": 5
           }
         ],
-        "unit": 212
+        "unit": 215
       },
       "used_by": [],
       "visibility": "pub"
@@ -13448,7 +13448,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 39,
+          "line": 42,
           "name": "TextSystem",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13472,7 +13472,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "DEFAULT_MAX_FONT_BYTES",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13480,7 +13480,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "FontConfig",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13488,7 +13488,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "FontFamily",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13496,7 +13496,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "FontId",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13504,7 +13504,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "FontMode",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13512,7 +13512,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 35,
           "name": "FontStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13520,7 +13520,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 35,
           "name": "FontWeight",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13528,7 +13528,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 34,
           "name": "GlyphReport",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13536,7 +13536,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 26,
+          "line": 30,
           "name": "MAX_FONTS",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13544,7 +13544,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 35,
           "name": "MAX_FONT_DP",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13552,7 +13552,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 31,
           "name": "Span",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13560,7 +13560,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 31,
           "name": "TextLayout",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13568,7 +13568,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 28,
+          "line": 31,
           "name": "TextLayoutError",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13576,7 +13576,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 34,
           "name": "TextStats",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13584,7 +13584,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 32,
+          "line": 35,
           "name": "TextStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13788,59 +13788,59 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 227,
+          "line": 241,
           "methods": [
             {
               "class": "production",
-              "line": 237,
+              "line": 251,
               "name": "load_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 305,
+              "line": 319,
               "name": "system_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 389,
+              "line": 403,
               "name": "is_monospace",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 401,
+              "line": 415,
               "name": "font_by_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 435,
+              "line": 449,
               "name": "set_generic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 471,
+              "line": 485,
               "name": "set_font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 505,
+              "line": 519,
               "name": "font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 511,
+              "line": 525,
               "name": "set_font_byte_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 523,
+              "line": 537,
               "name": "font_byte_budget",
               "vis": "pub"
             }
@@ -13942,23 +13942,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 72,
+          "line": 75,
           "methods": [
             {
               "class": "production",
-              "line": 99,
+              "line": 104,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 122,
+              "line": 134,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 138,
+              "line": 150,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -14338,7 +14338,7 @@
             "tests": 4
           }
         ],
-        "unit": 128
+        "unit": 129
       },
       "used_by": [
         "display_list",
@@ -15255,7 +15255,7 @@
       ]
     }
   ],
-  "src_tests": 2054,
+  "src_tests": 2058,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

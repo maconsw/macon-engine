@@ -1,5 +1,5 @@
 //! Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện.
-//! Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.
+//! Chỉ biên dịch cho Android. CI chỉ kiểm biên dịch (`changes/WP-MOBILE.md`).
 
 use winit::event_loop::EventLoop;
 use winit::platform::android::EventLoopBuilderExtAndroid;
@@ -12,7 +12,9 @@ use crate::runtime::event::{App, WindowConfig};
 pub use winit::platform::android::activity::AndroidApp;
 
 /// **Experimental.** Như [`platform::run`](super::run), cho Android: mở cửa sổ của `NativeActivity` và chạy vòng lặp tới
-/// khi `App` gọi `exit` hoặc cửa sổ đóng. Gọi từ `android_main`, hàm mà ứng dụng (thư viện `cdylib`) xuất ra:
+/// khi `App` gọi `exit` (hoặc engine dừng vì lỗi). Android không gửi `CloseRequested`, và winit 0.30 bỏ qua việc huỷ
+/// `Activity`: xem `docs/SDK.md`, mục Android, về `configChanges` và cách thoát. Gọi từ `android_main`, hàm mà ứng dụng
+/// (thư viện `cdylib`) xuất ra:
 ///
 /// ```ignore
 /// #[unsafe(no_mangle)]
