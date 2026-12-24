@@ -2,11 +2,12 @@
 //! (`changes/WP-T3.md` mục 4.1, H1 và H2). GPU mất thì bộ vẽ được thay theo quy tắc của cửa sổ (`platform/gpu_slot.rs`; ADR 0014
 //! mục 9.13): thả cái cũ TRƯỚC, tạo cái mới SAU, lúc nào thử là việc của [`GpuRecovery`].
 
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
-use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
+use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Card, CreateError, OffscreenConfig, OffscreenRenderer};
 use crate::profile::ProfileLevel;
@@ -44,6 +45,9 @@ pub(super) struct HeadlessResources {
     handover: Handover,
     /// Card của bộ vẽ đã bị `discard` gần nhất.
     pub(super) card: Option<Card>,
+    /// Lỗi mà kịch bản đặt cho các thao tác texture được nhận kế tiếp (`InputScript::with_texture_failure`), cũ trước. Ở đây chứ
+    /// không ở kho texture, vì bộ vẽ được tạo lười và bị thay khi mất GPU.
+    failures: VecDeque<TextureFailure>,
 }
 
 /// Kết quả của [`HeadlessResources::try_restore`].
@@ -76,6 +80,7 @@ impl HeadlessResources {
             recovery: GpuRecovery::default(),
             handover: Handover::default(),
             card: None,
+            failures: VecDeque::new(),
         }
     }
 
@@ -198,6 +203,25 @@ impl HeadlessResources {
         Ok(())
     }
 
+    /// Thao tác texture được nhận kế tiếp, sau các lỗi đã đặt trước, sẽ hỏng với `failure`.
+    pub(super) fn fail_texture(&mut self, failure: TextureFailure) {
+        self.failures.push_back(failure);
+    }
+
+    /// Gọi một thao tác tạo hay cập nhật texture trên bộ vẽ đang có, với hàng đợi lỗi của kịch bản nằm trong kho của nó.
+    fn with_failures<T>(
+        &mut self,
+        call: impl FnOnce(&mut OffscreenRenderer) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let Some(renderer) = &mut self.renderer else {
+            return Err(self.absent());
+        };
+        renderer.swap_texture_failures(&mut self.failures);
+        let result = call(renderer);
+        renderer.swap_texture_failures(&mut self.failures);
+        result
+    }
+
     /// Mức đo của bộ vẽ sẽ tạo.
     pub(super) fn set_profile_level(&mut self, level: ProfileLevel) {
         self.config.profile_level = level;
@@ -291,7 +315,8 @@ fn no_texture_yet() -> Error {
 
 impl ResourceService for HeadlessResources {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        self.renderer_or_create()?.create_texture(image)
+        self.renderer_or_create()?;
+        self.with_failures(|renderer| renderer.create_texture(image))
     }
 
     fn update_texture(
@@ -300,7 +325,7 @@ impl ResourceService for HeadlessResources {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error> {
-        self.existing()?.update_texture(texture, origin, image)
+        self.with_failures(|renderer| renderer.update_texture(texture, origin, image))
     }
 
     fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
@@ -327,7 +352,8 @@ impl ResourceService for HeadlessResources {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn create_texture_blocking(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        self.renderer_or_create()?.create_texture_blocking(image)
+        self.renderer_or_create()?;
+        self.with_failures(|renderer| renderer.create_texture_blocking(image))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -337,8 +363,7 @@ impl ResourceService for HeadlessResources {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error> {
-        self.existing()?
-            .update_texture_blocking(texture, origin, image)
+        self.with_failures(|renderer| renderer.update_texture_blocking(texture, origin, image))
     }
 
     fn max_texture_dimension(&self) -> Option<u32> {
