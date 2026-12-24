@@ -1275,7 +1275,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   khung ngẫu nhiên, không ca nào lệch.
 - **`bk1`:** `graphics/backdrop_ref.rs`. Cổng G-K1 đạt ở mọi cảnh khi chạy bậc đầy đủ (lệch nhiều nhất 1 mã). Bốn đột biến
   thử tay của tham chiếu đều bị bắt.
-- **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/backdrop.wgsl`, `gpu/backdrop_pass.rs`. Test chạy hai entry trên
+- **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/compose.wgsl` (tên cũ `gpu/backdrop.wgsl`, đổi ở `gl3`),
+  `gpu/backdrop_pass.rs`. Test chạy hai entry trên
   llvmpipe với texture dựng sẵn và so mọi pixel với công thức `f64`. Ảnh vào `Rgba32Float`: lệch nhiều nhất 1 mã. Ảnh vào
   sRGB: nhiều nhất 1 mã khi không bão hoà; khi bão hoà 1,8 có hai pixel lệch 2 mã, do sai số giải mã sRGB của adapter bị ma
   trận khuếch đại. Test chặn ca cuối này ở 2 mã, các ca khác ở 1 mã. Sáu đột biến thử tay của shader đều bị bắt.
