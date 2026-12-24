@@ -167,7 +167,9 @@ PUBLIC = {k for k in TESTS if k.startswith('public_') and TESTS[k][1] != BENCH} 
 
 # Đường nội bộ -> bước giao. `main`: TÊN CUỐI phải có trong mã hôm nay; ngược lại chưa được có. Script không kiểm kiểu mang nó.
 # Bước đã làm trên nhánh này: test và đường nội bộ của chúng PHẢI có trong mã.
-DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f', 't3g']
+DONE = ['t3a', 't3b', 't3c', 't3d', 't3e', 't3f', 't3g', 't4a', 't4c']
+# Không có hàm test riêng: đạt qua test khác (T61 qua T60 và T63, `changes/WP-T4.md` mục 3).
+COVERED = {'texture_fields_never_overlap'}
 INTERNAL = {
     'ClipboardSim::dispatch': 'main', OFF + 'create_texture': 'main', 'Textures::take_damage': 'main',
     'Textures::damage_len': 'main', 'TextureStore::idle_count': 'main', 'TextureStore::status': 'main',
@@ -496,7 +498,7 @@ def sources(texts):
             out += [] if known else ['%s: không có phép đo %s' % (code_name, bench)]
     out += ['tên test mới %s đã có trong mã' % n for n in TESTS if n in fns and TESTS[n][0] not in DONE]
     out += ['thiếu test %s của bước đã làm %s' % (n, TESTS[n][0]) for n in TESTS
-            if TESTS[n][0] in DONE and n not in fns and not n.startswith('doctest ')
+            if TESTS[n][0] in DONE and n not in fns and not n.startswith('doctest ') and n not in COVERED
             and not os.path.isfile(os.path.join(ROOT, 'crates/macon-engine', n))]
     for n in TESTS:
         if TESTS[n][0] in DONE and n.startswith('doctest '):
