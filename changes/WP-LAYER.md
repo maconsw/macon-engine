@@ -4205,3 +4205,9 @@ Trần cũ ≤ +20 % của S20 so S20-phẳng chỉ là đề xuất, và S20 đ
 - **N-2b: chi phí mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp**, để bắt chi phí tăng theo số lớp × số target.
 - Theo số cũ (~310 µs, tức ~15,5 µs mỗi lớp), N-2a **chưa đạt** nếu không tối ưu thêm. Vẫn báo tỉ lệ cũ bên cạnh số mới.
 - Chưa đo lại N-2 cho tới khi con số được chốt.
+
+### Kết quả A/B I-L1 (điều kiện (d))
+
+Phụ lục B, bản vá v3 nguyên văn; `ab.sh` chỉ thêm bước dựng hai cây song song trước khi chạy. A = `main` `4d8ff350`, B = `b9705187`, home1,
+llvmpipe: mỗi cây 170 tệp, `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai cây, `REMOTE_EXIT=0`. Log ngoài
+repo: `<pm>/macon-engine/results/layer-b4r/ab-1.log`.
