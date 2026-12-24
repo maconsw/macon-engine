@@ -362,6 +362,14 @@ pub struct FrameStats {
     /// giữa khung khi sổ cái đổi (áp lực, cache khác đăng ký); bình thường là `0`. Nợ được trả ngay sau đó, cuối
     /// lần thử: texture rảnh vượt hạn mức bị thả, `R` vượt hạn mức bị bỏ (khung sau vẽ thẳng). `0` ở mức `Off`.
     pub pinned_over_quota_bytes: u64,
+    /// Số lớp ghép qua target trong lần vẽ cuối của lần thử (WP-LAYER 3.13, bảng D-L dòng L7, L9). `pub(crate)` tới
+    /// đợt công khai của WP-LAYER (b8). `0` ở mức `Off`.
+    pub(crate) layers: u32,
+    /// Số lớp làm phẳng (vẽ thẳng vào cha, D-L L4) trong lần vẽ cuối của lần thử. `pub(crate)` tới b8.
+    pub(crate) layers_flattened: u32,
+    /// Số lớp bị bỏ vì không vẽ gì (`opacity == 0`, ngoài clip/đích, nội dung rỗng, mực rỗng sau dựng; D-L L1, L2, L3,
+    /// L6) trong lần vẽ cuối của lần thử. Lớp lùi không vào ba bộ đếm lớp mà cộng `effects_skipped`. `pub(crate)` tới b8.
+    pub(crate) layers_culled: u32,
 }
 
 /// Bộ đếm và thời gian phía GPU của một lần thử, do bộ vẽ (`gpu`/`offscreen`) điền.
@@ -412,6 +420,10 @@ pub(crate) struct FrameWork {
     pub(crate) transient_peak_bytes: u64,
     /// Nợ hạn mức của target bị pin, đo cuối khung trước khi trả (lớn nhất qua các lần vẽ của lần thử).
     pub(crate) pinned_over_quota_bytes: u64,
+    /// Ba bộ đếm lớp của lần vẽ cuối (WP-LAYER 3.13; ghi đè ở mỗi lần vẽ, như `shadows`).
+    pub(crate) layers: u32,
+    pub(crate) layers_flattened: u32,
+    pub(crate) layers_culled: u32,
 }
 
 impl FrameWork {
@@ -432,6 +444,73 @@ impl FrameWork {
         self.damage_px = damage.px;
         self.damage_px_merged = damage.px_merged;
         self.resource_damage_rects = damage.resource_rects;
+    }
+
+    /// Trước một lần phát lại nội dung lớp (WP-LAYER 3.6 (iv), (v); bảng phân loại ở `gpu/context/replay.rs`): bộ đếm
+    /// của nội dung về `mark` (bản chụp trước lần dựng đầu), lần phát lại tự đếm phần của nó. Destructure đầy đủ: thêm
+    /// trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(crate) fn begin_replay(&mut self, mark: &FrameWork) {
+        let Self {
+            // Khôi phục: số đếm của nội dung đã dựng (`primitives`, `shadows` tăng trong lúc dựng; phần còn lại chỉ đặt
+            // sau phần dựng, khôi phục không đổi gì).
+            primitives,
+            shadows,
+            batches,
+            passes,
+            instance_bytes,
+            effects_skipped,
+            effects_degraded,
+            full_redraw,
+            damage_rects,
+            damage_px,
+            damage_px_merged,
+            resource_damage_rects,
+            duplicate_segment_keys,
+            render_path,
+            direct_reason,
+            damage_fraction,
+            scene_target,
+            scene_target_bytes,
+            layers,
+            layers_flattened,
+            layers_culled,
+            // Giữ: sự kiện và thời gian thật của lần thử (submit, byte tải, buffer và target tạo, thời gian, mẫu GPU).
+            submits: _,
+            bytes_uploaded: _,
+            buffers_created: _,
+            targets_created: _,
+            transient_peak_bytes: _,
+            pinned_over_quota_bytes: _,
+            encode_ns: _,
+            upload_ns: _,
+            acquire_ns: _,
+            present_ns: _,
+            presented_at: _,
+            gpu: _,
+            gpu_samples_dropped: _,
+            gpu_passes_untimed: _,
+        } = self;
+        *primitives = mark.primitives;
+        *shadows = mark.shadows;
+        *batches = mark.batches;
+        *passes = mark.passes;
+        *instance_bytes = mark.instance_bytes;
+        *effects_skipped = mark.effects_skipped;
+        *effects_degraded = mark.effects_degraded;
+        *full_redraw = mark.full_redraw;
+        *damage_rects = mark.damage_rects;
+        *damage_px = mark.damage_px;
+        *damage_px_merged = mark.damage_px_merged;
+        *resource_damage_rects = mark.resource_damage_rects;
+        *duplicate_segment_keys = mark.duplicate_segment_keys;
+        *render_path = mark.render_path;
+        *direct_reason = mark.direct_reason;
+        *damage_fraction = mark.damage_fraction;
+        *scene_target = mark.scene_target;
+        *scene_target_bytes = mark.scene_target_bytes;
+        *layers = mark.layers;
+        *layers_flattened = mark.layers_flattened;
+        *layers_culled = mark.layers_culled;
     }
 }
 
@@ -618,6 +697,9 @@ impl FrameProfiler {
             targets_created: pick(work.targets_created),
             transient_peak_bytes: pick(work.transient_peak_bytes),
             pinned_over_quota_bytes: pick(work.pinned_over_quota_bytes),
+            layers: if counted { work.layers } else { 0 },
+            layers_flattened: if counted { work.layers_flattened } else { 0 },
+            layers_culled: if counted { work.layers_culled } else { 0 },
         };
         self.last = stats;
         stats

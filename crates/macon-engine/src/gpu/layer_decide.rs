@@ -18,7 +18,8 @@
 //! không làm phẳng, và `SKD` thành `SKD_fx = S ∩ (KD ⊕ swap(ins))`. Thay thế thứ ba thuộc người gọi: target là `T`
 //! (`effect_plan::effect_target`) của hộp mà bước trả, nên `pre_ok` và `fin_ok` là kết quả kiểm trên `T`.
 //!
-//! b3: chưa có bộ vẽ gọi (b4 nối vào `add_list`); chỉ test dùng.
+//! Bộ vẽ gọi `decide` ở `gpu/draw/layer.rs` (b4). Các cột của bảng chỉ test đọc (số lần dựng, cỡ target, giai đoạn)
+//! không có người đọc ngoài test.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -36,7 +37,8 @@ pub(crate) struct ContentBounds {
     pub(crate) proven: Option<PixelBox>,
     /// `E_t`: ước lượng biên chữ (hộp bố cục nới 1 em). Không bao giờ tự nó gây cull (D-L chỉ cull theo `V_p`).
     pub(crate) text_estimate: Option<PixelBox>,
-    /// Có lá chữ có glyph (đệ quy qua `Clip`, `Segment`, `Layer`; không qua `Viewport`).
+    /// Có lá chữ với chuỗi không rỗng, có glyph hay không (`gpu/layer_bounds.rs`, `text_bounds`); đệ quy qua `Clip`,
+    /// `Segment`, và `Layer` khi lớp lồng được vẽ; không qua `Viewport`.
     pub(crate) has_text: bool,
 }
 

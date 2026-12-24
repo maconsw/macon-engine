@@ -1,8 +1,8 @@
 //! Lớp (`Primitive::Layer`, WP-LAYER, ADR 0019 QĐ-3): một nhóm lệnh vẽ vào target tạm rồi ghép một lần với opacity
 //! nhóm và hình tuỳ chọn. Bước b2 (`changes/WP-LAYER.md` 3.3) chỉ có mô hình dữ liệu: độ sâu lớp
 //! (`MAX_LAYER_DEPTH`, `DisplayList::layer_depth`), số lớp (`DisplayList::layer_count`) và các nhánh `Layer` của
-//! display list. Bộ vẽ CHƯA vẽ lớp: lớp bị bỏ qua cả khối (chỉ test đếm, `Gpu::layers_not_drawn`); b4 thay bằng bộ
-//! đếm 3.13.
+//! display list. Từ b4 bộ vẽ vẽ lớp một tầng (`gpu/draw/layer.rs`, bảng D-L): target tạm và ghép không hình, làm phẳng,
+//! cull, phương án lùi; lớp lồng, viewport trong lớp và hình (mặt nạ) ở b5, b6.
 //!
 //! # Chưa công khai (quyết định PM 2026-12-20)
 //! `LayerPrimitive`, `LayerShape`, `CacheHint` khai báo `pub` trong module `pub(crate)` này và KHÔNG được xuất lại
@@ -14,12 +14,12 @@
 //! `Effect`, `with_effects`, `effects()` (WP-BLUR bl3, Q-L3) cũng `pub(crate)`: bộ vẽ chưa đọc danh sách hiệu ứng; công
 //! khai ở bl9.
 
-// Tới b4 chỉ test dựng lớp; bộ vẽ chưa gọi hàm nào ở đây.
+// Chỉ test dựng lớp (chưa công khai tới b8); bộ vẽ chỉ đọc lớp, nên hàm dựng không có người gọi ngoài test.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::sync::Arc;
 
-use super::{ClipDepths, DisplayList, SegmentKey};
+use super::{ClipDepths, DisplayList, Primitive, SegmentKey};
 use crate::error::Error;
 use crate::geometry::Rect;
 use crate::graphics::effect::{BackdropFilter, Effect, EffectEntry, EffectList, collect_chain};
@@ -101,6 +101,14 @@ pub struct LayerPrimitive {
     /// Danh sách hiệu ứng đã kẹp và đã kiểm (`with_effect_entries`); `None` là rỗng. `Arc` để `clone` rẻ và `Primitive`
     /// không lớn thêm.
     effects: Option<Arc<EffectList>>,
+}
+
+impl DisplayList {
+    /// Thêm lớp `layer` (WP-LAYER b4, nội bộ tới đợt công khai b8): đúng `push(Primitive::Layer(layer))`, nên độ sâu
+    /// chung, độ sâu lớp và số lớp cập nhật như mọi lệnh lồng (3.3).
+    pub(crate) fn push_layer(&mut self, layer: LayerPrimitive) {
+        self.push(Primitive::Layer(layer));
+    }
 }
 
 impl LayerPrimitive {

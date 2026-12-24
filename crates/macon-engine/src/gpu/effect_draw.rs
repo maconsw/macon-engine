@@ -319,7 +319,7 @@ impl Gpu {
                 let layout = &gpu.effects.ensure(device).params;
                 let group = |bytes: &Vec<u8>| {
                     let usage = wgpu::BufferUsages::UNIFORM;
-                    let buffer = filled_buffer(device, "effect uniforms", bytes, usage);
+                    let buffer = filled_buffer(device, "effect uniforms", &[bytes], usage);
                     gpu.acct.buffers_created.fetch_add(1, Ordering::Relaxed);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("effect uniforms"),

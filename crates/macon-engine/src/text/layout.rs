@@ -256,8 +256,6 @@ pub(crate) struct TextExtent {
     pub(crate) size: Size,
     /// Cỡ chữ hiệu lực lớn nhất của kiểu và các span (dp, đã kẹp `MAX_FONT_DP`).
     pub(crate) em: f32,
-    /// Bố cục có ít nhất một glyph.
-    pub(crate) glyphs: bool,
 }
 
 /// Kiểm và sắp span; trả bản đã sắp.
@@ -317,12 +315,12 @@ impl TextSystem {
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
     }
 
-    /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
-    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
-    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ
-    /// không được vẽ).
-    // Người nhận: bộ vẽ lớp (WP-LAYER b4); b3 chỉ test gọi.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Hộp bố cục (dp) và cỡ em lớn nhất (dp) của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
+    /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau dùng lại bố cục đã lưu khi
+    /// chuỗi không dài quá `LAYOUT_CACHE_MAX_TEXT` byte (16 KiB, `text/cache.rs`); chuỗi dài hơn không vào bộ nhớ đệm
+    /// (`build_layout` gọi thẳng `shape_layout`), nên đường vẽ dàn lại nó. Dùng cho
+    /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`; người gọi cắt chuỗi dài theo ngân sách trước,
+    /// như đường vẽ). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ không được vẽ).
     pub(crate) fn layout_extent(
         &mut self,
         text: &str,
@@ -339,7 +337,6 @@ impl TextSystem {
         Some(TextExtent {
             size: layout.size(),
             em,
-            glyphs: layout.report.glyphs > 0,
         })
     }
 
@@ -414,6 +411,8 @@ impl TextSystem {
         spans: &[Span],
         scale: f32,
     ) -> Option<TextLayout> {
+        #[cfg(test)]
+        LONGEST_SHAPED.with(|longest| longest.set(longest.get().max(text.len())));
         let Shaped { buffer, primaries } = self.shape_spans(text, style, spans, scale)?;
         let report = report_of(&buffer, &primaries);
         let mut width = 0.0_f32;
@@ -482,6 +481,20 @@ impl TextSystem {
         }
         Ok(layout)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Chỉ test: số byte của chuỗi dài nhất luồng này đã dàn (`shape_layout`, kể cả khi không qua bộ nhớ đệm) từ lần
+    /// đọc trước ([`take_longest_shaped`]).
+    static LONGEST_SHAPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Chỉ test: số byte của chuỗi dài nhất luồng này đã dàn từ lần gọi trước, rồi đặt lại về 0. Đo tất định khối lượng
+/// dàn chữ (vd. lượt tính biên của lớp phải cắt chuỗi dài theo ngân sách như đường vẽ).
+#[cfg(test)]
+pub(crate) fn take_longest_shaped() -> usize {
+    LONGEST_SHAPED.with(|longest| longest.replace(0))
 }
 
 /// Điểm quan sát cho test xen kẽ luồng: móc chạy MỘT lần trên luồng đã đặt nó, ngay sau khi phần lười

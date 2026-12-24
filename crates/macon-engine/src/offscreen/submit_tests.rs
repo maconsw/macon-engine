@@ -352,3 +352,53 @@ fn offscreen_submits_when_the_atlas_fills() {
     assert!(work.full_redraw, "lần thử phải vẽ lại vì atlas đầy");
     assert_eq!(work.submits, SUBMITS);
 }
+
+/// `Vec` instance của lớp chính dùng lại giữa các khung (N-1): khung nhỏ sau khung lớn, và khung có viewport, cho ảnh từng
+/// byte như bộ vẽ mới tạo; khung lặp lại không cấp phát thêm; khung quá trần không để lại bộ nhớ.
+#[test]
+fn reused_instance_buffers_do_not_change_the_image() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(false) else {
+        return;
+    };
+    let grid = |n: u32| {
+        let mut list = DisplayList::new();
+        for i in 0..n {
+            let (x, y) = ((i % 60) as f32 * 5.0, (i / 60 % 16) as f32 * 5.0);
+            let shade = (i % 7) as f32 / 7.0;
+            list.push_rect(RectPrimitive::new(
+                rect(x, y, 4.0, 4.0),
+                Color::rgb(shade, 0.5, 1.0 - shade),
+            ));
+        }
+        list
+    };
+    let draw = |r: &mut OffscreenRenderer, list: &DisplayList| {
+        r.render(list, AREA, 1.0, Color::BLACK, None)
+            .expect("khung")
+            .rgba
+    };
+    let mut kept = 0;
+    for (step, list) in [grid(600), grid(600), grid(3), scene(4), grid(600)]
+        .iter()
+        .enumerate()
+    {
+        let image = draw(&mut r, list);
+        let mut fresh = renderer(false).expect("adapter đã có");
+        assert!(
+            image == draw(&mut fresh, list),
+            "bước {step}: ảnh đổi khi dùng lại Vec"
+        );
+        let now = r.gpu.spare_rect_capacity();
+        assert!(now >= 600 * 64, "bước {step}: không giữ Vec ({now} byte)");
+        if step > 0 {
+            assert_eq!(now, kept, "bước {step}: cấp phát lại");
+        }
+        kept = now;
+    }
+    draw(&mut r, &grid(5000));
+    assert!(
+        r.gpu.spare_rect_capacity() <= 256 * 1024,
+        "khung lớn để lại bộ nhớ quá trần"
+    );
+}

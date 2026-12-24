@@ -178,8 +178,7 @@ impl PassDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeKind {
     Viewport,
-    /// Bộ vẽ chưa dựng nút lớp (b4); chỉ test kế hoạch tạo.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Lớp có target (WP-LAYER b4, `gpu/draw/layer.rs`).
     Layer,
 }
 
