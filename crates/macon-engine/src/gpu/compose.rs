@@ -1,15 +1,144 @@
-//! Phần dùng chung của các lệnh ghép lớp: nguồn `compose.wgsl`, bố trí bind group và pipeline tam giác phủ cả đích.
-//! `backdrop_pass` dựng lệnh ghép của lớp có `Backdrop` trên đó. Chưa có bộ vẽ gọi.
+//! Bộ lọc nội dung `ColorMatrix`, `Noise` của lớp (WP-GLASS A.3.3, `gl3`) và lệnh ghép lớp không `Backdrop`.
+//!
+//! - Đuôi danh sách gộp vào pass ghép: [`trailing_filters`], [`encode_tail`]; shader `fs_compose` ([`ComposePipeline`]) và
+//!   lệnh ghép của `backdrop_pass` áp cùng một `apply_tail` (`filter.wgsl`).
+//! - Phần dùng chung với `backdrop_pass`: nguồn `compose.wgsl`, bố trí bind group, pipeline tam giác phủ cả đích.
+//!
+//! Chưa có bộ vẽ gọi: chọn pass, target `X` và bộ đếm chờ bộ vẽ lớp (`bk7`). Test chạy shader với ảnh dựng sẵn.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use super::pipeline::multisample;
+use crate::graphics::effect::{EffectEntry, MAX_EFFECTS_PER_LAYER};
+
+use super::pipeline::{BLEND, multisample};
 
 #[cfg(test)]
 pub(super) mod kit_tests;
+#[cfg(test)]
+mod tests;
 
-/// Nguồn của `compose.wgsl`.
-pub(super) const WGSL: &str = include_str!("compose.wgsl");
+/// Nguồn của các lệnh ghép: hàm bộ lọc dùng chung (`filter.wgsl`) rồi `compose.wgsl`.
+pub(super) const WGSL: &str = concat!(include_str!("filter.wgsl"), include_str!("compose.wgsl"));
+
+/// Cỡ `ComposeParams` (byte) theo luật bố trí uniform của WGSL (WP-GLASS C.1).
+const COMPOSE_PARAMS_SIZE: u64 = 416;
+
+/// Thẻ ô `ColorMatrix` trong [`FilterTail::kinds`]; 0 là ô trống.
+const KIND_COLOR_MATRIX: u32 = 1;
+/// Thẻ ô `Noise`.
+const KIND_NOISE: u32 = 2;
+/// Cờ "nhân mặt nạ của hình vào nội dung" (`FLAG_MASK_CONTENT` trong WGSL).
+const FLAG_MASK_CONTENT: u32 = 2;
+
+/// Đuôi bộ lọc nội dung gộp vào pass ghép: ô `i` là phần tử thứ `i`, đúng thứ tự danh sách (struct WGSL `FilterTail`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(super) struct FilterTail {
+    /// Thẻ loại của từng ô, xếp liền từ ô 0.
+    kinds: [u32; MAX_EFFECTS_PER_LAYER],
+    /// Seed của ô `Noise`; 0 ở ô khác.
+    seeds: [u32; MAX_EFFECTS_PER_LAYER],
+    /// `ColorMatrix`: 20 hệ số theo hàng. `Noise`: biên độ ở phần tử 0.
+    params: [[f32; 20]; MAX_EFFECTS_PER_LAYER],
+}
+
+impl FilterTail {
+    /// Số ô dùng.
+    pub(super) fn count(&self) -> u32 {
+        self.kinds.iter().filter(|kind| **kind != 0).count() as u32
+    }
+
+    /// Các từ theo bố trí WGSL (352 byte).
+    pub(super) fn words(&self) -> impl Iterator<Item = [u8; 4]> {
+        let head = self.kinds.into_iter().chain(self.seeds);
+        head.map(u32::to_le_bytes)
+            .chain(self.params.into_iter().flatten().map(f32::to_le_bytes))
+    }
+}
+
+/// Phần cuối của `entries` gộp được vào pass ghép: các `ColorMatrix`, `Noise` sau mọi phần tử loại khác.
+pub(super) fn trailing_filters(entries: &[EffectEntry]) -> &[EffectEntry] {
+    let spatial = |e: &EffectEntry| matches!(e, EffectEntry::Effect(_) | EffectEntry::Backdrop(_));
+    let start = entries.iter().rposition(spatial).map_or(0, |i| i + 1);
+    &entries[start..]
+}
+
+/// Mã hoá đuôi đã tách ([`trailing_filters`]; `check_chain` bảo đảm không quá [`MAX_EFFECTS_PER_LAYER`] phần tử). Không
+/// gộp, không sắp lại.
+pub(super) fn encode_tail(tail: &[EffectEntry]) -> FilterTail {
+    debug_assert!(tail.len() <= MAX_EFFECTS_PER_LAYER, "đuôi quá dài");
+    let mut out = FilterTail::default();
+    for (i, entry) in tail.iter().take(MAX_EFFECTS_PER_LAYER).enumerate() {
+        match entry {
+            EffectEntry::ColorMatrix(matrix) => {
+                out.kinds[i] = KIND_COLOR_MATRIX;
+                out.params[i] = matrix.m;
+            }
+            EffectEntry::Noise(noise) => {
+                out.kinds[i] = KIND_NOISE;
+                out.seeds[i] = noise.seed;
+                out.params[i][0] = noise.amount;
+            }
+            EffectEntry::Effect(_) | EffectEntry::Backdrop(_) => {
+                unreachable!("đuôi chỉ có ColorMatrix, Noise")
+            }
+        }
+    }
+    out
+}
+
+/// Hình của lớp để tính mặt nạ, trong toạ độ pixel của đích.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ShapeMask {
+    /// x, y, rộng, cao (chưa cắt theo clip).
+    pub(super) rect: [f32; 4],
+    /// Bán kính góc.
+    pub(super) radius: f32,
+}
+
+impl ShapeMask {
+    /// Các từ của `mask_rect`, `mask_radii` và cờ; không hình thì đều 0 (không nhân mặt nạ).
+    fn words(mask: Option<Self>) -> (impl Iterator<Item = [u8; 4]>, u32) {
+        let (rect, radius, flags) = mask.map_or(([0.0; 4], 0.0, 0), |m| {
+            (m.rect, m.radius, FLAG_MASK_CONTENT)
+        });
+        let radii = [radius, 0.0, 0.0, 0.0];
+        (rect.into_iter().chain(radii).map(f32::to_le_bytes), flags)
+    }
+}
+
+/// Lệnh ghép một lớp không `Backdrop`: `(o · đuôi(M · C)) over B`. Toạ độ là pixel của đích.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ComposeParams {
+    /// Đuôi bộ lọc.
+    pub(super) tail: FilterTail,
+    /// Gốc neo hạt, chung cho mọi `Noise` của lớp.
+    pub(super) anchor: [i32; 2],
+    /// Mặt nạ khi lệnh này là lần đọc đầu của nội dung; `None`: lớp không hình, hoặc một pass trước đã nhân.
+    pub(super) mask: Option<ShapeMask>,
+    /// Gốc ảnh nội dung.
+    pub(super) c_origin: [i32; 2],
+    /// Opacity của lớp.
+    pub(super) opacity: f32,
+}
+
+impl ComposeParams {
+    /// Byte của uniform, đúng bố trí `ComposeParams` trong WGSL.
+    pub(super) fn encode(&self) -> [u8; COMPOSE_PARAMS_SIZE as usize] {
+        let (shape, flags) = ShapeMask::words(self.mask);
+        let origins = self.anchor.into_iter().chain(self.c_origin);
+        pack(
+            self.tail
+                .words()
+                .chain(shape)
+                .chain(origins.map(i32::to_le_bytes))
+                .chain([
+                    self.opacity.to_le_bytes(),
+                    flags.to_le_bytes(),
+                    self.tail.count().to_le_bytes(),
+                ]),
+        )
+    }
+}
 
 /// Xếp các từ 4 byte liền nhau vào uniform `N` byte; phần còn lại là 0.
 pub(super) fn pack<const N: usize>(words: impl IntoIterator<Item = [u8; 4]>) -> [u8; N] {
@@ -119,5 +248,45 @@ impl Fullscreen<'_> {
             multiview_mask: None,
             cache: None,
         })
+    }
+}
+
+/// Pipeline của `fs_compose` (blend src-over).
+pub(super) struct ComposePipeline {
+    /// Nhóm 0: uniform với offset động. Nhóm 1: nội dung, ở binding 2 như lệnh ghép backdrop.
+    pub(super) layouts: [wgpu::BindGroupLayout; 2],
+    /// `fs_compose`.
+    pub(super) pipeline: wgpu::RenderPipeline,
+}
+
+impl ComposePipeline {
+    /// Pipeline cho đích `format`, `samples` mẫu.
+    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+        Self::with_binding_size(device, format, samples, COMPOSE_PARAMS_SIZE)
+    }
+
+    fn with_binding_size(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        binding_size: u64,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("compose"),
+            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+        });
+        let layouts = [
+            params_layout(device, "compose params", binding_size),
+            images_layout(device, "compose content", &[2]),
+        ];
+        let pipeline = Fullscreen {
+            shader: &shader,
+            vertex: "vs_backdrop",
+            layouts: &layouts,
+            format,
+            samples,
+        }
+        .pipeline(device, "fs_compose", Some(BLEND));
+        Self { layouts, pipeline }
     }
 }

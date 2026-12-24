@@ -6,15 +6,15 @@
 
 use crate::graphics::effect::{BackdropFilter, LUMA};
 
-use super::compose::{Fullscreen, WGSL, images_layout, pack, params_layout};
+use super::compose::{FilterTail, Fullscreen, WGSL, images_layout, pack, params_layout};
 use super::instance::linear_rgba;
 use super::pipeline::BLEND;
 
 #[cfg(test)]
 mod tests;
 
-/// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (A.2).
-pub(super) const BACKDROP_PARAMS_SIZE: u64 = 160;
+/// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (WP-GLASS C.1, `BackdropParamsGlass`).
+pub(super) const BACKDROP_PARAMS_SIZE: u64 = 544;
 
 /// Ảnh nội dung của lớp trong lệnh ghép.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +42,10 @@ pub(super) struct BackdropParams {
     pub(super) content: Option<ContentImage>,
     /// Opacity của lớp.
     pub(super) opacity: f32,
+    /// Đuôi bộ lọc của nội dung.
+    pub(super) tail: FilterTail,
+    /// Gốc neo hạt: góc trên-trái của hình chưa cắt, làm tròn xuống.
+    pub(super) anchor: [i32; 2],
 }
 
 impl BackdropParams {
@@ -86,7 +90,12 @@ impl BackdropParams {
             self.opacity.to_le_bytes(),
             d.to_le_bytes(),
             flags.to_le_bytes(),
-        ]);
+        ])
+        // Đệm tới 160 và số hạng `glass` (hạt, viền) để dành cho WP-GLASS gl4.
+        .chain([[0; 4]; 7])
+        .chain(self.tail.words())
+        .chain(self.anchor.map(i32::to_le_bytes))
+        .chain([self.tail.count().to_le_bytes()]);
         pack(words)
     }
 }

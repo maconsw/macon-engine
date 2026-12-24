@@ -1,11 +1,14 @@
-//! Test của lệnh ghép backdrop: byte uniform theo bảng A.2, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry
+//! Test của lệnh ghép backdrop: byte uniform theo bảng C.1 của WP-GLASS, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry
 //! so với công thức `f64` của tham chiếu CPU. Texture vào dựng thẳng từ mã, không qua bộ vẽ.
 
 use super::*;
 use crate::geometry::Color;
 use crate::graphics::backdrop_ref::Tone;
+use crate::graphics::effect::{ColorMatrix, EffectEntry, Noise};
+use crate::graphics::glass_ref::{self, Filter};
 use crate::graphics::layer_ref::{self, Lin, RoundedBox};
 
+use super::super::compose::encode_tail;
 use super::super::compose::kit_tests::{Draw, Image};
 use super::super::format_tests::software_device;
 use super::super::lock::lock_gpu;
@@ -35,10 +38,40 @@ fn params() -> BackdropParams {
             masked_here: true,
         }),
         opacity: 0.75,
+        tail: FilterTail::default(),
+        anchor: [9, 6],
     }
 }
 
-/// Mỗi trường nằm đúng offset của bảng `BackdropParams` ở A.2.
+/// Đuôi trộn loại của nội dung: hạt, độ sáng, hàng alpha không đồng nhất (C.8), hạt.
+fn tail() -> [EffectEntry; 4] {
+    let mut m = ColorMatrix::IDENTITY.m;
+    (m[18], m[19]) = (0.5, 0.25);
+    [
+        Noise::new(0.3).with_seed(1).into(),
+        ColorMatrix::brightness(0.5).into(),
+        ColorMatrix::new(m).into(),
+        Noise::new(0.2).with_seed(2).into(),
+    ]
+}
+
+/// [`tail`] viết theo kiểu của tham chiếu.
+fn tail_ref() -> [Filter; 4] {
+    let noise = |amount: f32, seed| Filter::Noise {
+        amount: f64::from(amount),
+        seed,
+    };
+    let mut m = glass_ref::IDENTITY;
+    (m[18], m[19]) = (0.5, 0.25);
+    [
+        noise(0.3, 1),
+        Filter::Matrix(glass_ref::brightness(0.5)),
+        Filter::Matrix(m),
+        noise(0.2, 2),
+    ]
+}
+
+/// Mỗi trường nằm đúng offset của bảng `BackdropParamsGlass` (WP-GLASS C.1).
 #[test]
 fn backdrop_params_layout() {
     let bytes = params().encode();
@@ -68,7 +101,9 @@ fn backdrop_params_layout() {
     }
     let ints = [112, 116, 120, 124, 128, 132, 140, 144].map(int);
     assert_eq!(ints, [8, 5, -8, -16, 20, 3, 4, 3]);
-    assert_eq!(&bytes[148..], [0; 12]);
+    // Đệm tới 160, số hạng kính (`gl4`) và đuôi rỗng là 0; sau đó là gốc neo và số ô.
+    assert_eq!(&bytes[148..528], [0; 380]);
+    assert_eq!([528, 532, 536, 540].map(int), [9, 6, 0, 0]);
 
     let bare = BackdropParams {
         blurred: None,
@@ -78,6 +113,20 @@ fn backdrop_params_layout() {
     let bytes = bare.encode();
     assert_eq!(&bytes[120..136], [0; 16]);
     assert_eq!(&bytes[140..148], [0; 8]);
+
+    let filtered = BackdropParams {
+        tail: encode_tail(&tail()),
+        ..params()
+    };
+    let bytes = filtered.encode();
+    let int = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 byte"));
+    assert_eq!(&bytes[..176], &params().encode()[..176]);
+    assert_eq!([176, 180, 184, 188].map(int), [2, 1, 1, 2]);
+    assert_eq!([192, 196, 200, 204].map(int), [1, 0, 0, 2]);
+    assert_eq!(int(208), 0.3f32.to_bits() as i32);
+    assert_eq!(int(208 + 80), 0.5f32.to_bits() as i32);
+    assert_eq!(int(208 + 240), 0.2f32.to_bits() as i32);
+    assert_eq!([528, 532, 536].map(int), [9, 6, 4]);
 }
 
 /// Hàm khoảng cách trùng từng byte với `rect.wgsl`, để mép lớp khớp mép hình vẽ thường.
@@ -143,6 +192,9 @@ fn reference_blur(image: &Image, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
 /// Mọi pixel của hai entry lệch công thức `f64` tối đa 1 mã: có và không mờ, có và không nội dung, hai cách nhân mặt nạ,
 /// bộ lọc đồng nhất và đủ, trên nền trong suốt một phần. Ngoài hình, `fs_backdrop_solid` là nội dung tràn.
 ///
+/// Đuôi bộ lọc của nội dung chạy ở cả hai entry (PG-16) và ở phần tràn ngoài hình (PG-20), chỉ với ảnh vào
+/// `Rgba32Float`: hạt đẩy màu xuống vùng tối, nơi sai số giải mã sRGB của adapter lớn hơn 1 mã.
+///
 /// Phép tính của shader kiểm bằng ảnh vào `Rgba32Float`. Với ảnh vào sRGB như khi chạy thật, sai số giải mã của adapter
 /// được bão hoà khuếch đại (llvmpipe: hai pixel lệch 2 mã), nên trần của riêng ca đó là 2 mã.
 #[test]
@@ -154,6 +206,7 @@ fn backdrop_shader_matches_reference() {
     let pipelines = BackdropPipelines::new(&device, FORMAT, 1);
     let root = Image::noisy(SIZE, 1);
     let base = params();
+    let tail_entries = tail();
     // `B̂` phủ trọn đích, gốc âm: mọi pixel của đích có nền trong bản chép.
     let copy_origin = [-3, -2];
     let copy = Image::new((SIZE.0 + 6, SIZE.1 + 5), |x, y| {
@@ -180,7 +233,17 @@ fn backdrop_shader_matches_reference() {
             let amplified = format == FORMAT && filter.saturation != 1.0;
             let mut worst = 0;
             for level in [None, Some((1, [16, 10])), Some((4, [-8, -16]))] {
-                for content_flags in [None, Some(false), Some(true)] {
+                for (content_flags, filtered) in [
+                    (None, false),
+                    (Some(false), false),
+                    (Some(true), false),
+                    (Some(false), true),
+                    (Some(true), true),
+                ] {
+                    if filtered && format == FORMAT {
+                        continue;
+                    }
+                    let filters = if filtered { &tail_ref()[..] } else { &[] };
                     for solid in [false, true] {
                         let case = BackdropParams {
                             filter,
@@ -190,6 +253,7 @@ fn backdrop_shader_matches_reference() {
                                 origin: [20, 3],
                                 masked_here,
                             }),
+                            tail: encode_tail(if filtered { &tail_entries } else { &[] }),
                             ..base
                         };
                         let draw = Draw {
@@ -226,9 +290,11 @@ fn backdrop_shader_matches_reference() {
                             };
                             let c = match content_flags {
                                 None => [0.0; 4],
-                                Some(masked) => layer_ref::scale(
+                                Some(masked) => glass_ref::content_term(
                                     content.at(p[0] - 20, p[1] - 3),
                                     if masked { m } else { 1.0 },
+                                    filters,
+                                    [x as i32 - 9, y as i32 - 6],
                                 ),
                             };
                             let want = layer_ref::store_exact(layer_ref::compose(
@@ -257,5 +323,5 @@ fn backdrop_shader_matches_reference() {
             );
         }
     }
-    assert_eq!(compared, 72 * SIZE.0 * SIZE.1);
+    assert_eq!(compared, (60 + 36) * SIZE.0 * SIZE.1);
 }

@@ -1698,7 +1698,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 190,
+          "line": 191,
           "name": "non_test_lines",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1706,7 +1706,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 77,
+          "line": 78,
           "name": "damage_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1714,7 +1714,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 88,
+          "line": 89,
           "name": "frame_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1722,7 +1722,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 102,
+          "line": 103,
           "name": "msaa_probe_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1730,7 +1730,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 138,
+          "line": 139,
           "name": "AdmitItem",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1738,7 +1738,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 179,
+          "line": 180,
           "name": "Card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1746,7 +1746,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 179,
+          "line": 180,
           "name": "CreateError",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1754,7 +1754,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 158,
+          "line": 159,
           "name": "FRAME_TESSELLATION_UNITS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1762,7 +1762,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 203,
+          "line": 204,
           "name": "Fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1770,7 +1770,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 203,
+          "line": 204,
           "name": "FaultPoint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1778,7 +1778,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 144,
+          "line": 145,
           "name": "Gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1786,7 +1786,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 71,
+          "line": 72,
           "name": "MAPPED_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1794,7 +1794,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 160,
+          "line": 161,
           "name": "MAX_CHAIN_RESTARTS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1802,7 +1802,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 164,
           "name": "MAX_FRAME_RETRIES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1810,7 +1810,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 203,
+          "line": 204,
           "name": "MAX_PENDING_UPLOAD_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1818,7 +1818,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 182,
+          "line": 183,
           "name": "MSAA_SAMPLES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1826,7 +1826,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 169,
+          "line": 170,
           "name": "MUTATION",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1834,7 +1834,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 169,
+          "line": 170,
           "name": "Mutation",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1842,7 +1842,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 185,
+          "line": 186,
           "name": "Observed",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1850,7 +1850,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 157,
+          "line": 158,
           "name": "PaintFallback",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1858,7 +1858,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 169,
+          "line": 170,
           "name": "PathCaps",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1866,7 +1866,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 160,
+          "line": 161,
           "name": "PathCounters",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1874,7 +1874,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 146,
+          "line": 147,
           "name": "PlanFault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1882,7 +1882,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 165,
+          "line": 166,
           "name": "REFUSE_DROP",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1890,7 +1890,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 169,
+          "line": 170,
           "name": "RETRY_AFTER_FRAMES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1898,7 +1898,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 166,
+          "line": 167,
           "name": "Released",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1906,7 +1906,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 179,
+          "line": 180,
           "name": "Renderer",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1914,7 +1914,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 173,
+          "line": 174,
           "name": "SCENE_TARGET_NAME",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1922,7 +1922,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 182,
+          "line": 183,
           "name": "TargetDesc",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1930,7 +1930,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 182,
+          "line": 183,
           "name": "TargetUsage",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1938,7 +1938,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 141,
           "name": "admit_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1946,7 +1946,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 142,
+          "line": 143,
           "name": "admit_probe",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1954,7 +1954,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 203,
+          "line": 204,
           "name": "arm_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1962,7 +1962,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 179,
+          "line": 180,
           "name": "check_card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1970,7 +1970,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 180,
+          "line": 181,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1978,7 +1978,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 147,
+          "line": 148,
           "name": "drawn_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1986,7 +1986,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 160,
+          "line": 161,
           "name": "effective_tolerance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1994,7 +1994,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 152,
+          "line": 153,
           "name": "lock_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2002,7 +2002,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 147,
+          "line": 148,
           "name": "offscreen_result",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2010,7 +2010,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 166,
+          "line": 167,
           "name": "panic_text",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2018,7 +2018,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 151,
           "name": "presented_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2026,7 +2026,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 164,
           "name": "recovery_after",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2034,7 +2034,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 183,
+          "line": 184,
           "name": "require_msaa",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2042,7 +2042,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 169,
+          "line": 170,
           "name": "retained_mutated",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2050,7 +2050,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 166,
+          "line": 167,
           "name": "safe_to_drop",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2058,7 +2058,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 173,
+          "line": 174,
           "name": "scene_drop_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2066,7 +2066,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 173,
+          "line": 174,
           "name": "scene_select_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2074,7 +2074,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 155,
+          "line": 156,
           "name": "set_destroy_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2082,7 +2082,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 155,
+          "line": 156,
           "name": "set_lock_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2090,7 +2090,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 174,
+          "line": 175,
           "name": "set_reserve_first",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2098,7 +2098,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 146,
+          "line": 147,
           "name": "set_test_blit_tint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2106,7 +2106,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 178,
+          "line": 179,
           "name": "shadow_model",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2114,7 +2114,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 151,
           "name": "surface_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2122,7 +2122,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 151,
           "name": "surface_failure_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2130,7 +2130,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 155,
+          "line": 156,
           "name": "test_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2138,7 +2138,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 155,
+          "line": 156,
           "name": "test_watchdog",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2146,7 +2146,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 143,
+          "line": 144,
           "name": "wgpu_instance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2154,7 +2154,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 160,
+          "line": 161,
           "name": "write_mesh",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2186,7 +2186,7 @@
         "`path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).",
         "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
         "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`); chưa khung thật nào lập pass hiệu ứng (chờ bộ vẽ lớp).",
-        "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (chưa nối vào bộ vẽ): phần dùng chung của các lệnh ghép lớp (`compose.wgsl`).",
+        "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` (`compose.wgsl`, hàm chung ở `filter.wgsl`).",
         "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
         "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
         "`meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho; `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).",
@@ -2343,6 +2343,7 @@
             "src/gpu/blur_plan/tests.rs",
             "src/gpu/compose.rs",
             "src/gpu/compose/kit_tests.rs",
+            "src/gpu/compose/tests.rs",
             "src/gpu/effect_bounds.rs",
             "src/gpu/effect_bounds/tests.rs",
             "src/gpu/effect_draw.rs",
@@ -2420,7 +2421,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Test của lệnh ghép backdrop: byte uniform theo bảng A.2, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry so với công thức `f64` của tham chiếu CPU. Texture vào dựng thẳng từ mã, không qua bộ vẽ.",
+          "doc": "Test của lệnh ghép backdrop: byte uniform theo bảng C.1 của WP-GLASS, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry so với công thức `f64` của tham chiếu CPU. Texture vào dựng thẳng từ mã, không qua bộ vẽ.",
           "doc_items": [],
           "path": "src/gpu/backdrop_pass/tests.rs"
         },
@@ -2511,7 +2512,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Phần dùng chung của các lệnh ghép lớp: nguồn `compose.wgsl`, bố trí bind group và pipeline tam giác phủ cả đích. `backdrop_pass` dựng lệnh ghép của lớp có `Backdrop` trên đó. Chưa có bộ vẽ gọi.",
+          "doc": "Bộ lọc nội dung `ColorMatrix`, `Noise` của lớp (WP-GLASS A.3.3, `gl3`) và lệnh ghép lớp không `Backdrop`.",
           "doc_items": [],
           "path": "src/gpu/compose.rs"
         },
@@ -2521,6 +2522,13 @@
           "doc": "Dụng cụ của test lệnh ghép: ảnh mã 8 bit dựng sẵn và một lượt vẽ đọc ngược, không qua bộ vẽ.",
           "doc_items": [],
           "path": "src/gpu/compose/kit_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của đuôi bộ lọc nội dung và lệnh ghép lớp không `Backdrop`: byte uniform theo bảng C.1 của WP-GLASS, băm CPU và GPU cùng bit, pixel của shader so với tham chiếu `f64` (`graphics/glass_ref.rs`). Ảnh vào dựng sẵn, không qua bộ vẽ.",
+          "doc_items": [],
+          "path": "src/gpu/compose/tests.rs"
         },
         {
           "class": "production",
@@ -2759,7 +2767,7 @@
             "`path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).",
             "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
             "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`); chưa khung thật nào lập pass hiệu ứng (chờ bộ vẽ lớp).",
-            "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (chưa nối vào bộ vẽ): phần dùng chung của các lệnh ghép lớp (`compose.wgsl`).",
+            "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` (`compose.wgsl`, hàm chung ở `filter.wgsl`).",
             "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
             "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
             "`meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho; `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).",
@@ -3114,11 +3122,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 47,
+          "line": 51,
           "methods": [
             {
               "class": "production",
-              "line": 49,
+              "line": 53,
               "name": "encode",
               "vis": "pub(super)"
             }
@@ -3130,11 +3138,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 104,
+          "line": 113,
           "methods": [
             {
               "class": "production",
-              "line": 106,
+              "line": 115,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -3442,11 +3450,49 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 83,
+          "line": 44,
           "methods": [
             {
               "class": "production",
-              "line": 85,
+              "line": 46,
+              "name": "count",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 51,
+              "name": "words",
+              "vis": "pub(super)"
+            }
+          ],
+          "path": "src/gpu/compose.rs",
+          "trait": null,
+          "type": "FilterTail"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 124,
+          "methods": [
+            {
+              "class": "production",
+              "line": 126,
+              "name": "encode",
+              "vis": "pub(super)"
+            }
+          ],
+          "path": "src/gpu/compose.rs",
+          "trait": null,
+          "type": "ComposeParams"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 212,
+          "methods": [
+            {
+              "class": "production",
+              "line": 214,
               "name": "pipeline",
               "vis": "pub(super)"
             }
@@ -3454,6 +3500,22 @@
           "path": "src/gpu/compose.rs",
           "trait": null,
           "type": "Fullscreen"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 262,
+          "methods": [
+            {
+              "class": "production",
+              "line": 264,
+              "name": "new",
+              "vis": "pub(super)"
+            }
+          ],
+          "path": "src/gpu/compose.rs",
+          "trait": null,
+          "type": "ComposePipeline"
         },
         {
           "class": "production",
@@ -7257,7 +7319,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 606
+        "unit": 615
       },
       "used_by": [
         "offscreen",
@@ -14501,21 +14563,26 @@
       ]
     },
     {
-      "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4). Mọi toạ độ là pixel vật lý trong target của gốc backdrop; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.",
+      "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4) và của lớp không `Backdrop` có đuôi bộ lọc (WP-GLASS A.3.3). Nối sau `filter.wgsl`. Mọi toạ độ là pixel vật lý trong đích của lệnh ghép; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.",
       "entry_points": [
         {
-          "line": 28,
+          "line": 32,
           "name": "vs_backdrop",
           "stage": "vertex"
         },
         {
-          "line": 97,
+          "line": 89,
           "name": "fs_backdrop",
           "stage": "fragment"
         },
         {
-          "line": 109,
+          "line": 101,
           "name": "fs_backdrop_solid",
+          "stage": "fragment"
+        },
+        {
+          "line": 122,
+          "name": "fs_compose",
           "stage": "fragment"
         }
       ],
@@ -14524,7 +14591,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 12,
+          "line": 21,
           "module": "gpu",
           "path": "src/gpu/compose.rs"
         }
@@ -14567,6 +14634,20 @@
           "line": 24,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Bộ lọc nội dung `ColorMatrix`, `Noise` và mặt nạ hình của lớp (WP-GLASS A.3.1, A.3.3; ADR 0019 QĐ-6). Nối trước `compose.wgsl`. Mọi màu tuyến tính premultiplied.",
+      "entry_points": [],
+      "path": "src/gpu/filter.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "WGSL",
+          "line": 21,
+          "module": "gpu",
+          "path": "src/gpu/compose.rs"
         }
       ]
     },
@@ -14734,7 +14815,7 @@
         {
           "class": "test-only",
           "item": "backdrop_shape_distance_matches_rect",
-          "line": 94,
+          "line": 143,
           "module": "gpu",
           "path": "src/gpu/backdrop_pass/tests.rs"
         },
@@ -14936,7 +15017,7 @@
       ]
     }
   ],
-  "src_tests": 2003,
+  "src_tests": 2012,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
