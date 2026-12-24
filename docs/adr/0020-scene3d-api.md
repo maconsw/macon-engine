@@ -97,6 +97,9 @@ Hàng cuối của ma trận vật phải là (0, 0, 0, 1). Khác thì bỏ vậ
 
 - Bộ vẽ chuẩn ở CPU (`scene3d_ref`) là ảnh mà pass GPU phải khớp. Nó được kiểm bằng giá trị tính tay và bằng tia chọn vật, một đường tính không dùng raster.
 - Dung sai GPU phải ghi **trước** khi chạy bước 7, theo cách của `path_ref`: mẫu sát cạnh tam giác được đánh dấu không chắc, còn lại lệch tối đa 1/255. Mẫu sát đường giao của hai mặt cũng không chắc, vì depth của GPU là `f32`.
+- **Sửa 2026-12-24** (sau lần chạy GPU đầu; Opus quyết, chủ dự án giao): ở 4 mẫu, pixel có mẫu khác nhau được lệch 2/255 (một lần làm tròn khi lưu mẫu,
+  một lần khi resolve), và khoảng màu lấy trên các mẫu bị phủ ở mọi pixel, vì phần cứng tự chọn điểm `centroid`. Ở 1 mẫu giữ 1/255. Luật đầy đủ: `//!`
+  của `scene3d_ref.rs`; số đo: `changes/WP-3D.md` mục 8.
 - Chạy trên lavapipe và WARP trong CI. Cửa sổ thật do người xem.
 - Engine nhân ma trận vật với ma trận camera bằng `f64` ở CPU rồi mới đổi sang `f32` cho từng vật, để vật đặt xa gốc không bị rung. `scene3d_ref` đổi theo ở bước 7.
 
@@ -170,12 +173,11 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 
 ## Chưa kiểm chứng
 
-- Chưa có pass GPU: độ khớp giữa `scene3d_ref` và lavapipe, WARP, RTX 5060 chưa biết.
-- `Depth32Float` 4 mẫu được bảo đảm theo bảng định dạng của wgpu-types 31.0.1; chưa thử tạo.
-- Nội suy `centroid` lấy điểm nào là do phần cứng chọn, nên màu ở mép tam giác có pháp tuyến cong có thể lệch bộ vẽ chuẩn.
+- Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP và RTX 5060 chưa biết.
 - Thời gian tạo lưới lớn và thời gian vẽ: chưa đo.
 
 ## Lịch sử
 
 - 2026-12-23: Đề xuất, soạn trên `main` `4e0bd392`.
 - 2026-12-23: Chấp nhận hướng thiết kế sau review PR #301; Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền.
+- 2026-12-24: QĐ-9 nhận luật dung sai 4 mẫu (WP-3D mục 9, S4); Opus quyết, chủ dự án giao. Chữ ký API vẫn chờ chủ dự án.
