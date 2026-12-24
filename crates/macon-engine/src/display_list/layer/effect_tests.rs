@@ -8,8 +8,8 @@ use crate::display_list::{DisplayList, Primitive};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::{
-    BackdropFilter, Blur, DropShadow, Effect, EffectEntry, EffectList, MAX_EFFECT_SIGMA_DP,
-    MAX_EFFECTS_PER_LAYER, Noise,
+    BackdropFilter, Blur, ColorMatrix, DropShadow, Effect, EffectEntry, EffectList,
+    MAX_EFFECT_SIGMA_DP, MAX_EFFECTS_PER_LAYER, Noise,
 };
 
 const RED: Color = Color::new(1.0, 0.0, 0.0, 0.5);
@@ -290,7 +290,70 @@ fn with_effect_entries_accepts_noise() {
     assert!(matches!(with(grain(0.5)), Err(Error::InvalidEffect(_))));
 }
 
-/// WP-BACKDROP 3.1, bảng `effect_ram` mốc `bk2` (cận đăng ký trước, không nới ở đây): cỡ kiểu và byte cấp cho danh sách
+/// `ColorMatrix` nằm trong danh sách nội bộ như `Noise`: không lộ ở `effects()`, không cần hình, tính vào trần bộ lọc;
+/// hai ma trận liền nhau không gộp (ADR 0019 QĐ-6) và `==` so cả hệ số.
+#[test]
+fn with_effect_entries_accepts_color_matrix() {
+    let dim = |b: f32| EffectEntry::from(ColorMatrix::brightness(b));
+    let build = |b: f32| {
+        layer()
+            .with_effect_entries([dim(2.0), dim(b), blur(1.0).into()])
+            .expect("ma trận không cần hình")
+    };
+    let l = build(0.5);
+    assert_eq!(l.effect_entries(), [dim(2.0), dim(0.5), blur(1.0).into()]);
+    assert_eq!(l.effects(), [blur(1.0)]);
+    assert_eq!(l.backdrop(), None);
+    assert_eq!(l, build(0.5));
+    assert_ne!(l, build(0.25), "chỉ khác hệ số");
+    let with = |more: EffectEntry| {
+        let entries = [dim(0.5); MAX_EFFECTS_PER_LAYER].into_iter().chain([more]);
+        shaped().with_effect_entries(entries)
+    };
+    assert!(with(BackdropFilter::new(1.0).into()).is_ok());
+    assert!(matches!(with(dim(0.5)), Err(Error::InvalidEffect(_))));
+}
+
+/// I-B14 cho trường gán thẳng của `ColorMatrix` và `Noise`: lớp lưu bản đã chuẩn hoá, nên `==` với bản sao luôn đúng.
+#[test]
+fn with_effect_entries_normalizes_direct_fields() {
+    let store = |entry: EffectEntry| {
+        let l = layer()
+            .with_effect_entries([entry])
+            .expect("chuẩn hoá, không lỗi");
+        assert_eq!(l, l.clone(), "{entry:?}");
+        l.effect_entries()[0]
+    };
+    let stored_bits = |matrix: ColorMatrix| match store(matrix.into()) {
+        EffectEntry::ColorMatrix(stored) => stored.m.map(f32::to_bits),
+        other => panic!("{other:?}"),
+    };
+    for at in [0, 4, 19] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut matrix = ColorMatrix::brightness(0.5);
+            matrix.m[at] = bad;
+            assert_eq!(store(matrix.into()), ColorMatrix::IDENTITY.into());
+        }
+    }
+    let top = f32::from_bits(0x5F80_0000);
+    let mut inside = ColorMatrix::IDENTITY;
+    inside.m[..5].copy_from_slice(&[-3.5, top, -top, 1.5, 0.1]);
+    let want = inside.m.map(f32::to_bits);
+    inside.m[5] = -0.0;
+    assert_eq!(stored_bits(inside), want);
+    let mut huge = ColorMatrix::IDENTITY;
+    let mut want = huge.m;
+    huge.m[..4].copy_from_slice(&[f32::MAX, f32::MAX, -f32::MAX, -f32::MAX]);
+    want[..4].copy_from_slice(&[top, top, -top, -top]);
+    assert_eq!(stored_bits(huge), want.map(f32::to_bits));
+    for (raw, want) in [(f32::NAN, 0.0), (2.0, 1.0), (-1.0, 0.0)] {
+        let mut noise = Noise::new(0.5).with_seed(9);
+        noise.amount = raw;
+        assert_eq!(store(noise.into()), Noise::new(want).with_seed(9).into());
+    }
+}
+
+/// WP-BACKDROP 3.1, bảng `effect_ram` mốc `gl2` (cận đăng ký trước, không nới ở đây): cỡ kiểu và byte cấp cho danh sách
 /// dài nhất, gồm đầu `Arc`.
 #[test]
 fn effect_list_stays_within_the_registered_memory() {
@@ -305,7 +368,7 @@ fn effect_list_stays_within_the_registered_memory() {
         "MEASURED size_of: Effect {effect} B, EffectEntry {entry} B, EffectList {list} B, LayerPrimitive {} B; mỗi lớp {bytes} B",
         size_of::<LayerPrimitive>()
     );
-    assert!(effect <= 32 && entry <= 60 && bytes <= 492);
+    assert!(effect <= 32 && entry <= 84 && bytes <= 612);
 }
 
 /// `==` của lớp và của display list gồm hiệu ứng: tham số, số phần tử và thứ tự.

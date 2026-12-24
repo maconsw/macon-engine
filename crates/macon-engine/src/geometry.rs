@@ -27,6 +27,19 @@ pub struct Rect {
     pub size: Size,
 }
 
+/// Lề ở bốn cạnh (dp).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EdgeInsets {
+    /// Lề trái (dp).
+    pub left: f32,
+    /// Lề trên (dp).
+    pub top: f32,
+    /// Lề phải (dp).
+    pub right: f32,
+    /// Lề dưới (dp).
+    pub bottom: f32,
+}
+
 impl Point {
     /// Tạo điểm.
     pub const fn new(x: f32, y: f32) -> Self {
@@ -53,6 +66,21 @@ impl Rect {
             && p.y >= self.origin.y
             && p.x < self.origin.x + self.size.width
             && p.y < self.origin.y + self.size.height
+    }
+}
+
+impl EdgeInsets {
+    /// Không có lề nào.
+    pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
+
+    /// Tạo lề theo thứ tự trái, trên, phải, dưới.
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 }
 
