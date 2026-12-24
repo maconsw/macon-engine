@@ -1163,7 +1163,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -1600,7 +1600,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -7637,6 +7637,11 @@
             "tests": 20
           },
           {
+            "file": "tests/lifecycle.rs",
+            "match": "import",
+            "tests": 6
+          },
+          {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
             "tests": 4
@@ -9032,7 +9037,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -9971,7 +9976,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/offscreen.rs",
@@ -11051,7 +11056,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/qa_p5_budget.rs",
@@ -13255,7 +13260,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
