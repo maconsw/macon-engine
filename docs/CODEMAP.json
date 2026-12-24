@@ -10650,7 +10650,7 @@
             "tests": 5
           }
         ],
-        "unit": 212
+        "unit": 215
       },
       "used_by": [],
       "visibility": "pub"
@@ -15109,7 +15109,7 @@
       ]
     }
   ],
-  "src_tests": 2023,
+  "src_tests": 2026,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
