@@ -337,3 +337,32 @@ adapter llvmpipe (LLVM 15.0.7, 256 bits)
 | 35 | A2.2 | 0.102 | 444.57 | 44.12 |
 | 35 | A.2 | 0.102 | 446.31 | 44.54 |
 | 35 | B.2 | 0.102 | 422.18 | 24.56 |
+
+## 3. Vì sao `upload_ns` tăng (#367, 2026-12-24)
+
+**Thăm dò, không phải lượt đo:** home1 đang có việc khác (loadavg 36–54), không ghim lõi, llvmpipe LLVM 20.1.2 (lượt ở mục 2 là 15.0.7).
+Chỉ dùng để biết phần nào lớn, không so với số µs ở mục 2. Không đổi kết luận P4.
+
+Cảnh P4 bo góc thêm đúng một lời gọi `Gpu::clip_bind_group` mỗi khung. Đồng hồ tạm quanh từng bước trong khung thật, p50 của 8 tiến
+trình × 40 khung (sau khi sửa phần ghi):
+
+| Bước | µs |
+|---|---:|
+| Tạo bind group (lần đầu của khung) | 38,8 |
+| Tạo uniform buffer 51.200 B, kèm staging buffer mà wgpu xoá về 0 | 9,7 |
+| Ghi bản ghi vào vùng map | 8,4 |
+| `unmap` | 2,3 |
+
+- Khoảng hai phần ba là giá cố định của **một** bind group mỗi khung, không theo số byte. Bind group thứ hai tạo ngay sau đó chỉ tốn
+  12,3 µs, nên phần lớn là giá của lần đầu trong khung; chưa biết vì sao. Không phải do pool bị tạo lại: `DescriptorAllocator` của
+  wgpu-hal 31.0.1 không huỷ pool cuối cùng.
+- **Đã giảm:** trước đây 200 bản ghi dựng trong một `Vec` 51.200 B rồi chép cả 51.200 B vào vùng map. Nay chỉ ghi 96 B mỗi bản ghi,
+  thẳng vào vùng map: 19.200 B, không có `Vec` tạm. Test `clip_records_write_only_the_bytes_the_shader_reads` giữ số này. Cỡ buffer,
+  bước 256 B, `instance_bytes`, `buffers_created` không đổi.
+- **Chưa thấy lợi về thời gian trong cảnh P4:** 8 cặp xen kẽ, trung vị `upload_ns` bo góc 101,9 µs trước và 101,5 µs sau (cảnh `Rect`
+  41,0 và 41,9 µs), nằm trong nhiễu. Đo rời, không có khung vẽ xen giữa, thì phần thêm giảm từ 45,4 xuống 34,3 µs (p50).
+
+**Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án): chấp nhận, không giữ buffer và bind group qua khung.** Giá là
++19,6 µs mỗi khung ở cảnh 200 thẻ (44,2 so với 24,6 µs, bộ vẽ phần mềm, đo trước bản sửa trên): khoảng 0,1 µs mỗi thẻ, 0,12 % của khung
+16,67 ms. P4 vẫn đạt. Giữ qua khung chỉ có lợi khi bản ghi không đổi, mà phải thêm luật thu hồi, cách tính vào `ResourceBudget`, và bỏ
+WP-CLIP 3.4 cùng T17. Xét lại nếu một cảnh thật có `upload_ns` thêm quá 100 µs mỗi khung.
