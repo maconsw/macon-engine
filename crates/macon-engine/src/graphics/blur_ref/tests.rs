@@ -2406,3 +2406,214 @@ fn blur_ref_casts_saturate() {
     let off = std::panic::catch_unwind(|| ideal_shift_line(&line, 1.0, -f64::MAX));
     assert!(off.is_err(), "ideal_shift_line offset −f64::MAX");
 }
+
+/// SHA-256 (FIPS 180-4), hex. Crate không có phụ thuộc băm; chỉ để ghim ảnh golden của G-B4.
+fn sha256(data: &[u8]) -> String {
+    /// `n` số nguyên tố đầu.
+    fn primes(n: usize) -> Vec<u32> {
+        (2..)
+            .filter(|p| (2..*p).take_while(|d| d * d <= *p).all(|d| p % d != 0))
+            .take(n)
+            .collect()
+    }
+    /// 32 bit đầu phần lẻ của căn bậc `root` của `p`, tính bằng số nguyên.
+    fn fraction(p: u32, root: u32) -> u32 {
+        let target = u128::from(p) << (32 * root);
+        let (mut lo, mut hi) = (0u128, 1u128 << 40);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if mid.pow(root) <= target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo as u32
+    }
+    let k: Vec<u32> = primes(64).into_iter().map(|p| fraction(p, 3)).collect();
+    let mut state: Vec<u32> = primes(8).into_iter().map(|p| fraction(p, 2)).collect();
+    let mut message = data.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend((data.len() as u64 * 8).to_be_bytes());
+    for block in message.as_chunks::<64>().0 {
+        let mut w: Vec<u32> = block
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_be_bytes(*b))
+            .collect();
+        for i in 16..64 {
+            let (a, b) = (w[i - 15], w[i - 2]);
+            let s0 = a.rotate_right(7) ^ a.rotate_right(18) ^ (a >> 3);
+            let s1 = b.rotate_right(17) ^ b.rotate_right(19) ^ (b >> 10);
+            w.push(
+                w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1),
+            );
+        }
+        let mut v = state.clone();
+        for i in 0..64 {
+            let (a, e) = (v[0], v[4]);
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & v[5]) ^ (!e & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let t2 = s0.wrapping_add((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]));
+            v.rotate_right(1);
+            v[0] = t1.wrapping_add(t2);
+            v[4] = v[4].wrapping_add(t1);
+        }
+        for i in 0..8 {
+            state[i] = state[i].wrapping_add(v[i]);
+        }
+    }
+    state.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+/// Hai vectơ của FIPS 180-4.
+#[test]
+fn sha256_known_vectors() {
+    assert_eq!(
+        sha256(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+/// G-B4 (6.1): SHA-256 của ảnh thuật toán `f64` (mã 8 bit, cả `T`, từng hàng) cho bảy σ × ba cặp màu của cổng `bl5`.
+/// Đổi `blur_ref` mà đổi ảnh thì đỏ: PM duyệt ảnh mới (PNG ghi ra `target/`) rồi mới đổi số.
+const GOLDEN: [[&str; 7]; 3] = [
+    [
+        "4f085779f402d0938e247e43ca679d567fd9ae77dfc8ebca68e0eac95ce41bab",
+        "b2bfa346043d4ed72cce627c6613348a3d25044080bd76fc112b1de37703ce76",
+        "2b51aae9431bc7d6fe8cfede984d9f8fab8240a6d1929f0a865b5446e940d605",
+        "d7b717cedb689666fc212fd18f66dc9c3e9f058061944c509f2a2126d2795ea8",
+        "5792cc4eac50006c2b56d1975982db99d226c18cd6a3fc5d837b45eeb728cbf9",
+        "e3cf6118ec5342133fbd11bd873147cf817c44459d06b2c6fcfa5458025983fb",
+        "faa9f99ab0b3d28f69aeaee8c41562f074a021fa4a079ffab58d5b70f9f9ac76",
+    ],
+    [
+        "cd60052fba0520a224e934241e5938d0858101c7ceb9026c8dd39146c94b9e8a",
+        "19bde1d99b557396196ee1004634b63d0ea4f4c1ff03547c78bf8fabcc574921",
+        "24d21328c1bc27da17d266270e2842f4a8a8e9df39d227d4f101b17f52bc3789",
+        "e2d6729f401a02c378cea84d3f7dfa1c3712be0915adc4365468262cae92d78d",
+        "bf475009a6f54cf478eef922474bc8482cfc7fbd14b11ac01beafeed8a4e767e",
+        "2573e0460513bdc2922122c0988bf56ed21c931a9602b50de5a22ab94ee9ffe1",
+        "4280a5bf1eb5ef929b161a5513bc23e018f31b44a953b6d230f0da039ab23753",
+    ],
+    [
+        "78123afd2ef9be062690f92a4be621687bbf7d5ca946d299638574e3bb2d1519",
+        "52713081d813a563467fc5673e8ab45f347429098fb59f687335c98558274aa6",
+        "9ddf19e19128127ec6cee1bba6d9643b2dbe59c672c92ce439cd53217b412069",
+        "65cf8656faf4598def6b10982acafc8a5ba289113f1230a9ff7c0b45f47f8172",
+        "531ed1eedd59bfe09c68ee68cbff213ce03e0097d165834a9273eca258d61716",
+        "0163239471ffc310160ba2efb4fff963db6fac90ee22ae188e05cce3aaa433d9",
+        "32e853fe4801131baad6c4717d4cfdce953083f189301fa90f7904831f8c7943",
+    ],
+];
+
+/// G-B4: ảnh golden CPU không đổi. Mọi giá trị trước làm tròn cách điểm hoà `x,5` ít nhất `1e-9` mã, nên `exp`/`powf` khác
+/// nhau giữa các OS không đổi được ảnh (quyết định PM 2026-12-21, phương án (a)).
+#[test]
+fn blur_golden_scenes_pinned() {
+    let kd = IRect::new(-4096, -4096, 4096, 4096);
+    let mut wrong = Vec::new();
+    for (&(name, fg, bg), pins) in pairs(&PAIRS, &GOLDEN) {
+        let bg = [bg, bg, bg].map(|v| (v * 255.0).round() as u8);
+        let bg = [bg[0], bg[1], bg[2], 255];
+        for (&sigma, &pin) in pairs(&[1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0], pins) {
+            let step = StepPx::Blur { sigma };
+            let t = target(IRect::new(0, 0, 64, 64), kd, step.insets(), [0, 0]).expect("T");
+            let (w, h) = (t.width() as usize, t.height() as usize);
+            let (x, y) = ((-t.x0) as usize, (-t.y0) as usize);
+            let content = rect_image(w, h, [x, y, x + 64, y + 64], opaque(fg));
+            let steps = [(step, step.full_level())];
+            let run = run(&Bounds::exact(content), None, &steps, Store::Exact).expect("mô hình");
+            let image = composite(bg, &run.image, 1.0, Store::Exact).expect("ghép");
+            let below = layer_ref::load(bg);
+            for i in 0..w * h {
+                for c in 0..4 {
+                    let layer = &run.image.lo;
+                    let v = layer[c].v[i] + (1.0 - layer[3].v[i]) * below[c];
+                    let pre = pre_code(v, c == 3);
+                    let gap = (pre - pre.floor() - 0.5).abs();
+                    assert!(
+                        gap >= 1e-9,
+                        "{name} σ {sigma}: pixel {i} kênh {c} ở điểm hoà ({pre})"
+                    );
+                }
+            }
+            let bytes: Vec<u8> = image.lo.iter().flatten().copied().collect();
+            let got = sha256(&bytes);
+            // PNG để PM duyệt (Q-B5: không commit): khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`.
+            if got != pin || std::env::var_os("MACON_BLUR_GOLDEN_PNG").is_some() {
+                let name = format!("{}_sigma{sigma}.png", name.replace('/', "-"));
+                let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/blur-golden");
+                let path = std::path::Path::new(dir).join(name);
+                crate::graphics::golden_cpu::write_png(&path, w as u32, h as u32, &bytes);
+            }
+            if got != pin {
+                wrong.push(format!("GOLDEN {name} σ {sigma} T {w} x {h}: {got}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "ảnh golden đổi:\n{}", wrong.join("\n"));
+}
+
+/// Điều kiện (3) của G-B2 (issue #325): mô hình adapter chưa có sai số đọc nền, nên `composite` chỉ nhận nền mã 0/255.
+#[test]
+fn adapter_composite_takes_exact_backgrounds_only() {
+    let layer = Bounds::exact(rect_image(8, 8, [2, 2, 6, 6], opaque([220, 40, 40])));
+    let adapter = Store::Adapter {
+        eps: STORE_EPS,
+        load: LOAD_EPS,
+    };
+    for bg in [[0, 0, 0, 255], [255; 4], [0, 255, 0, 255]] {
+        assert!(composite(bg, &layer, 1.0, adapter).is_ok(), "{bg:?}");
+    }
+    for bg in [[1, 0, 0, 255], [255, 254, 255, 255], [30; 4]] {
+        assert_eq!(
+            composite(bg, &layer, 1.0, adapter).err(),
+            Some(RefError::InvalidInput),
+            "{bg:?}"
+        );
+        assert!(composite(bg, &layer, 1.0, Store::Quantize { eps: STORE_EPS }).is_ok());
+    }
+}
+
+/// Khoảng của mô hình adapter phủ khoảng cùng `ε_q` đọc chính xác, và rộng hơn thật.
+#[test]
+fn adapter_interval_contains_exact_reads() {
+    let content = Bounds::exact(rect_image(48, 48, [16, 16, 32, 32], opaque([220, 40, 40])));
+    let steps = [(StepPx::Blur { sigma: 3.0 }, 1)];
+    let image = |store| run(&content, None, &steps, store).expect("mô hình").image;
+    let exact = image(Store::Quantize { eps: STORE_EPS });
+    let adapter = image(Store::Adapter {
+        eps: STORE_EPS,
+        load: LOAD_EPS,
+    });
+    let mut wider = 0;
+    for c in 0..4 {
+        for i in 0..48 * 48 {
+            let (e, a) = (
+                (exact.lo[c].v[i], exact.hi[c].v[i]),
+                (adapter.lo[c].v[i], adapter.hi[c].v[i]),
+            );
+            assert!(a.0 <= e.0 && e.1 <= a.1, "kênh {c} texel {i}: {a:?} {e:?}");
+            wider += usize::from(a.0 < e.0 || e.1 < a.1);
+        }
+    }
+    assert!(wider > 0, "sai số đọc không có tác dụng");
+}

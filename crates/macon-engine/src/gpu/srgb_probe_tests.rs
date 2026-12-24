@@ -2,6 +2,7 @@
 //! một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.
 //!
 //! Chạy tay: `cargo test -p macon-engine --lib srgb_errors_of_the_software_adapter -- --ignored --nocapture`.
+//! `adapter_srgb_error_within_model` (`offscreen/layer_tests/effect_tests.rs`) đo cùng cách trên adapter của cổng G-B2.
 
 use super::format_tests::software_device;
 use super::lock::lock_gpu;
@@ -281,6 +282,11 @@ fn measure_decode(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureForma
     println!("MEASURED decode {format:?}: cùng mã đọc lệch nhau nhiều nhất {spread:.6} mã");
     // Bảng `SRGB_DECODE_MEASURED` của mô hình chỉ có nghĩa khi giá trị đọc ra chỉ phụ thuộc mã.
     assert!(spread < 1e-4, "{format:?}: cùng mã đọc lệch {spread} mã");
+    // Mô hình `Store::Adapter` coi hai mã này đọc chính xác (nền của cổng G-B2).
+    for code in [0, 255] {
+        let e: f64 = signed[code];
+        assert!(e.abs() < 1e-3, "{format:?}: mã {code} đọc lệch {e} mã");
+    }
     let (lo, hi) = range(signed);
     println!("MEASURED decode {format:?}: δ màu trong [{lo:+.5}, {hi:+.5}], |δ| alpha {alpha:.6}");
     (lo.abs().max(hi.abs()), alpha)
@@ -340,6 +346,16 @@ fn measure_store(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureFormat
     (color, alpha)
 }
 
+/// Sai số lớn nhất của adapter `gpu` ở định dạng `format`: `[đọc màu, đọc alpha, ghi màu, ghi alpha]` (mã).
+pub(crate) fn srgb_errors(
+    gpu: (&wgpu::Device, &wgpu::Queue),
+    format: wgpu::TextureFormat,
+) -> [f64; 4] {
+    let (decode, decode_alpha) = measure_decode(gpu, format);
+    let (store, store_alpha) = measure_store(gpu, format);
+    [decode, decode_alpha, store, store_alpha]
+}
+
 /// `δ` của đủ 256 mã và `ε_q` lúc ghi, hai định dạng; in từng mã. Đỏ khi adapter vượt số mà mô hình khoảng dùng.
 #[test]
 #[ignore = "đo, chạy tay"]
@@ -356,8 +372,7 @@ fn srgb_errors_of_the_software_adapter() {
     );
     let (mut decode, mut store, mut alpha) = (0.0_f64, 0.0_f64, 0.0_f64);
     for format in FORMATS {
-        let (d, d_alpha) = measure_decode(gpu, format);
-        let (s, s_alpha) = measure_store(gpu, format);
+        let [d, d_alpha, s, s_alpha] = srgb_errors(gpu, format);
         // Mô hình coi alpha đọc ra là chính xác (tới `f32`).
         assert!(d_alpha < 1e-4, "{format:?}: alpha đọc lệch {d_alpha} mã");
         decode = decode.max(d);

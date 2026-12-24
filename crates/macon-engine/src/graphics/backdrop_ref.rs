@@ -101,8 +101,11 @@ fn enlarge(line: &[f64], d: i64, from: i64, to: i64) -> Vec<f64> {
 
 /// Ghi một ảnh vào target theo `store`: thuật toán giữ nguyên, khoảng làm tròn hai phía.
 fn write(b: Bounds, store: Store) -> Bounds {
-    let Store::Quantize { eps } = store else {
-        return b;
+    let eps = match store {
+        Store::Exact => return b,
+        Store::Quantize { eps } => eps,
+        // Sai số đọc của adapter chưa có trong mô hình backdrop.
+        Store::Adapter { .. } => panic!("backdrop_ref không nhận Store::Adapter"),
     };
     let side = |img: &Rgba, upper: bool| {
         [0, 1, 2, 3].map(|c| {
@@ -338,6 +341,7 @@ pub(crate) fn composite(
                     };
                     (ends(n_lo, c_lo, c_hi[3]), ends(n_hi, c_hi, c_lo[3]), eps)
                 }
+                Store::Adapter { .. } => panic!("backdrop_ref không nhận Store::Adapter"),
             };
             let code = |v: Lin, upper: bool| {
                 [0, 1, 2, 3].map(|c| {
