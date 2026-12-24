@@ -30,8 +30,12 @@ tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-o
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs`, các tên được `pub use` ở `lib.rs` và
 mục viết trong `lib.rs` (ở gốc hay trong `pub mod`
 nội tuyến), cùng phần lộ ra qua `pub use` từ gốc crate hay module `pub` (`_Names.glob_exposed`). Bí danh, `pub use` và `type` cấp
-module được lần theo qua các tệp (`_Names`). Không thấy kiểu lộ qua kiểu liên kết (`type` trong `impl`), macro, phương thức
-`impl` của kiểu chỉ được re-export đích danh từ module riêng tư, hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
+module được lần theo qua các tệp (`_Names`). Mọi khối `impl` có kiểu `Self` là kiểu công khai (viết ở module nào cũng
+vậy) được xét: `pub fn`/`pub const` của `impl` riêng, và kiểu liên kết cùng chữ ký `fn` của `impl Trait`, trừ khi trait
+là trait của crate không công khai. Không thấy kiểu lộ qua macro, `impl` tổng quát (`impl<T> .. for T`), `const` liên
+kết của `impl Trait`, ràng buộc trên đầu khối `impl` (`impl<T: Into<wgpu::X>> ..`), `impl From<KiểuCôngKhai> for wgpu::X`,
+hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở
+`platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
 
 Dùng:  python tools/check_boundaries.py [--root .]
 Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
@@ -458,6 +462,42 @@ class _Names:
         return None
 
 
+_IMPL_ITEM = re.compile(r"(?<![\w$#])(?:(pub)\s+)?(?:(?:async|const|unsafe)\s+)*(fn|const|type)\s+(?:r#)?(\w+)")
+_TYPE_PATH = re.compile(r"(?:&\s*(?:'\w+\s*)?(?:mut\s+)?|dyn\s+)*(?:::\s*)?([\w#$]+(?:\s*::\s*[\w#$]+)*)\s*(?:<|$)")
+
+
+def _resolve_type(table, scope, text):
+    """Đường dẫn tuyệt đối (tuple) của kiểu hay trait viết là `text` ở module `scope`, đi tiếp qua bí danh `type`; None
+    nếu `text` không phải đường dẫn đơn giản (tuple, slice) hay dẫn tới crate ngoài."""
+    target, seen = None, set()
+    while True:
+        m = _TYPE_PATH.match(text.strip())
+        if not m:
+            return target
+        found = table.walk(scope, [rs._unraw(s.strip()) for s in m.group(1).split("::")])
+        if found is None or found in seen or (found[:-1], found[-1]) not in table.types:
+            return found
+        seen.add(found)
+        target, scope, text = found, found[:-1], table.types[(found[:-1], found[-1])]
+
+
+def _impl_items(text):
+    """Mục trực tiếp của mọi khối `impl` trong `text` (đã che): (phần đầu (trait, Self), vị trí `impl`, match)."""
+    depth = rs._Depth(text)
+    for m in rs._IMPL.finditer(text):
+        before = text[:m.start()].rstrip()
+        if before and before[-1] not in "};]{":
+            continue  # `impl Trait` trong kiểu
+        brace = _signature_end(text, m.end())
+        if text[brace:brace + 1] != "{":
+            continue
+        header = rs.impl_parts(text[m.end():brace])
+        inside = depth.at(brace) + 1
+        for item in _IMPL_ITEM.finditer(text, brace + 1, rs._match_brace(text, brace)):
+            if depth.at(item.start()) == inside:
+                yield header, m.start(), item
+
+
 def check_public_api(src, allow=None):
     """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::`/`glam::` (hoặc tên đã nhập từ chúng),
     gồm chữ ký trong `pub trait`; không `pub use`/`pub extern crate` chúng. Glob (`use glam::*`) bị cấm ở mọi tệp không
@@ -483,6 +523,28 @@ def check_public_api(src, allow=None):
     table = _Names(crate, {rel: t for rel, t in texts.items() if not crate.files[rel].test_only})
     public_mods |= set(table.pub_mods.get((), ()))  # gồm cả `pub mod a { }` nội tuyến ở `lib.rs`
     exposed, exposed_items = table.glob_exposed(public_mods)
+    # Kiểu/trait công khai và mọi trait của crate (đường dẫn tuyệt đối), cho lượt xét `impl` sau vòng lặp.
+    public_types, traits, checked, per_file = set(), set(), set(), []
+
+    def report(rel, text, allowed_names, scope, start, head_end, body, kind, name, name_pat):
+        """Báo nếu chữ ký `text[start:end]` + `body` của mục `kind name` nhắc kiểu ngoài."""
+        end = _signature_end(text, head_end)
+        sig = text[start:end] + body
+        found = _EXTERNAL_PATH.search(sig) or (name_pat.search(sig) if name_pat else None)
+        hit = found.group(0).rstrip(":") if found else None
+        if not hit and scope is not None:
+            # Bỏ phần đầu `pub <loại> <tên>`: tên của chính mục không phải một chỗ nhắc kiểu.
+            rest = text[head_end:end] + body
+            if allowed_names:  # tên của ngoại lệ `PUBLIC_REEXPORT_ALLOW`, chỉ trong chính tệp đó
+                rest = re.sub(rf"\b(?:{'|'.join(allowed_names)})\b", "", rest)
+            hit = table.mentions_external(scope, rest)
+        if hit:
+            line = text.count("\n", 0, start) + 1
+            errors.append(
+                f"{paths[rel].as_posix()}:{line}: API công khai `{kind} {name}` lộ kiểu `{hit}` "
+                "của wgpu/winit/glam trong chữ ký"
+            )
+
     for rel, path in paths.items():
         mod = _module_of(path, src)
         text = texts[rel]
@@ -514,6 +576,11 @@ def check_public_api(src, allow=None):
                 reported.add(pos)
                 errors.append(f"{at(pos)}: `pub` re-export `{target}` của wgpu/winit/glam")
         name_pat = _name_pattern(external)
+        if not test_only:
+            per_file.append((rel, text, allowed_names, name_pat))
+            for m in _DECLARED.finditer(text):
+                if m.group(0).startswith("trait"):
+                    traits.add(scope_at(m.start()) + (m.group(1),))
         for m in _PUB_DECL.finditer(text):
             kind, name = m.groups()
             if kind == "use":
@@ -525,6 +592,9 @@ def check_public_api(src, allow=None):
                 named = mod in public_mods or name in reexported
             if not (named or scope in exposed or (scope, name) in exposed_items):
                 continue
+            if kind in ("struct", "enum", "trait", "type") and scope is not None:
+                public_types.add(scope + (name,))
+            checked.add((rel, m.start(2)))
             if f"{path.name}:{name}" in allow:
                 continue
             end = _signature_end(text, m.end())
@@ -539,21 +609,26 @@ def check_public_api(src, allow=None):
                     body = "\n".join(_pub_fields(body))
             elif kind == "trait" and text[end:end + 1] == "{":
                 body = _trait_body(text, end)
-            sig = text[m.start():end] + body
-            found = _EXTERNAL_PATH.search(sig) or (name_pat.search(sig) if name_pat else None)
-            hit = found.group(0).rstrip(":") if found else None
-            if not hit and not test_only:
-                # Bỏ phần đầu `pub <loại> <tên>`: tên của chính mục không phải một chỗ nhắc kiểu.
-                rest = text[m.end():end] + body
-                if allowed_names:  # tên của ngoại lệ `PUBLIC_REEXPORT_ALLOW`, chỉ trong chính tệp đó
-                    rest = re.sub(rf"\b(?:{'|'.join(allowed_names)})\b", "", rest)
-                hit = table.mentions_external(scope, rest)
-            if hit:
-                line = text.count("\n", 0, m.start()) + 1
-                errors.append(
-                    f"{path.as_posix()}:{line}: API công khai `{kind} {name}` lộ kiểu `{hit}` "
-                    "của wgpu/winit/glam trong chữ ký"
-                )
+            report(rel, text, allowed_names, scope, m.start(), m.end(), body, kind, name, name_pat)
+    for rel, text, allowed_names, name_pat in per_file:
+        for (trait, self_type), impl_pos, m in _impl_items(text):
+            scope = table.scope(crate, rel, impl_pos)
+            public, kind, name = m.groups()
+            if _resolve_type(table, scope, self_type) not in public_types:
+                continue
+            if trait is None:
+                if not public:
+                    continue
+            else:
+                target = _resolve_type(table, scope, trait)
+                if kind == "const" or target in traits and target not in public_types:
+                    continue
+            if (rel, m.start(3)) in checked or f"{paths[rel].name}:{name}" in allow:
+                continue
+            body = ""
+            if trait is not None:  # header cũng là chữ ký: `impl From<wgpu::Error> for T`
+                body = " " + trait
+            report(rel, text, allowed_names, scope, m.start(), m.end(), body, kind, name, name_pat)
     return errors
 
 
