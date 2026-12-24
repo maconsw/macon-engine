@@ -345,8 +345,8 @@ fn codes(img: &Rgba) -> impl Iterator<Item = u8> {
     })
 }
 
-/// G-K1: nền mờ của thuật toán so lý tưởng, mã sRGB, ở mọi nấc hạ: `d = 1` lệch tối đa 3; `d > 1` tối đa 8 và trung
-/// bình tối đa 1.
+/// G-K1: nền mờ của thuật toán so lý tưởng, mã sRGB, ở bậc đầy đủ `d_sigma(σ)`: `d = 1` lệch tối đa 3; `d > 1` tối đa 8
+/// và trung bình tối đa 1. Các nấc hạ thô hơn bậc đầy đủ chỉ in số, không chặn.
 #[test]
 fn backdrop_algorithm_meets_q4() {
     for scene in scenes() {
