@@ -190,7 +190,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 | S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có |
 | S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
 | S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
-| S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận, đã ghi vào ADR 0020 QĐ-9. Ca 1 mẫu giữ 1/255 |
+| S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận (review Opus). Sửa ADR 0020 QĐ-9 đi ở PR riêng, chờ chủ dự án duyệt. Ca 1 mẫu giữ 1/255 |
 | S5 | Bộ đọc `.glb` ở đâu (mục 5)? | Chuyển ra ứng dụng mẫu ở bước 9. Trước đó chỉ trong test; engine không kéo `gltf` vào bản phát hành |
 | S6 | Trần số vật mỗi cảnh? | Không đặt hằng. Byte bản ghi (144 mỗi vật) đi qua phép nhận chỗ như byte instance, và phải kiểm `max_buffer_size` (việc 4 của bước 8) |
 
