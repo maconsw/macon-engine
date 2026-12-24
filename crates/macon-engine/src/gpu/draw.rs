@@ -622,7 +622,20 @@ fn plan_path(decision: Decision, physical: (u32, u32)) -> PlanPath {
     }
 }
 
+/// Instance loại quad của một nút, thứ tự như [`BuiltLayer::quads`]: hình, glyph, glyph màu, ghép.
+type LayerQuads = [Option<InstanceBuffers>; 4];
+
 impl BuiltLayer {
+    /// Byte instance loại quad (`BYTES_PER_QUAD` mỗi instance), thứ tự của [`LayerQuads`].
+    fn quads(&self) -> [&[u8]; 4] {
+        [
+            &self.rect_bytes,
+            &self.glyph_bytes,
+            &self.color_bytes,
+            &self.blit_bytes,
+        ]
+    }
+
     /// Byte instance của lớp, gồm buffer paint, instance bóng, đỉnh và chỉ số path (bản CPU và buffer GPU cùng cỡ).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
@@ -1329,6 +1342,7 @@ impl Gpu {
         for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
             blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
         }
+        let mut quads = self.layer_quads(&children, skipped);
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
             .map(|child| Some(child.built))
@@ -1382,6 +1396,7 @@ impl Gpu {
                         (load_op(pass.load), store_op(pass.store)),
                         pass.group,
                         built,
+                        quads.get_mut(layer).and_then(Option::take),
                         viewports,
                     );
                 }
@@ -1434,13 +1449,51 @@ impl Gpu {
         build.finish()
     }
 
+    /// Instance loại quad của mọi lớp (`NodeKind::Layer`) sẽ vẽ, trong MỘT buffer của khung thay vì hai buffer trở lên mỗi
+    /// lớp (WP-LAYER N-2: tạo buffer là phần lớn `upload_ns` của lớp). Trả theo chỉ số nút; rỗng khi khung không có lớp hay
+    /// tổng không vừa một buffer, và nút là viewport thì `None`: `encode_pass` tạo buffer riêng như trước.
+    fn layer_quads(
+        &mut self,
+        children: &[ChildLayer],
+        skipped: &[bool],
+    ) -> Vec<Option<LayerQuads>> {
+        let drawn = |i: usize| children[i].kind == NodeKind::Layer && !skipped[i];
+        if !(0..children.len()).any(drawn) {
+            return Vec::new();
+        }
+        self.timed(
+            |work| &mut work.upload_ns,
+            |gpu| {
+                let parts: Vec<&[u8]> = (0..children.len())
+                    .filter(|&i| drawn(i))
+                    .flat_map(|i| children[i].built.quads())
+                    .collect();
+                let Some(shared) = InstanceBuffers::shared(
+                    &gpu.core.device,
+                    &gpu.acct.buffers_created,
+                    "layer instances",
+                    &parts,
+                    BYTES_PER_QUAD,
+                ) else {
+                    return Vec::new();
+                };
+                let mut shared = shared.into_iter();
+                (0..children.len())
+                    .map(|i| drawn(i).then(|| std::array::from_fn(|_| shared.next().flatten())))
+                    .collect()
+            },
+        )
+    }
+
     /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target`, resolve vào
     /// `target.resolve` nếu có (`load`, `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7), rồi vẽ lớp
     /// bằng biến thể `target.samples` mẫu của mọi pipeline (WP-MSAA 3.8, I-8). Biến thể gradient và bóng tạo lười ở
     /// đây, ở pass đầu tiên cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ, biến
     /// thể 4 mẫu từ lúc số mẫu được bật. `viewports`: ô texture
     /// của lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và
-    /// `Vec` CPU của lớp thả ngay sau (3.5), trừ dung lượng nhỏ mà `BuildSpare` giữ cho lớp chính của khung sau.
+    /// `Vec` CPU của lớp thả ngay sau (3.5), trừ dung lượng nhỏ mà `BuildSpare` giữ cho lớp chính của khung sau. `quads`:
+    /// instance loại quad đã nằm trong buffer chung của khung ([`Gpu::layer_quads`]); `None`: tạo buffer riêng ở đây.
+    #[allow(clippy::too_many_arguments)]
     fn encode_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1448,6 +1501,7 @@ impl Gpu {
         (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
         group: PassGroup,
         built: BuiltLayer,
+        quads: Option<LayerQuads>,
         viewports: &[Option<PoolSlot>],
     ) {
         let BuiltLayer {
@@ -1516,17 +1570,20 @@ impl Gpu {
                 && self.targets.pipelines.get(samples).is_some(),
             "pass {samples} mẫu: bộ vẽ chưa tạo biến thể này của pipeline hình, chữ, ghép"
         );
-        let (rect_buffer, glyph_buffer, color_buffer, blit_buffer) = self.timed(
-            |work| &mut work.upload_ns,
-            |gpu| {
-                (
-                    gpu.instance_buffers("rect instances", &rect_bytes),
-                    gpu.instance_buffers("glyph instances", &glyph_bytes),
-                    gpu.instance_buffers("color glyph instances", &color_bytes),
-                    gpu.instance_buffers("viewport instances", &blit_bytes),
-                )
-            },
-        );
+        let [rect_buffer, glyph_buffer, color_buffer, blit_buffer] = match quads {
+            Some(quads) => quads,
+            None => self.timed(
+                |work| &mut work.upload_ns,
+                |gpu| {
+                    [
+                        gpu.instance_buffers("rect instances", &rect_bytes),
+                        gpu.instance_buffers("glyph instances", &glyph_bytes),
+                        gpu.instance_buffers("color glyph instances", &color_bytes),
+                        gpu.instance_buffers("viewport instances", &blit_bytes),
+                    ]
+                },
+            ),
+        };
         // Lớp không có gradient: không buffer, không bind group (hai `Vec` rỗng, không gọi gì).
         let (paint_rect_buffer, paint_group) = if paint.bytes.is_empty() {
             (None, None)
@@ -2685,7 +2742,7 @@ impl Gpu {
             &self.core.device,
             usage,
         );
-        let buffer = filled_buffer(&self.core.device, "clip records", bytes, usage);
+        let buffer = filled_buffer(&self.core.device, "clip records", &[bytes], usage);
         self.clip.bind_group(&self.core.device, &buffer)
     }
 
@@ -2704,7 +2761,7 @@ impl Gpu {
             &self.core.device,
             usage,
         );
-        let buffer = filled_buffer(&self.core.device, "paint buffer", bytes, usage);
+        let buffer = filled_buffer(&self.core.device, "paint buffer", &[bytes], usage);
         Some(
             self.core
                 .device
@@ -2730,7 +2787,7 @@ impl Gpu {
             &self.core.device,
             usage,
         );
-        filled_buffer(&self.core.device, label, bytes, usage)
+        filled_buffer(&self.core.device, label, &[bytes], usage)
     }
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.

@@ -2983,17 +2983,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 239,
+          "line": 262,
           "methods": [
             {
               "class": "production",
-              "line": 242,
+              "line": 265,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 267,
+              "line": 297,
+              "name": "shared",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 326,
               "name": "draw",
               "vis": "pub(super)"
             }
@@ -3825,17 +3831,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 693,
+          "line": 706,
           "methods": [
             {
               "class": "production",
-              "line": 697,
+              "line": 710,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 723,
+              "line": 736,
               "name": "draw_frame",
               "vis": "pub(crate)"
             }
@@ -3847,23 +3853,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 113,
+          "line": 116,
           "methods": [
             {
               "class": "production",
-              "line": 115,
+              "line": 118,
               "name": "begin_draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 125,
+              "line": 128,
               "name": "begin_replay",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 147,
+              "line": 150,
               "name": "denied",
               "vis": "pub(crate)"
             }
@@ -3875,11 +3881,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 164,
+          "line": 167,
           "methods": [
             {
               "class": "production",
-              "line": 168,
+              "line": 171,
               "name": "add_layer",
               "vis": "pub(super)"
             }
@@ -6641,11 +6647,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 655,
+          "line": 668,
           "methods": [
             {
               "class": "production",
-              "line": 656,
+              "line": 669,
               "name": "pool",
               "vis": ""
             }
@@ -6657,35 +6663,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 661,
+          "line": 674,
           "methods": [
             {
               "class": "production",
-              "line": 662,
+              "line": 675,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 674,
+              "line": 687,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 678,
+              "line": 691,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 680,
+              "line": 693,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 684,
+              "line": 697,
               "name": "evict_idle",
               "vis": ""
             }
@@ -7046,7 +7052,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 516
+        "unit": 517
       },
       "used_by": [
         "offscreen",
@@ -9303,7 +9309,7 @@
             "tests": 4
           }
         ],
-        "unit": 332
+        "unit": 333
       },
       "used_by": [
         "headless"
@@ -14323,7 +14329,7 @@
       ]
     }
   ],
-  "src_tests": 1853,
+  "src_tests": 1855,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -54,6 +54,9 @@ use crate::resource::{BYTES_PER_QUAD, Demand};
 
 use super::{BuiltLayer, ChildLayer, LayerBuild};
 
+/// Số quad nhiều nhất mà nội dung của một lớp xin sẵn chỗ (CPU) trước khi dựng.
+const RESERVED_QUADS: usize = 256;
+
 /// Nền xoá của target lớp: trong suốt (3.5).
 const CLEAR: Color = Color {
     r: 0.0,
@@ -401,6 +404,9 @@ impl Gpu {
         content.tracks_ink = true;
         content.in_layer = true;
         content.layer_target = true;
+        // Một lần cấp phát cho nội dung thường gặp (đa số lệnh là hình), thay vì lớn dần từ rỗng ở mỗi lớp (N-2).
+        content.rect_bytes =
+            Vec::with_capacity(layer.content().len().min(RESERVED_QUADS) * BYTES_PER_QUAD);
         if let Some(inner) = inner {
             self.add_list(
                 &mut content,

@@ -3504,6 +3504,52 @@ fn layer_b4_nested_content_not_in_bounds() {
     }
 }
 
+/// Instance của mọi lớp nằm trong MỘT buffer của khung (N-2): số buffer không tăng theo số lớp, và mỗi lớp vẫn vẽ đúng phần
+/// của nó. Bốn lớp rời nhau, khác số hình, màu và chữ; cột của mỗi lớp bằng từng byte cột đó khi khung chỉ có lớp ấy.
+#[test]
+fn layer_instances_share_one_buffer() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let size = (128.0, 32.0);
+    let one = |i: u8| {
+        let x = 32.0 * f32::from(i);
+        let mut content = DisplayList::new();
+        for k in 0..=i {
+            let y = 2.0 + 6.0 * f32::from(k);
+            let r = rect(x + 2.0, y, x + 12.0 + 4.0 * f32::from(k), y + 5.0);
+            content.push_rect(solid(r, color([60 * i, 200 - 40 * k, 90])));
+        }
+        if i % 2 == 1 {
+            content.push_text(text((x + 4.0, 4.0), color([10, 20, 200]), 16.0));
+        }
+        layer(content, 0.5)
+    };
+    let mut all = DisplayList::new();
+    (0..4).for_each(|i| all.push_layer(one(i)));
+    let (image, work) = rig.draw(&all, size, 1.0, Color::WHITE);
+    assert_eq!(work.layers, 4);
+    assert_eq!(
+        work.buffers_created, 2,
+        "một buffer cho bốn lớp, một cho ghép"
+    );
+    for i in 0..4u8 {
+        let mut single = DisplayList::new();
+        single.push_layer(one(i));
+        let (alone, work) = rig.draw(&single, size, 1.0, Color::WHITE);
+        assert_eq!((work.layers, work.buffers_created), (1, 2), "lớp {i}");
+        let left = 32 * u32::from(i);
+        let mut inked = 0;
+        for (x, y) in (left..left + 32).flat_map(|x| (0..32).map(move |y| (x, y))) {
+            assert_eq!(image.pixel(x, y), alone.pixel(x, y), "lớp {i} ({x}, {y})");
+            inked += usize::from(alone.pixel(x, y) != [255; 4]);
+        }
+        assert!(inked > 0, "lớp {i} có mực");
+    }
+}
+
 /// Dùng lại target qua các khung (3.8, I-L6a, I-L6b, PL-39): bộ vẽ mới (pool rỗng), ba lớp `o = 0,5`, hai cùng cỡ.
 /// Khung 1 tạo 3; khung 2 cùng cảnh dùng lại 3, tạo 0, `layers`/`passes`/`transient_peak_bytes` như khung 1; khung 3
 /// đổi cỡ một lớp: tạo 1; khung 4 thay lớp đầu bằng viewport cùng cỡ: tạo 0 (viewport lấy ô rảnh của lớp); khung 5

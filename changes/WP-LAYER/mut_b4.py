@@ -43,6 +43,7 @@ PAINT = SRC + "gpu/paint.rs"
 PATH = SRC + "gpu/path.rs"
 TEXT_SYSTEM = SRC + "text/mod.rs"
 RESOURCE = SRC + "resource/mod.rs"
+BATCH = SRC + "gpu/batch.rs"
 PROFILE = SRC + "profile.rs"
 
 # (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
@@ -313,6 +314,12 @@ MUTATIONS = [
     ("M59", "layer-b4r: nội dung làm phẳng hay lùi bỏ clip bo góc tổ tiên", LAYER,
      "self.add_list(build, layer.content(), inner);",
      "self.add_list(build, layer.content(), ClipState::scissor_only(inner.scissor));"),
+    ("M61", "layer-n2: mọi lớp vẽ từ đầu buffer chung thay vì từ phần của nó", BATCH,
+     "Some(span) => buffer.slice(span.clone()),",
+     "Some(span) => buffer.slice(0..span.end),"),
+    ("M62", "layer-n2: lớp không dùng buffer chung, mỗi lớp tạo buffer riêng", DRAW,
+     "let drawn = |i: usize| children[i].kind == NodeKind::Layer && !skipped[i];",
+     "let drawn = |i: usize| children[i].kind == NodeKind::Viewport && !skipped[i];"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp

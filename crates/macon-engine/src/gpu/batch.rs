@@ -197,8 +197,8 @@ pub(super) fn split_range(
     parts
 }
 
-/// Buffer `usage` chứa `contents` (không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không panic khi buffer
-/// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202).
+/// Buffer `usage` chứa các đoạn `parts` nối tiếp (tổng không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không
+/// panic khi buffer không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202).
 ///
 /// Bỏ qua `Err` của `get_mapped_range_mut` không làm mất lỗi nào (đọc wgpu-core 31.0.1):
 /// - buffer không hợp lệ: `Device::create_buffer` đã báo lỗi vào error scope của khung, hoặc device đã mất (callback);
@@ -209,10 +209,10 @@ pub(super) fn split_range(
 pub(super) fn filled_buffer(
     device: &wgpu::Device,
     label: &str,
-    contents: &[u8],
+    parts: &[&[u8]],
     usage: wgpu::BufferUsages,
 ) -> wgpu::Buffer {
-    let len = contents.len() as wgpu::BufferAddress;
+    let len = parts.iter().map(|part| part.len()).sum::<usize>() as wgpu::BufferAddress;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
@@ -224,16 +224,39 @@ pub(super) fn filled_buffer(
     #[cfg(test)]
     let mapped = !super::frame_fault::hit(super::frame_fault::Stage::Mapping, device);
     if mapped && let Ok(mut view) = buffer.get_mapped_range_mut(..) {
-        view.slice(..contents.len()).copy_from_slice(contents);
+        let mut at = 0;
+        for part in parts {
+            view.slice(at..at + part.len()).copy_from_slice(part);
+            at += part.len();
+        }
         drop(view);
         buffer.unmap();
     }
     buffer
 }
 
+/// Khoảng byte của từng đoạn dài `lens` khi nối tiếp vào một buffer; `None` nếu tổng vượt `max` byte.
+fn shared_spans(
+    lens: impl IntoIterator<Item = usize>,
+    max: u64,
+) -> Option<Vec<std::ops::Range<u64>>> {
+    let mut end = 0u64;
+    let spans = lens
+        .into_iter()
+        .map(|len| {
+            let start = end;
+            end = end.saturating_add(len as u64);
+            start..end
+        })
+        .collect();
+    (end <= max).then_some(spans)
+}
+
 pub(super) struct InstanceBuffers {
     chunks: Vec<wgpu::Buffer>,
     per_chunk: u32,
+    /// Khoảng byte của instance trong buffer dùng chung ([`InstanceBuffers::shared`]); `None`: cả buffer.
+    span: Option<std::ops::Range<u64>>,
 }
 
 impl InstanceBuffers {
@@ -258,15 +281,56 @@ impl InstanceBuffers {
             .chunks(per_chunk as usize * stride)
             .map(|chunk| {
                 buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                filled_buffer(device, label, chunk, usage)
+                filled_buffer(device, label, &[chunk], usage)
             })
             .collect();
-        Some(Self { chunks, per_chunk })
+        Some(Self {
+            chunks,
+            per_chunk,
+            span: None,
+        })
+    }
+
+    /// Tải mọi đoạn `parts` (instance `stride` byte) vào MỘT buffer VERTEX, tính một lần vào `buffers_created`; trả instance
+    /// của từng đoạn theo thứ tự (`None`: đoạn rỗng). Chỉ số instance trong mỗi đoạn vẫn tính từ 0. `None` nếu mọi đoạn
+    /// rỗng hay tổng không vừa một buffer: người gọi tạo buffer riêng bằng [`InstanceBuffers::create`].
+    pub(super) fn shared(
+        device: &wgpu::Device,
+        buffers_created: &std::sync::atomic::AtomicU64,
+        label: &str,
+        parts: &[&[u8]],
+        stride: usize,
+    ) -> Option<Vec<Option<Self>>> {
+        let max = device.limits().max_buffer_size;
+        let spans = shared_spans(parts.iter().map(|part| part.len()), max)?;
+        if spans.last().is_none_or(|last| last.end == 0) {
+            return None;
+        }
+        let usage = wgpu::BufferUsages::VERTEX;
+        #[cfg(test)]
+        let usage =
+            super::frame_fault::buffer_usage(super::frame_fault::Stage::Instances, device, usage);
+        buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let buffer = filled_buffer(device, label, parts, usage);
+        let per_chunk = instances_per_chunk_of(max, stride);
+        let of_span = |span: std::ops::Range<u64>| {
+            (!span.is_empty()).then(|| Self {
+                chunks: vec![buffer.clone()],
+                per_chunk,
+                span: Some(span),
+            })
+        };
+        Some(spans.into_iter().map(of_span).collect())
     }
 
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
         for (chunk, sub) in split_range(range, self.per_chunk) {
-            pass.set_vertex_buffer(0, self.chunks[chunk].slice(..));
+            let buffer = &self.chunks[chunk];
+            let slice = match &self.span {
+                Some(span) => buffer.slice(span.clone()),
+                None => buffer.slice(..),
+            };
+            pass.set_vertex_buffer(0, slice);
             pass.draw(0..6, sub);
         }
     }
@@ -303,6 +367,16 @@ mod tests {
         );
         assert_eq!(spare.rects.capacity(), kept, "Vec quá trần không được giữ");
         assert!(spare.batches.capacity() * size_of::<Batch>() <= SPARE_MAX_BYTES);
+    }
+
+    #[test]
+    fn shared_spans_are_contiguous_and_bounded() {
+        assert_eq!(
+            shared_spans([64, 0, 128], 192),
+            Some(vec![0..64, 64..64, 64..192])
+        );
+        assert_eq!(shared_spans([64, 0, 128], 191), None);
+        assert_eq!(shared_spans([], 0), Some(vec![]));
     }
 
     #[test]
