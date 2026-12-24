@@ -155,7 +155,7 @@ pub(crate) use retained::{
 // Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
-pub(crate) use surface::{Card, CreateError, Renderer};
+pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};

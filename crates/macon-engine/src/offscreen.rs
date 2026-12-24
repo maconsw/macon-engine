@@ -10,9 +10,10 @@ use crate::error::Error;
 use crate::geometry::{Color, Size};
 #[cfg(test)]
 use crate::gpu::frame_fault;
+pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không import `gpu`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
-use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa, wgpu_instance};
+use crate::gpu::{Gpu, check_card, checked_target_size, lock_gpu, require_msaa, wgpu_instance};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
@@ -284,7 +285,7 @@ impl Image {
 /// Vẽ ra texture riêng rồi đọc về CPU.
 pub struct OffscreenRenderer {
     gpu: Serialized,
-    adapter_name: String,
+    card: Card,
     /// ADAPTER đã tạo device của bộ vẽ này có `TIMESTAMP_QUERY` không, dù device có xin nó hay không (chỉ test: ca timer
     /// chỉ được bỏ qua vì adapter).
     #[cfg(test)]
@@ -299,9 +300,18 @@ impl OffscreenRenderer {
     /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
     /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
+        Self::open(config, true).map_err(|e| e.error)
+    }
+
+    /// Như [`new`](Self::new), lỗi kèm card đã chọn. `accept_software` là `false`: chỉ còn card phần mềm thì không nhận
+    /// (`check_card`; headless tạo lại GPU).
+    pub(crate) fn open(
+        config: OffscreenConfig,
+        accept_software: bool,
+    ) -> Result<Self, CreateError> {
         // `block_on` không chạy được trên web: báo lỗi thay vì panic. `cfg!` để phần dưới vẫn được biên dịch.
         if cfg!(target_arch = "wasm32") {
-            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
         let _creating = lock_gpu();
         let instance = wgpu_instance()?;
@@ -310,9 +320,23 @@ impl OffscreenRenderer {
             ..Default::default()
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
-        let adapter_name = adapter.get_info().name;
+        let card = Card::of(&adapter.get_info());
+        check_card(&card, accept_software)
+            .and_then(|()| Self::on_adapter(config, &adapter, card.clone()))
+            .map_err(|error| CreateError {
+                error,
+                card: Some(card),
+            })
+    }
+
+    /// Phần của [`open`](Self::open) sau khi đã chọn adapter; người gọi giữ khoá GPU.
+    fn on_adapter(
+        config: OffscreenConfig,
+        adapter: &wgpu::Adapter,
+        card: Card,
+    ) -> Result<Self, Error> {
         if config.msaa != Msaa::Off {
-            require_msaa(target_features(&adapter), &adapter_name, FORMAT)?;
+            require_msaa(target_features(adapter), &card.name, FORMAT)?;
         }
         #[cfg(test)]
         let adapter_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
@@ -345,7 +369,7 @@ impl OffscreenRenderer {
         gpu.check_device()?;
         Ok(Self {
             gpu: Serialized(Some(gpu)),
-            adapter_name,
+            card,
             #[cfg(test)]
             adapter_timestamps,
             profiler: FrameProfiler::new(config.profile_level),
@@ -419,7 +443,7 @@ impl OffscreenRenderer {
 
     /// Tên adapter đang dùng (để ghi vào log đo).
     pub fn adapter_name(&self) -> &str {
-        &self.adapter_name
+        &self.card.name
     }
 
     /// Vẽ `list` lên nền `clear`; ảnh có kích thước `ceil(size * scale_factor)` pixel (phần dư tới 1/256 px, do sai
@@ -631,6 +655,16 @@ impl OffscreenRenderer {
         self.gpu.next_event(until)
     }
 
+    /// `Error::DeviceLost` nếu device đã mất. Device còn: một lần đọc nguyên tử.
+    pub(crate) fn check_device(&self) -> Result<(), Error> {
+        self.gpu.check_device()
+    }
+
+    /// Card mà bộ vẽ chạy trên đó.
+    pub(crate) fn card(&self) -> &Card {
+        &self.card
+    }
+
     /// Phần được chép sang bộ vẽ thay bộ vẽ này.
     pub(crate) fn handover(&self) -> Handover {
         self.gpu.handover()
@@ -686,6 +720,28 @@ impl OffscreenRenderer {
     /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
     pub(crate) fn simulate_device_lost(&self) {
         self.gpu.textures.simulate_device_lost();
+    }
+
+    /// Vật canh của device (chỉ test): chết khi device của wgpu-core đã bị huỷ. Callback mất device không dùng được cho việc
+    /// này: wgpu nhả nó ngay khi device mất (ADR 0014 9.13.6). Lỗi không vào scope nào vẫn làm test đỏ, như mặc định của wgpu.
+    #[cfg(test)]
+    pub(crate) fn device_canary(&self) -> std::sync::Weak<()> {
+        let held = std::sync::Arc::new(());
+        let canary = std::sync::Arc::downgrade(&held);
+        self.gpu
+            .core
+            .device
+            .on_uncaptured_error(std::sync::Arc::new(move |error: wgpu::Error| {
+                let _held = &held;
+                panic!("uncaptured GPU error: {error}");
+            }));
+        canary
+    }
+
+    /// Một bản sao của device, để dựng một chỗ rò (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn leaked_device(&self) -> Box<dyn std::any::Any> {
+        Box::new(self.gpu.core.device.clone())
     }
 
     /// Byte của `R` theo sổ cái bộ nhớ, và có texture `R` không (chỉ test).
