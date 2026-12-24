@@ -19,7 +19,7 @@ ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow
 Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
 Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
 vẽ), bl3 và bl4 (PR #324, 11.3), phần encode của bl5 và bl6 (PR #386, 11.6): `Effect` còn `pub(crate)`. bl5 (11.7) nằm trên
-nhánh xếp sau PR #379 (`L-b4`), chưa merge.** Điều kiện bắt đầu implementation:
+nhánh xếp sau PR #379 (`L-b4`), chưa merge; phần lớp không hình của bl6 (11.8) xếp trên bl5.** Điều kiện bắt đầu implementation:
 5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
 ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
@@ -1616,7 +1616,7 @@ X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần ch�
 | bl0 | Chưa đo đủ | Gốc A/B cảnh lớp cần `L-b4` |
 | bl1, bl2, bl3, bl4 | **Xong** (11.1–11.3) | |
 | bl5 | Đã nối trên bản `L-b4` của PR #379 (11.7) | PR #379 merge trước |
-| bl6 | Shader, uniform, pipeline, encode của `DropShadow` đã có (11.6); chưa có mặt nạ hình | `L-b5` |
+| bl6 | Lớp không hình: xong (11.8), xếp trên bl5. Lớp có hình: chưa làm | bl5 merge trước; phần có hình cần `L-b5` |
 | bl7..bl14 | Chưa làm | Bước trước và các bước `L-b*` ở bảng mục 5 |
 
 Sau 11.6, WP-BLUR không còn phần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
@@ -1762,6 +1762,89 @@ cây mới bằng nguyên bảng của lượt thứ hai trên cây gốc, nên 
 test đó và `rt1_ab`: mọi tệp bằng nhau (`AB_ALL_EQUAL`); chưa chạy lại cả 49 test với bộ so đã sửa.
 
 104 khung của `effect_tests` không có ở cây gốc nên không so. `ResourceStats::diagnostics` không ghi (bản vá không có).
+
+### 11.8 bl6, phần lớp không hình: `DropShadow` và chuỗi tới bốn bước (#325)
+
+**Điều kiện vào (mục 5): chưa đạt đủ.**
+
+| Cần | Trạng thái (2026-12-25) | Hệ quả |
+|---|---|---|
+| bl5 | Có trên nhánh này, chưa merge (chờ PR #379) | Nhánh xếp trên bl5, merge sau nó |
+| `L-b5` | Chưa có ở nhánh nào: không có `gpu/layer.wgsl`, chưa chốt `ε_M` | Không làm lớp có hình. Mặt nạ `M` phải dùng chung một định nghĩa SDF với `layer.wgsl` (3.5), và khi mọi bước bị lùi, lớp có hình phải ghép bằng chính shader đó |
+
+**Phạm vi.** `drawn_chain` (`gpu/draw/layer.rs`) nhận mọi chuỗi `E*` trên lớp không hình. Shader, uniform, danh sách pass, thang H-B và cấp
+target lấy nguyên từ 11.3, 11.6, 11.7; không sửa mã nào của chúng. API vẫn `pub(crate)`.
+
+**Còn lại của hàng `bl6`, chờ `L-b5`:** mặt nạ ở bước đầu, `blur_spills_outside_shape`, `dropshadow_content_outside_shape_masked`,
+`dropshadow_gpu_in_interval_shape_fractional`, đột biến PB-11, PB-12, PB-31. Lớp có hình vẽ như lớp không hiệu ứng (test
+`shaped_layer_effects_draw_the_plain_layer`).
+
+**Test** (`offscreen/layer_tests/effect_tests/shadow_tests.rs`). Mỗi cảnh của cổng so với `blur_ref` cả `T`, số pass, đỉnh byte và mọi
+pixel-kênh (G-B2, mô hình của 11.7, không đổi hằng):
+
+- `dropshadow_gpu_in_interval_*`: ba cặp màu × bóng sắc và bảy σ, offset (5,5; −3,25) px; cạnh lệch lưới; nội dung nửa trong suốt.
+- `dropshadow_fractional_offset`, `dropshadow_color_alpha_premultiplied`: thêm giá trị tính tay, sai tối đa 1 mã.
+- `effect_chain_order_changes_image`, `chain_four_steps_in_interval`, `dropshadow_identity_only_when_invisible`,
+  `shadow_layers_share_a_frame`, `shadow_ladder_follows_the_budget`.
+- `blur_translation_invariant_integer` (I-B8), `blur_clip_cut_matches_unclipped` (I-B5) chạy thêm bốn chuỗi có bóng.
+
+Test đỏ trước (bản chép của cây, `drawn_chain` chưa nhận bóng): 14 test đỏ, đều vì lớp có bóng không ra pass nào; 14 test còn lại xanh.
+
+**Đột biến** (`changes/WP-BLUR-bl6/mut.py`, chỉ chạy test của bóng): 19 đột biến, cả 19 có test bắt.
+
+| Đột biến | Bắt bởi |
+|---|---|
+| PB-1, PB-4, PB-20, PB-21, nhân một phía, mọi pass đọc ô uniform 0, đổi dấu offset, `Merge` lệch nửa texel, `Merge` lấy mẫu gần nhất, bóng lấy kênh đỏ, ghép `C` thay ảnh cuối, bóng không đổi vai hai ảnh, bóng dưới ngưỡng σ bị bỏ | G-B2 hoặc số pass ở nhiều cảnh |
+| PB-3 `Down` lấy mẫu điểm | `dropshadow_gpu_in_interval_odd_edges`, `chain_four_steps_in_interval` |
+| PB-8 đổi dấu `dx` trong lề | phép so `T` ở mọi cảnh |
+| PB-19 màu bóng không nhân alpha | `dropshadow_color_alpha_premultiplied`, cảnh nửa trong suốt, chuỗi bốn bước |
+| PB-25, PB-30 (alpha 0, alpha âm) | `dropshadow_identity_only_when_invisible` |
+| Chuỗi chạy ngược | `effect_chain_order_changes_image`, `chain_four_steps_in_interval` |
+
+**ĐO-B3** (llvmpipe, nội dung 40 × 40 px đục, offset (5,5; −3,25) px, phần của `T` trong đích 96 × 96 px; chỉ báo số). Mỗi ô: max; trung bình; p99
+(mã); tỉ lệ pixel-kênh lệch trên 3 mã (%). Cặp là màu bóng/nền.
+
+| σ (px) | đỏ/trắng | đen/trắng | trắng/đen |
+|---|---|---|---|
+| 0 (sắc) | 1; 0,0001; 0; 0,000 | 1; 0,0352; 1; 0,000 | 1; 0,0182; 1; 0,000 |
+| 1 | 11; 0,1702; 5; 1,894 | 15; 0,3611; 11; 3,778 | 13; 0,3893; 11; 3,423 |
+| 4 | 1; 0,0398; 1; 0,000 | 1; 0,0465; 1; 0,000 | 5; 0,3307; 4; 2,289 |
+| 8 | 1; 0,0738; 1; 0,000 | 1; 0,0868; 1; 0,000 | 8; 0,8275; 5; 4,959 |
+| 12 | 1; 0,1067; 1; 0,000 | 1; 0,1177; 1; 0,000 | 6; 0,6632; 4; 2,658 |
+| 24 | 1; 0,1190; 1; 0,000 | 1; 0,1302; 1; 0,000 | 2; 0,3092; 1; 0,000 |
+| 48 | 1; 0,1356; 1; 0,000 | 1; 0,1415; 1; 0,000 | 2; 0,3191; 1; 0,000 |
+| 128 | 1; 0,0137; 1; 0,000 | 1; 0,0181; 1; 0,000 | 3; 1,3802; 3; 0,000 |
+
+**Câu hỏi mở cho PM: Q4 không đạt với bóng σ nhỏ có offset lẻ pixel.** Hàng σ 1 px ở trên lệch vì thuật toán của kế hoạch, không phải vì GPU:
+3.7 dịch ảnh bóng đã mờ bằng song tuyến, phép đó làm mờ thêm một chút, còn lý tưởng dịch chính nhân Gaussian. Tính bằng `f64`, không lượng
+tử trung gian (`changes/WP-BLUR-bl6/offset_q4.py`), lệch lớn nhất theo mã:
+
+| σ (px) | 0,25 | 0,5 | 1 | 1,5 | 2 | 2,5 | 3 | 4 |
+|---|---|---|---|---|---|---|---|---|
+| offset (5,5; −3,25) | 101 | 52 | 17 | 7 | 4 | 3 | 2 | 1 |
+| offset (5; −3) | 0 | 0 | 0 | 0 | 1 | 1 | 0 | 1 |
+
+Trần Q4 ở `d = 1` là 3 mã, nên σ dưới khoảng 2,5 px trượt khi offset lẻ. Test G-B1 của bl1 không thấy vì bóng nhỏ nhất ở đó là σ 2 px với offset
+(1,5; 3), chỉ lẻ một trục. G-B2 vẫn đạt vì nó so GPU với đúng thuật toán này. Cách sửa có thể là đưa phần lẻ của offset vào nhân của `H` và `V` ở `d = 1`; việc đó
+đổi 3.7, bố trí uniform (nhân không còn đối xứng) và `blur_ref`, nên chưa làm. Không đổi ngưỡng nào.
+
+**Đỉnh byte.** `transient_peak_bytes` tính target theo khoảng dùng thật (`plan::Lifetimes`), không theo "sống từ pass nội dung tới pass ghép" của
+3.5: bóng ở `d = 2` có đỉnh 2,25 `T`, trong khi nhu cầu ngân sách là 2,5 `T`. Ngân sách giữ mức cao hơn nên an toàn. Test so đỉnh với một mô hình
+liệt kê riêng.
+
+**G-B4.** `dropshadow_golden_scenes_pinned` ghim sha256 của 13 ảnh thuật toán (bốn σ × ba cặp màu, và một chuỗi bốn bước), cùng điều kiện cách điểm
+hoà `1e-9` mã. Ảnh đã xuất cho PM (`blur-golden-bl6`, ngoài repo), **PM chưa duyệt**. 21 băm của bl5 không đổi.
+
+**Gate** (laptop, llvmpipe, 2026-12-25): fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py`, 348 test Python đạt; `cargo test --workspace
+--locked -- --skip offscreen_` (bỏ thêm hai test hết bộ nhớ) đạt, lib 2.018 qua, 0 hỏng; khung không hiệu ứng: `--test offscreen --test clip --test image
+--test text_rtl_golden` đạt, không golden nào đổi. Chưa chạy: wasm, di động, WARP, GPU thật.
+
+**Phép đo đăng ký, CHƯA CHẠY.** Quy tắc theo 7.3; máy đo và lịch do PM xếp.
+
+| Phép đo | Cảnh | So | Đọc kết quả |
+|---|---|---|---|
+| N-B3 | S-DS (7.2) | S-DS trừ S-DS-0 | Trần ở 7.1; cần GPU thật |
+| Bộ nhớ và thời gian bóng phủ cả đích | A.2c: σ 8 px, offset (0; 4), 1080p | `Blur` cùng σ | Hiệu thời gian GPU của nhóm `PassGroup::Effect`; báo số |
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
