@@ -1658,18 +1658,21 @@ ADR 0019 8.2; chưa khung nào gọi. Máy có lịch riêng (3.11) nên phần 
 | (4) | Xong, trừ vế "từ chối của sổ, `held_over_budget`": người gọi không báo chúng, kiểm khi nối |
 | (6) | Xong phần kết quả trễ một và hai khung; bộ giả `FrameCheck` chờ E-W1b |
 | (8) | Xong: 6.000 chuỗi × 80 bước so với cài đặt thứ hai, đủ mọi dòng của bảng |
-| (9) | Xong 21 đột biến (`changes/WP-LAYER-b10/mut.py`). Còn "thu hồi ngay lúc hạ" và "lấy `U` từ sổ lúc kết quả tới": nằm ở phần nối |
+| (9) | Xong 22 đột biến (`changes/WP-LAYER-b10/mut.py`). Còn "thu hồi ngay lúc hạ" và "lấy `U` từ sổ lúc kết quả tới": nằm ở phần nối |
 | (5), (7) | Chưa làm: cần pool và khung offscreen thật |
 
 **Còn lại của b10** (sau b9): bước 0 của 3.8, `U_k` từ bản ghi khung, kết quả scope, hạn đánh thức, bộ đếm công khai.
 
-Ba điểm cần xem khi nối:
+Ba điểm thấy khi làm phần thuần, đã chốt:
 
-- **Validation lặp lại ở khung thử.** ADR giữ nguyên `n`, nên máy hẹn thử lại mỗi 0,5 s không giới hạn số lần. Lịch R-L (E3)
-  thì tính validation là một lượt. Mã theo chữ ADR; nếu hạn này tự đánh thức vòng lặp thì cần chốt lại quy tắc.
-- **OOM ở khung thử có `U = 0`.** ADR không nói rõ. Mã tính là lần thử thất bại, để lần thử không mở mãi.
-- **Trần độ dài của `S`.** ADR suy ra trần từ "mỗi lần nhân ít nhất `α`". Điều đó không đúng khi sàn `P_sạch` giảm dần giữa
-  các lần OOM (vd. `B_eff` 100, 99, 98…). `S` khi đó dài hơn trần, mỗi OOM thật thêm một mục 16 B. Mã không chặn.
+- **Validation lặp lại ở khung thử** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). **CHỜ CHỦ DỰ ÁN DUYỆT.**
+  Chốt validation ở khung thử: tính là một lượt (`n += 1`, đặt lại mốc hạn, giữ `B_eff`, không tăng `probe_failures`), vì hạn
+  này tự đánh thức vòng lặp nên giữ `n` sẽ thử mãi mỗi 0,5 s. Phải chờ chủ dự án/PM duyệt sửa ADR 8.2 và X18 (4), rồi đổi mã,
+  mô hình và test trước khi nối; không chặn PR này. Hiện mã và ADR 0019 vẫn giữ nguyên `n`.
+- **OOM ở khung thử có `U = 0`** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). OOM ở khung thử có `U = 0` là lần
+  thử thất bại, giữ mã (đúng quy tắc "Chốt lần thử" của ADR).
+- **Trần độ dài của `S`** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). `S` không cần trần, vì mỗi mục ứng với một
+  OOM thật và giá trị giảm ngặt; chỉ cần sửa câu cận `log` sai trong ADR. Câu đó (ADR 0019 8.2, đoạn "Sàn") chưa sửa.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
