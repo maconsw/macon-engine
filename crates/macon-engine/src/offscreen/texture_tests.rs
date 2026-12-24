@@ -1120,3 +1120,78 @@ fn texture_call_overhead_timing() {
         us.len()
     );
 }
+
+/// T62, số đo P8 của `changes/WP-T4.md` (không phải cổng CI, cần máy rảnh): thời gian thêm của một lần `resource_stats` khi có
+/// 10.000 texture sống so với 0. Mỗi mẫu là 1.000 lời gọi; mỗi cặp là ABBA trên hai bộ vẽ; in trung vị các hiệu và khoảng tin
+/// cậy 95 % theo thứ hạng. Đối chứng làm y như vậy giữa hai bộ vẽ không có texture. Quy tắc kết luận: `changes/WP-T4.md` mục 4.
+/// `cargo test --release -p macon-engine --lib resource_stats_cost_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn resource_stats_cost_timing() {
+    const TEXTURES: u64 = 10_000;
+    const CALLS: u32 = 1_000;
+    const PAIRS: usize = 401;
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut empty), Some(mut other), Some(mut loaded)) = (renderer(), renderer(), renderer())
+    else {
+        return;
+    };
+    println!("adapter: {}", loaded.adapter_name());
+    let img = image(1, 1, [1, 2, 3, 255]);
+    for _ in 0..TEXTURES {
+        loaded.create_texture(&img).expect("create");
+    }
+    for r in [&mut empty, &mut other, &mut loaded] {
+        frame(r);
+    }
+    for (r, textures) in [(&empty, 0), (&other, 0), (&loaded, TEXTURES)] {
+        let stats = r.resource_stats();
+        assert_eq!(stats.textures, textures);
+        assert_eq!(stats.texture_bytes > 0, textures > 0);
+        assert_eq!(stats.pending_release_bytes, 0);
+    }
+    let sample = |r: &OffscreenRenderer| {
+        let start = Instant::now();
+        for _ in 0..CALLS {
+            std::hint::black_box(std::hint::black_box(r).resource_stats());
+        }
+        start.elapsed().as_secs_f64() * 1e9 / f64::from(CALLS)
+    };
+    let pair = |a: &OffscreenRenderer, b: &OffscreenRenderer| {
+        let a1 = sample(a);
+        let b1 = sample(b);
+        let b2 = sample(b);
+        let a2 = sample(a);
+        (a1.midpoint(a2), b1.midpoint(b2))
+    };
+    for _ in 0..10 {
+        pair(&empty, &other);
+        pair(&empty, &loaded);
+    }
+    let mut control = Vec::with_capacity(PAIRS);
+    let mut samples = Vec::with_capacity(PAIRS);
+    for _ in 0..PAIRS {
+        control.push(pair(&empty, &other));
+        samples.push(pair(&empty, &loaded));
+    }
+    for (name, samples) in [
+        ("resource_stats_control", control),
+        ("resource_stats_cost", samples),
+    ] {
+        let sorted = |f: fn(&(f64, f64)) -> f64| {
+            let mut v: Vec<f64> = samples.iter().map(f).collect();
+            v.sort_by(f64::total_cmp);
+            v
+        };
+        let (a, b, diff) = (sorted(|s| s.0), sorted(|s| s.1), sorted(|s| s.1 - s.0));
+        // Hạng của khoảng tin cậy 95 % cho trung vị của 401 mẫu: 200 ± 1,96·√401/2.
+        println!(
+            "{name}: A p50 {:.1} ns, B p50 {:.1} ns, median difference {:.1} ns, 95% CI [{:.1}, {:.1}] ns ({PAIRS} ABBA pairs)",
+            a[PAIRS / 2],
+            b[PAIRS / 2],
+            diff[PAIRS / 2],
+            diff[180],
+            diff[220],
+        );
+    }
+}
