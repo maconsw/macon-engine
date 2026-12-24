@@ -19,6 +19,8 @@ mod gpu_slot;
 mod input;
 mod menu;
 mod opening;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod page;
 mod suspend;
 mod touch;
 #[cfg(target_arch = "wasm32")]

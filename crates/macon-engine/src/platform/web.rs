@@ -9,6 +9,7 @@ use winit::window::Window;
 
 use super::{App, Runner, WindowConfig};
 use crate::error::Error;
+use crate::platform::page::touch_action;
 use crate::text::TextSystem;
 
 /// Thuộc tính của canvas mà trang đọc được trạng thái khởi tạo.
@@ -32,7 +33,8 @@ const ERROR: &str = "data-macon-error";
 /// `data-macon-state` giữ `ready`, nhật ký phục hồi ra console. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
 /// tiếp.
 ///
-/// Chạm: ngón đầu tiên đóng vai nút chính của chuột. Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước
+/// Chạm: ngón đầu tiên đóng vai nút chính của chuột. Để cú kéo không bị trình duyệt lấy làm cuộn trang, canvas được đặt
+/// `touch-action: none`, trừ khi thuộc tính `style` của nó đã khai `touch-action` (khai ở stylesheet thì bị đè). Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước
 /// khi vẽ chữ), IME, clipboard, nhiều ngón, gỡ khỏi trang. Lỗi
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
@@ -63,6 +65,7 @@ fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Resu
     // Trình duyệt không cho đọc font hệ thống (ADR 0018 QĐ-6).
     let text = TextSystem::deterministic();
     let mut runner = Runner::new(&event_loop, attributes, config, app, text)?;
+    keep_gestures(&canvas);
     runner.canvas = Some(canvas);
     event_loop.spawn_app(runner);
     Ok(())
@@ -74,6 +77,16 @@ fn find_canvas(id: &str) -> Result<HtmlCanvasElement, Error> {
         .and_then(|document| document.get_element_by_id(id))
         .and_then(|element| element.dyn_into().ok())
         .ok_or_else(|| Error::Window(format!("the page has no <canvas id=\"{id}\">")))
+}
+
+/// Không có `touch-action: none`, trình duyệt coi cú kéo ngón là cuộn hay thu phóng trang và huỷ con trỏ giữa chừng.
+fn keep_gestures(canvas: &HtmlCanvasElement) {
+    let style = canvas.style();
+    let inline = style.get_property_value("touch-action").unwrap_or_default();
+    if let Some(value) = touch_action(&inline) {
+        // Tên và giá trị là hằng hợp lệ nên lời gọi không lỗi.
+        let _ = style.set_property("touch-action", value);
+    }
 }
 
 /// Ghi trạng thái khởi tạo lên canvas.
