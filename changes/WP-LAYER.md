@@ -4240,6 +4240,45 @@ Quyết định kèm theo cho N-1:
 - Hoãn `n1-exe` đang chờ: tối ưu cho N-2 đổi mã, và N-1 phải đo trên đúng cây cuối. Lệnh có `b9705187` ở mục "Trạng thái N-1" không còn
   dùng được; phải dựng lại từ commit mã cuối.
 
+### Công cụ N-2 (đăng ký SHA mới, trước mọi số đo đăng ký)
+
+- `s20_measure.rs` nay ghi `upload` và `cpu` (= `encode + upload` theo từng khung), có cảnh `s40`, `s40flat`, và dừng với lỗi khi một
+  khung không đúng "cảnh hợp lệ". SHA-256 mới: `14b1a270cc8b2b9d45b53630e846c2f4d05f0cb06afc879a1ceb9a90b1e258c6`,
+  thay `8c1c76be…979c` cho cả N-2 lẫn N-1 loại `test` (N-1 chưa có số nào; cảnh và cách tính của N-1 không đổi).
+- Lệnh: `prepare.py n2 <ra> <commit mã cuối>`, rồi `python3 kit/run.py n2`. Mỗi tiến trình: 8 khung khởi động, 3 × 7 khung đo.
+- Chạy thử `--smoke` trên home1 (`814a25fd`): `RUN_DONE`, 40 tiến trình trong 64 s khi máy đang có tải. Lượt đủ là 10.800 tiến trình,
+  nên ước tính khoảng 4 tới 5 giờ độc quyền (ngoại suy, chưa đo khi máy yên).
+
+### Tối ưu cho N-2 (`370f43b2`)
+
+- **Buffer chung:** instance loại quad (hình, glyph, glyph màu, ghép) của mọi lớp có target nằm trong MỘT buffer của khung
+  (`Gpu::layer_quads`), thay vì ít nhất hai buffer mỗi lớp. Viewport và lớp chính giữ nguyên, nên khung không lớp không đổi buffer nào.
+  Tổng byte vượt `max_buffer_size` thì mỗi lớp tạo buffer riêng như trước.
+- **Cấp sẵn:** `rect_bytes` của nội dung lớp xin chỗ một lần theo số lệnh, tối đa 256 quad.
+- Test: `layer_instances_share_one_buffer` (hai buffer dù một hay bốn lớp, mỗi lớp bằng từng byte khi vẽ một mình),
+  `shared_spans_are_contiguous_and_bounded`; đột biến M61, M62.
+
+**Số THĂM DÒ, không dùng để kết luận** (home1, không độc quyền, tải ngoài 8,55 lõi, 6 vòng xen kẽ, một tiến trình mỗi cảnh mỗi vòng;
+log `<pm>/macon-engine/results/layer-n2/explore-1.log`):
+
+| µs mỗi lớp so bản phẳng | trước (`814a25fd`) | sau (`370f43b2`) |
+|---|---:|---:|
+| `encode + upload`, 20 lớp | 12,92 | 5,79 |
+| `encode`, 20 lớp | 6,57 | 5,20 |
+| `upload`, 20 lớp | 6,36 | 0,60 |
+| `encode + upload`, 40 lớp | 12,66 | 5,78 |
+| tỉ số 40 / 20 | 0,980 | 0,998 |
+
+Kiểm trên `370f43b2`:
+
+- A/B I-L1 (Phụ lục B, bản vá v3; A = `main` `4d8ff350`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai
+  cây. Log: `<pm>/macon-engine/results/layer-n2/ab-mut-1.log`.
+- `cargo test --workspace` với `MACON_REQUIRE_GPU=1` trên laptop: lib 1.790 đạt, 0 trượt (bỏ `offscreen_` và hai test OOM). `fmt`, clippy,
+  `cargo doc`, ranh giới, CODEMAP trên home1: đạt.
+- Đột biến M61, M62: 2/2 KILLED. Các đột biến khác không chạy lại; test của bộ kit (gồm kiểm điểm vá) đạt.
+
+N-2 vẫn **CHƯA ĐO** theo đăng ký. Mã đã đổi, nên N-1 cũng phải đo trên cây này.
+
 ### Kết quả A/B I-L1 (điều kiện (d))
 
 Phụ lục B, bản vá v3 nguyên văn; `ab.sh` chỉ thêm bước dựng hai cây song song trước khi chạy. A = `main` `4d8ff350`, B = `b9705187`, home1,
