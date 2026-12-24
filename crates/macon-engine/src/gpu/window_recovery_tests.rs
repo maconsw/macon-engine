@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 
 use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
-use super::release::safe_to_drop;
+use super::release::{REFUSE_DROP, Retired, safe_to_drop};
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -36,6 +36,7 @@ const SIZE: (u32, u32) = (64, 48);
 
 /// Bộ vẽ của một cửa sổ, chưa có bề mặt.
 struct Window {
+    adapter: wgpu::Adapter,
     gpu: Gpu,
     health: Arc<GpuHealth>,
 }
@@ -64,7 +65,11 @@ impl Window {
             .gpu;
         gpu.attach_memory(ledger)
             .expect("bộ vẽ cũ phải đã rời sổ của vòng lặp");
-        Some(Self { gpu, health })
+        Some(Self {
+            adapter,
+            gpu,
+            health,
+        })
     }
 
     /// Vẽ một khung; `None` nếu device đã mất.
@@ -110,6 +115,17 @@ impl Window {
     /// Thả bộ vẽ; trả dấu vết của device cũ.
     fn close(self) -> Weak<GpuHealth> {
         Arc::downgrade(&self.health)
+    }
+
+    /// Bỏ bộ vẽ như `Renderer::retire`; trả thêm dấu vết của device.
+    fn retire(self) -> (Retired, Weak<GpuHealth>) {
+        let retired = Retired {
+            surface: None,
+            post: None,
+            adapter: self.adapter,
+            gpu: self.gpu,
+        };
+        (retired, Arc::downgrade(&self.health))
     }
 }
 
@@ -466,7 +482,25 @@ fn a_device_that_answers_may_be_dropped() {
     assert!(window.close().upgrade().is_none());
 }
 
-/// Đối chứng của hai test trên: một bản sao `wgpu::Device` còn sống thì dấu vết còn sống.
+/// Issue #390: thả không an toàn thì `Retired::release` để rò device chứ không huỷ nó, và báo lỗi.
+#[test]
+fn a_window_device_that_may_not_be_dropped_is_leaked() {
+    // Không dùng `test_gpu`: `release` tự lấy khoá GPU, và khoá đó không tái nhập.
+    let _watchdog = crate::offscreen::test_watchdog();
+    let opened = {
+        let _gpu = super::lock::lock_gpu();
+        Window::open(&MemoryLedger::new())
+    };
+    let Some(window) = opened else {
+        return;
+    };
+    let (retired, old) = window.retire();
+    REFUSE_DROP.set(true);
+    assert_eq!(retired.release(), Err("refused by a test".into()));
+    assert!(old.upgrade().is_some(), "device đã bị huỷ");
+}
+
+/// Đối chứng của hai test `nothing_keeps_…` và `a_device_that_answers_…`: một bản sao `wgpu::Device` còn sống thì dấu vết còn sống.
 #[test]
 fn a_device_kept_by_someone_is_noticed() {
     let _gpu = super::test_gpu();

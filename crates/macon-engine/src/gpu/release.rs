@@ -22,11 +22,21 @@ const PROBE_LIMIT: Duration = Duration::from_secs(5);
 /// Chữ của `DeviceError::OutOfMemory` (wgpu-core 31): `Device::poll` panic với nó, không trả nó. Chữ đổi thì chỉ mất phần đỡ này.
 const OUT_OF_MEMORY: &str = "Not enough memory";
 
+#[cfg(test)]
+thread_local! {
+    /// Móc test: câu hỏi kế tiếp của [`safe_to_drop`] trên luồng này trả `Err`, như GPU không xong việc.
+    pub(crate) static REFUSE_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Thả `device` có an toàn không. Người gọi giữ khoá GPU.
 ///
 /// Không hỏi được ở web (không có lần chờ nào), và ở bản dựng `panic = "abort"`: `Device::poll` báo mất device bằng panic, nên
 /// chính câu hỏi sẽ làm sập ca mà thả thẳng thì qua được.
 pub(crate) fn safe_to_drop(device: &wgpu::Device) -> Released {
+    #[cfg(test)]
+    if REFUSE_DROP.with(std::cell::Cell::take) {
+        return Err("refused by a test".into());
+    }
     if cfg!(any(target_arch = "wasm32", panic = "abort")) {
         return Ok(());
     }
