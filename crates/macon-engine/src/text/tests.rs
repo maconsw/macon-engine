@@ -679,13 +679,10 @@ mod color_glyphs {
         assert!(matches!(raster(BEVIETNAM, "😀"), Raster::Empty));
     }
 
-    /// Font emoji thật của Windows ra ảnh màu. Máy khác Windows (hoặc không có font) thì bỏ qua.
+    /// Font emoji thật của Windows ra ảnh màu. Chỉ biên dịch trên Windows: `SKIPPED:` ở máy khác là lỗi theo bộ canh của CI.
+    #[cfg(windows)]
     #[test]
     fn the_windows_emoji_font_is_drawn_in_colour() {
-        if !cfg!(windows) {
-            eprintln!("SKIPPED: chỉ chạy trên Windows");
-            return;
-        }
         let mut system = TextSystem::new().unwrap();
         let Some(font) = system.system_font("Segoe UI Emoji") else {
             eprintln!("SKIPPED: không có Segoe UI Emoji");
