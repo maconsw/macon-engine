@@ -1,5 +1,5 @@
-//! `SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so
-//! với số byte pool cấp thật.
+//! `SceneCell::hold` và `SceneCell::raise` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và
+//! số byte đã xin so với số byte pool cấp thật.
 
 use super::*;
 use crate::gpu::targets::book::{Ensured, IdlePolicy, TargetFormat, TargetOwner};
@@ -18,9 +18,10 @@ const DEPTH_1: TargetDesc = TargetDesc::depth(CELL, 1);
 const OTHER: TargetDesc = TargetDesc::viewport((7, 3), FMT);
 const RETAINED: TargetDesc = TargetDesc::scene((13, 5), FMT);
 
-/// Target của ô và byte mỗi pixel, chép tay từ bảng QĐ-6.
-const AT_4: &[(TargetDesc, u128)] = &[(RESULT, 4), (COLOR_4, 16), (DEPTH_4, 16)];
-const AT_1: &[(TargetDesc, u128)] = &[(RESULT, 4), (DEPTH_1, 4)];
+/// Target mà mỗi bước phải cấp và byte mỗi pixel, chép tay từ bảng QĐ-6. Bước giữ chỗ còn tính 4 byte depth 1 mẫu mỗi pixel
+/// mà chưa cấp.
+const AT_HOLD: &[(TargetDesc, u128)] = &[(RESULT, 4)];
+const AT_RAISE: &[(TargetDesc, u128)] = &[(COLOR_4, 16), (DEPTH_4, 16)];
 
 const ROOMS: [SampleChoice; 3] = [
     SampleChoice::Keep,
@@ -71,45 +72,36 @@ fn total(descs: &[TargetDesc]) -> u128 {
     descs.iter().map(|d| u128::from(d.bytes())).sum()
 }
 
-/// Thang của ô xin 4 hoặc 1 mẫu: mỗi nấc là trần GPU nhỏ nhất để nấc đó vừa. Khung đọc `R` (`scene_reads`) không có nấc
-/// thả `R`.
+/// Thang của một bước cần cấp `targets`: mỗi nấc là trần GPU nhỏ nhất để nấc đó vừa. Khung đọc `R` (`scene_reads`) không có
+/// nấc thả `R`.
 fn ladder(
-    requested: u32,
+    targets: &[(TargetDesc, u128)],
     idle: &[TargetDesc],
     lent: &[TargetDesc],
     (retained, scene_reads): (bool, bool),
     fixed: u128,
-) -> Vec<(u128, CellFit)> {
+) -> Vec<(u128, SampleChoice)> {
     let scene = if retained { total(&[RETAINED]) } else { 0 };
-    let mut out = Vec::new();
-    for (samples, targets) in [(4, AT_4), (1, AT_1)] {
-        if samples > requested {
-            continue;
-        }
-        let all: u128 = targets.iter().map(|(_, bpp)| bpp * PIXELS).sum();
-        let missing: u128 = targets
-            .iter()
-            .filter(|(desc, _)| !idle.contains(desc))
-            .map(|(_, bpp)| bpp * PIXELS)
-            .sum();
-        let needs = [
-            fixed + total(lent) + total(idle) + scene + missing,
-            fixed + total(lent) + scene + all,
-            fixed + total(lent) + all,
-        ];
-        out.extend(
-            needs
-                .into_iter()
-                .zip(ROOMS)
-                .filter(|(_, room)| !scene_reads || *room != SampleChoice::ReleaseIdleAndScene)
-                .map(|(need, room)| (need, CellFit { samples, room })),
-        );
-    }
-    out
+    let all: u128 = targets.iter().map(|(_, bpp)| bpp * PIXELS).sum();
+    let missing: u128 = targets
+        .iter()
+        .filter(|(desc, _)| !idle.contains(desc))
+        .map(|(_, bpp)| bpp * PIXELS)
+        .sum();
+    let needs = [
+        fixed + total(lent) + total(idle) + scene + missing,
+        fixed + total(lent) + scene + all,
+        fixed + total(lent) + all,
+    ];
+    needs
+        .into_iter()
+        .zip(ROOMS)
+        .filter(|(_, room)| !scene_reads || *room != SampleChoice::ReleaseIdleAndScene)
+        .collect()
 }
 
 #[test]
-fn fit_matches_the_model_around_every_threshold() {
+fn both_steps_match_the_model_around_every_threshold() {
     let idle_sets: [&[TargetDesc]; 7] = [
         &[],
         &[RESULT],
@@ -128,34 +120,48 @@ fn fit_matches_the_model_around_every_threshold() {
                 [(false, false), (true, false), (false, true), (true, true)]
             {
                 let (book, pins) = book(idle, lent, retained);
-                for (requested, objects) in [(4, 0), (4, 3), (1, 3)] {
+                for (raise, objects) in [(false, 0), (false, 3), (true, 3)] {
                     for (reserved, pending, outside, live) in
                         [(0, 0, 0, 0), (1_000, 640, 5_000, 128)]
                     {
-                        // 144 byte mỗi vật và một instance ghép ảnh 64 byte: nằm ở cả GPU lẫn CPU.
-                        let instances = pending + live + 144 * objects as u64 + 64;
-                        let fixed = u128::from(reserved + outside + instances);
-                        let ladder = ladder(requested, idle, lent, (retained, scene_reads), fixed);
-                        let cell = cell(RESULT, requested, objects);
-                        let fit = |max_gpu, max_cpu| {
+                        // Bước giữ chỗ thêm 144 byte mỗi vật và một instance ghép ảnh 64 byte, ở cả GPU lẫn CPU; bước
+                        // nâng thì chúng đã nằm trong `live`.
+                        let own = if raise { 0 } else { 144 * objects as u64 + 64 };
+                        let instances = pending + live + own;
+                        let mut fixed = u128::from(reserved + outside + instances);
+                        let targets = if raise {
+                            AT_RAISE
+                        } else {
+                            fixed += 4 * PIXELS;
+                            AT_HOLD
+                        };
+                        let ladder = ladder(targets, idle, lent, (retained, scene_reads), fixed);
+                        let cell = cell(RESULT, 4, objects);
+                        let ask = |max_gpu, max_cpu| {
                             let mut a = acct(max_gpu, max_cpu);
                             a.reserved_gpu = reserved;
                             a.pending_instance = pending;
-                            cell.fit(&a, &book, &pins, outside, live, scene_reads)
+                            if raise {
+                                cell.raise(&a, &book, &pins, outside, live, scene_reads)
+                            } else {
+                                cell.hold(&a, &book, &pins, outside, live, scene_reads)
+                            }
                         };
                         for need in ladder.iter().map(|(need, _)| *need) {
                             for max in [need - 1, need, need + 1] {
                                 let expected = ladder.iter().find(|(need, _)| *need <= max);
-                                let expected = expected.map(|(_, fit)| *fit);
+                                let expected = expected.map(|(_, room)| *room);
                                 let max = u64::try_from(max).unwrap();
                                 assert_eq!(
-                                    fit(max, instances),
+                                    ask(max, instances),
                                     expected,
-                                    "rảnh {idle:?} đã cấp {lent:?} R {retained} đọc {scene_reads} xin {requested} trần {max}: {ladder:?}"
+                                    "nâng {raise} rảnh {idle:?} đã cấp {lent:?} R {retained} đọc {scene_reads} trần {max}: {ladder:?}"
                                 );
-                                // Thiếu CPU: hạ mẫu hay thả texture đều không giúp.
-                                assert_eq!(fit(max, instances - 1), None);
-                                *seen.entry(format!("{expected:?}")).or_default() += 1;
+                                // Thiếu CPU: thả texture không giúp.
+                                if instances > 0 {
+                                    assert_eq!(ask(max, instances - 1), None);
+                                }
+                                *seen.entry(format!("{raise} {expected:?}")).or_default() += 1;
                             }
                         }
                     }
@@ -163,38 +169,36 @@ fn fit_matches_the_model_around_every_threshold() {
             }
         }
     }
-    println!("MEASURED scene3d fit {seen:?}");
-    assert_eq!(seen.len(), 7, "sáu nấc và bỏ ô: {seen:?}");
+    println!("MEASURED scene3d room {seen:?}");
+    assert_eq!(seen.len(), 8, "ba nấc và từ chối, ở hai bước: {seen:?}");
 }
 
 #[test]
-fn a_cell_whose_bytes_overflow_is_skipped_even_under_the_largest_budget() {
+fn bytes_that_overflow_are_refused_even_under_the_largest_budget() {
     let (book, pins) = book(&[], &[], false);
     let a = acct(u64::MAX, u64::MAX);
-    let fit = |size, objects, outside| {
-        let result = TargetDesc::viewport(size, FMT);
-        cell(result, 4, objects).fit(&a, &book, &pins, outside, 0, false)
+    let ask = |size, objects, outside| {
+        let cell = cell(TargetDesc::viewport(size, FMT), 4, objects);
+        (
+            cell.hold(&a, &book, &pins, outside, 0, false),
+            cell.raise(&a, &book, &pins, outside, 0, false),
+        )
     };
-    let keep = |samples| {
-        Some(CellFit {
-            samples,
-            room: SampleChoice::Keep,
-        })
-    };
-    assert_eq!(fit((1 << 30, 1 << 28), 0, 0), keep(4), "36 · 2^58 byte");
+    let keep = Some(SampleChoice::Keep);
+    assert_eq!(ask((1 << 30, 1 << 28), 0, 0), (keep, keep), "32 · 2^58");
     assert_eq!(
-        fit((1 << 30, 1 << 29), 0, 0),
-        keep(1),
-        "36 · 2^59 tràn, 8 · 2^59 không"
+        ask((1 << 30, 1 << 29), 0, 0),
+        (keep, None),
+        "32 · 2^59 tràn, 8 · 2^59 không"
     );
-    assert_eq!(fit((u32::MAX, u32::MAX), 0, 0), None, "cỡ");
-    assert_eq!(fit(CELL, usize::MAX, 0), None, "bản ghi");
-    assert_eq!(fit(CELL, 0, u64::MAX), None, "phần giữ");
+    assert_eq!(ask((u32::MAX, u32::MAX), 0, 0), (None, None), "cỡ");
+    assert_eq!(ask(CELL, usize::MAX, 0).0, None, "bản ghi");
+    assert_eq!(ask(CELL, 0, u64::MAX), (None, None), "phần giữ");
 }
 
 /// Trần đúng bằng nhu cầu thì pool cấp đúng tới trần; bớt một byte thì ô về 1 mẫu, bớt nữa thì không cấp gì.
 #[test]
-fn the_pool_takes_exactly_the_bytes_that_fit_asked_for() {
+fn the_pool_takes_exactly_the_bytes_that_were_asked_for() {
     let _gpu = crate::gpu::test_gpu();
     let pixels = u64::from(SIZE.0) * u64::from(SIZE.1);
     let instances = 2 * 144 + 64;
@@ -206,16 +210,22 @@ fn the_pool_takes_exactly_the_bytes_that_fit_asked_for() {
     ] {
         let Some(mut rig) = Rig::new() else { return };
         let mut pins = FramePins::default();
-        let mut plan = FramePlan::new();
         rig.pool.begin_frame();
         let mut cell = cell(TargetDesc::viewport(SIZE, rig.pool.output()), 4, 2);
-        let fit = cell.fit(&acct(max, u64::MAX), rig.pool.book(), &pins, 0, 0, false);
-        let drawn = fit.map(|fit| {
-            assert_eq!(fit.room, SampleChoice::Keep);
-            cell.samples = fit.samples;
-            cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins)
+        let a = acct(max, u64::MAX);
+        let held = cell.hold(&a, rig.pool.book(), &pins, 0, 0, false);
+        let drawn = held.map(|room| {
+            assert_eq!(room, SampleChoice::Keep);
+            cell.acquire_result(&rig.device, &mut rig.pool, &mut pins)
                 .unwrap();
-            (fit.samples, rig.pool.bytes())
+            let raised = cell.raise(&a, rig.pool.book(), &pins, 0, instances, false);
+            assert!(matches!(raised, None | Some(SampleChoice::Keep)));
+            if raised.is_none() {
+                cell.samples = 1;
+            }
+            cell.acquire_slots(&rig.device, &mut rig.pool, &mut pins)
+                .unwrap();
+            (cell.samples, rig.pool.bytes())
         });
         assert_eq!(drawn, expected, "trần {max}");
         rig.pool.end_frame(Instant::now, pins);

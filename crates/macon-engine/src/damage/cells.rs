@@ -24,6 +24,10 @@ struct Cell {
     changed: bool,
 }
 
+/// Một ô trong bản ghi của khung đang ghi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CellId(usize);
+
 /// Các ô 3D của một khung, theo thứ tự vẽ.
 #[derive(Debug, Default)]
 pub(super) struct CellRecord {
@@ -33,14 +37,22 @@ pub(super) struct CellRecord {
 }
 
 impl CellRecord {
-    pub(super) fn insert(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox, samples: u32) {
+    /// Thêm một ô, tính là bị bỏ tới khi [`Self::set_samples`].
+    pub(super) fn insert(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox) -> CellId {
         debug_assert!(self.by_mesh.is_none(), "ghi vào bản ghi đã đánh dấu");
+        let id = CellId(self.cells.len());
         self.cells.push(Cell {
             area,
-            samples,
+            samples: 0,
             scene: Arc::clone(scene),
             changed: false,
         });
+        id
+    }
+
+    pub(super) fn set_samples(&mut self, cell: CellId, samples: u32) {
+        debug_assert!(self.by_mesh.is_none(), "ghi vào bản ghi đã đánh dấu");
+        self.cells[cell.0].samples = samples;
     }
 
     /// `mesh` đổi trạng thái sau khung này. Lưới không ô nào vẽ: không làm gì.
@@ -127,7 +139,8 @@ mod tests {
         });
         let mut record = CellRecord::default();
         for &(area, samples) in cells {
-            record.insert(&scene, area, samples);
+            let cell = record.insert(&scene, area);
+            record.set_samples(cell, samples);
         }
         record
     }

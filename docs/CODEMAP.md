@@ -78,16 +78,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/damage/model.rs` (test-only): Cảnh ngẫu nhiên có thể đột biến cho test damage (chỉ test): PRNG tự viết (splitmix64, hạt cố định), cây lệnh gồm hình, chữ, ảnh (tuỳ chọn), viewport, nhóm clip và segment lồng; mỗi segment giữ `Arc<DisplayList>` của lần dựng trước cho tới khi nhánh của nó bị sửa, nên khung sau dùng lại đúng con trỏ như lớp UI có cache (U-P1). Dùng chung cho mô hình CPU (`gpu/damage_tests.rs`) và test GPU (`offscreen.rs`).
   - `src/damage/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/damage.rs`):
-  - struct: `Damage` [L275](../crates/macon-engine/src/damage.rs#L275), `DamageTracker` [L453](../crates/macon-engine/src/damage.rs#L453), `FrameEnv` [L235](../crates/macon-engine/src/damage.rs#L235), `FrameEvents` [L266](../crates/macon-engine/src/damage.rs#L266), `PixelBox` [L73](../crates/macon-engine/src/damage.rs#L73)
-  - enum: `FullReason` [L209](../crates/macon-engine/src/damage.rs#L209), `Mutation` [L1393](../crates/macon-engine/src/damage.rs#L1393) (test-only)
-  - fn: `add_glyph_ink` [L186](../crates/macon-engine/src/damage.rs#L186), `quad_box` [L164](../crates/macon-engine/src/damage.rs#L164), `rect_raster_quad` [L196](../crates/macon-engine/src/damage.rs#L196), `union_area` [L1325](../crates/macon-engine/src/damage.rs#L1325), `union_opt` [L138](../crates/macon-engine/src/damage.rs#L138)
-  - const: `RECT_AA_PX` [L152](../crates/macon-engine/src/damage.rs#L152)
-  - mod: `merge` [L1445](../crates/macon-engine/src/damage.rs#L1445), `model` [L1447](../crates/macon-engine/src/damage.rs#L1447) (test-only), `stack_probe` [L1042](../crates/macon-engine/src/damage.rs#L1042) (test-only)
-  - `pub use`: `ClipKey` [L61](../crates/macon-engine/src/damage.rs#L61), `ClipShapeId` [L61](../crates/macon-engine/src/damage.rs#L61)
+  - struct: `Damage` [L277](../crates/macon-engine/src/damage.rs#L277), `DamageTracker` [L455](../crates/macon-engine/src/damage.rs#L455), `FrameEnv` [L237](../crates/macon-engine/src/damage.rs#L237), `FrameEvents` [L268](../crates/macon-engine/src/damage.rs#L268), `PixelBox` [L75](../crates/macon-engine/src/damage.rs#L75)
+  - enum: `FullReason` [L211](../crates/macon-engine/src/damage.rs#L211), `Mutation` [L1402](../crates/macon-engine/src/damage.rs#L1402) (test-only)
+  - fn: `add_glyph_ink` [L188](../crates/macon-engine/src/damage.rs#L188), `quad_box` [L166](../crates/macon-engine/src/damage.rs#L166), `rect_raster_quad` [L198](../crates/macon-engine/src/damage.rs#L198), `union_area` [L1334](../crates/macon-engine/src/damage.rs#L1334), `union_opt` [L140](../crates/macon-engine/src/damage.rs#L140)
+  - const: `RECT_AA_PX` [L154](../crates/macon-engine/src/damage.rs#L154)
+  - mod: `merge` [L1454](../crates/macon-engine/src/damage.rs#L1454), `model` [L1456](../crates/macon-engine/src/damage.rs#L1456) (test-only), `stack_probe` [L1051](../crates/macon-engine/src/damage.rs#L1051) (test-only)
+  - `pub use`: `CellId` [L59](../crates/macon-engine/src/damage.rs#L59) (test-only), `ClipKey` [L63](../crates/macon-engine/src/damage.rs#L63), `ClipShapeId` [L63](../crates/macon-engine/src/damage.rs#L63)
 - Phương thức (`impl Type`):
-  - `PixelBox` (`src/damage.rs:80`): `new` L90, `full` L99, `intersect` L104, `union` L114, `area` L124, `contains` L132 (test-only)
-  - `FrameEnv` (`src/damage.rs:243`): `new` L244
-  - `DamageTracker` (`src/damage.rs:498`): `begin` L502, `clip_shape` L533, `enter` L540, `leaf` L725, `clip_group` L735, `leave` L742, `image` L785, `texture_changed` L792, `cell` L803 (test-only), `mesh_changed` L810 (test-only), `forget` L817, `finish` L840, `recorded` L996 (test-only)
+  - `PixelBox` (`src/damage.rs:82`): `new` L92, `full` L101, `intersect` L106, `union` L116, `area` L126, `contains` L134 (test-only)
+  - `FrameEnv` (`src/damage.rs:245`): `new` L246
+  - `DamageTracker` (`src/damage.rs:500`): `begin` L504, `clip_shape` L535, `enter` L542, `leaf` L727, `clip_group` L737, `leave` L744, `image` L787, `texture_changed` L794, `cell` L805 (test-only), `cell_samples` L812 (test-only), `mesh_changed` L819 (test-only), `forget` L826, `finish` L849, `recorded` L1005 (test-only)
   - `ClipKey` (`src/damage/clips.rs:24`): `new` L26
   - `ClipInterner` (`src/damage/clips.rs:55`): `is_over` L57, `clear` L62, `begin` L67, `finish` L72, `intern` L79, `len` L90 (test-only)
   - `ImageRecord` (`src/damage/images.rs:39`): `insert` L41, `mark` L74, `changed_areas` L86, `clear` L104
@@ -322,7 +322,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/meshes/window_tests.rs` (test-only): Kho lưới trong bộ vẽ của cửa sổ: ngân sách chung với texture và khung, byte về theo submit, khung bị từ chối, mất device.
     - `src/gpu/scene3d.rs` (test-only): Pass 3D (ADR 0020): vẽ một cảnh vào target tạm có depth, để lớp cha ghép ảnh đó như ảnh của viewport.
     - `src/gpu/scene3d/tests.rs` (test-only): (test đơn vị)
-    - `src/gpu/scene3d/tests/fit.rs` (test-only): `SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.
+    - `src/gpu/scene3d/tests/fit.rs` (test-only): `SceneCell::hold` và `SceneCell::raise` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.
     - `src/gpu/scene3d/tests/timing_tests.rs` (test-only): Phép đo của mốc 1.5 (`changes/WP-GAME3D.md`): thời gian một ô 3D với 100, 1.000, 10.000 vật và với lưới ở trần 2²². Đăng ký 2026-12-24, TRƯỚC lần chạy đầu; đổi luật sau khi có số thì phải ghi vào `changes/WP-3D.md` mục 12.
   - Chữ (atlas glyph):
     - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
@@ -680,7 +680,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:112`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 361
+- Test đơn vị trong module (`#[test]`): 368
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -1038,7 +1038,7 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:146` `create_rect_pipeline`; `src/gpu/pipeline.rs:209` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:266` `PATH_WGSL`; `src/gpu/pipeline.rs:328` `SHADOW_WGSL`; `src/damage/tests.rs:57` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/backdrop_pass/tests.rs:93` `backdrop_shape_distance_matches_rect` (test-only); `src/gpu/clip/pipelines/tests.rs:6` `RECT` (test-only); `src/gpu/pipeline.rs:604` `rect_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/scene3d.wgsl`](../crates/macon-engine/src/gpu/scene3d.wgsl): Pass 3D (ADR 0020): lưới tam giác đặc, một đèn hướng và ánh sáng nền, màu tuyến tính. Mọi dữ liệu của vật đi trong bản ghi theo instance (`scene3d.rs`, `record`), nên pipeline không có bind group.
   - Điểm vào: `vs_scene3d` (vertex, L40), `fs_scene3d` (fragment, L52)
-  - Dùng bởi (`include_str!`): `src/gpu/scene3d.rs:382` `create_pipeline` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/scene3d.rs:407` `create_pipeline` (test-only)
 - [`src/gpu/shadow.wgsl`](../crates/macon-engine/src/gpu/shadow.wgsl): Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
   - Điểm vào: `vs_shadow` (vertex, L34), `fs_shadow` (fragment, L136)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:328` `SHADOW_WGSL`; `src/gpu/pipeline.rs:654` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)

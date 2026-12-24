@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
+use crate::Error;
 use crate::damage::PixelBox;
 use crate::display_list::{
     ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
@@ -13,6 +14,7 @@ use crate::display_list::{
 };
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::gpu::admit_log::{self, Step};
+use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::gpu::{
     AdmitItem, FramePlan, PassWork, PlanFault, SceneCounters, TargetFormat, TargetRef,
 };
@@ -64,6 +66,11 @@ fn cell_rect() -> Rect {
         TARGET.width as f32,
         TARGET.height as f32,
     )
+}
+
+/// Byte của đích khung, cũng là byte của buffer đọc về.
+fn frame_bytes() -> u64 {
+    u64::from(FRAME.width as u32) * u64::from(FRAME.height as u32) * 4
 }
 
 fn cell_px() -> u64 {
@@ -421,6 +428,109 @@ fn the_budget_ladder_degrades_then_skips_only_the_cell() {
     }
 }
 
+/// ADR 0015 QĐ-4: ô về 1 mẫu trước khi hình 2D đứng SAU nó bị bỏ. Trần đủ cho cả hai ở 4 mẫu thì ô 4 mẫu; bớt một byte, và
+/// tới khi chỉ còn chỗ cho 1 mẫu, thì ô 1 mẫu và hình vẫn được vẽ.
+#[test]
+fn a_cell_gives_way_to_the_2d_content_behind_it() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let four = 36 * cell_px() + 144 + 64;
+    let one = 8 * cell_px() + 144 + 64;
+    let blue = Color::rgb(0.1, 0.2, 0.9);
+    let shape = Primitive::Rect(RectPrimitive::new(OVERLAY, blue));
+    let empty = DisplayList::new();
+    let viewport = Primitive::Viewport(ViewportPrimitive::new(OVERLAY, blue, empty));
+    // Instance của hình, hoặc texture 10 × 10 của viewport và instance ghép của nó.
+    for (name, behind, bytes) in [("hình", shape, 64), ("viewport", viewport, 400 + 64)] {
+        for (room, samples) in [(four, 4), (four - 1, 1), (one, 1)] {
+            let Some(mut r) = renderer(auto()) else {
+                return;
+            };
+            let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+            let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 64 + bytes;
+            r.set_budget(ResourceBudget::new(base + room, 1 << 30));
+            let mut list = DisplayList::new();
+            list.push_rect(RectPrimitive::new(rect(0.0, 0.0, 200.0, 100.0), BACK));
+            list.push(scene3d(small_scene(mesh, cell_rect(), 0.3)));
+            list.push(behind.clone());
+            let image = render(&mut r, &list);
+            let diagnostics = r.resource_stats().diagnostics;
+            let dropped = (diagnostics.over_budget, diagnostics.viewports_skipped);
+            assert_eq!(dropped, (0, 0), "{name}, chỗ {room}");
+            let [red, _, blue, _] = image.pixel(AT.0 + 5, AT.1 + 5);
+            assert!(blue > 200 && red < 100, "{name}, chỗ {room}: bị bỏ");
+            assert_eq!(last_samples(&r), [samples], "{name}, chỗ {room}");
+            let degraded = u32::from(samples == 1);
+            let counts = r.gpu.scene_counts;
+            assert_eq!((counts.degraded, counts.short), (degraded, degraded));
+        }
+    }
+}
+
+/// Attachment của phần 2D được cấp trước ô 4 mẫu: thiếu một byte thì ô hạ, phần 2D giữ 4 mẫu. Chỉ khi ô 1 mẫu cũng không để đủ
+/// chỗ cho attachment thì phần 2D về 1 mẫu.
+#[test]
+fn a_cell_never_costs_the_2d_content_its_samples() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let attachment = 4 * frame_bytes();
+    let four = attachment + 36 * cell_px() + 144 + 64;
+    let one = attachment + 8 * cell_px() + 144 + 64;
+    for (room, root, cell, degraded) in [
+        (four, 4, 4, 0),
+        (four - 1, 4, 1, 1),
+        (one, 4, 1, 1),
+        (one - 1, 1, 4, 1),
+    ] {
+        let config = OffscreenConfig::new().with_msaa(Msaa::X4);
+        let Some(mut r) = renderer(config) else {
+            return;
+        };
+        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
+        r.set_budget(ResourceBudget::new(base + room, 1 << 30));
+        render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
+        let plan = r.gpu.last_plan.as_ref().unwrap();
+        assert_eq!(plan.root_samples(), root, "phần 2D, chỗ {room}");
+        assert_eq!(last_samples(&r), [cell], "ô, chỗ {room}");
+        assert_eq!(r.last_frame_stats().effects_degraded, degraded);
+        assert_eq!(r.resource_stats().diagnostics.over_budget, 0);
+    }
+}
+
+/// Nhiều ô: mọi ô có chỗ ở 1 mẫu trước, rồi mới nâng theo thứ tự danh sách. Khung sau của cùng danh sách cho cùng kết quả,
+/// dù pool đã có ô rảnh của khung trước.
+#[test]
+fn every_cell_gets_one_sample_before_any_cell_gets_four() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (four, one) = (36 * cell_px() + 208, 8 * cell_px() + 208);
+    for (room, samples) in [
+        (2 * four, &[4, 4][..]),
+        (2 * four - 1, &[4, 1]),
+        (four + one, &[4, 1]),
+        (four + one - 1, &[1, 1]),
+        (2 * one, &[1, 1]),
+        (2 * one - 1, &[1]),
+    ] {
+        let Some(mut r) = renderer(auto()) else {
+            return;
+        };
+        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes();
+        r.set_budget(ResourceBudget::new(base + room, 1 << 30));
+        let mut list = DisplayList::new();
+        list.push(scene3d(small_scene(mesh, cell_rect(), 0.3)));
+        let mut right = cell_rect();
+        right.origin.x += TARGET.width as f32;
+        list.push(scene3d(small_scene(mesh, right, 1.1)));
+        let first = render(&mut r, &list);
+        for _ in 0..2 {
+            assert_eq!(last_samples(&r), samples, "chỗ {room}");
+            let drawn = samples.len() as u32;
+            assert_eq!(r.gpu.scene_counts.skipped, 2 - drawn, "chỗ {room}");
+            assert_eq!(render(&mut r, &list).rgba, first.rgba, "chỗ {room}");
+        }
+    }
+}
+
 /// `R` bị thả TRƯỚC khi ô hạ mẫu, và trước khi bỏ ô nếu `R` góp vào phần thiếu (ADR 0015 QĐ-4). Ô đủ lớn để chỗ dành cho
 /// nó chứa được `R`: đích của khung vừa mà chưa phải thả `R`, nên chính phép chọn chỗ của ô thả nó.
 #[test]
@@ -616,6 +726,149 @@ fn a_rejected_3d_pass_costs_only_its_cell() {
     assert_eq!((counts.drawn, counts.skipped), (0, 1));
     r.gpu.target_ids = None;
     assert_ne!(render(&mut r, &list).rgba, plain.rgba);
+}
+
+/// Viewport bị bỏ thì ô bên trong mất theo và phải được đếm: cả khi kế hoạch bỏ viewport, cả khi viewport không có chỗ nên nội
+/// dung của nó chưa từng được dựng.
+#[test]
+fn a_cell_lost_with_its_viewport_is_counted() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(auto()) else {
+        return;
+    };
+    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let cell = small_scene(mesh, cell_rect(), 0.3);
+    let mut inner = DisplayList::new();
+    inner.push(scene3d(cell.clone()));
+    let mut content = DisplayList::new();
+    content.push(scene3d(cell));
+    content.push_segment(SegmentPrimitive::new(SegmentKey(3), inner));
+    let mut list = DisplayList::new();
+    let frame = rect(0.0, 0.0, FRAME.width, FRAME.height);
+    list.push(Primitive::Viewport(ViewportPrimitive::new(
+        frame, BACK, content,
+    )));
+    r.gpu.plan_fault = Some(PlanFault::FirstViewport);
+    render(&mut r, &list);
+    let lost = SceneCounters {
+        skipped: 2,
+        ..SceneCounters::default()
+    };
+    assert_eq!(r.resource_stats().diagnostics.viewports_skipped, 1);
+    assert_eq!(r.gpu.scene_counts, lost, "kế hoạch bỏ viewport");
+
+    // Đủ chỗ cho đích và buffer đọc về, không cho texture của viewport.
+    r.gpu.release_idle_viewports();
+    let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes();
+    r.set_budget(ResourceBudget::new(base + 64, 1 << 30));
+    let result = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert_eq!(r.resource_stats().diagnostics.viewports_skipped, 2);
+    assert_eq!(r.gpu.scene_counts, lost, "viewport không có chỗ");
+}
+
+/// Ô đã hạ mẫu rồi bị kế hoạch bỏ chỉ là ô bị bỏ: không hiệu ứng nào "được vẽ kém hơn".
+#[test]
+fn a_degraded_cell_that_is_dropped_is_not_counted_as_degraded() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(auto()) else {
+        return;
+    };
+    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
+    r.set_budget(ResourceBudget::new(base + 8 * cell_px() + 208, 1 << 30));
+    r.gpu.plan_fault = Some(PlanFault::FirstScene3d);
+    render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
+    let counts = r.gpu.scene_counts;
+    assert_eq!((counts.drawn, counts.skipped, counts.degraded), (0, 1, 0));
+    assert_eq!(r.last_frame_stats().effects_degraded, 0);
+}
+
+/// Lưới bị huỷ sau khi khung đã ghi lệnh mà chưa submit: khung đó vẫn đúng ảnh, byte của lưới chỉ về sau submit, và khung sau
+/// bỏ vật.
+#[test]
+fn a_mesh_destroyed_between_draw_and_submit_is_still_drawn() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(auto()) else {
+        return;
+    };
+    let data = cube(1.0);
+    let mesh = r.gpu.create_mesh(&data).unwrap();
+    let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
+    let expected = render(&mut r, &list);
+    let size = (FRAME.width as u32, FRAME.height as u32);
+    let image = {
+        let _gpu = super::lock_gpu();
+        r.gpu.begin_attempt(1, ProfileLevel::Counters);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let texture = r.gpu.core.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d target"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::FORMAT,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let full = r
+            .gpu
+            .draw_frame(&view, None, Color::BLACK, &list, None, 1.0, size);
+        assert!(!full);
+        assert_eq!(r.gpu.scene_counts.drawn, 1);
+        let held = r.gpu.stats().gpu_bytes_held;
+        r.gpu.destroy_mesh(mesh).unwrap();
+        assert_eq!(r.gpu.stats().gpu_bytes_held, held, "chưa submit");
+        let bytes = r.read_back(&texture, size.0, size.1, &crate::time::Instant::now);
+        r.gpu.end_attempt();
+        r.gpu.drain_meshes();
+        assert_eq!(r.gpu.stats().gpu_bytes_held, held - data.gpu_bytes());
+        super::into_straight(bytes.unwrap(), true)
+    };
+    assert_eq!(image.rgba, expected.rgba);
+    render(&mut r, &list);
+    assert_eq!(r.gpu.scene_counts.objects_skipped, 1);
+}
+
+/// Device mất thật sau khi khung đã ghi pass 3D, ngay trước submit: lần vẽ trả `DeviceLost`, không panic, không còn chỗ nào
+/// bị giữ; huỷ lưới vẫn được, tạo lưới thì không.
+#[test]
+fn a_device_lost_between_draw_and_submit_leaves_nothing_held() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(auto()) else {
+        return;
+    };
+    let data = cube(1.0);
+    let mesh = r.gpu.create_mesh(&data).unwrap();
+    let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
+    render(&mut r, &list);
+    arm(Stage::Submit, FrameFault::Lost, r.gpu.textures.health());
+    let result = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+    assert!(!disarm(), "chặng Submit chưa chạy");
+    assert!(matches!(result, Err(Error::DeviceLost(_))), "{result:?}");
+    assert_eq!(r.gpu.scene_counts.drawn, 1, "pass 3D đã được ghi");
+    let acct = &r.gpu.acct;
+    assert_eq!((acct.reserved_gpu, acct.pending_instance), (0, 0));
+
+    let held = r.resource_stats().gpu_bytes_held;
+    assert!(matches!(
+        r.gpu.create_mesh(&data),
+        Err(Error::DeviceLost(_))
+    ));
+    r.gpu.destroy_mesh(mesh).unwrap();
+    assert_eq!(
+        r.resource_stats().gpu_bytes_held,
+        held - data.gpu_bytes(),
+        "byte về ngay"
+    );
+    let again = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+    assert!(matches!(again, Err(Error::DeviceLost(_))), "{again:?}");
 }
 
 /// Lần thử vừa cấp attachment của ô mà GPU báo lỗi: các khung sau vẽ ô 1 mẫu thay vì lặp lại lần cấp hỏng.

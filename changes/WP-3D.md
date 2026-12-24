@@ -219,18 +219,20 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 ## 10. Hạ mẫu và bỏ ô khi thiếu chỗ (bước 8, một phần việc 4)
 
-`SceneCell::fit` ở `gpu/scene3d.rs`, chỉ biên dịch trong test, không có API công khai mới. Hàm chỉ đọc: trả số mẫu và thứ phải thả trước, hoặc `None` là bỏ ô.
+`SceneCell::hold` và `SceneCell::raise` ở `gpu/scene3d.rs` (trước 2026-12-25 là một hàm `fit`; vì sao tách: mục 13), chỉ biên dịch trong test,
+không có API công khai mới. Hai hàm chỉ đọc: trả thứ phải thả trước, hoặc `None`.
 
-- Thang: số mẫu ô xin, rồi 1 mẫu. Ở mỗi số mẫu: giữ mọi thứ, thả ô rảnh của pool, thả cả `R`. Phép so dùng chung với phép chọn số mẫu
-  của khung 2D (`samples::room_for`, tách từ `choose_samples`, hành vi 2D không đổi).
+- `hold`, lúc dựng: chỗ cho 1 mẫu; `None` là bỏ ô. `raise`, sau khi dựng: chỗ cho depth và attachment 4 mẫu; `None` là vẽ 1 mẫu.
+- Thang của mỗi bước: giữ mọi thứ, thả ô rảnh của pool, thả cả `R`. Phép so dùng chung với phép chọn số mẫu của khung 2D
+  (`samples::room_for`, tách từ `choose_samples`, hành vi 2D không đổi).
 - Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. Khớp ADR 0015 QĐ-4 (thả `R` ở bước 3, trước hạ mẫu ở
   bước 5). **Đã nhận** (2026-12-24, review độc lập theo ủy quyền của chủ dự án).
-- Điều kiện khi nối: gọi `fit` trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
-  được thả (tham số `scene_reads` của `fit`).
+- Điều kiện khi nối: hỏi trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
+  được thả (tham số `scene_reads`).
 - Nhu cầu gồm target (36 hoặc 8 byte mỗi pixel), bản ghi 144 byte mỗi vật và một instance 64 byte để ghép ảnh. Thiếu CPU thì bỏ ô ngay.
-- `fit` và `plan` lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
+- Phép hỏi chỗ và phép cấp lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
 
-Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh mọi ngưỡng của thang; tràn số; trần đúng bằng nhu cầu so với byte pool cấp thật.
+Kiểm bằng ba test: mô hình `u128` quanh mọi ngưỡng của thang ở cả hai bước; tràn số; trần đúng bằng nhu cầu so với byte pool cấp thật.
 
 Phần còn lại của việc 4 làm cùng lúc nối vào `encode_plan`: mục 13.
 
@@ -271,7 +273,7 @@ GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm 
 Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trên PR #379 (đường vẽ lớp), nên chỉ merge được sau PR đó.
 
 > **Số mẫu theo một đề xuất CHƯA DUYỆT.** Mã viết theo sửa 20 của ADR 0015 (PR #416, chờ chủ dự án): ô 3D xin 4 mẫu ở `Msaa::X4` và `Msaa::Auto`, 1 mẫu
-> ở `Off`, và tự hạ về 1 mẫu mà không kéo theo phần 2D hay ô khác. Nếu đề xuất bị bác thì sửa `Gpu::scene3d_node` (`gpu/draw/scene3d.rs`).
+> ở `Off`, và tự hạ về 1 mẫu mà không kéo theo phần 2D hay ô khác. Nếu đề xuất bị bác thì sửa `Gpu::scene3d_samples` (`gpu/draw/scene3d.rs`).
 
 **Kế hoạch khung**
 
@@ -283,7 +285,16 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 
 **Chỗ và số mẫu**
 
-- `fit` chạy lúc dựng, nên trước `choose_path` và trước khi pin `R`. Thả theo `CellFit::room`. Bỏ ô mà `R` góp vào phần thiếu thì `R` bị thả.
+- **Quyết định 2026-12-25 (review độc lập theo uỷ quyền của chủ dự án; không phải lời của chủ dự án):** ô 3D phải về 1 mẫu trước khi hình 2D nào
+  bị bỏ (ADR 0015 QĐ-4, ADR 0020 QĐ-6), và ô 4 mẫu không được đẩy phần 2D về 1 mẫu. Cách làm:
+  1. Lúc dựng, ô chỉ xin chỗ cho 1 mẫu (`hold`): cấp ảnh kết quả, giữ chỗ 4 byte mỗi pixel cho depth ở `Accounting::reserved_gpu`, chưa tạo depth.
+  2. Dựng xong, phần 2D xin attachment trước.
+  3. `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ (`raise`), theo thứ tự danh sách. Không dựng lại khung.
+- Cả ba bước đứng trước `choose_path` và trước khi pin `R`. Bỏ ô mà `R` góp vào phần thiếu thì `R` bị thả.
+- Hệ quả: mọi ô có chỗ ở 1 mẫu trước khi ô nào lên 4 mẫu. Ô 1 mẫu vẫn nhận chỗ theo thứ tự danh sách như viewport, nên vẫn có thể lấy chỗ của
+  hình đứng sau hay của attachment 2D.
+- Depth giữ chỗ tính đủ byte dù pool có ô rảnh đúng khoá. Vì vậy, khi trần chỉ dư chưa tới 4 byte mỗi pixel của ô so với mức vừa đủ,
+  mỗi khung thả ô rảnh rồi tạo lại texture. Kết quả vẽ không đổi. Chưa đo giá của việc này.
 - `TooManyObjects` được xét trước mọi phép thả: ô không bao giờ vẽ được thì không lấy chỗ của ai.
 - Ô thiếu chỗ (hạ mẫu hay bỏ) được thử lại ở mỗi khung, vì số mẫu được chọn lại mỗi lần dựng. `scenes_skipped` không cộng `over_budget` (S1).
 - Attachment mới cấp mà GPU báo lỗi: các ô chờ ở 1 mẫu theo cùng luật chờ của phần 2D.
@@ -291,22 +302,25 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 **Damage, bộ đếm, profiler**
 
 - Ô là khối nguyên: đổi camera, đèn hay một vật thì cả ô là damage. Lưới bị huỷ, số mẫu đổi: mục 14.
-- Bộ đếm nội bộ `SceneCounters`; ô hạ mẫu cộng vào `effects_degraded`. Profiler thấy pass, số lượt vẽ, byte bản ghi, buffer và thời gian tải của ô.
+- Bộ đếm nội bộ `SceneCounters`, đếm theo kế hoạch cuối. Ô mất theo viewport bị bỏ vào `skipped`; viewport chưa dựng nội dung thì tính mọi ô trong đó,
+  kể cả ô nằm ngoài vùng thấy được. Ô đã vẽ ở ít mẫu hơn số xin cộng vào `effects_degraded`; ô hạ mẫu rồi bị bỏ thì chỉ là `skipped`. Khung đi đường C
+  không vẽ ô nào nên không đếm ô hạ mẫu.
+- Profiler thấy pass, số lượt vẽ, byte bản ghi, buffer và thời gian tải của ô.
+- Huỷ lưới giữa lúc vẽ và submit: khung đó vẫn đúng ảnh, byte về sau submit. Mất device ở chỗ đó: `DeviceLost`, không còn chỗ nào bị giữ.
 
 **Khung không có 3D không đổi (QĐ-8)**
 
-- So kế hoạch của mọi khung trong 308 test 2D có sẵn, trước và sau khi nối: 24.643 kế hoạch, cùng đường vẽ và cùng nút bị bỏ, không cái nào khác.
-  Kit in mã băm không commit.
+- So kế hoạch của mọi khung trong 360 test có ở cả hai cây, trước khi nối (`87745702`) và sau sửa 2026-12-25 (`5d52431a`): 25.307 kế hoạch, cùng
+  đường vẽ và cùng nút bị bỏ, không cái nào khác. Kit và cách chạy lại: [`WP-3D-plans/compare.py`](WP-3D-plans/compare.py) (mỗi cây khoảng
+  9 phút trên lavapipe). Số 24.643 của bản trước lấy bằng một kit không commit nên bỏ.
 - Mọi golden đạt, không sửa ảnh nào. `a_frame_without_3d_uses_nothing_of_3d`: không pipeline, target hay pass 3D.
 - Chạy trên lavapipe (laptop), bản test. Bản phát hành chưa biên dịch phần 3D nào.
 
 **Còn lại**
 
 - `scenes_skipped`, `mesh_draws_skipped` là trường công khai: chờ S1.
-- `Gpu` chưa có người gọi nào bật `scene_reads` (chờ backdrop), nên nhánh đó chỉ được kiểm ở mức `fit`, không qua khung thật.
+- `Gpu` chưa có người gọi nào bật `scene_reads` (chờ backdrop), nên nhánh đó chỉ được kiểm ở mức `hold` và `raise`, không qua khung thật.
 - Ô trong lớp: chờ WP-LAYER b6.
-- Chỗ được nhận theo thứ tự danh sách, như viewport. Ô 4 mẫu có thể lấy chỗ mà hình đứng **sau** nó cần, khi đó hình bị bỏ dù ô hạ về 1 mẫu thì đủ
-  cho cả hai. Phần 2D không có điểm yếu này vì attachment của nó được cấp sau khi dựng. Cần quyết trước khi mở API.
 - Buffer bản ghi tạo mới mỗi pass; phép đo ở mục 12 cho biết có cần dùng lại không.
 - Chưa kiểm trên GPU thật, WARP, web, di động. Chưa đo thời gian khung 2D trước và sau.
 

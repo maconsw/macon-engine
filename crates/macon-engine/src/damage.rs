@@ -56,6 +56,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 #[cfg(test)]
+pub(crate) use cells::CellId;
+#[cfg(test)]
 use cells::CellRecord;
 use clips::ClipInterner;
 pub(crate) use clips::{ClipKey, ClipShapeId};
@@ -797,12 +799,19 @@ impl DamageTracker {
         self.shown.mark(texture);
     }
 
-    /// Một ô 3D nhìn thấy được, vẽ với `samples` mẫu (0: bị bỏ), và vùng pixel của đích phụ thuộc nó. Gọi ở mọi nơi như
-    /// [`Self::image`]; độc lập với [`Self::leaf`].
+    /// Một ô 3D nhìn thấy được và vùng pixel của đích phụ thuộc nó. Gọi ở mọi nơi như [`Self::image`]; độc lập với
+    /// [`Self::leaf`]. Ô được coi là bị bỏ (0 mẫu) tới khi [`Self::cell_samples`] báo số mẫu.
     #[cfg(test)]
-    pub(crate) fn cell(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox, samples: u32) {
+    pub(crate) fn cell(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox) -> CellId {
         debug_assert!(self.env.is_some(), "cell ngoài begin/finish");
-        self.cells_drawn.insert(scene, area, samples);
+        self.cells_drawn.insert(scene, area)
+    }
+
+    /// Số mẫu mà ô `cell` của khung đang ghi thực nhận, báo trước [`Self::finish`].
+    #[cfg(test)]
+    pub(crate) fn cell_samples(&mut self, cell: CellId, samples: u32) {
+        debug_assert!(self.env.is_some(), "cell_samples ngoài begin/finish");
+        self.cells_drawn.set_samples(cell, samples);
     }
 
     /// `mesh` đổi trạng thái từ khung trước, tức ảnh của mọi ô vẽ nó đổi. Dấu giữ như [`Self::texture_changed`].
