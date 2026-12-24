@@ -1,4 +1,4 @@
-//! Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, camera xoay quanh vật, tia chọn vật.
+//! Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, tia chọn vật.
 
 use super::*;
 
@@ -134,16 +134,6 @@ fn mesh_count_limits_are_inclusive() {
         check_counts(3, 3, 3 * (t + 1)),
         Err(MeshError::TooManyTriangles(t + 1))
     );
-}
-
-#[test]
-fn bounds_give_center_and_enclosing_radius() {
-    let b = Aabb {
-        min: Vec3::new(-1.0, 0.0, 2.0),
-        max: Vec3::new(3.0, 4.0, 4.0),
-    };
-    assert_eq!(b.center(), Vec3::new(1.0, 2.0, 3.0));
-    assert_eq!(b.radius(), 3.0);
 }
 
 // ---- camera ----
@@ -338,102 +328,6 @@ fn pick_survives_degenerate_input() {
         pick(&cube(1.0), &Mat4::from_scale(Vec3::splat(f32::NAN)), &ray),
         None
     );
-}
-
-// ---- camera xoay quanh vật ----
-
-const FOV: f32 = 0.8;
-
-fn shifted_box() -> Aabb {
-    Aabb {
-        min: Vec3::new(9.0, -1.0, -2.0),
-        max: Vec3::new(13.0, 5.0, 1.0),
-    }
-}
-
-#[test]
-fn fit_shows_the_whole_box_from_every_side() {
-    let b = shifted_box();
-    for size in [(320, 200), (200, 320)] {
-        let mut o = OrbitCamera::fit(b, FOV, size.0 as f32 / size.1 as f32);
-        for _ in 0..12 {
-            o.orbit(0.55, 0.2);
-            let c = o.camera().unwrap();
-            for k in 0..8 {
-                let pick = |bit: u32, lo: f32, hi: f32| if (k >> bit) & 1 == 0 { lo } else { hi };
-                let corner = Vec3::new(
-                    pick(0, b.min.x, b.max.x),
-                    pick(1, b.min.y, b.max.y),
-                    pick(2, b.min.z, b.max.z),
-                );
-                let px = c.project(corner.as_dvec3(), size).unwrap();
-                assert!((0.0..=f64::from(size.0)).contains(&px.x), "{px}");
-                assert!((0.0..=f64::from(size.1)).contains(&px.y), "{px}");
-            }
-        }
-    }
-}
-
-#[test]
-fn orbit_keeps_the_distance_and_stops_before_the_poles() {
-    let b = shifted_box();
-    let mut o = OrbitCamera::fit(b, FOV, 1.6);
-    let distance = |o: &OrbitCamera| (o.camera().unwrap().eye() - b.center().as_dvec3()).length();
-    let start = distance(&o);
-    for pitch in [100.0, -200.0] {
-        o.orbit(1.0, pitch);
-        assert_eq!(o.pitch, OrbitCamera::MAX_PITCH * pitch.signum());
-        assert!((distance(&o) - start).abs() < 1.0e-4 * start);
-    }
-    let before = o;
-    o.orbit(f32::NAN, 0.1);
-    o.orbit(0.1, f32::INFINITY);
-    assert_eq!(o, before);
-}
-
-#[test]
-fn zoom_scales_the_distance_within_limits() {
-    let mut o = OrbitCamera::fit(shifted_box(), FOV, 1.6);
-    let start = o.distance;
-    o.zoom(0.5);
-    assert_eq!(o.distance, start * 0.5);
-    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        o.zoom(bad);
-        assert_eq!(o.distance, start * 0.5, "hệ số {bad}");
-    }
-    for factor in [1.0e-3, 1.0e3] {
-        for _ in 0..50 {
-            o.zoom(factor);
-        }
-        assert!(o.camera().is_some(), "hệ số {factor}, cách {}", o.distance);
-    }
-}
-
-#[test]
-fn pan_moves_the_focus_with_the_cursor() {
-    let b = shifted_box();
-    let mut o = OrbitCamera::fit(b, FOV, 1.6);
-    o.orbit(0.7, 0.4);
-    o.pan(30.0, -20.0, SIZE.1);
-    let px = o
-        .camera()
-        .unwrap()
-        .project(b.center().as_dvec3(), SIZE)
-        .unwrap();
-    assert!((px.x - 190.0).abs() < 0.01, "{px}");
-    assert!((px.y - 80.0).abs() < 0.01, "{px}");
-    let before = o;
-    o.pan(f32::NAN, 0.0, SIZE.1);
-    o.pan(1.0, 1.0, 0);
-    assert_eq!(o, before);
-}
-
-#[test]
-fn fit_accepts_a_single_point() {
-    let p = Vec3::new(100.0, 0.0, 0.0);
-    let o = OrbitCamera::fit(Aabb { min: p, max: p }, FOV, 1.0);
-    let px = o.camera().unwrap().project(p.as_dvec3(), SIZE).unwrap();
-    assert!((px.x - 160.0).abs() < 1.0e-3 && (px.y - 100.0).abs() < 1.0e-3);
 }
 
 // ---- kiểu đề xuất cho API (WP-3D mục 9) ----

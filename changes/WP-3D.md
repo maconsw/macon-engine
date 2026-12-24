@@ -6,7 +6,7 @@ Nhánh `feat/wp-3d-core`.
 ## 1. Có gì
 
 - `graphics/scene3d.rs`, `pub(crate)`: `MeshData` (kiểm rồi mới nhận, có trần cỡ, hộp bao, byte GPU), `Camera` (phép chiếu depth đảo, chiếu và chiếu
-  ngược, tia qua pixel), `pick` (tia chọn tam giác, kín ở cạnh chung), `OrbitCamera` (vừa khung, xoay, phóng, dời).
+  ngược, tia qua pixel), `pick` (tia chọn tam giác, kín ở cạnh chung). `OrbitCamera` đã dời ra ứng dụng mẫu (`WP-GAME3D.md` mục 3).
 - `graphics/scene3d_ref.rs`, chỉ cho test: vẽ lưới có depth từng mẫu, 1 hoặc 4 mẫu, một đèn hướng và ánh sáng nền. Dùng lại raster của `path_ref`.
 - `glam` 0.34.4, `default-features = false`, bật `std` và `f64`. Không kéo gói nào khác.
 
