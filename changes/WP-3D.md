@@ -233,3 +233,26 @@ Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh m�
 
 Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
 `scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
+
+## 11. Kiểu của mục 9, chưa công khai (bước 8, phần không cần S1)
+
+`graphics/scene3d.rs`, đều `pub(crate)` và chỉ biên dịch trong test. S1 vẫn chờ chủ dự án: `Primitive`, `Error`, `Diagnostics` không đổi,
+`glam` vẫn ở `[dev-dependencies]`.
+
+- Đã có từ trước, dùng lại: `MeshData` và phép kiểm của nó, phép chiếu `Camera`, `usable_model`.
+- Chuyển từ `gpu/meshes.rs` sang: `MeshHandle`, `MeshStatus`, `MeshFailure`. Thêm `MeshStatus::Pending`; kho vẽ lưới `Pending` như lưới `Ready` (S3).
+- Mới: `Camera3d`, `Light3d`, `Object3d`, `Scene3dPrimitive`. Mỗi kiểu có một hàm nội bộ trả dữ liệu cho bộ vẽ; quy tắc về dữ liệu xấu nằm ở đó:
+
+| Dữ liệu | Kết quả |
+|---|---|
+| `Camera3d`: tham số không cho phép chiếu | Lỗi ngay ở `new`, nêu tham số nào sai |
+| `Light3d`: `diffuse`, `ambient` âm hoặc không hữu hạn | Tính là 0, từng số riêng |
+| `Light3d`: `to_light` không hữu hạn hoặc dài 0 | Chỉ còn ánh sáng nền (đề xuất; mục 9 chưa nêu) |
+| `Object3d`: ma trận không hữu hạn hoặc hàng cuối khác (0, 0, 0, 1) | Bỏ vật và đếm (ADR 0020 QĐ-7) |
+| `Object3d`: ma trận suy biến hoặc soi gương | Hợp lệ (ADR 0020 QĐ-2) |
+
+**Lệch chữ ký mục 9, có chủ đích:** `MeshData::new` trả `MeshError`, `Camera3d::new` trả `CameraError`, không phải `Error`, vì `Error::InvalidScene` là API
+công khai còn chờ duyệt. Đề xuất khi mở: đổi kiểu trả về thành `Error` và bọc chuỗi của hai lỗi này; chuỗi đã bắt đầu bằng "mesh" hoặc "camera".
+
+Việc 1 của bước 8 vì vậy còn: đổi `pub(crate)` thành `pub`, đổi kiểu lỗi, chuyển `glam`. Đổi `Color` sang tuyến tính làm khi nối vào bộ vẽ (việc 3),
+bằng hàm `gpu` đang dùng cho 2D.
