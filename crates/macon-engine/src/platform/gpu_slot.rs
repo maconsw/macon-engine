@@ -308,7 +308,7 @@ pub(super) fn serve_gpu<H: GpuHost>(host: &mut H) {
             // Đúng card cũ mà không còn chạy được cấu hình này thì thử lại cũng vậy. Card khác thì card cũ có thể chỉ tạm vắng
             // mặt: thử tiếp. Không trường hợp nào âm thầm hạ chất lượng.
             let permanent = matches!(error, Error::Unsupported(_)) && card.as_ref() == Some(before);
-            let give_up = slot.recovery.failed(permanent);
+            let give_up = slot.recovery.failed(permanent, now);
             host.log(&message);
             if give_up {
                 host.dispatch(PlatformEvent::GpuUnavailable(error));
@@ -773,6 +773,30 @@ pub(super) mod tests {
                 assert_eq!(host.slot.next_attempt(), Some(second), "lần thứ hai");
             }
         }
+    }
+
+    /// Issue #349: lần thử hết hạn chờ 30 s không được làm các lần còn lại quá hạn rồi chạy dồn.
+    #[test]
+    fn retries_after_a_slow_attempt_keep_their_spacing() {
+        let mut host = Host::new(Next::Waits);
+        host.lose();
+        serve_gpu(&mut host);
+        assert_eq!(host.take(), ["Frame", "drop 1", "create"]);
+
+        host.clock.advance(Duration::from_secs(30));
+        host.next = device_error();
+        serve_gpu(&mut host);
+        assert_eq!(host.take(), ["create"], "lần thứ nhất hỏng");
+        assert_eq!(
+            host.run(20),
+            [
+                "250 create",
+                "1000 create",
+                "3000 create",
+                "8000 create",
+                "8000 Unavailable(device)"
+            ]
+        );
     }
 
     /// Trên web `stderr` không đi đâu: mọi dòng nhật ký phục hồi phải qua `GpuHost::log`.
