@@ -1792,7 +1792,7 @@ X17_ADR = {"1": 16, "2": 24, "3": 20, "4": 64, "5": 64, "6": 0}
 # (Rust: `blurred`, `composite`, `Tone::apply_interval`, năm cảnh và bốn lọc của `backdrop_ref/tests.rs`).
 # Số đo của `gpu::srgb_probe_tests` (Rust, `#[ignore]`) trên llvmpipe Mesa 25.2.8, LLVM 20.1.2 (#384), làm tròn lên:
 INTERVAL_EPS_Q = 0.16  # chỗ làm tròn khi ghi target `*Srgb` không trộn; đo 0,1577 (alpha 0)
-INTERVAL_EPS_Q_REF = 0.4  # `EPS_Q` của `layer_ref`, số mà `backdrop_ref` (Rust) đang dùng
+INTERVAL_EPS_Q_REF = 0.4  # `layer_ref::EPS_Q` (ghi có trộn); cổng của `backdrop_ref` dùng nó trước #384
 # Sai số giải mã tính theo mã sRGB: texel mã `c` được đọc ra một giá trị trong `[decode(c − δ), decode(c + δ)]`. Đo đủ 256
 # mã: từ −0,3424 (mã 30) tới +0,3206 (mã 96).
 SRGB_DECODE_DELTA = 0.35
@@ -1991,7 +1991,7 @@ def interval_case(name, sigma, delta, eps):
 
 
 def interval_rows():
-    """Mỗi cảnh: (tên, rộng nhất như `backdrop_ref` (`δ` = 0, `INTERVAL_EPS_Q_REF`), với bảng giải mã đo từng mã, ở cổng
+    """Mỗi cảnh: (tên, rộng nhất trước khi đo (`δ` = 0, `INTERVAL_EPS_Q_REF`), với bảng giải mã đo từng mã, ở cổng
     (`SRGB_DECODE_DELTA`); σ, lọc của ca rộng nhất và số pixel-kênh vượt ngưỡng ở cổng)."""
     rows = []
     for name in INTERVAL_SCENES:
@@ -2006,7 +2006,7 @@ def interval_rows():
 
 def interval_table(r):
     """Bề rộng khoảng 8 bit (WP-BACKDROP 6.1, khoá `interval_rows`)."""
-    return md_table(["Cảnh", "`backdrop_ref` hiện tại: `δ` = 0, `ε_q` = 0,4 (mã)",
+    return md_table(["Cảnh", "trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã)",
                      "đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã)", "cổng: `δ` = 0,35, `ε_q` = 0,16 (mã)", "σ px (cổng)",
                      "lọc (cổng)", "pixel-kênh rộng hơn 24 mã (cổng)"],
                     [[n, str(a), str(b), str(c), str(s), t, vi_int(k)] for n, a, b, c, s, t, k in r["interval_rows"]])
