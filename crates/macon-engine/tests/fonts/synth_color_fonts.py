@@ -1,5 +1,5 @@
 """Generates the tiny synthetic colour test fonts (E6b.4): MaconTestColrV0, MaconTestColrV1,
-MaconTestSbix, MaconTestSvg, MaconTestMulti. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
+MaconTestSbix, MaconTestSvg, MaconTestMulti, MaconTestColrHybrid. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
 upstream font data), licensed MIT OR Apache-2.0 like the repo. Needs fontTools (4.x)."""
 import struct
 import zlib
@@ -119,3 +119,21 @@ s.glyphs[".notdef"] = Glyph(glyphName=".notdef", graphicType="png ", imageData=p
 t.strikes[64] = s
 fb.font["sbix"] = t
 fb.save("MaconTestMulti.ttf")
+
+# Hybrid COLR, the layout of Segoe UI Emoji on Windows 11: a version 1 table whose base glyph list and
+# version 0 records both cover U+E000 (v0: red + blue layers; v1: solid green, so a test can tell which
+# one was drawn). U+E001 has only the v1 paint.
+glyphs = dict(layers)
+glyphs["only"] = sq(0, 0, 900, 900)
+fb = base("MaconTestColrHybrid", glyphs, {0xE001: "only"})
+green = {
+    "Format": ot.PaintFormat.PaintGlyph,
+    "Paint": {"Format": ot.PaintFormat.PaintSolid, "PaletteIndex": 2, "Alpha": 1.0},
+    "Glyph": "l1",
+}
+# fontTools puts a glyph in one list only: build the v0 record for "l1", then point it at "box".
+colr = buildCOLR({"box": green, "only": green, "l1": [("l1", 0), ("l2", 1)]})
+colr.table.BaseGlyphRecordArray.BaseGlyphRecord[0].BaseGlyph = "box"
+fb.font["COLR"] = colr
+fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1), (0, 1, 0, 1)]])
+fb.save("MaconTestColrHybrid.ttf")
