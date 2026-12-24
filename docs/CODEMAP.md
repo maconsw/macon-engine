@@ -716,7 +716,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 - Tệp:
   - `src/platform/alarm.rs`: Chuông báo hẹn giờ cho lúc vòng lặp của winit không quay.
-  - `src/platform/android.rs`: Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. Chưa chạy trên thiết bị hay giả lập nào.
+  - `src/platform/android.rs`: Điểm vào trên Android (**Experimental**, changes/WP-MOBILE.md M1): winit đòi `AndroidApp` để tạo vòng lặp sự kiện. Chỉ biên dịch cho Android. CI chỉ kiểm biên dịch (`changes/WP-MOBILE.md`).
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/gpu_slot.rs`: Chỗ giữ bộ vẽ của cửa sổ, và việc thay nó khi GPU mất: thả bộ vẽ cũ TRƯỚC, tạo bộ vẽ mới SAU (D3D12 chỉ cho một device mỗi card trong một tiến trình, và một cửa sổ chỉ nhận một swapchain).
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
@@ -927,16 +927,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/tests.rs` (test-only): (test đơn vị)
   - `src/text/weight_tests.rs` (test-only): Đậm/nghiêng (#294): chọn face theo `TextStyle` và span, face thiếu, font dự phòng, bộ nhớ đệm.
 - API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
-  - struct: `TextSystem` [L39](../crates/macon-engine/src/text/mod.rs#L39)
-  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontConfig` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontFamily` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontId` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontMode` [L26](../crates/macon-engine/src/text/mod.rs#L26), `FontStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32), `FontWeight` [L32](../crates/macon-engine/src/text/mod.rs#L32), `GlyphReport` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONTS` [L26](../crates/macon-engine/src/text/mod.rs#L26), `MAX_FONT_DP` [L32](../crates/macon-engine/src/text/mod.rs#L32), `Span` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayout` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextLayoutError` [L28](../crates/macon-engine/src/text/mod.rs#L28), `TextStats` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStyle` [L32](../crates/macon-engine/src/text/mod.rs#L32)
+  - struct: `TextSystem` [L42](../crates/macon-engine/src/text/mod.rs#L42)
+  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontConfig` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontFamily` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontId` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontMode` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35), `FontWeight` [L35](../crates/macon-engine/src/text/mod.rs#L35), `GlyphReport` [L34](../crates/macon-engine/src/text/mod.rs#L34), `MAX_FONTS` [L30](../crates/macon-engine/src/text/mod.rs#L30), `MAX_FONT_DP` [L35](../crates/macon-engine/src/text/mod.rs#L35), `Span` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayout` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayoutError` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStats` [L34](../crates/macon-engine/src/text/mod.rs#L34), `TextStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35)
 - Phương thức (`impl Type`):
   - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L303, `hit_test` L337, `selection_rects` L398
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
-  - `TextSystem` (`src/text/font.rs:227`): `load_font` L237, `system_font` L305, `is_monospace` L389, `font_by_name` L401, `set_generic` L435, `set_font_config` L471, `font_config` L505, `set_font_byte_budget` L511, `font_byte_budget` L523
+  - `TextSystem` (`src/text/font.rs:241`): `load_font` L251, `system_font` L319, `is_monospace` L403, `font_by_name` L415, `set_generic` L449, `set_font_config` L485, `font_config` L519, `set_font_byte_budget` L525, `font_byte_budget` L537
   - `Span` (`src/text/layout.rs:45`): `new` L47, `with_size` L59, `with_color` L66, `with_weight` L73, `with_style` L80
   - `TextLayout` (`src/text/layout.rs:164`): `glyph_report` L166, `size` L172, `line_count` L177
   - `TextSystem` (`src/text/layout.rs:312`): `measure` L319, `layout_text` L471
-  - `TextSystem` (`src/text/mod.rs:72`): `new` L99, `deterministic` L122, `with_font_data` L138
+  - `TextSystem` (`src/text/mod.rs:75`): `new` L104, `deterministic` L134, `with_font_data` L150
   - `TextSystem` (`src/text/report.rs:82`): `stats` L84, `validate` L94
   - `TextStyle` (`src/text/style.rs:46`): `new` L48, `with_max_width` L60, `with_family` L67, `with_weight` L74, `with_style` L81, `wrapped` L89, `family` L96
   - `FontWeight` (`src/text/style.rs:119`): `new` L145, `value` L156
@@ -949,7 +949,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 128
+- Test đơn vị trong module (`#[test]`): 129
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 15 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)

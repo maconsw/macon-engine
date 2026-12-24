@@ -23,8 +23,11 @@ mod style;
 use cache::ScanResistantCache;
 pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
+use font::{
+    ANDROID_DEFAULT_GENERICS, IOS_DEFAULT_GENERICS, LoadedFont, NEXT_OWNER,
+    WINDOWS_DEFAULT_GENERICS, system_font_bytes,
+};
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
-use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
 pub(crate) use raster::{PlacedGlyph, Raster};
@@ -93,7 +96,9 @@ impl TextSystem {
     /// font có thật: `SansSerif` = Segoe UI, `Serif` = Times New Roman, `Monospace` = Cascadia Mono
     /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Trên Android,
     /// font lấy từ `/system/fonts`: `SansSerif` = Roboto, `Serif` = Noto Serif, `Monospace` = Droid
-    /// Sans Mono, thiếu thì chọn font gần nhất có trên máy. Nền tảng khác giữ mặc định của
+    /// Sans Mono, thiếu thì chọn font gần nhất có trên máy. Trên iOS (CHƯA CHẠY trên máy iOS),
+    /// font lấy từ `/System/Library/Fonts`: `SansSerif` = Helvetica Neue, `Serif` = Times New Roman,
+    /// `Monospace` = Menlo, thiếu thì chọn như Android. Nền tảng khác giữ mặc định của
     /// cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng [`TextSystem::deterministic`] cho
     /// golden/headless.
     pub fn new() -> Result<Self, Error> {
@@ -101,6 +106,11 @@ impl TextSystem {
         if cfg!(target_os = "android") {
             // `fontdb` không có đường dẫn font cho Android (issue #410).
             fonts.db_mut().load_fonts_dir("/system/fonts");
+        }
+        if cfg!(target_os = "ios") {
+            // `fontdb` coi iOS như Linux (fontconfig, `/usr/share/fonts`). Quét đệ quy nên gồm cả
+            // các thư mục con (`Core`, `CoreAddition`, ...).
+            fonts.db_mut().load_fonts_dir("/System/Library/Fonts");
         }
         if fonts.db().faces().next().is_none() {
             return Err(Error::Font("no system fonts found".into()));
@@ -111,7 +121,9 @@ impl TextSystem {
         if cfg!(windows) {
             system.apply_default_generics(WINDOWS_DEFAULT_GENERICS);
         } else if cfg!(target_os = "android") {
-            system.apply_android_generics();
+            system.apply_generics_with_fallback(ANDROID_DEFAULT_GENERICS);
+        } else if cfg!(target_os = "ios") {
+            system.apply_generics_with_fallback(IOS_DEFAULT_GENERICS);
         }
         Ok(system)
     }
