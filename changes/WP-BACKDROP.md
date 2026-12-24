@@ -1326,6 +1326,9 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
     `MACON_REQUIRE_GPU`. Phép dò so số đo với cặp của chính adapter đang chạy.
   - Cảnh (c) trên WARP rộng 29 mã (một pixel-kênh vượt), vẫn > 24: `bk6` kiểm từng pass trên cả hai adapter.
   - lavapipe của CI (Mesa 26.2.4, LLVM 22.1.2): `δ` 0,3424, `ε_q` 0,1587, nằm trong cặp của llvmpipe.
+- **Ghi có trộn, đo cho `bl5` (#325):** `blended_store_errors_of_the_software_adapter` trộn src-over premultiplied lên target
+  phẳng mã 0, 30, 96, 188 và in `MEASURED blend`; **chưa so trần nào**. Số màu gộp cả sai số giải mã target. llvmpipe Mesa
+  25.2.8: 0,1577 khi target là 0, lớn nhất 0,3795 (target mã 96); alpha dưới 0,0001. WARP: chưa có số, chờ CI Windows.
 - **Kết quả trên llvmpipe: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
 - **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
