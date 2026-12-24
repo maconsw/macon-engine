@@ -39,7 +39,8 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 - Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa đo thời gian, chưa thử GPU thật.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
-- Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9).
+- Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
+  của việc 4 đã viết trước, không cần chữ ký (mục 10).
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -197,7 +198,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 | # | Câu hỏi | Quyết |
 |---|---|---|
-| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có |
+| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có, nguyên văn (soát độc lập lần hai, 2026-12-24), kèm ba làm rõ hợp đồng: `diffuse`/`ambient` âm hoặc không hữu hạn tính là 0; `scenes_skipped` không cộng `over_budget`; tài liệu `effects_degraded` nêu cả ô 3D |
 | S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
 | S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
 | S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận (review Opus). Sửa ADR 0020 QĐ-9 đi ở PR riêng, chờ chủ dự án duyệt. Ca 1 mẫu giữ 1/255 |
@@ -214,3 +215,78 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
    vượt `max_buffer_size` của device thì `SceneCell::plan` đã trả `TooManyObjects`; bước này bỏ ô và đếm `scenes_skipped` (S6).
 5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.
+
+## 10. Hạ mẫu và bỏ ô khi thiếu chỗ (bước 8, một phần việc 4)
+
+`SceneCell::fit` ở `gpu/scene3d.rs`, chỉ biên dịch trong test, không có API công khai mới. Hàm chỉ đọc: trả số mẫu và thứ phải thả trước, hoặc `None` là bỏ ô.
+
+- Thang: số mẫu ô xin, rồi 1 mẫu. Ở mỗi số mẫu: giữ mọi thứ, thả ô rảnh của pool, thả cả `R`. Phép so dùng chung với phép chọn số mẫu
+  của khung 2D (`samples::room_for`, tách từ `choose_samples`, hành vi 2D không đổi).
+- Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. Khớp ADR 0015 QĐ-4 (thả `R` ở bước 3, trước hạ mẫu ở
+  bước 5). **Đã nhận** (2026-12-24, review độc lập theo ủy quyền của chủ dự án).
+- Điều kiện khi nối: gọi `fit` trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
+  được thả (`fit` chưa có tham số này).
+- Nhu cầu gồm target (36 hoặc 8 byte mỗi pixel), bản ghi 144 byte mỗi vật và một instance 64 byte để ghép ảnh. Thiếu CPU thì bỏ ô ngay.
+- `fit` và `plan` lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
+
+Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh mọi ngưỡng của thang; tràn số; trần đúng bằng nhu cầu so với byte pool cấp thật.
+
+Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
+`scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
+
+## 11. Kiểu của mục 9, chưa công khai (bước 8, phần không cần S1)
+
+`graphics/scene3d.rs`, đều `pub(crate)` và chỉ biên dịch trong test. S1 vẫn chờ chủ dự án: `Primitive`, `Error`, `Diagnostics` không đổi,
+`glam` vẫn ở `[dev-dependencies]`.
+
+- Đã có từ trước, dùng lại: `MeshData` và phép kiểm của nó, phép chiếu `Camera`, `usable_model`.
+- Chuyển từ `gpu/meshes.rs` sang: `MeshHandle`, `MeshStatus`, `MeshFailure`. Thêm `MeshStatus::Pending`; kho vẽ lưới `Pending` như lưới `Ready` (S3).
+- Mới: `Camera3d`, `Light3d`, `Object3d`, `Scene3dPrimitive`. Mỗi kiểu có một hàm nội bộ trả dữ liệu cho bộ vẽ; quy tắc về dữ liệu xấu nằm ở đó:
+
+| Dữ liệu | Kết quả |
+|---|---|
+| `Camera3d`: tham số không cho phép chiếu | Lỗi ngay ở `new`, nêu tham số nào sai |
+| `Light3d`: `diffuse`, `ambient` âm hoặc không hữu hạn | Tính là 0, từng số riêng |
+| `Light3d`: `to_light` không hữu hạn hoặc dài 0 | Chỉ còn ánh sáng nền (đề xuất; mục 9 chưa nêu) |
+| `Object3d`: ma trận không hữu hạn hoặc hàng cuối khác (0, 0, 0, 1) | Bỏ vật và đếm (ADR 0020 QĐ-7) |
+| `Object3d`: ma trận suy biến hoặc soi gương | Hợp lệ (ADR 0020 QĐ-2) |
+
+**Lệch chữ ký mục 9, có chủ đích:** `MeshData::new` trả `MeshError`, `Camera3d::new` trả `CameraError`, không phải `Error`, vì `Error::InvalidScene` là API
+công khai còn chờ duyệt. Đề xuất khi mở: đổi kiểu trả về thành `Error` và bọc chuỗi của hai lỗi này; chuỗi đã bắt đầu bằng "mesh" hoặc "camera".
+
+Việc 1 của bước 8 vì vậy còn: đổi `pub(crate)` thành `pub`, đổi kiểu lỗi, chuyển `glam`. Đổi `Color` sang tuyến tính làm khi nối vào bộ vẽ (việc 3),
+bằng hàm `gpu` đang dùng cho 2D.
+
+## 12. Nội dung đề nghị cho PR ADR riêng: ngoại lệ của ADR 0015 QĐ-10
+
+Chưa sửa ADR nào. PR này chờ chủ dự án duyệt, và phải vào trước khi nối pass 3D vào khung (việc 3 của bước 8).
+
+**Mâu thuẫn.** ADR 0015 QĐ-10, gạch "MSAA", ghi: "Ở `Off` và `X4`, mọi pass vẽ hình của một khung cùng số mẫu". ADR 0020 QĐ-6 cho ô 3D hạ về 1 mẫu khi thiếu
+chỗ, và `SceneCell::fit` (mục 10) chọn số mẫu cho từng ô. Ở `X4`, một khung vì vậy có thể có ô 3D 1 mẫu cạnh pass 2D 4 mẫu. Chiều ngược lại cũng có thể: `fit`
+chạy trước phép chọn số mẫu của khung 2D, nên ô 3D giữ 4 mẫu mà phần 2D phải về 1.
+
+**Câu đề nghị thêm vào cuối gạch "MSAA" của ADR 0015 QĐ-10:**
+
+> **Ngoại lệ, pass 3D (ADR 0020 QĐ-6):** ở `X4` và `Auto`, mỗi ô `Scene3d` xin 4 mẫu, thiếu chỗ thì 1, độc lập với pass 2D và với ô 3D khác. Ở `Off`, ô 3D luôn 1 mẫu.
+> Luật "cùng số mẫu" vẫn áp cho mọi pass vẽ hình 2D của khung. Trong một pass 3D, attachment màu, depth và pipeline vẫn phải cùng số mẫu (K14).
+
+**Vì sao chấp nhận được**
+
+- Ô 3D vẽ vào target riêng và luôn trả ảnh 1 mẫu; lớp cha chỉ ghép ảnh đó. Không pass nào đọc target nhiều mẫu của pass khác, nên lệch số mẫu không
+  làm sai kế hoạch khung: luật K kiểm số mẫu trong từng pass, không so giữa các pass.
+- Ô 3D ở 4 mẫu tốn 36 byte mỗi pixel, ở 1 mẫu tốn 8. Bắt cả khung cùng số mẫu thì một ô 3D lớn kéo mọi path 2D về 1 mẫu, hoặc bị bỏ dù còn đủ chỗ cho 1 mẫu.
+- Cái giá: mép của ô bị hạ có răng cưa cạnh nội dung 2D mịn. Ứng dụng biết qua `effects_degraded`.
+
+**Các chỗ khác của ADR 0015 cần nói rõ trong cùng PR**
+
+| Chỗ | Đề nghị |
+|---|---|
+| QĐ-10, "MSAA và vẽ một phần": "MSAA bật" xét theo pass gốc | Giữ nguyên. Số mẫu của ô 3D không tính vào phép xét này: ô 3D là khối nguyên với damage (ADR 0020 QĐ-8) và được ghép như ảnh |
+| QĐ-10, câu nói `Auto` chưa có mã | Sửa: `Msaa::Auto` đã có mã; với ô 3D nó xin 4 mẫu như `X4` |
+| QĐ-3, hàng `MsaaAttachment`: thiếu chỗ thì "khung đó vẽ 1 mẫu"; QĐ-4 bước 5 | Nói rõ hai câu này là của phần 2D; ô 3D hạ riêng từng ô, theo thang ở mục 10 |
+| QĐ-15, chất lượng thực tế và lịch thử lại | Ô 3D bị hạ mẫu hoặc bị bỏ phải được ghi như phần tử thiếu chất lượng, để được thử lại khi ngân sách đổi. Nếu không, cảnh đứng yên giữ ảnh 1 mẫu mãi |
+
+**Phương án khác.** (B) Hạ cả khung về 1 mẫu khi một ô 3D thiếu chỗ: giữ được luật cũ, nhưng 2D xấu đi vì 3D. (C) Bỏ ô 3D thay vì hạ mẫu: giữ được luật cũ,
+nhưng trái ADR 0020 QĐ-6 và mất cả cảnh. Đề nghị chọn ngoại lệ ở trên.
+
+**Dòng lịch sử đề nghị cho ADR 0015:** "sửa N: QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi."

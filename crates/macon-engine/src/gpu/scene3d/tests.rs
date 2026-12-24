@@ -5,17 +5,19 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 
 use super::*;
-use crate::gpu::meshes::MeshStatus;
 use crate::gpu::plan::{PlanEnv, PlanPath};
 use crate::gpu::scope::with_frame_scopes;
 use crate::gpu::targets::book::TargetUsage;
 use crate::gpu::targets::output_format;
 use crate::graphics::path_ref::Mode;
 use crate::graphics::scene3d::MeshData;
+use crate::graphics::scene3d::MeshStatus;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::time::Instant;
+
+mod fit;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (TARGET.width, TARGET.height);
