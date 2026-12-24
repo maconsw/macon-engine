@@ -5,9 +5,12 @@ khung mà test đơn vị của lớp vẽ, ở cuối `OffscreenRenderer::rende
 
 - Test chỉ có ở cây mới (lớp có hiệu ứng, `effect_tests`) không có gốc để so nên bỏ, và số khung bỏ được in ra.
 - Cây gốc chạy test lớp hai lượt: hai lượt phải bằng nhau, nếu không thì phép so không có nghĩa.
+- `OffscreenRenderer::render` dùng đồng hồ thật còn `Rig` của test lớp dùng đồng hồ đứng yên; trộn hai đồng hồ thì ô rảnh của
+  pool bị thả tuỳ lúc test chạy (`T_IDLE` 1 s) và bộ đếm `targets_created`, `reused` đổi giữa hai lượt của CÙNG một cây. Bản vá
+  cho `render` dùng đồng hồ của test lớp ở cả hai cây.
 - Trường thời gian đặt về 0; hai bộ đếm lớp mới của bl5 phải bằng 0 ở mọi khung được so.
 
-Chạy: python3 ab.py <cây gốc> <cây mới>
+Chạy: python3 ab.py <cây gốc> <cây mới> [tên test lớp; mặc định: mọi test lớp]
 """
 
 import hashlib
@@ -23,6 +26,15 @@ CALL = """
         #[cfg(test)]
         ab_save(&result, work, &format!("{:#?}", self.gpu.layer_counts), &self.card.name);
 """
+CLOCK = "            &Instant::now,\n"
+FROZEN = """            &|| {
+                #[cfg(test)]
+                return *layer_tests::START;
+                #[cfg(not(test))]
+                return Instant::now();
+            },
+"""
+START = "\nstatic START: LazyLock<Instant>"
 SAVE = """
 #[cfg(test)]
 fn ab_save(result: &Result<Image, Error>, mut work: FrameWork, layers: &str, adapter: &str) {
@@ -60,9 +72,13 @@ def patch(tree):
     subprocess.run([sys.executable, str(tree / "changes/WP-CLIP-baseline/probe.py")], check=True)
     path = tree / "crates/macon-engine/src/offscreen.rs"
     text = path.read_text(encoding="utf-8")
-    if text.count(ANCHOR) != 1:
-        sys.exit(f"{path}: neo xuất hiện {text.count(ANCHOR)} lần")
-    path.write_text(text.replace(ANCHOR, "\n" + CALL.strip("\n") + ANCHOR) + SAVE, encoding="utf-8", newline="\n")
+    tests = path.parent / "offscreen/layer_tests.rs"
+    scenes = tests.read_text(encoding="utf-8")
+    if (text.count(ANCHOR), text.count(CLOCK), scenes.count(START)) != (1, 1, 1):
+        sys.exit(f"{path}: mỗi neo phải xuất hiện đúng một lần")
+    text = text.replace(ANCHOR, "\n" + CALL.strip("\n") + ANCHOR).replace(CLOCK, FROZEN)
+    path.write_text(text + SAVE, encoding="utf-8", newline="\n")
+    tests.write_text(scenes.replace(START, START.replace("static", "pub(super) static")), encoding="utf-8", newline="\n")
 
 
 def cargo(tree, *args, out=None):
@@ -93,11 +109,11 @@ def images(tree):
     return table(tree / "target/tmp/rt1-ab"), adapters
 
 
-def layers(tree, run):
+def layers(tree, run, only):
     out = (tree / f"target/ab-layers-{run}").resolve()
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    adapters = cargo(tree, "--lib", "offscreen::layer_tests", "--", "--nocapture", out=out)
+    adapters = cargo(tree, "--lib", f"offscreen::layer_tests::{only}", "--", "--nocapture", out=out)
     return table(out), adapters
 
 
@@ -127,14 +143,15 @@ def compare(what, a, b):
 
 def main():
     base, new = (Path(arg).resolve() for arg in sys.argv[1:3])
+    only = sys.argv[3] if len(sys.argv) > 3 else ""
     for tree in (base, new):
         patch(tree)
     build(base, new)
     rt_a, ad1 = images(base)
-    la, ad2 = layers(base, 1)
-    la2, ad3 = layers(base, 2)
+    la, ad2 = layers(base, 1, only)
+    la2, ad3 = layers(base, 2, only)
     rt_b, ad4 = images(new)
-    lb, ad5 = layers(new, 1)
+    lb, ad5 = layers(new, 1, only)
     effects = [n for n in lb if "-effect_tests-" in n]
     print(f"AB adapter: {sorted({''.join(a) for a in ad1 | ad2 | ad3 | ad4 | ad5})}")
     print(f"AB bỏ {sum(n.endswith('.layers') for n in effects)} khung của effect_tests (không có ở cây gốc)")
