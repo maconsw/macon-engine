@@ -167,6 +167,12 @@ impl AttachmentRetry {
         waiting
     }
 
+    /// Còn phải chờ, nếu ngân sách không đổi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> bool {
+        self.wait > 0
+    }
+
     /// Lần thử này vừa tạo một attachment mới.
     pub(crate) fn created(&mut self) {
         self.fresh = true;

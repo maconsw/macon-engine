@@ -775,6 +775,12 @@ impl Gpu {
         self.targets.release_idle_msaa(&self.frame_pins)
     }
 
+    /// Lần vẽ kế tiếp còn vẽ 1 mẫu vì vừa cấp attachment lỗi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn attachments_wait(&self) -> bool {
+        self.attachment_retry.waits()
+    }
+
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
     /// pin trong khung đang vẽ (ngoài khung: mọi ô tạm), gồm cả attachment nhiều mẫu rảnh.
     pub(crate) fn release_idle_viewports(&mut self) {

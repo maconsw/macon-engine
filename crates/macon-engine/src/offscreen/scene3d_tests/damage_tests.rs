@@ -568,7 +568,15 @@ impl Twin {
     }
 
     /// `None`: phần 2D vượt ngân sách.
-    fn draw(&mut self, specs: &[Spec; CELLS], case: &str) -> Option<Image> {
+    fn draw(&mut self, specs: &[Spec; CELLS], scale: f32, case: &str) -> Option<Image> {
+        match self.try_draw(specs, scale) {
+            Ok(image) => Some(image),
+            Err(crate::Error::Budget(_)) => None,
+            Err(e) => panic!("{case}: {e}"),
+        }
+    }
+
+    fn try_draw(&mut self, specs: &[Spec; CELLS], scale: f32) -> Result<Image, Error> {
         let mut list = DisplayList::new();
         let back = RectPrimitive::new(rect(0.0, 0.0, 50.0, 40.0), BACK);
         list.push_rect(back);
@@ -581,25 +589,25 @@ impl Twin {
             }
         }
         list.push_rect(RectPrimitive::new(rect(20.0, 10.0, 9.0, 9.0), RED));
-        match self.r.render(&list, AREA, 1.0, Color::BLACK, None) {
-            Ok(image) => Some(image),
-            Err(crate::Error::Budget(_)) => None,
-            Err(e) => panic!("{case}: {e}"),
-        }
+        self.r.render(&list, AREA, scale, Color::BLACK, None)
     }
 }
 
-/// Seed cố định: 30 chuỗi 40 việc (đổi cảnh, dời, ẩn, huỷ và tạo lại lưới, đổi ngân sách, không làm gì), vẽ sau mỗi việc. Ảnh của
-/// bộ vẽ có `R` (F, C, D) bằng từng byte ảnh vẽ thẳng, và mọi pixel đổi nằm trong damage đã gộp (P). Không khung nào sau một
-/// khung đủ phần 2D là toàn khung. Không gì đổi thì damage rỗng.
+/// Scale của kịch bản; đích luôn có cỡ nguyên.
+const SCALES: [f32; 3] = [1.0, 1.5, 0.5];
+
+/// Seed cố định: 30 chuỗi 50 việc (đổi cảnh, dời, ẩn, huỷ lưới, tạo lại lưới, huỷ rồi tạo lại giữa hai khung liền nhau, đổi ngân
+/// sách, đổi scale, lần thử lỗi sau khi damage đã tính, mất device, không làm gì), vẽ sau mỗi việc. Ảnh của bộ vẽ có `R` (F, C,
+/// D) bằng từng byte ảnh vẽ thẳng, và mọi pixel đổi nằm trong damage đã gộp (P). Không khung nào sau một khung đủ phần 2D là toàn
+/// khung, trừ khi scale đổi. Không gì đổi thì damage rỗng.
 #[test]
 fn random_cell_frames_match_a_full_redraw() {
     let _watchdog = crate::gpu::test_watchdog();
-    let (Some(kept), Some(direct)) = (copying(), renderer(auto())) else {
+    let fresh = || Some([Twin::new(copying()?), Twin::new(renderer(auto())?)]);
+    let Some(mut twins) = fresh() else {
         return;
     };
-    let mut twins = [Twin::new(kept), Twin::new(direct)];
-    let frame_bytes = u64::from(AREA.width as u32) * u64::from(AREA.height as u32) * 4;
+    let frame_bytes = |scale: f32| (AREA.width * scale) as u64 * (AREA.height * scale) as u64 * 4;
     // Phần giữ của bộ vẽ thẳng khi chưa có ô nào: hai bộ vẽ khác nhau đúng `R`.
     let hidden = [Spec {
         place: Place::Root,
@@ -610,23 +618,38 @@ fn random_cell_frames_match_a_full_redraw() {
         shown: false,
     }; CELLS];
     for twin in &mut twins {
-        twin.draw(&hidden, "đầu").unwrap();
+        twin.draw(&hidden, 1.0, "đầu").unwrap();
     }
-    let base = twins[1].r.resource_stats().gpu_bytes_held + 2 * frame_bytes + 8 * 64;
+    let fixed = twins[1].r.resource_stats().gpu_bytes_held + 8 * 64;
     let one_cell = 36 * 30 * 24;
-    let mut budget = ResourceBudget::default();
+    // Chỗ cho ô, tính ở scale 1; `None`: không giới hạn.
+    let budget_for = |room: Option<usize>, scale: f32| {
+        let cells = room.map_or(1 << 30, |room| (room as f32 * scale * scale) as u64);
+        ResourceBudget::new(fixed + 3 * frame_bytes(scale) + cells, 1 << 30)
+    };
+    let (mut room, mut scale) = (None, 1.0);
+    // Khung vừa vẽ có đang chờ sau một lần cấp attachment lỗi không.
+    let mut waited = false;
+    // Việc trước có đụng tới lưới không: byte của lưới bị huỷ chỉ về sau submit, nên khung kế có thể rộng chỗ hơn.
+    let mut meshes_moved = false;
     let (mut copies, mut partial, mut refused) = (0, 0, 0);
     let (mut meshes_only, mut quality, mut quiet) = (0, 0, 0);
+    let (mut scaled, mut failed, mut swapped, mut lost, mut resumes) = (0, 0, 0, 0, 0);
     for seed in 0..30_u64 {
         let mut rng = Rng::new(seed ^ 0x3DDA);
         let mut specs = [(); CELLS].map(|()| Spec::random(&mut rng));
         let mut last: Option<Image> = None;
-        for step in 0..40 {
+        for step in 0..50 {
             let case = format!("hạt {seed} bước {step}");
             let slot = rng.below(CELLS);
-            let op = rng.below(10);
-            let was = specs;
+            let op = rng.below(14);
+            let (was, was_scale) = (specs, scale);
             let mut touched = false;
+            let more_room = std::mem::replace(&mut meshes_moved, matches!(op, 4 | 11));
+            // Mọi việc trừ đổi ngân sách làm với ngân sách rộng, để hai bộ vẽ cùng nhận hay cùng lỗi.
+            for t in &mut twins {
+                t.r.set_budget(budget_for(None, scale));
+            }
             match op {
                 0 => specs[slot].turn = rng.below(6) as f32,
                 1 => specs[slot].ambient = rng.below(4) as f64 / 4.0,
@@ -640,10 +663,13 @@ fn random_cell_frames_match_a_full_redraw() {
                     assert_eq!(destroyed[0], destroyed[1], "{case}");
                     touched = destroyed[0];
                 }
-                5 => {
-                    // Tạo lại lưới đã huỷ, với ngân sách rộng để hai bộ vẽ cùng nhận.
+                // 5: tạo lại lưới đã huỷ. 11: huỷ rồi tạo lại cùng một lưới, không khung nào ở giữa.
+                5 | 11 => {
+                    let mesh = rng.below(2);
                     for t in &mut twins {
-                        t.r.set_budget(ResourceBudget::default());
+                        if op == 11 && t.r.gpu.destroy_mesh(t.meshes[mesh]).is_ok() {
+                            swapped += 1;
+                        }
                         for (mesh, size) in [1.0, 0.6].into_iter().enumerate() {
                             if t.r.gpu.mesh_status(t.meshes[mesh]).is_err() {
                                 t.meshes[mesh] = t.r.gpu.create_mesh(&cube(size)).unwrap();
@@ -651,23 +677,48 @@ fn random_cell_frames_match_a_full_redraw() {
                                 touched = true;
                             }
                         }
-                        t.r.set_budget(budget);
                     }
                 }
-                6 | 7 => {
-                    let room = if rng.chance(1, 3) {
-                        1 << 30
-                    } else {
-                        frame_bytes + rng.below(3 * one_cell) as u64
-                    };
-                    budget = ResourceBudget::new(base + room, 1 << 30);
+                6 | 7 => room = (!rng.chance(1, 3)).then(|| rng.below(3 * one_cell)),
+                8 => scale = SCALES[rng.below(SCALES.len())],
+                9 => {
+                    // Cảnh đổi, và chính lần thử đầu của cảnh mới lỗi sau khi damage đã tính. Pool rỗng ở cả hai, nên hai bên cùng tạo
+                    // attachment và cùng chờ ở 1 mẫu.
+                    specs[slot] = Spec::random(&mut rng);
                     for t in &mut twins {
-                        t.r.set_budget(budget);
+                        t.r.gpu.release_idle_viewports();
+                        let health = t.r.gpu.textures.health();
+                        arm(Stage::Submit, FrameFault::Validation, health);
+                        let result = t.try_draw(&specs, scale);
+                        assert!(matches!(result, Err(Error::Device(_))), "{case}");
+                        assert!(!disarm(), "{case}: chặng Submit chưa chạy");
                     }
+                    failed += 1;
+                    last = None;
+                }
+                10 if rng.chance(1, 4) => {
+                    // Device mất giữa vẽ và submit: bộ vẽ đó không vẽ được nữa, ứng dụng tạo bộ vẽ và lưới mới.
+                    specs[slot] = Spec::random(&mut rng);
+                    for t in &mut twins {
+                        arm(Stage::Submit, FrameFault::Lost, t.r.gpu.textures.health());
+                        for _ in 0..2 {
+                            let result = t.try_draw(&specs, scale);
+                            assert!(matches!(result, Err(Error::DeviceLost(_))), "{case}");
+                        }
+                        assert!(!disarm(), "{case}: chặng Submit chưa chạy");
+                    }
+                    twins = fresh().unwrap();
+                    lost += 1;
+                    last = None;
                 }
                 _ => {}
             }
-            let [now, direct] = twins.each_mut().map(|t| t.draw(&specs, &case));
+            for t in &mut twins {
+                t.r.set_budget(budget_for(room, scale));
+            }
+            let waits = twins[0].r.gpu.attachments_wait();
+            let resumed = std::mem::replace(&mut waited, waits) && !waits;
+            let [now, direct] = twins.each_mut().map(|t| t.draw(&specs, scale, &case));
             let r = &twins[0].r;
             let path = r.last_frame_stats().render_path;
             assert!(now == direct, "{case}: {path:?} khác ảnh vẽ thẳng");
@@ -682,6 +733,11 @@ fn random_cell_frames_match_a_full_redraw() {
             };
             let now = last.as_ref().unwrap();
             let damage = r.last_damage();
+            if scale != was_scale {
+                assert!(damage.full.is_some(), "{case}: scale đổi");
+                scaled += 1;
+                continue;
+            }
             assert_eq!(damage.full, None, "{case}");
             assert_patch(r, &old, now, &case);
             copies += u32::from(path == Some(RenderPath::RetainedCopyOnly));
@@ -690,16 +746,29 @@ fn random_cell_frames_match_a_full_redraw() {
             if was == specs {
                 meshes_only += u32::from(op == 4 && changed);
                 quality += u32::from(matches!(op, 6 | 7) && changed);
-                if !touched && !matches!(op, 6 | 7) {
+                // Hết hạn chờ, hay byte của lưới vừa huỷ đã về, thì ô có thể lên 4 mẫu dù kịch bản đứng yên.
+                resumes += u32::from(resumed && changed);
+                if !touched && !resumed && !more_room && !matches!(op, 6 | 7) {
                     assert_eq!(damage.raw, [], "{case}");
                     quiet += 1;
                 }
             }
         }
     }
-    let counts = [copies, partial, meshes_only, quality, quiet];
+    let counts = [
+        copies,
+        partial,
+        meshes_only,
+        quality,
+        quiet,
+        scaled,
+        failed,
+        swapped,
+        lost,
+    ];
     eprintln!(
-        "đường C, từng phần, chỉ lưới, chỉ số mẫu, không gì đổi: {counts:?}; vượt ngân sách: {refused}"
+        "đường C, từng phần, chỉ lưới, chỉ số mẫu, không gì đổi, scale, lỗi, thay lưới, mất device: {counts:?}; vượt ngân sách: {refused}, hết hạn chờ: {resumes}"
     );
-    assert!(counts.iter().all(|&n| n > 20), "{counts:?}");
+    assert!(resumes > 0);
+    assert!(counts.iter().all(|&n| n > 15), "{counts:?}");
 }
