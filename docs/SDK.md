@@ -197,7 +197,7 @@ impl TextSource {
 
 Trường `text` là cộng thêm (biến thể `Key` đã `#[non_exhaustive]`): mã dựng bằng constructor và pattern có `..` không phải sửa, và luồng sự kiện không đổi (cùng `Key`, cùng `TextInput`, cùng thứ tự). Thứ tự thật giữa commit và phím chốt chữ trên Windows chưa kiểm (quy tắc đúng với mọi thứ tự); lý do chọn thiết kế và các phương án đã loại: `docs/research/e-textsrc.md`.
 
-`Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó. Khung chỉ chờ GPU trả byte của texture đã huỷ thì engine tự thử lại, giãn nhịp dần, và `ResourceExhausted` chỉ phát một lần cho cả chuỗi chờ. Ngoại lệ: ở đường cửa sổ, mất thiết bị GPU mà chưa khung nào báo thì `Frame(GpuError(Error::DeviceLost(..)))` đến ngay, không cần `RedrawRequested` (mục 8).
+`Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó. Khung chỉ chờ GPU trả byte của texture đã huỷ thì engine tự thử lại, giãn nhịp dần, và `ResourceExhausted` chỉ phát một lần cho cả chuỗi chờ. Khung bị từ chối hẳn (không vừa ngân sách dù byte chờ đã về) thì lần thử nào cũng phát `ResourceExhausted`, nhưng lời xin khung sau đó được phục vụ giãn nhịp dần từ 8 tới 128 ms; huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ đưa nhịp về 8 ms và phục vụ ngay lời xin đang chờ. Ngoại lệ: ở đường cửa sổ, mất thiết bị GPU mà chưa khung nào báo thì `Frame(GpuError(Error::DeviceLost(..)))` đến ngay, không cần `RedrawRequested` (mục 8).
 
 ### Thanh tiêu đề tự vẽ (Experimental)
 
