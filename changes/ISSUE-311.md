@@ -42,8 +42,11 @@ Windows, card thật, làm với `WGPU_BACKEND=dx12` rồi `WGPU_BACKEND=vulkan`
 
 Không có cách gây ca 1 theo ý muốn trên máy thật; nó chỉ được kiểm bằng test của `verdict`.
 
+## Đã quyết (review độc lập theo ủy quyền của chủ dự án, 2026-12-24)
+
+1. **Thả xong muộn (sau 30 s):** không thử tạo lại; phải mở lại ứng dụng.
+2. **#311 và DX12 mặc định (#280):** để #311 mở, và chặn #280 tới khi phần kiểm máy thật ở trên đạt cả DX12 lẫn Vulkan trên ít nhất một card.
+
 ## Câu hỏi cần quyết
 
-1. **Thả xong muộn (sau 30 s) thì có thử tạo lại không?** Hiện: không, phải mở lại ứng dụng. Khuyến nghị: giữ, vì driver treo lâu như vậy không đáng tin; xem lại khi có số đo thật.
-2. **Báo wgpu để `Queue::drop` không `abort()`?** Khuyến nghị: có, đó là cách duy nhất bịt hết ca 1. Cần chủ dự án đồng ý vì là đăng ra ngoài.
-3. **#311 có chặn DX12 mặc định (#280) không?** Khuyến nghị: để #311 mở tới khi chạy xong phần kiểm máy thật ở trên trên ít nhất một card.
+1. **Báo wgpu để `Queue::drop` không `abort()`?** Khuyến nghị: có, đó là cách duy nhất bịt hết ca 1. Cần chủ dự án đồng ý vì là đăng ra ngoài.
