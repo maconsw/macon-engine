@@ -198,7 +198,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 | # | Câu hỏi | Quyết |
 |---|---|---|
-| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có |
+| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có, nguyên văn (soát độc lập lần hai, 2026-12-24), kèm ba làm rõ hợp đồng: `diffuse`/`ambient` âm hoặc không hữu hạn tính là 0; `scenes_skipped` không cộng `over_budget`; tài liệu `effects_degraded` nêu cả ô 3D |
 | S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
 | S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
 | S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận (review Opus). Sửa ADR 0020 QĐ-9 đi ở PR riêng, chờ chủ dự án duyệt. Ca 1 mẫu giữ 1/255 |
@@ -222,7 +222,10 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 - Thang: số mẫu ô xin, rồi 1 mẫu. Ở mỗi số mẫu: giữ mọi thứ, thả ô rảnh của pool, thả cả `R`. Phép so dùng chung với phép chọn số mẫu
   của khung 2D (`samples::room_for`, tách từ `choose_samples`, hành vi 2D không đổi).
-- Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. ADR 0020 QĐ-6 không nói thứ tự này; **đề xuất, chờ duyệt**.
+- Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. Khớp ADR 0015 QĐ-4 (thả `R` ở bước 3, trước hạ mẫu ở
+  bước 5). **Đã nhận** (2026-12-24, review độc lập theo ủy quyền của chủ dự án).
+- Điều kiện khi nối: gọi `fit` trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
+  được thả (`fit` chưa có tham số này).
 - Nhu cầu gồm target (36 hoặc 8 byte mỗi pixel), bản ghi 144 byte mỗi vật và một instance 64 byte để ghép ảnh. Thiếu CPU thì bỏ ô ngay.
 - `fit` và `plan` lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
 
