@@ -5532,11 +5532,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 63,
+          "line": 68,
           "methods": [
             {
               "class": "production",
-              "line": 65,
+              "line": 70,
               "name": "is_retry",
               "vis": "pub(crate)"
             }
@@ -5548,35 +5548,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 87,
+          "line": 92,
           "methods": [
             {
               "class": "production",
-              "line": 89,
+              "line": 94,
               "name": "plan",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 115,
+              "line": 120,
               "name": "settle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 151,
+              "line": 156,
               "name": "device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 158,
+              "line": 163,
               "name": "wake",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 167,
+              "line": 172,
               "name": "deficient",
               "vis": "pub(crate)"
             }

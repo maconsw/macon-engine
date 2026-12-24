@@ -5,6 +5,11 @@
 //! kế hoạch, rồi [`RetrySchedule::settle`] với đúng vé của khung đó khi có kết quả. Tên dòng trong chú thích (P1–P4, K1–K5,
 //! E1–E4) là của bảng R-L.
 //!
+//! **Chặn trước khi nối trên web: vé trễ.** Lịch giả định kết quả của một khung về trước khi lập khung kế. Nếu về trễ một
+//! khung trở lên, hạn cũ vẫn còn: mỗi khung lập trong lúc chờ lại là khung thử theo hạn (P1 không kiểm [`T_MIN`]), và
+//! [`RetrySchedule::wake`] trả một hạn đã qua. Đề xuất: P1 và `wake` cùng lấy hạn không sớm hơn `last + T_MIN`; phải đổi
+//! bảng R-L trước (WP-LAYER mục 10, ghi chú b9).
+//!
 //! Chưa nối vào khung (phần còn lại của b9 cần bộ vẽ lớp); chỉ test dùng.
 
 #![cfg_attr(not(test), allow(dead_code))]

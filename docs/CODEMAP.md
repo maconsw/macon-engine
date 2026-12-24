@@ -461,8 +461,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:152`): `direct` L154, `writes_scene` L171
   - `SceneMachine` (`src/gpu/retained/policy.rs:270`): `new` L272, `state` L294, `size` L304, `bytes` L310, `counters` L315, `streak` L321 (test-only), `device_lost` L327, `drop_if_unwanted` L349, `event` L388, `begin_frame` L414, `select` L439, `budget_key` L557, `end_attempt` L568, `finish` L610
-  - `FrameTicket` (`src/gpu/retry.rs:63`): `is_retry` L65
-  - `RetrySchedule` (`src/gpu/retry.rs:87`): `plan` L89, `settle` L115, `device_lost` L151, `wake` L158, `deficient` L167
+  - `FrameTicket` (`src/gpu/retry.rs:68`): `is_retry` L70
+  - `RetrySchedule` (`src/gpu/retry.rs:92`): `plan` L94, `settle` L120, `device_lost` L156, `wake` L163, `deficient` L172
   - `BookTicket` (`src/gpu/retry/book.rs:58`): `damage` L60
   - `RetryBook` (`src/gpu/retry/book.rs:108`): `plan` L111, `settle` L148, `budget_changed` L191, `device_lost` L204, `wake` L212
   - `SampleChoice` (`src/gpu/samples.rs:41`): `samples` L44
