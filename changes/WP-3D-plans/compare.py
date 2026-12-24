@@ -57,6 +57,8 @@ def compare(before, after):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     if sys.argv[1] == "--apply":
