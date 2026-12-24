@@ -381,14 +381,17 @@ fn the_window_wires_begin_errors_and_device_loss() {
 #[test]
 fn the_window_loop_drives_gpu_recovery() {
     let platform = compact(include_str!("../platform/mod.rs"));
-    let user = body(&platform, "fnuser_event(", "fnnew_events(");
+    let user = body(&platform, "MessageHostforWindowHost", "fnearliest(");
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
-    for (name, code) in [("user_event", user), ("about_to_wait", sleep)] {
-        assert_eq!(
-            code.matches("self.serve_gpu(event_loop);").count(),
-            1,
-            "{name}"
-        );
+    for (name, code, call) in [
+        (
+            "user_event",
+            user,
+            "self.runner.serve_gpu(self.event_loop);",
+        ),
+        ("about_to_wait", sleep, "self.serve_gpu(event_loop);"),
+    ] {
+        assert_eq!(code.matches(call).count(), 1, "{name}");
     }
     assert!(sleep.contains("self.next_gpu_attempt()"), "ngủ của winit");
     let alarm = body(&platform, "fnarm_alarm(", "fnnext_gpu_attempt(");
@@ -464,16 +467,49 @@ fn timer_and_proxy_frames_wait_for_a_visible_window() {
 #[test]
 fn timers_are_served_while_windows_runs_its_own_loop() {
     let platform = compact(include_str!("../platform/mod.rs"));
+    // Thứ tự trong `serve_message` có test hành vi ở `platform`; ở đây chỉ kiểm cửa sổ thật có nối vào nó.
     let user = body(&platform, "fnuser_event(", "fnnew_events(");
-    let fired = user.find("self.fire_due_timers(event_loop);");
-    let armed = user.find("self.arm_alarm();");
-    assert!(fired.is_some() && fired < armed, "user_event");
+    assert!(
+        user.contains("serve_message(&mutself.host(event_loop));"),
+        "user_event"
+    );
+    let host = body(&platform, "MessageHostforWindowHost", "fnearliest(");
+    for call in [
+        "&self.runner.menu",
+        "self.runner.drain_proxy(self.event_loop);",
+        "self.runner.fire_due_timers(self.event_loop);",
+        "self.runner.arm_alarm();",
+    ] {
+        assert!(host.contains(call), "{call}");
+    }
     let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
     assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
     assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
     let window = body(&platform, "fnwindow_event(", "fnime_event(");
     assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
+}
+
+/// Issue #297 và #330, kiểm bằng quét nguồn: hàng chờ menu gắn móc và lời đánh thức TRƯỚC khi vòng lặp chạy, và cuối mỗi lượt
+/// phát đi qua `finish_turn` (thoát thì rời vòng lặp riêng của Windows; menu sắp mở thì chuông được đặt).
+#[test]
+fn the_window_loop_drives_the_system_menu() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let run = body(&platform, "fnrun_on(", "structWinitWaker");
+    let steps = [
+        "menu.hook(&mutbuilder);",
+        ".build()",
+        "menu.connect(Box::new(WinitWaker(",
+        "runner.menu=menu;",
+        ".run_app(&mutrunner)",
+    ]
+    .map(|step| run.find(step).unwrap_or_else(|| panic!("thiếu `{step}`")));
+    assert!(steps.is_sorted(), "{steps:?}");
+    let dispatch = body(&platform, "fndispatch_event(", "fndrain_proxy(");
+    let finished = dispatch.find("finish_turn(&mutself.frame,&self.menu,&gfx.window,");
+    let exited = dispatch.find("event_loop.exit();");
+    assert!(finished.is_some() && finished < exited);
+    assert!(dispatch.contains("ifself.menu.is_pending(){self.arm_alarm();}"));
 }
 
 #[test]
