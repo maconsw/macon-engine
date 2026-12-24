@@ -102,4 +102,4 @@ Chạy trên iPhone thật cần Apple ID để ký; phát hành cần tài kho�
    - Thời gian: ghi giờ trước và sau `TextSystem::new()`.
    - Tổng kích thước tệp: `TextSystem::stats().system_font_bytes` (byte trên đĩa, không phải RAM).
    - Nếu lần đo sau tăng nhiều: đề xuất danh sách dự phòng theo hệ chữ cho Android (cosmic-text để trống trên Android nên phải thử lần lượt từng font), làm ở PR riêng.
-8. iOS, font: `fontdb` 0.23 không đọc `/System/Library/Fonts` trên iOS (nhánh Unix chung: fontconfig, `/usr/share/fonts`), nên dự kiến lỗi như #410. Kiểm trên simulator trước khi chọn cách vá.
+8. iOS, font: engine tự nạp `/System/Library/Fonts` (vì `fontdb` 0.23 không đọc nó trên iOS) và đặt generic như Android; CHƯA CHẠY trên iOS. Kiểm: `TextSystem::new()` không lỗi, ba họ generic đúng tên (Helvetica Neue, Times New Roman, Menlo), tiếng Việt và chữ CJK hiện đúng (cosmic-text dùng danh sách dự phòng Unix trên iOS). Simulator có thể đọc font của máy Mac, nên cần máy thật.
