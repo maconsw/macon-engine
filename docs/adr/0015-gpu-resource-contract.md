@@ -729,7 +729,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-22 (sửa 17): ghi quyết định Q-P3 của chủ dự án (2026-12-21, PR #195 bình luận `7899091090`). QĐ-12 thêm một gạch: `transient_peak_bytes` giữ nghĩa đỉnh khoảng sống; byte vật lý là số `pub(crate)` riêng. Không đổi QĐ-4, QĐ-14 hay quyết định khác, không đổi API. Truy vết: `changes/ADR-QP3-physical-bytes.md`.
 - 2026-12-22 (sửa 18): mất device báo bằng `Error::DeviceLost` thay `Error::Device` ở gạch "Mất device" cuối QĐ-5 và hàng "Mất device" của bảng QĐ-6; theo ADR 0013 QĐ-9 (sửa 4) và ADR 0014 4.3 (PR #225). Quyết theo ủy quyền của chủ dự án cho Opus, 2026-12-22. Lỗi tạo device vẫn là `Error::Device`. Không đổi quyết định khác. Truy vết: `changes/ADR-DEVICE-LOST-FOLLOWUP.md`.
 - 2026-12-23 (sửa 19, **chấp nhận**, chưa có mã): chỉ thêm ghi chú ở QĐ-5 gạch "Mất device": đường tự phục hồi (ADR 0014 9.13) thay cả sổ của bộ vẽ. Không đổi quyết định nào.
-- 2026-12-24 (sửa 20, **đề xuất, chờ chủ dự án duyệt**; chưa nối vào khung): QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-3 hàng `MsaaAttachment`, QĐ-4 bước 5 và QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi. QĐ-10 bỏ chữ "(WP-PATH, chưa có mã)" của `Auto` vì đã có mã. Truy vết: `changes/WP-3D.md` mục 12 (nhánh `feat/3d-scene-types`).
+- 2026-12-24 (sửa 20, **đề xuất, chờ chủ dự án duyệt**; chưa nối vào khung): QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-3 hàng `MsaaAttachment`, QĐ-4 bước 5 và QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi. QĐ-10 bỏ chữ "(WP-PATH, chưa có mã)" của `Auto` vì đã có mã. Truy vết: `changes/WP-3D.md` mục 12.
 
 ## Phản biện review
 
