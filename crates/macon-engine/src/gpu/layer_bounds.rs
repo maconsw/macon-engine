@@ -18,7 +18,8 @@
 //! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`; clip bo góc: hộp ngoài của nó, `ClipPx::outer_box`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
-//!   hiệu dụng `E*` khác rỗng (WP-BLUR 3.4): biên đó nới tổng lề của `E*` rồi mới cắt theo clip.
+//!   hiệu dụng `E*` khác rỗng (WP-BLUR 3.4): biên đó nới tổng lề của `E*` rồi mới cắt theo clip. Lớp con có `Backdrop` góp cả
+//!   hộp hình `S` (WP-BACKDROP 3.4).
 //!
 //! Lệnh bị kẹp sâu (`too_deep`) không còn trong list nên không góp. Hộp không hữu hạn của một lá (toạ độ NaN, vô cực)
 //! là cả mặt phẳng (bảo thủ). b3: chưa có bộ vẽ gọi (b4); test `content_bounds_contains_ink` so với mực của từng lá.
@@ -189,6 +190,10 @@ fn add_list(
                     continue;
                 }
                 let shape = layer_shape_box(layer.shape(), scale).pixel_box();
+                // Tầng nền ghép trọn hộp hình, có nội dung hay không (WP-BACKDROP 3.4).
+                if layer.backdrop().is_some() {
+                    proven(out, shape);
+                }
                 let EffectChain { steps, insets } = effective_chain(layer.effects(), scale);
                 if steps.is_empty() {
                     if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {

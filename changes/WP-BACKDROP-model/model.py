@@ -2629,6 +2629,8 @@ TABLE_EXEMPT = {
     ("WP-BACKDROP.md", "Q-K1"): ("câu hỏi và quyết định nguyên văn, văn xuôi; số tính có neo", None),
     ("WP-BACKDROP.md", "NK-1 Vẽ một phần khung c"): ("nợ kỹ thuật, cột nguồn là số mục", SEC_REF),
     ("WP-BACKDROP.md", "2026-12-20"): ("lịch sử, văn xuôi; cột ngày", DATE),
+    ("WP-BACKDROP.md", "`bk0`"): ("trạng thái bước, văn xuôi", None),
+    ("WP-GLASS.md", "`gl0`"): ("trạng thái bước, văn xuôi", None),
     ("WP-GLASS.md", "C-G1"): ("mâu thuẫn nguồn, văn xuôi; số tính có neo (C-G10)", None),
     ("WP-GLASS.md", "`Backdrop`/`glass` lùi ("): ("phương án lùi, văn xuôi", None),
     ("WP-GLASS.md", "N-G1"): ("ngân sách ADR mục 6 (hằng của nguồn, không tính)", None),

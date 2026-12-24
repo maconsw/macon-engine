@@ -11,6 +11,7 @@ use super::deep;
 use super::layer::{CacheHint, LayerPrimitive, LayerShape, MAX_LAYER_DEPTH};
 use super::*;
 use crate::geometry::{Point, Size};
+use crate::graphics::effect::BackdropFilter;
 
 fn area(w: f32, h: f32) -> Rect {
     Rect::new(Point::new(0.0, 0.0), Size::new(w, h))
@@ -716,6 +717,43 @@ fn with_viewport_primitive(content: DisplayList) -> ViewportPrimitive {
     let mut viewport = ViewportPrimitive::new(area(10.0, 10.0), Color::BLACK, DisplayList::new());
     viewport.content = Box::new(content);
     viewport
+}
+
+/// WP-BACKDROP 3.1: `backdrop_count` đếm lớp có `Backdrop` (không đếm lớp khác) xuyên lớp, clip, segment, viewport; tính
+/// lại khi kẹp bỏ lớp và về 0 khi `clear`.
+#[test]
+fn backdrop_count_tracks_push_and_limit() {
+    let plain = |content: DisplayList| LayerPrimitive::new(content).expect("lớp");
+    let glass = |content: DisplayList| {
+        plain(content)
+            .with_shape(LayerShape::rounded_rect(area(8.0, 8.0), 2.0).expect("hình"))
+            .with_effect_entries([BackdropFilter::new(8.0).into()])
+            .expect("backdrop")
+    };
+    let one = || with_layer(glass(DisplayList::new()));
+    let mut list = with_layer(plain(DisplayList::new()));
+    assert_eq!(list.backdrop_count(), 0);
+    list.push(Primitive::Layer(glass(DisplayList::new())));
+    list.push(Primitive::Layer(glass(one())));
+    list.push(Primitive::Layer(plain(one())));
+    assert_eq!((list.backdrop_count(), list.layer_count()), (4, 6));
+    list.push_clip(ClipGroup::new(clip_shape(), one()).expect("clip"));
+    list.push_segment(SegmentPrimitive::new(SegmentKey(1), one()));
+    list.push_viewport(with_viewport_primitive(one()));
+    assert_eq!(list.backdrop_count(), 7);
+    deep::measured_depth(&list).expect("bất biến");
+    list.clear();
+    assert_eq!(list.backdrop_count(), 0);
+
+    // Backdrop ở đáy chuỗi segment, đúng trần; bọc thêm một tầng thì bị kẹp mất.
+    let mut chain = one();
+    for key in 0..MAX_SEGMENT_DEPTH as u64 - 1 {
+        chain = with_segment(key, chain);
+    }
+    assert_eq!(chain.backdrop_count(), 1);
+    let chain = with_segment(99, chain);
+    assert_eq!(chain.backdrop_count(), 0);
+    deep::measured_depth(&chain).expect("bất biến sau kẹp");
 }
 
 /// Cây `levels` tầng, mỗi tầng 16 lớp dùng chung một `Arc` nội dung (tầng dưới); `layer_count` của tầng `k` là

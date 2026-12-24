@@ -370,6 +370,20 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 
 ---
 
+## A.9 Bước nào làm được trước `L-b4`, bước nào bị chặn (kiểm 2026-12-24, nhánh `feat/backdrop-glass-pure`)
+
+| Bước | Trạng thái | Chặn bởi |
+|---|---|---|
+| `gl0` | Chưa làm | `bk6` (WP-BACKDROP 11.1) |
+| `gl1` | **Xong phần CPU:** `graphics/glass_ref.rs` và khoảng của hạt, viền (`glass_interval` trong `graphics/backdrop_ref.rs`) | Xác nhận băm trên GPU (D-G1) cần `gl0`. Nối khoảng vào `composite` để tới khi shader có hai số hạng này (`gl4`) |
+| `gl2` | **Xong phần `Noise` và preset** (`0cf7238a`): `Noise`, `glass`, `with_noise`, `with_highlight` | `ColorMatrix` chờ PR ADR của Q-G12 (trần hệ số trong QĐ-6): câu đã duyệt nhưng ADR chưa ghi |
+| `gl3` | Chưa làm | `bk7`; phần `ColorMatrix` và `compose_tail_encode_order` chờ thêm `gl2` |
+| `gl4` | Chưa làm | `gl3`, `bk9` |
+| `gl5`, `gl7`, `gl6` | Chưa làm | Bước trước; `gl7` cần chủ dự án xem ảnh |
+| `rf0`..`rf6` | Chưa làm | `gl6` |
+
+Cần làm sớm: mở PR ADR ghi Q-G12 vào QĐ-6. Đây là chặn duy nhất của phần còn lại trong `gl2`, không phụ thuộc bộ vẽ.
+
 # Phần B. WP-REFRACT (Liquid Glass, WP riêng)
 
 ## B.0 Vì sao tách thành WP riêng, cuối chuỗi
@@ -628,6 +642,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | 2026-12-22 | glassplan-fix10 | Sửa theo review Codex r10 (không còn chặn; chỉ bộ kiểm của mô hình): oracle khúc xạ so từng trường của panel đã chọn và chạy cả ở ca lề vượt miền, "đường" của bảng `table:refraction_margin` lấy từ quyết định thật (B.2; số của bảng không đổi); luật tên API trong cột test thấy cả lời gọi có đối số, tên lạ là lỗi, giới hạn ghi rõ (A.3.4, WP-BACKDROP 5.1). Không đổi quyết định nào của chủ dự án, không đổi hành vi thiết kế. Chưa chạy cargo |
 | 2026-12-23 | glass-ref | Phần của `gl1` không chờ quyết định: `graphics/glass_ref.rs` (chỉ test) tính một pixel kính từ nền **đã mờ**: băm và hạt, `ColorMatrix` năm bước, chuẩn hoá hệ số, đuôi bộ lọc, viền, ghép, lùi. Viền theo khuyến nghị Q-G1 (a), seed theo Q-G2, lùi theo Q-G5: đổi quyết định thì sửa tham chiếu. **Còn lại của `gl1`:** nối vào `backdrop_ref` và mô hình khoảng 8 bit (chờ `bk1`), xác nhận băm trên GPU (D-G1 của `gl0`). Ghi nhận cho Q-G2: `lowbias32(0) = 0` nên với seed 0 pixel đúng gốc neo luôn có hạt −0,5 (thấp nhất); mọi pixel khác bình thường. Ghi nhận cho Q-G1: `w` lấy tại tâm pixel nên ở scale 1, mép trùng lưới, viền chỉ đạt 0,5 × `highlight` trên một hàng pixel; ở scale 2 là 0,75 rồi 0,25 |
 | 2026-12-23 | glass-decisions | Opus quyết Q-G1..Q-G11 theo ủy quyền của chủ dự án (A.8, B.4). Tạm, chờ chủ dự án xem ảnh: Q-G1, Q-G2 (mẫu hạt chung), Q-G4, Q-G9, Q-G10, Q-G11. Quyết định tạm **không** thay cho duyệt M-V3 và M-V4: `gl6` và `rf6` vẫn cần chủ dự án duyệt ảnh. Không đổi thiết kế, không đổi mã |
+| 2026-12-24 | glass-pure | Phần của `gl1`, `gl2` không chờ bộ vẽ hay ADR; thêm A.9 (bảng bước làm được và bị chặn). Không đổi thiết kế |
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 

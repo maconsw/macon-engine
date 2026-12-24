@@ -486,10 +486,12 @@ số (p50 / p95, µs, `encode_ns + upload_ns`):
 | atlas 1.000 chỗ 16², cập nhật mỗi khung | 975,4 / 1.161,6 |
 | atlas 10.000 chỗ 16², cập nhật mỗi khung | 12.761,1 / 13.354,8 |
 
-Đột biến Rust của i4 (mục 7) vẫn chưa chạy đủ; #355 không gồm chúng.
+Đột biến Rust của i4 (mục 7) vẫn chưa chạy đủ; #355 không gồm chúng (theo dõi ở #377). Tham chiếu CPU của I27 vẫn vay `upload_pixels` và hàm sRGB của
+sản phẩm; chấp nhận vì phép nhân alpha có test `f64` riêng.
 
-**Câu hỏi cho chủ dự án:** cảnh atlas (nêu ở #286) không có trong bảng ngân sách và không có số ngưỡng. **Khuyến nghị:** không
-đặt ngưỡng, giữ làm số theo dõi trong `image_frame_timing`; P3 đã là cổng cho khung không ảnh.
+**Cảnh atlas, quyết định** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): KHÔNG đặt ngưỡng, giữ làm số theo dõi trong
+`image_frame_timing`. Lý do: cảnh (nêu ở #286) không có trong bảng ngân sách; P3 đã là cổng cho khung không ảnh. Số tham khảo:
+10.000 chỗ, p50 khoảng 12,8 ms trên llvmpipe.
 
 **P3, quy nguyên nhân (issue #318)**, đo ngày 2026-12-23 và 2026-12-24. Cùng kit, cùng cách đo, ngưỡng giữ nguyên; bốn cặp
 commit liền kề, mỗi cặp một cổng độc quyền, 24 vòng ABBA, không vòng nào bị tiến trình ngoài làm nhiễu. p95 là trung vị 48 lượt
