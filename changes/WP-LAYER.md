@@ -1437,7 +1437,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
-| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1) |
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1); cây gộp `main` mới (`b9705187`): **CHƯA ĐO** (nhật ký layer-b4r) |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
@@ -4254,3 +4254,11 @@ trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa
   `BuildSpare`. **Nguyên nhân gốc của mức chậm cũ chưa được xác định**; phép đo này chỉ cho thấy nó không còn hiện ra ở bản release.
 - Giới hạn: 10 tiến trình mỗi cây, biên độ của `encode` tới 13 % ở 400 hình. Bảng này để tìm chỗ chậm, không đủ để kết luận mức 2 %;
   kết luận N-1 thuộc hai lượt `n1-exe` và `n1-test`.
+
+### Trạng thái N-1 và đột biến
+
+- **N-1 chưa có số nào, nên chưa đạt.** `n1-exe` gửi 11:08 ngày 2026-12-24 và còn chờ ở cổng độc quyền (PM hoãn phép đo từ 11:04);
+  `n1-test` chưa gửi. Chạy lần lượt, không xếp chồng, vì thư mục trên home1 quá 180 phút có thể bị cổng khác dọn:
+  `prepare.py n1 <ra> b9705187 4d8ff350`, rồi `python3 kit/run.py n1-exe`, xong mới `python3 kit/run.py n1-test`.
+- Nếu trượt: tìm nguyên nhân bằng `phases`, sửa, chạy lại cổng và A/B I-L1, đăng ký lại. Không nới +2 %.
+- Đột biến M40, M55, M57–M60 trên `b9705187`: 6/6 KILLED. Các đột biến khác không chạy lại trên cây này; neo của chúng vẫn khớp.
