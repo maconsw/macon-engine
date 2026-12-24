@@ -267,7 +267,7 @@ chạy trước phép chọn số mẫu của khung 2D, nên ô 3D giữ 4 mẫu
 
 **Câu đề nghị thêm vào cuối gạch "MSAA" của ADR 0015 QĐ-10:**
 
-> **Ngoại lệ, pass 3D (ADR 0020 QĐ-6):** ở `X4`, mỗi ô `Scene3d` tự chọn 4 hoặc 1 mẫu theo ngân sách, độc lập với pass 2D và với ô 3D khác. Ở `Off`, ô 3D luôn 1 mẫu.
+> **Ngoại lệ, pass 3D (ADR 0020 QĐ-6):** ở `X4` và `Auto`, mỗi ô `Scene3d` xin 4 mẫu, thiếu chỗ thì 1, độc lập với pass 2D và với ô 3D khác. Ở `Off`, ô 3D luôn 1 mẫu.
 > Luật "cùng số mẫu" vẫn áp cho mọi pass vẽ hình 2D của khung. Trong một pass 3D, attachment màu, depth và pipeline vẫn phải cùng số mẫu (K14).
 
 **Vì sao chấp nhận được**
@@ -277,11 +277,13 @@ chạy trước phép chọn số mẫu của khung 2D, nên ô 3D giữ 4 mẫu
 - Ô 3D ở 4 mẫu tốn 36 byte mỗi pixel, ở 1 mẫu tốn 8. Bắt cả khung cùng số mẫu thì một ô 3D lớn kéo mọi path 2D về 1 mẫu, hoặc bị bỏ dù còn đủ chỗ cho 1 mẫu.
 - Cái giá: mép của ô bị hạ có răng cưa cạnh nội dung 2D mịn. Ứng dụng biết qua `effects_degraded`.
 
-**Hai chỗ khác của ADR 0015 cần nói rõ trong cùng PR**
+**Các chỗ khác của ADR 0015 cần nói rõ trong cùng PR**
 
 | Chỗ | Đề nghị |
 |---|---|
 | QĐ-10, "MSAA và vẽ một phần": "MSAA bật" xét theo pass gốc | Giữ nguyên. Số mẫu của ô 3D không tính vào phép xét này: ô 3D là khối nguyên với damage (ADR 0020 QĐ-8) và được ghép như ảnh |
+| QĐ-10, câu nói `Auto` chưa có mã | Sửa: `Msaa::Auto` đã có mã; với ô 3D nó xin 4 mẫu như `X4` |
+| QĐ-3, hàng `MsaaAttachment`: thiếu chỗ thì "khung đó vẽ 1 mẫu"; QĐ-4 bước 5 | Nói rõ hai câu này là của phần 2D; ô 3D hạ riêng từng ô, theo thang ở mục 10 |
 | QĐ-15, chất lượng thực tế và lịch thử lại | Ô 3D bị hạ mẫu hoặc bị bỏ phải được ghi như phần tử thiếu chất lượng, để được thử lại khi ngân sách đổi. Nếu không, cảnh đứng yên giữ ảnh 1 mẫu mãi |
 
 **Phương án khác.** (B) Hạ cả khung về 1 mẫu khi một ô 3D thiếu chỗ: giữ được luật cũ, nhưng 2D xấu đi vì 3D. (C) Bỏ ô 3D thay vì hạ mẫu: giữ được luật cũ,
