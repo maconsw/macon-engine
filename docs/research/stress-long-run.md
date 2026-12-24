@@ -39,7 +39,7 @@ Mục tiêu: tìm rò rỉ bộ nhớ và hành vi tài nguyên khi vẽ liên t
    ```
 5. Khác đã có: `examples/offscreen_threads` (nhiều luồng/renderer), `examples/benchmark` và `tail_spikes` (độ trễ, đuôi), `spikes/gpu-stress` (wgpu thuần).
 
-Thời lượng gợi ý: 10 phút cho mỗi lần chạy thường; 1 giờ cho kiểm trước phát hành. Số đo bên dưới chỉ 60-322 giây (chưa phải soak dài).
+Thời lượng gợi ý: 10 phút cho mỗi lần chạy thường; 1 giờ cho kiểm trước phát hành. Các số đo ngắn bên dưới (60-322 giây) chưa phải soak dài; lượt cửa sổ 8 giờ ghi ở mục riêng.
 
 ## Số đo (chạy lại ngày 2026-12-10, 23:33-23:42 giờ máy)
 
@@ -56,9 +56,45 @@ Mọi số dưới đây đến từ lần chạy mới trên máy ghi ở đầ
 
 Kết luận có bằng chứng: trong các lần chạy ngắn trên (60-322 s), RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên engine phẳng. Chưa chứng minh gì về chạy hàng giờ, về VRAM thật của tiến trình, hay về các GPU khác.
 
+## Soak cửa sổ 8 giờ trên Windows (2026-12-23 đến 2026-12-24, #284)
+
+**ĐẠT** (`SOAK OK`, mã thoát 0). Một máy, một GPU: Windows 11, NVIDIA GeForce RTX 5060, Vulkan, màn hình 59 Hz, scale 1. Mã: `main` tại `f6b504e1`, **chưa phải commit phát hành đóng băng**; mã trong `crates/` đã đổi sau commit này (gồm `gpu/` và `platform/`), lượt này không phủ các thay đổi đó. Log của chương trình không ghi commit, GPU, backend hay tần số màn hình; bốn thông tin này theo ghi chép của người chạy.
+
+```
+soak_window --seconds 28800 --report 60 --max-fps 260
+```
+
+`--max-fps 260` lỏng hơn mức 75 khuyến nghị ở mục Công cụ cho màn 59-60 Hz. 480 mẫu báo cáo đều nằm trong 58,1-60,1 khung/s, nên ngưỡng 75 cũng không bị vượt.
+
+Lái từ ngoài bằng script PowerShell (không nằm trong repo): gọi `SetWindowPos` 2 phút một lần (240 lần), lần lượt bốn cỡ 1280x800, 1000x700, 1600x900, 800x600, đặt cửa sổ luôn trên cùng (`HWND_TOPMOST`, không giành bàn phím) và giữ máy, màn hình thức bằng `SetThreadExecutionState`.
+
+| Số đo | Kết quả |
+|---|---|
+| Thời lượng | 28.800 s |
+| Lượt vẽ / khung đã present | 1.722.715 / 1.722.715 |
+| `Resized` | 243 (gồm cả lúc mở cửa sổ) |
+| `unpresented` / `retry` / `exhausted` / `gpu_error` | 0 / 0 / 0 / 0 ở mọi mẫu |
+| `Diagnostics` | toàn 0 |
+| `gpu_bytes_held` | 9.472.192 đến 20.992.192 B, đổi theo cỡ cửa sổ |
+| Cache glyph | 102 (phút đầu) -> 117 (cuối) |
+| RSS | phút đầu 197 MiB; sau khởi động (20 % thời gian đầu) 204; cuối (đo lúc thoát) 207; đỉnh quan sát 210; tăng +3 MiB, ngưỡng 32 |
+
+RSS không tăng đều: lên khoảng 210 MiB giữa lượt rồi xuống 206-207 MiB. So với phút đầu, mức cuối cao hơn 10 MiB.
+
+Từng dòng "Done when" của #284:
+
+| Done when | Kết quả |
+|---|---|
+| Lượt 8 giờ có cửa sổ trên Windows với GPU thật, cửa sổ hiện suốt, có đổi cỡ | Đạt, có giới hạn: đủ 8 giờ, có đổi cỡ. "Hiện suốt" dựa vào cửa sổ luôn trên cùng và máy được giữ thức; trên Windows chương trình **không phát hiện được** cửa sổ bị che mà vẫn present |
+| Khung tiếp tục được present, không panic hay treo, không lỗi GPU, bộ nhớ trong ngưỡng soak | Đạt: bảng trên; tệp stderr rỗng |
+| Lượt chạy tự kiểm và trượt khi cửa sổ bị thu nhỏ hoặc ngừng present | Đạt theo mã (`minimized_fault`, `stall_fault` và luồng canh trong `examples/soak_window.rs`, có unit test); lượt này không kích hoạt đường nào. Thu nhỏ trên desktop thật làm chương trình in `FAIL` thì **chưa kiểm** |
+| Kết quả ghi ở `docs/research/stress-long-run.md` | Đạt: mục này |
+
+Về #283: mức tăng RSS ở đây thấp hơn lượt offscreen 8 giờ (86 MiB). Hai lượt khác đường vẽ, số khung và mã, nên **không kết luận #283 đã hết**.
+
 ## Thử `soak_window` trên Xvfb (home1, 2026-12-23)
 
-Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản hiện tại (thêm trượt khi thu nhỏ hoặc ngừng trình khung) chưa chạy lại trên cửa sổ thật.
+Đây là lần **chạy thử** công cụ (90 s), không phải phép đo hiệu năng và không phải soak dài. home1 (Linux, llvmpipe LLVM 15.0.7), bản `--release`, `MACON_REQUIRE_GPU=1`, Xvfb 1600x1000x24 không có trình quản lý cửa sổ. home1 không cài sẵn Xvfb: lấy gói của distro bằng `apt-get download` + `dpkg -x` vào thư mục tạm (không cần root, không cài vào hệ thống), và sửa đường dẫn `/usr/bin/xkbcomp` gắn cứng trong bản Xvfb tạm đó. Số khung bị ảnh hưởng bởi tải của máy dùng chung. Bảng dưới chạy bằng bản **trước** khi siết tiêu chí đạt/trượt (chỉ tính khung đã present); bản sau đó (thêm trượt khi thu nhỏ hoặc ngừng trình khung) không chạy lại trên Xvfb; lượt trên cửa sổ thật ở mục trên.
 
 | Lần chạy | Kết quả |
 |---|---|
@@ -134,7 +170,7 @@ print(f"drive: resize={resizes} unmap_map={hides}", flush=True)
 
 Còn phải nghiệm thu (tiêu chí production 2):
 
-- Chạy đủ **8 giờ** bằng `soak_window` (kèm lái đổi cỡ), trên GPU thật có màn hình.
+- Lượt 8 giờ trên commit phát hành đóng băng chưa chạy (lượt đã đạt dùng `f6b504e1`, mục trên).
 - Trên desktop thật (Windows, Linux): kiểm rằng thu nhỏ làm `soak_window` in `FAIL` ngay.
 - Thu nhỏ rồi khôi phục, kể cả ẩn quá 30 s (mức `MemoryPressure::Hidden`): phải kiểm riêng, không dùng `soak_window` (nó trượt khi thu nhỏ).
 - Sleep/resume, đổi màn hình/DPI, mất surface hay device.
@@ -143,5 +179,5 @@ Còn phải nghiệm thu (tiêu chí production 2):
 
 - Chỉ **một máy**: GPU NVIDIA RTX 5060 + WARP (Windows); lavapipe chạy ở CI nhưng không có số đo soak dài. **GPU Intel/AMD: BLOCKED** (không có phần cứng); macOS và Linux desktop thật: chưa chạy.
 - RSS chỉ đo được trên Windows (`tasklist`) và Linux (`/proc/self/status`).
-- `soak` chạy đường offscreen; đường cửa sổ có `soak_window` nhưng mới chạy thử 90 s trên Xvfb (mục trên), chưa có soak dài.
+- `soak` chạy đường offscreen; đường cửa sổ có `soak_window`, mới có một lượt 8 giờ trên một máy Windows (mục trên).
 - Không có VRAM theo tiến trình (xem trên); số `nvidia-smi` là toàn máy.
