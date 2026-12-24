@@ -1290,6 +1290,13 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     repeat: event.repeat,
                     is_synthetic,
                 };
+                // Trước `keyboard_events`: phím bị nuốt vẫn mở menu.
+                let cancelled =
+                    self.touch
+                        .before_key(&key_input, self.modifiers, TOUCH_LOST_SILENTLY);
+                if dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event)) {
+                    return;
+                }
                 let Some((key_event, text)) = input::keyboard_events(
                     key_input,
                     self.modifiers,

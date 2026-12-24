@@ -1,10 +1,13 @@
 //! Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
 
-use winit::event::TouchPhase;
+use winit::event::{ElementState, TouchPhase};
+use winit::keyboard::{Key, NamedKey};
 
 use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
-use crate::runtime::input::{ButtonState, PointerButton};
+use crate::runtime::input::{ButtonState, Modifiers, PointerButton};
+
+use super::input::KeyInput;
 
 /// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động, web và Windows: ở đó winit báo chạm (và
 /// bút, trên Windows) bằng `WindowEvent::Touch`, không kèm sự kiện chuột. Linux và macOS: chưa hỗ trợ.
@@ -107,6 +110,21 @@ impl TouchPointer {
             Vec::new()
         }
     }
+
+    /// Sự kiện phải phát trước phím `key`, kể cả khi phím đó bị nuốt. Alt+Space: winit báo phím rồi Windows mới mở menu hệ
+    /// thống, nên đây là chỗ cuối cùng để huỷ lần chạm. `lost_silently`: xem `TOUCH_LOST_SILENTLY`.
+    pub(super) fn before_key(
+        &mut self,
+        key: &KeyInput<'_>,
+        modifiers: Modifiers,
+        lost_silently: bool,
+    ) -> Vec<PlatformEvent> {
+        let opens_menu = key.state == ElementState::Pressed
+            && !key.is_synthetic
+            && modifiers.alt
+            && *key.logical_key == Key::Named(NamedKey::Space);
+        self.before_menu(lost_silently && opens_menu)
+    }
 }
 
 fn moved(position: Point) -> PlatformEvent {
@@ -126,6 +144,7 @@ fn primary(state: ButtonState, position: Point) -> PlatformEvent {
 mod tests {
     use super::*;
     use TouchPhase::{Cancelled, Ended, Moved, Started};
+    use winit::keyboard::{KeyCode, PhysicalKey};
 
     fn moved(x: f32) -> PlatformEvent {
         PlatformEvent::PointerMoved {
@@ -304,5 +323,68 @@ mod tests {
         );
         // Chính hai sự kiện đó được phát khi menu vẫn còn chờ.
         assert_eq!(touch.before_menu(true), []);
+    }
+
+    const ALT: Modifiers = Modifiers {
+        shift: false,
+        ctrl: false,
+        alt: true,
+        logo: false,
+    };
+
+    fn key(state: ElementState, code: KeyCode, logical_key: &Key) -> KeyInput<'_> {
+        KeyInput {
+            state,
+            logical_key,
+            physical_key: PhysicalKey::Code(code),
+            text: None,
+            repeat: false,
+            is_synthetic: false,
+        }
+    }
+
+    #[test]
+    fn alt_space_cancels_a_touch_the_system_may_take_silently() {
+        let space = Key::Named(NamedKey::Space);
+        let press = key(ElementState::Pressed, KeyCode::Space, &space);
+        let mut touch = touching();
+        assert_eq!(
+            touch.before_key(&press, ALT, true),
+            [PlatformEvent::PointerLeft, button(Released, 2.0)]
+        );
+        // Phím lặp khi còn giữ: không nhả lần thứ hai.
+        assert_eq!(touch.before_key(&press, ALT, true), []);
+    }
+
+    #[test]
+    fn a_key_that_opens_no_menu_keeps_the_touch() {
+        let space = Key::Named(NamedKey::Space);
+        let a = Key::Character("a".into());
+        let press = key(ElementState::Pressed, KeyCode::Space, &space);
+        let release = key(ElementState::Released, KeyCode::Space, &space);
+        let letter = key(ElementState::Pressed, KeyCode::KeyA, &a);
+        let synthetic = KeyInput {
+            is_synthetic: true,
+            ..press
+        };
+        for (name, key, modifiers, lost_silently) in [
+            ("không giữ Alt", press, Modifiers::default(), true),
+            ("nhả Space", release, ALT, true),
+            ("Alt+A", letter, ALT, true),
+            ("phím winit tự dựng khi nhận focus", synthetic, ALT, true),
+            ("nơi hệ thống tự báo huỷ", press, ALT, false),
+        ] {
+            let mut touch = touching();
+            assert_eq!(
+                touch.before_key(&key, modifiers, lost_silently),
+                [],
+                "{name}"
+            );
+            assert_eq!(
+                touch.event(Ended, 3, Point::new(2.0, 5.0)),
+                [button(Released, 2.0), PlatformEvent::PointerLeft],
+                "{name}"
+            );
+        }
     }
 }

@@ -15,6 +15,7 @@ thống lấy mất mà engine không biết thì mọi lần chạm sau bị co
 | Mất focus khi đang chạm | huỷ lần chạm, rồi `FocusChanged(false)` | `losing_focus_cancels_a_touch_the_system_may_take_silently` |
 | Nhận focus sau khi chạm (chạm vào cửa sổ nền) | giữ lần chạm | `gaining_focus_keeps_the_touch` |
 | Ứng dụng mở menu hệ thống khi đang chạm | huỷ lần chạm ngay cuối lượt xin menu, trước khi menu mở | `a_menu_about_to_open_cancels_the_touch_once` |
+| Alt+Space khi đang chạm | huỷ lần chạm trước phím Space: winit báo phím (`WM_SYSCHAR`) rồi Windows mới mở menu | `alt_space_cancels_a_touch_the_system_may_take_silently` |
 | Cửa sổ đóng khi đang chạm | không cần mã mới: ứng dụng thoát thì `dispatch_event` không phát gì thêm; ứng dụng giữ cửa sổ lại thì lần chạm đi tiếp | đọc mã |
 | Chạm, rồi bấm chuột mà không di chuột | vị trí chuột không bị lần chạm ghi đè (winit không báo lại vị trí không đổi) | đọc mã |
 
@@ -23,8 +24,6 @@ Chỗ nối trong `Runner` (`platform/mod.rs`) không có test tự động: nó
 ## Còn hở
 
 - Windows huỷ lần chạm (`POINTER_FLAG_CANCELED`, vd. lòng bàn tay) mà kèm cờ nhấc: winit báo `Ended`, nên engine coi là một lần bấm.
-- Mở menu bằng Alt+Space khi đang giữ ngón: engine không thấy menu này. Nếu lần nhấc không tới, chạm bị bỏ qua cho tới khi cửa sổ
-  mất focus một lần.
 - Khung tự vẽ: chạm không kéo hay đổi cỡ cửa sổ. winit bắt đầu kéo bằng vị trí con trỏ chuột (`GetCursorPos`), mà chuột không ở chỗ
   ngón tay; hành vi thật chưa biết, nên lệnh `Drag` bị bỏ qua thay vì đoán.
 - Chuột và ngón cùng nhấn một lúc: ứng dụng nhận hai lần nhấn `Primary`.
@@ -42,7 +41,7 @@ console, trừ `PointerMoved`).
 4. Cửa sổ khác đang có focus, chạm vào nội dung: cửa sổ được focus và lần chạm vẫn đủ nhấn, nhả.
 5. Giữ ngón, bấm Alt+Tab: `PointerLeft`, `Primary Released`, rồi `FocusChanged(false)`. Nhấc ngón, quay lại, chạm: có sự kiện.
 6. Bấm `M` (hẹn giờ mở menu), rồi giữ ngón tới khi menu mở: `PointerLeft`, `Primary Released` trước khi menu hiện. Đóng menu, chạm lại: có
-   sự kiện. Lặp lại với Alt+Space thay cho `M` và ghi hành vi thật.
+   sự kiện. Lặp lại với Alt+Space thay cho `M`: cùng thứ tự, trước phím Space.
 7. Bấm `E` (hẹn giờ thoát), rồi giữ ngón: chương trình thoát, không treo, không có dòng sự kiện nào sau lúc thoát.
 8. Đặt con trỏ chuột ở A, chạm ở B, rồi bấm chuột mà không di: toạ độ in ra là A.
 9. Chạy lại không có `--system`: ba nút trên thanh bấm được bằng ngón; kéo thanh tiêu đề và mép bằng ngón không làm gì, không treo.

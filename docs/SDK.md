@@ -111,7 +111,7 @@ Phương thức của `Context`:
 - lần chạm bị huỷ: `PointerLeft` TRƯỚC, rồi mới nhả `Primary`. Ứng dụng nên bỏ lần bấm khi nhận `PointerLeft` lúc nút còn giữ, để lần nhả theo sau không kích hoạt gì;
 - các ngón khác bị bỏ qua tới khi ngón đầu nhấc lên và có một lần chạm mới.
 
-Riêng Windows, engine tự huỷ lần chạm khi cửa sổ mất focus (trước `FocusChanged(false)`) và khi ứng dụng mở menu hệ thống bằng `WindowCommand::show_menu`, vì khi đó lần nhấc ngón có thể không tới. Giới hạn: vuốt không cuộn; không có đa chạm hay lực bút; nút bên thân bút không thành nút phụ; bút lơ lửng không phát `PointerMoved`; `WindowCommand::Drag` và dải đổi cỡ của `WindowFrame::Custom` chỉ dùng được bằng chuột; khi Windows huỷ một lần chạm (vd. nhận ra lòng bàn tay), winit có thể báo như nhấc ngón. Linux và macOS chưa hỗ trợ. Chưa thử trên máy có màn cảm ứng hay bút; các bước kiểm tay ở `changes/ISSUE-242.md` (issue #242).
+Riêng Windows, engine tự huỷ lần chạm khi cửa sổ mất focus (trước `FocusChanged(false)`) khi ứng dụng mở menu hệ thống bằng `WindowCommand::show_menu`, và khi người dùng nhấn Alt+Space (trước `Key` của Space), vì khi đó lần nhấc ngón có thể không tới. Giới hạn: vuốt không cuộn; không có đa chạm hay lực bút; nút bên thân bút không thành nút phụ; bút lơ lửng không phát `PointerMoved`; `WindowCommand::Drag` và dải đổi cỡ của `WindowFrame::Custom` chỉ dùng được bằng chuột; khi Windows huỷ một lần chạm (vd. nhận ra lòng bàn tay), winit có thể báo như nhấc ngón. Linux và macOS chưa hỗ trợ. Chưa thử trên máy có màn cảm ứng hay bút; các bước kiểm tay ở `changes/ISSUE-242.md` (issue #242).
 
 **Phím logic và phím vật lý.** `PlatformEvent::Key { key, physical, state, repeat, modifiers, .. }` có hai định danh:
 
