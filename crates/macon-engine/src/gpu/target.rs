@@ -3,8 +3,12 @@
 use crate::geometry::Rect;
 
 /// Phần dư (pixel) trên một số nguyên được coi là sai số `f32`, không phải nội dung (issue #240). Cỡ của hình có hai mép đã
-/// đặt vào lưới pixel lệch tới 1/1024 px ở toạ độ 8192 px (mô phỏng scale 1,1 đến 3). Bỏ một phần dư nhỏ hơn 1/256 px mất
-/// chưa tới một mức màu 8 bit của độ phủ.
+/// đặt vào lưới pixel lệch tới 1/1024 px ở toạ độ 8192 px (mô phỏng scale 1,1 đến 3). Riêng việc bỏ phần dư này làm cỡ
+/// hụt tối đa 1/256 px.
+///
+/// Gốc của viewport và clip chữ nhật lại được làm tròn riêng (lệch tới 0,5 px), nên mép phải hay mép dưới có thể hụt tới
+/// 0,5 + 1/256 px: pixel ở mép mất tới khoảng 0,504 độ phủ. Vì vậy hai hộp liền nhau theo dp có thể hở 1 px (hiếm: cần
+/// phần lẻ của cỡ, tính bằng pixel, không quá 1/256 và gốc rơi ngay dưới nửa pixel).
 pub(super) const SIZE_TOLERANCE_PX: f64 = 1.0 / 256.0;
 
 /// Cỡ `px` (pixel, chưa nguyên) làm tròn lên, bỏ phần dư tới [`SIZE_TOLERANCE_PX`]. Không âm (NaN cho 0); cỡ dương luôn ít
@@ -147,6 +151,17 @@ mod tests {
     fn real_fractions_still_round_up() {
         use crate::geometry::Size;
         assert_eq!(physical_size(Size::new(30.01, 0.001), 1.0), (31, 1));
+    }
+
+    /// Giới hạn đã ghi ở [`SIZE_TOLERANCE_PX`]: hộp `b` bắt đầu đúng chỗ `a` kết thúc (dp) vẫn có thể hở 1 px.
+    #[test]
+    fn adjacent_boxes_can_leave_a_one_pixel_gap() {
+        use crate::geometry::{Point, Size};
+        let at = |x| Rect::new(Point::new(x, 0.0), Size::new(20.003, 10.0));
+        let (a, b) = (at(10.4999), at(10.4999 + 20.003));
+        let ((ax, _), (width, _)) = viewport_placement(&a, 1.0, 4096).expect("a");
+        let ((bx, _), _) = viewport_placement(&b, 1.0, 4096).expect("b");
+        assert_eq!((ax + width as i32, bx), (30, 31));
     }
 
     #[test]

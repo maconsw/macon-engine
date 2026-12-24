@@ -2,6 +2,7 @@
 //! CPU `f64`, ngân sách, vẽ lại vì atlas glyph đầy, MSAA và số lượt vẽ; damage khi texture đổi (bảng 2.2) và đường vẽ của
 //! `R` khi đó.
 
+use super::msaa_random_tests::length_px;
 use super::*;
 use crate::damage::PixelBox;
 use crate::damage::model::Rng;
@@ -548,13 +549,8 @@ fn image_pixels_match_the_cpu_reference() {
                                 .render(&list, Size::new(28.0, 20.0), scale, clear, None)
                                 .expect("render");
                             let case = format!("{image:?} scale {scale} clip {clipped} {clear:?}");
-                            // Gốc làm tròn, cỡ làm tròn lên (G1), tính lại ở đây.
-                            let grid = |r: Rect| {
-                                let start = [r.origin.x, r.origin.y].map(|v| (v * scale).round());
-                                let size =
-                                    [r.size.width, r.size.height].map(|v| (v * scale).ceil());
-                                (start.map(f64::from), size.map(f64::from))
-                            };
+                            // Gốc làm tròn, cỡ làm tròn lên (G1), tính lại ở [`reference_grid`].
+                            let grid = |r: Rect| reference_grid(r, scale);
                             let inside = |(start, size): ([f64; 2], [f64; 2]), x: u32, y: u32| {
                                 let p = [f64::from(x), f64::from(y)];
                                 (0..2).all(|i| p[i] >= start[i] && p[i] < start[i] + size[i])
@@ -587,6 +583,20 @@ fn image_pixels_match_the_cpu_reference() {
     }
     println!("MEASURED image reference: {compared} pixel, {near_ties} bỏ qua gần ngưỡng");
     assert!(near_ties * 100 < compared, "bỏ qua quá nhiều pixel");
+}
+
+/// Gốc và cỡ pixel của `r` cho tham chiếu CPU: gốc làm tròn, cỡ làm tròn lên (G1).
+fn reference_grid(r: Rect, scale: f32) -> ([f64; 2], [f64; 2]) {
+    let start = [r.origin.x, r.origin.y].map(|v| (v * scale).round());
+    let size = [r.size.width, r.size.height].map(|v| length_px(v, scale) as f64);
+    (start.map(f64::from), size)
+}
+
+/// Cỡ của [`reference_grid`] bỏ sai số `f32` như engine (issue #240).
+#[test]
+fn reference_grid_ignores_f32_error_above_an_integer() {
+    let r = Rect::new(Point::new(0.0, 0.0), crate::geometry::Size::new(25.0, 10.0));
+    assert_eq!(reference_grid(r, 1.2), ([0.0, 0.0], [30.0, 12.0]));
 }
 
 /// Pixel `got` (sRGB, alpha thẳng) có phải ảnh `color` ± `slack` trên nền trắng đục hay nền trong suốt không.
