@@ -4425,7 +4425,7 @@ trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa
 
 ## Nhật ký eng-n1-s0 (2026-12-25, issue #241)
 
-**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `20251b77` (đã gộp `origin/main` `6d51d71b`). Mục này không có số đo thời gian mới.
+**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `fee012ea` (đã gộp `origin/main` `327f16f8`). Mục này không có số đo thời gian mới.
 
 ### Kết quả N-1 đã đăng ký (`370f43b2` so `4d8ff350`): KHÔNG ĐẠT
 
@@ -4437,7 +4437,7 @@ trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa
 Chạy từng lệnh (`ptrace`) đúng MỘT lần `draw_frame` (lần thứ 26) của nhị phân không sửa, giải mã bằng `objdump`, rồi đếm lệnh, nhánh và
 dòng cache theo pha và theo hàm. Thêm một mô hình đường ống (4 lệnh/chu kỳ, ROB 192, phạt 12 chu kỳ cho lần đọc bị chặn). Số lệnh là số đếm;
 **số chu kỳ là suy luận từ mô hình**, không phải đo. `rep movs/stos` dừng một lần mỗi vòng lặp nên được gộp thành một lệnh. Công cụ ở ngoài
-repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag8.log` (cây cuối).
+repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag10.log` (cây cuối).
 
 ### Nguyên nhân
 
@@ -4466,42 +4466,43 @@ repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag8.l
 
 | nhị phân, cảnh | lệnh: main cũ | trước sửa | main mới | cây cuối | cuối so main mới | chu kỳ mô hình: main cũ / trước sửa / main mới / cuối | chặn: trước sửa / main mới / cuối |
 |---|---:|---:|---:|---:|---:|---|---|
-| test `s0` | 544.511 | 526.711 | 582.538 | 557.680 | −4,3 % | 149.196 / 153.177 / 158.893 / 151.936 | 5.729 / 126 / 136 |
-| test `direct` | 781.157 | 728.899 | 837.195 | 791.608 | −5,4 % | 210.838 / 220.255 / 225.465 / 210.658 | 23.843 / 1.617 / 1.676 |
-| exe `s0` | 544.570 | 533.492 | 531.617 | 530.427 | −0,2 % | 149.607 / 154.072 / 154.666 / 145.317 | 5.726 / 6.104 / 130 |
-| exe `direct` | 748.959 | 733.575 | 737.788 | 729.402 | −1,1 % | 202.604 / 219.699 / 223.646 / 193.450 | 23.604 / 23.830 / 1.691 |
+| test `s0` | 544.511 | 526.711 | 582.520 | 554.070 | −4,9 % | 149.196 / 153.177 / 158.854 / 151.031 | 5.729 / 120 / 133 |
+| test `direct` | 781.157 | 728.899 | 836.574 | 785.632 | −6,1 % | 210.838 / 220.255 / 225.202 / 209.276 | 23.843 / 1.617 / 1.645 |
+| exe `s0` | 544.570 | 533.492 | 531.821 | 530.339 | −0,3 % | 149.607 / 154.072 / 154.750 / 145.295 | 5.726 / 6.101 / 130 |
+| exe `direct` | 748.959 | 733.575 | 738.080 | 727.872 | −1,4 % | 202.604 / 219.699 / 223.727 / 192.905 | 23.604 / 23.839 / 1.754 |
 
-- Main cũ `4d8ff350`, trước sửa `370f43b2`, main mới `6d51d71b`, cây cuối `20251b77`.
-- **Main mới tự có lỗi đọc bị chặn này ở example release** (`add_list`, cách lần ghi 19 lệnh). Nên `n1-exe` so với `6d51d71b` có thể đẹp hơn
+- Main cũ `4d8ff350`, trước sửa `370f43b2`, main mới `327f16f8`, cây cuối `fee012ea`.
+- **Main mới tự có lỗi đọc bị chặn này ở example release** (`add_list`, cách lần ghi 19 lệnh). Nên `n1-exe` so với `327f16f8` có thể đẹp hơn
   so với `4d8ff350`: một phần chênh là main chậm đi, không phải nhánh nhanh lên. Muốn tách ra thì đo thêm với `4d8ff350`.
-- Bản test của nhánh sau khi gộp nhiều lệnh hơn trước khi gộp vì main mới cũng nhiều lệnh hơn (544.511 → 582.538 ở `s0`).
+- Bản test của nhánh sau khi gộp nhiều lệnh hơn trước khi gộp vì main mới cũng nhiều lệnh hơn (544.511 → 582.520 ở `s0`).
 
-### Gộp `origin/main` (`647c7d59`, `20251b77`)
+### Gộp `origin/main` (`647c7d59`, `20251b77`, `fee012ea`)
 
 - Gộp với `rerere` tắt: `rerere` chung của các worktree đã chèn mã WP-BLUR của nhánh khác vào lần gộp đầu, nên bỏ lần đó và giải tay.
 - `gpu/batch.rs`: `filled_buffer` của nhánh gọi `filled_buffer_parts` của main. `gpu/clip/rounded.rs`: bản ghi clip giữ gốc của target.
   `gpu/context/replay.rs`: xếp loại trường mới `effects` và `meshes`.
 - `20251b77`: test mới của main `content_bounds_contains_right_aligned_rtl_ink` gọi `content_bounds` thiếu hai tham số của nhánh.
+- `fee012ea`: `main` thêm `gpu/retry.rs` (#427, chưa nối vào khung); chỉ xung đột ở `//!` của `gpu/mod.rs` và CODEMAP.
 - `docs/RELEASE_NOTES.md` bằng `origin/main`; CODEMAP sinh lại.
 
-### Kiểm trên `20251b77`
+### Kiểm trên `fee012ea`
 
 - home1: `cargo fmt --check`, clippy `-D warnings`, `cargo doc -D warnings`, ranh giới, CODEMAP, tài liệu người dùng, 348 test Python của
   `tools`, 20 test của `changes/WP-LAYER`, `run.py --self-test`: đạt.
-- laptop, `MACON_REQUIRE_GPU=1`: `cargo test --workspace` 2.498 đạt, 0 trượt (gồm test lớp; bỏ `offscreen_` và hai test OOM).
+- laptop, `MACON_REQUIRE_GPU=1`: `cargo test --workspace` 2.529 đạt, 0 trượt (gồm test lớp; bỏ `offscreen_` và hai test OOM).
 - home1, `MACON_REQUIRE_GPU=1`: golden `offscreen`, `clip`, `text_rtl_golden`, `image`, `alpha_pixels` đạt.
-- A/B I-L1 (Phụ lục B, bản vá v3; A = `6d51d71b`, B = `20251b77`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai.
-- Đột biến M50, M51 (đổi neo) và M63, M64 (mới): 4/4 KILLED. Các đột biến khác không chạy lại; neo của chúng vẫn khớp.
+- A/B I-L1 (Phụ lục B, bản vá v3; A = `327f16f8`, B = `fee012ea`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai.
+- Đột biến M50, M51 (đổi neo) và M63, M64 (mới): 4/4 KILLED, chạy trên `20251b77` (mã `gpu/draw*` không đổi ở `fee012ea`). Các đột biến khác không chạy lại; neo của chúng vẫn khớp.
 
 ### Lệnh đo cho PM
 
 N-1 đạt chỉ khi cả tám số đo đạt; trần +2 %, cảnh, số vòng và công cụ không đổi. Chạy lần lượt:
 
 ```sh
-python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r-n1" 20251b77 6d51d71b
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r-n1" fee012ea 327f16f8
 bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-test "python3 kit/run.py n1-test" > "$LOGS/measure-n1-test-2.log" 2>&1
 bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-exe "python3 kit/run.py n1-exe" > "$LOGS/measure-n1-exe-2.log" 2>&1
 ```
 
 N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng đường hình trong lớp đã đổi (`place_written_rect`) và N-2 **chưa đo lại**:
-`python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" 20251b77`, rồi `python3 kit/run.py n2`. Main đi tiếp thì đếm lại trước khi đo.
+`python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" fee012ea`, rồi `python3 kit/run.py n2`. Main đi tiếp thì đếm lại trước khi đo.
