@@ -54,7 +54,7 @@ issue #242, chạm thành con trỏ cũng bật trên Windows (`changes/ISSUE-24
 | M3 | **Xong** (`ci/mobile-targets`, issue #323): job `mobile` chạy `cargo check` (cả `--tests`) cho `aarch64-linux-android` và `aarch64-apple-ios` với `-D warnings`. Chỉ biên dịch, không link | |
 | M4 | Ứng dụng mẫu Android; thử treo, chạy lại, xoay màn hình, chạm, đổi mật độ | M1, M2, công cụ A, giả lập hoặc máy |
 | M5 | Ứng dụng mẫu iOS; thử như M4, và vùng an toàn | Máy Mac, công cụ B, simulator hoặc máy |
-| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu), và vùng an toàn (tai thỏ, thanh hệ thống) | Duyệt API công khai mới |
+| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu). Vùng an toàn (tai thỏ, thanh hệ thống): **xong phần mã**, Experimental (`changes/ISSUE-411.md`), chưa kiểm trên máy | Duyệt API công khai mới; máy Android để kiểm vùng an toàn |
 | M7 | Bàn phím ảo, IME, nút Back | M4, M5 |
 
 NativeActivity (M1) không cần Java hay Kotlin, nhưng IME hạn chế. GameActivity hỗ trợ chữ tốt hơn và cần Gradle. Đề xuất: NativeActivity cho
