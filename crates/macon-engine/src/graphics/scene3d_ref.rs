@@ -15,9 +15,13 @@
 //! hướng (cách snap đỉnh, mép tam giác, giao tuyến) hoặc khi đưa một vật lại gần [`DEPTH_SLACK`] (depth `f32`, hai mặt gần
 //! nhau). Số pixel này có trần [`MAX_UNCERTAIN_RATIO`].
 //!
-//! Mọi pixel khác phải nằm trong khoảng [tối nhất, sáng nhất] nới [`COLOR_TOLERANCE`] mỗi kênh. Khoảng này chỉ rộng hơn một
-//! điểm ở pixel mà tam giác phủ một phần: ở đó phần cứng tự chọn điểm tính màu (`centroid`) trong phần bị phủ, nên hai đầu là
-//! màu ở mẫu tối nhất và sáng nhất. Màu là màu vật nhân một hệ số, nên hai đầu đúng cho cả ba kênh.
+//! Mọi pixel khác phải nằm trong khoảng [tối nhất, sáng nhất] nới [`COLOR_TOLERANCE`] mỗi kênh cho mỗi lần làm tròn 8 bit:
+//! một lần, hoặc hai lần (lưu mẫu, rồi resolve) ở pixel có mẫu khác nhau. Hai đầu của khoảng là màu ở mẫu tối nhất và sáng
+//! nhất mà tam giác phủ trong pixel, vì ở 4 mẫu phần cứng tự chọn điểm tính màu trong phần bị phủ (`centroid`). Màu là màu
+//! vật nhân một hệ số, nên hai đầu đúng cho cả ba kênh. Ở 1 mẫu khoảng này là một điểm.
+//!
+//! Luật có hai chỗ sửa sau lần chạy GPU đầu tiên, lý do và số đo ở `changes/WP-3D.md` mục 8: hệ số hai lần làm tròn, và khoảng
+//! áp dụng cho cả pixel phủ kín.
 
 use std::collections::BTreeSet;
 
@@ -35,7 +39,7 @@ pub(crate) struct Object<'a> {
     pub(crate) color: [f64; 3],
 }
 
-/// Lệch tối đa mỗi kênh 8 bit ở pixel chắc chắn (ADR 0020 QĐ-9).
+/// Lệch tối đa mỗi kênh cho một lần làm tròn 8 bit (ADR 0020 QĐ-9).
 const COLOR_TOLERANCE: u8 = 1;
 /// Dời ảnh khi tìm pixel không chắc: hai nút snap.
 const SHIFT: f64 = 2.0 / NODES as f64;
@@ -93,7 +97,7 @@ impl Image {
     }
 }
 
-/// Điểm tính màu của một tam giác ở pixel mà nó chỉ phủ một phần.
+/// Điểm tính màu của một tam giác trong một pixel.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum ShadeAt {
     /// Tâm pixel; tâm không bị phủ thì trọng tâm các mẫu bị phủ.
@@ -323,7 +327,7 @@ impl Faces {
                 [0, 1].map(|axis| group.iter().map(|g| at(g.3)[axis]).sum::<i64>() / n)
             };
             let mut k = self.shade(t, shade_at, light);
-            if shade != ShadeAt::Standard && group.len() < mode.count() {
+            if shade != ShadeAt::Standard && mode.count() > 1 {
                 for g in group {
                     let other = self.shade(t, at(g.3), light);
                     k = match shade {
@@ -406,7 +410,17 @@ pub(crate) fn compare(
         let mut channels = a.iter().zip(b);
         channels.any(|(a, b)| a.abs_diff(b) > COLOR_TOLERANCE)
     };
-    let standard = draw(&Variant::default());
+    let image = render(target, mode, camera, light, clear, objects);
+    let standard = image.codes();
+    let roundings: Vec<u8> = image
+        .color
+        .chunks_exact(mode.count())
+        .map(|pixel| {
+            let store = |c: &[f64; 4]| blend(*c, [0; 4], Round::Mid);
+            let mixed = pixel.iter().any(|c| store(c) != store(&pixel[0]));
+            1 + u8::from(mixed)
+        })
+        .collect();
     let mut uncertain = vec![false; standard.len()];
     for variant in Variant::risky(objects.len()) {
         for (i, code) in draw(&variant).into_iter().enumerate() {
@@ -420,9 +434,10 @@ pub(crate) fn compare(
         })
     });
     let outside = |i: usize| {
+        let slack = COLOR_TOLERANCE * roundings[i];
         (0..4).any(|c| {
-            let low = dim[i][c].saturating_sub(COLOR_TOLERANCE);
-            let high = bright[i][c].saturating_add(COLOR_TOLERANCE);
+            let low = dim[i][c].saturating_sub(slack);
+            let high = bright[i][c].saturating_add(slack);
             !(low..=high).contains(&gpu[i][c])
         })
     };

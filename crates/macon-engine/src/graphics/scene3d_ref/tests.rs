@@ -6,7 +6,7 @@ use super::*;
 use crate::graphics::scene3d::pick;
 use crate::graphics::scene3d::tests::cube;
 
-const TARGET: Target = Target::new(64, 48);
+pub(crate) const TARGET: Target = Target::new(64, 48);
 const CLEAR: [f64; 4] = [0.0, 0.0, 0.0, 0.0];
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 const GREEN: [f64; 3] = [0.0, 1.0, 0.0];
@@ -538,7 +538,11 @@ pub(crate) fn cases() -> Vec<Case> {
             meshes: vec![sphere()],
             objects: vec![(0, stretch, ORANGE), (0, mirror, TEAL)],
             camera: Camera::look_at(Vec3::Z * 4.0, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0).unwrap(),
-            light: light(1.0, 1.0, 1.0),
+            // Nền cộng đèn vượt 1 ở phần sáng nhất: phép chặn trên phải có mặt.
+            light: Light {
+                diffuse: 1.0,
+                ..light(1.0, 1.0, 1.0)
+            },
             clear: [0.05, 0.1, 0.02, 0.5],
         },
         Case {
@@ -575,7 +579,7 @@ fn comparison_accepts_its_own_image_and_checks_nearly_every_pixel() {
 }
 
 #[test]
-fn comparison_rejects_two_codes_of_color_and_half_a_pixel_of_motion() {
+fn comparison_rejects_one_code_past_its_tolerance_and_half_a_pixel_of_motion() {
     for case in cases() {
         for mode in Mode::ALL {
             let codes = case.codes(mode);
@@ -584,9 +588,11 @@ fn comparison_rejects_two_codes_of_color_and_half_a_pixel_of_motion() {
                 codes.iter().map(bump).collect()
             };
             assert!(case.compare(mode, &off(1)).failures.is_empty());
-            let result = case.compare(mode, &off(2));
+            // Ở 4 mẫu, pixel có mẫu khác nhau được làm tròn hai lần.
+            let too_far = if mode == Mode::Msaa4 { 3 } else { 2 };
+            let result = case.compare(mode, &off(too_far));
             let certain = codes.len() - result.uncertain;
-            // Pixel mà GPU được chọn điểm tính màu có khoảng rộng hơn; chúng là số ít.
+            // Pixel mép và pixel có pháp tuyến đổi nhanh có khoảng rộng hơn; chúng là số ít.
             let caught = result.failures.len();
             assert!(
                 caught * 10 >= certain * 8,
