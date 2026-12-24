@@ -55,6 +55,8 @@ Kết quả nằm ở `pm/macon-engine/results/gpu-clip-p5-measure.log`; lượt
 Lượt `clip-p4-measure` trên home1, một lượt duy nhất, `REMOTE_EXIT=0`, mã và công cụ ở `ddf68ead`. Lệnh:
 `python3 changes/WP-CLIP-p4p5/measure.py p4 --source ddf68ead95ad71519d5f7c56badba52658489238`.
 
+Ghi chú: commit đăng ký gốc `ddf68ead` (và hash trong lệnh đo ở trên) không được đẩy lên vì một dòng tài liệu chứa đường dẫn máy; `0098bf50` là bản thay thế, cùng mã và công cụ, chỉ khác dòng đó.
+
 | Mã | Trung vị A/B, KTC 95 % | Ngưỡng | A/A', KTC 95 % (phải trong ±10 %) | Vòng dùng (cần ≥ 30) | Kết luận |
 |---|---|---:|---|---:|---|
 | P4, `encode_ns` | +5,98 %, +5,29..+6,43 % | +10 % | −0,12 %, −0,36..+0,10 % | 36 | **ĐẠT** |
