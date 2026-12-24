@@ -128,7 +128,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:233`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 54
+- Test đơn vị trong module (`#[test]`): 55
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
@@ -468,7 +468,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/clip_ref.rs` (test-only): Tham chiếu CPU của clip bo góc (WP-CLIP c0, `changes/WP-CLIP.md` 3.2, 3.3; chỉ test, không thuộc API, không gọi mã vẽ của engine).
   - `src/graphics/clip_ref/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/effect.rs`: Tham số hiệu ứng vẽ (ADR 0019 mục 4): hiện có bóng giải tích của hình chữ nhật ([`BoxShadow`]), gắn vào hình bằng `RectPrimitive::with_shadow` (bóng ngoài, CSS `box-shadow`) và `RectPrimitive::with_inner_shadow` (bóng trong, CSS `inset`). Bộ lọc nội dung của lớp (`Effect`: `Blur`, `DropShadow`, WP-BLUR) chưa công khai: mới có kiểu dữ liệu và luật danh sách.
-  - `src/graphics/effect/entry.rs`: Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện chỉ có [`BackdropFilter`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
+  - `src/graphics/effect/entry.rs`: Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện có [`BackdropFilter`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
   - `src/graphics/glass_ref.rs` (test-only): Tham chiếu CPU của vật liệu kính (WP-GLASS `gl1`, `changes/WP-GLASS.md` A.3, C.6–C.8; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch và ADR 0019 (QĐ-3, QĐ-5, QĐ-6).
   - `src/graphics/glass_ref/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/golden_cpu.rs` (test-only): Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU. Ảnh gradient đã là đích của bộ vẽ GPU (`tests/offscreen/paint.rs` dựng lại tám ô bằng `RectPrimitive::with_paint`); ảnh path chờ phần GPU của E5.4. Test này khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
@@ -495,7 +495,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - mod: `effect` [L3](../crates/macon-engine/src/graphics/mod.rs#L3), `gradient` [L4](../crates/macon-engine/src/graphics/mod.rs#L4), `image` [L5](../crates/macon-engine/src/graphics/mod.rs#L5), `msaa` [L6](../crates/macon-engine/src/graphics/mod.rs#L6), `path` [L7](../crates/macon-engine/src/graphics/mod.rs#L7), `texture` [L11](../crates/macon-engine/src/graphics/mod.rs#L11)
 - Phương thức (`impl Type`):
   - `BoxShadow` (`src/graphics/effect.rs:99`): `new` L101, `css` L112, `with_spread` L124
-  - `BackdropFilter` (`src/graphics/effect/entry.rs:63`): `new` L65, `css` L79, `with_saturation` L85, `with_brightness` L92, `with_tint` L99, `with_fallback` L106, `effective_fallback` L112
+  - `BackdropFilter` (`src/graphics/effect/entry.rs:64`): `new` L66, `css` L80, `glass` L86, `with_noise` L96, `with_highlight` L103, `with_saturation` L110, `with_brightness` L117, `with_tint` L124, `with_fallback` L131, `effective_fallback` L137
+  - `Noise` (`src/graphics/effect/entry.rs:166`): `new` L168, `with_seed` L174
   - `GradientStop` (`src/graphics/gradient.rs:45`): `new` L47
   - `LinearGradient` (`src/graphics/gradient.rs:193`): `new` L196, `start` L222, `end` L227, `stops` L232, `spread` L237, `interpolation` L242, `sample` L261
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
@@ -505,10 +506,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Path` (`src/graphics/path.rs:403`): `segment_count` L405
   - `StrokeStyle` (`src/graphics/path.rs:902`): `new` L906, `with_join` L922, `with_cap` L929, `with_miter_limit` L935
 - `impl Trait for Type`:
-  - `From<Blur> for Effect` (`src/graphics/effect.rs:211`): `from`
-  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:217`): `from`
-  - `From<Effect> for EffectEntry` (`src/graphics/effect/entry.rs:168`): `from`
-  - `From<BackdropFilter> for EffectEntry` (`src/graphics/effect/entry.rs:174`): `from`
+  - `From<Blur> for Effect` (`src/graphics/effect.rs:213`): `from`
+  - `From<DropShadow> for Effect` (`src/graphics/effect.rs:219`): `from`
+  - `From<Effect> for EffectEntry` (`src/graphics/effect/entry.rs:231`): `from`
+  - `From<BackdropFilter> for EffectEntry` (`src/graphics/effect/entry.rs:237`): `from`
+  - `From<Noise> for EffectEntry` (`src/graphics/effect/entry.rs:243`): `from`
   - `From<Color> for Paint` (`src/graphics/gradient.rs:369`): `from`
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
@@ -523,7 +525,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 348
+- Test đơn vị trong module (`#[test]`): 351
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 12 test)

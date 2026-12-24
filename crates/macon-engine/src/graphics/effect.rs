@@ -140,6 +140,8 @@ impl BoxShadow {
 
 mod entry;
 
+#[cfg(test)]
+pub(crate) use entry::Noise;
 pub(crate) use entry::{BackdropFilter, EffectEntry, EffectList};
 
 /// Số bộ lọc nội dung tối đa trong danh sách hiệu ứng của một lớp (ADR 0019 QĐ-6, đề xuất Q17). `Backdrop` và
@@ -306,8 +308,7 @@ pub(crate) enum EffectKind {
     /// Ma trận màu (WP-GLASS).
     #[cfg_attr(not(test), allow(dead_code))]
     ColorMatrix,
-    /// Hạt (WP-GLASS).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`entry::Noise`], chưa ở [`Effect`].
     Noise,
     /// Khúc xạ (WP-REFRACT).
     #[cfg_attr(not(test), allow(dead_code))]

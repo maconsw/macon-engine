@@ -1,8 +1,9 @@
 //! Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công
-//! khai, hiện chỉ có [`BackdropFilter`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng
+//! khai, hiện có [`BackdropFilter`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng
 //! chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].
 //!
-//! Chỉ là dữ liệu: bộ vẽ chưa đọc `BackdropFilter`.
+//! Chỉ là dữ liệu: bộ vẽ chưa đọc `BackdropFilter` hay `Noise`. `ColorMatrix` (WP-GLASS `gl2`) chưa có: trần hệ số của nó
+//! (Q-G12) còn chờ bổ sung ADR 0019 QĐ-6.
 
 // Tới bk5 chỉ test dựng và đọc.
 #![cfg_attr(not(test), allow(dead_code))]
@@ -80,6 +81,30 @@ impl BackdropFilter {
         Self::new(radius)
     }
 
+    /// Vật liệu kính phủ `tint` (ADR 0019 4.4). Không gồm bóng ngoài. Các số có thể đổi giữa các bản 0.x (Q-G4: chủ dự án
+    /// chốt khi xem ảnh); cần hình ổn định thì đặt từng tham số.
+    pub fn glass(tint: Color) -> Self {
+        Self::new(20.0)
+            .with_saturation(1.8)
+            .with_tint(tint)
+            .with_noise(0.03)
+            .with_highlight(0.35)
+    }
+
+    /// Đặt biên độ hạt.
+    #[must_use]
+    pub fn with_noise(mut self, amount: f32) -> Self {
+        self.noise = amount;
+        self.effective()
+    }
+
+    /// Đặt độ sáng viền.
+    #[must_use]
+    pub fn with_highlight(mut self, amount: f32) -> Self {
+        self.highlight = amount;
+        self.effective()
+    }
+
     /// Đặt hệ số bão hoà.
     #[must_use]
     pub fn with_saturation(mut self, saturation: f32) -> Self {
@@ -127,14 +152,49 @@ impl BackdropFilter {
     }
 }
 
-/// Một phần tử của danh sách hiệu ứng lưu trong lớp. Dựng bằng `From`, không gọi tên biến thể: `gl6` dời `Backdrop` vào
-/// [`Effect`] mà người gọi không phải sửa.
+/// Hạt đơn sắc cộng vào nội dung của lớp theo alpha, alpha không đổi (ADR 0019 QĐ-6). Mẫu hạt neo theo góc lớp và chỉ
+/// phụ thuộc `seed`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) struct Noise {
+    /// Biên độ, tuyến tính, trong `[0, 1]`; NaN ⇒ 0.
+    pub amount: f32,
+    /// Hạt giống của mẫu.
+    pub seed: u32,
+}
+
+impl Noise {
+    /// Hạt biên độ `amount`, `seed` 0.
+    pub fn new(amount: f32) -> Self {
+        Self { amount, seed: 0 }.effective()
+    }
+
+    /// Đặt hạt giống.
+    #[must_use]
+    pub fn with_seed(mut self, seed: u32) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Bản đã kẹp, như [`BackdropFilter::effective`].
+    fn effective(self) -> Self {
+        Self {
+            amount: clamp_unit(self.amount),
+            seed: self.seed,
+        }
+    }
+}
+
+/// Một phần tử của danh sách hiệu ứng lưu trong lớp. Dựng bằng `From`, không gọi tên biến thể: `gl6` dời các loại
+/// chưa công khai vào [`Effect`] mà người gọi không phải sửa.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum EffectEntry {
     /// Hiệu ứng thuộc danh sách công khai.
     Effect(Effect),
     /// Bộ lọc nền.
     Backdrop(BackdropFilter),
+    /// Hạt trên nội dung.
+    Noise(Noise),
 }
 
 impl EffectEntry {
@@ -143,6 +203,7 @@ impl EffectEntry {
         match self {
             Self::Effect(effect) => Self::Effect(effect.effective()),
             Self::Backdrop(filter) => Self::Backdrop(filter.effective()),
+            Self::Noise(noise) => Self::Noise(noise.effective()),
         }
     }
 
@@ -151,6 +212,7 @@ impl EffectEntry {
         match self {
             Self::Effect(effect) => effect.kind(),
             Self::Backdrop(_) => EffectKind::Backdrop,
+            Self::Noise(_) => EffectKind::Noise,
         }
     }
 
@@ -161,6 +223,7 @@ impl EffectEntry {
             Self::Backdrop(filter) => std::iter::once(filter.tint)
                 .chain(filter.fallback)
                 .all(|c| [c.r, c.g, c.b, c.a].iter().all(|v| v.is_finite())),
+            Self::Noise(_) => true,
         }
     }
 }
@@ -174,6 +237,12 @@ impl From<Effect> for EffectEntry {
 impl From<BackdropFilter> for EffectEntry {
     fn from(filter: BackdropFilter) -> Self {
         Self::Backdrop(filter)
+    }
+}
+
+impl From<Noise> for EffectEntry {
+    fn from(noise: Noise) -> Self {
+        Self::Noise(noise)
     }
 }
 
@@ -191,7 +260,7 @@ impl EffectList {
     pub(crate) fn new(entries: Vec<EffectEntry>) -> Self {
         let public = entries.iter().filter_map(|entry| match entry {
             EffectEntry::Effect(effect) => Some(*effect),
-            EffectEntry::Backdrop(_) => None,
+            EffectEntry::Backdrop(_) | EffectEntry::Noise(_) => None,
         });
         Self {
             public: public.collect(),
@@ -271,5 +340,63 @@ mod tests {
             assigned.fallback = Some(c);
             assert_eq!(assigned.effective_fallback(), opaque(C), "gán {alpha}");
         }
+    }
+
+    /// Biên độ hạt và viền: NaN thành 0, kẹp `[0, 1]`, ở mọi cửa vào; `seed` giữ nguyên.
+    #[test]
+    fn noise_ctor_clamps() {
+        let base = BackdropFilter::new(8.0);
+        for (raw, want) in [
+            (f32::NAN, 0.0),
+            (-1.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::INFINITY, 1.0),
+            (2.0, 1.0),
+            (0.03, 0.03),
+        ] {
+            assert_eq!(
+                Noise::new(raw),
+                Noise {
+                    amount: want,
+                    seed: 0
+                },
+                "{raw}"
+            );
+            let noise = Noise::new(0.5).with_seed(7);
+            assert_eq!(noise.seed, 7);
+            let mut direct = noise;
+            direct.amount = raw;
+            let stored = EffectEntry::from(direct).effective();
+            assert_eq!(
+                stored,
+                EffectEntry::Noise(Noise {
+                    amount: want,
+                    seed: 7
+                })
+            );
+            assert_eq!(stored.kind(), EffectKind::Noise);
+            assert_eq!(base.with_noise(raw).noise, want, "hạt {raw}");
+            assert_eq!(base.with_highlight(raw).highlight, want, "viền {raw}");
+        }
+        assert_eq!(base.with_noise(0.5).highlight, 0.0);
+        assert_eq!(base.with_highlight(0.5).noise, 0.0);
+    }
+
+    /// Số của preset (ADR 0019 4.4, Q-G4); mọi thứ khác như `new`.
+    #[test]
+    fn glass_preset_values() {
+        let g = BackdropFilter::glass(T2);
+        assert_eq!([g.sigma, g.saturation, g.brightness], [20.0, 1.8, 1.0]);
+        assert_eq!([g.noise, g.highlight], [0.03, 0.35]);
+        assert_eq!((g.tint, g.fallback), (T2, None));
+    }
+
+    /// X1 (i) cho `glass`: màu lùi theo `tint` đặt sau.
+    #[test]
+    fn glass_fallback_follows_tint() {
+        let g = BackdropFilter::glass(T1);
+        assert_eq!(g.effective_fallback(), opaque(T1));
+        assert_eq!(g.with_tint(T2).effective_fallback(), opaque(T2));
+        assert_eq!(g.with_tint(T2), BackdropFilter::glass(T2));
     }
 }

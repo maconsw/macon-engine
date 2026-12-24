@@ -1211,7 +1211,7 @@
             "tests": 4
           }
         ],
-        "unit": 54
+        "unit": 55
       },
       "used_by": [
         "damage",
@@ -6930,7 +6930,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện chỉ có [`BackdropFilter`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].",
+          "doc": "Danh sách hiệu ứng NỘI BỘ của lớp (WP-BACKDROP 3.1): [`EffectEntry`] gồm mọi [`Effect`] cộng các hiệu ứng chưa công khai, hiện có [`BackdropFilter`] và [`Noise`]. Rust không cho một biến thể của enum công khai visibility riêng, nên hiệu ứng chưa vẽ được nằm ở đây tới bước công khai của nó (`gl6`), không nằm trong [`Effect`].",
           "doc_items": [],
           "path": "src/graphics/effect/entry.rs"
         },
@@ -7121,47 +7121,65 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 63,
+          "line": 64,
           "methods": [
             {
               "class": "production",
-              "line": 65,
+              "line": 66,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 79,
+              "line": 80,
               "name": "css",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 85,
+              "line": 86,
+              "name": "glass",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 96,
+              "name": "with_noise",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 103,
+              "name": "with_highlight",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 110,
               "name": "with_saturation",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 92,
+              "line": 117,
               "name": "with_brightness",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 99,
+              "line": 124,
               "name": "with_tint",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 106,
+              "line": 131,
               "name": "with_fallback",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 112,
+              "line": 137,
               "name": "effective_fallback",
               "vis": "pub"
             }
@@ -7169,6 +7187,28 @@
           "path": "src/graphics/effect/entry.rs",
           "trait": null,
           "type": "BackdropFilter"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 166,
+          "methods": [
+            {
+              "class": "production",
+              "line": 168,
+              "name": "new",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 174,
+              "name": "with_seed",
+              "vis": "pub"
+            }
+          ],
+          "path": "src/graphics/effect/entry.rs",
+          "trait": null,
+          "type": "Noise"
         },
         {
           "class": "production",
@@ -7457,11 +7497,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 211,
+          "line": 213,
           "methods": [
             {
               "class": "production",
-              "line": 212,
+              "line": 214,
               "name": "from",
               "vis": ""
             }
@@ -7473,11 +7513,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 217,
+          "line": 219,
           "methods": [
             {
               "class": "production",
-              "line": 218,
+              "line": 220,
               "name": "from",
               "vis": ""
             }
@@ -7489,11 +7529,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 168,
+          "line": 231,
           "methods": [
             {
               "class": "production",
-              "line": 169,
+              "line": 232,
               "name": "from",
               "vis": ""
             }
@@ -7505,17 +7545,33 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 174,
+          "line": 237,
           "methods": [
             {
               "class": "production",
-              "line": 175,
+              "line": 238,
               "name": "from",
               "vis": ""
             }
           ],
           "path": "src/graphics/effect/entry.rs",
           "trait": "From<BackdropFilter>",
+          "type": "EffectEntry"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 243,
+          "methods": [
+            {
+              "class": "production",
+              "line": 244,
+              "name": "from",
+              "vis": ""
+            }
+          ],
+          "path": "src/graphics/effect/entry.rs",
+          "trait": "From<Noise>",
           "type": "EffectEntry"
         },
         {
@@ -7747,7 +7803,7 @@
             "tests": 5
           }
         ],
-        "unit": 348
+        "unit": 351
       },
       "used_by": [
         "damage",
@@ -14155,7 +14211,7 @@
       ]
     }
   ],
-  "src_tests": 1834,
+  "src_tests": 1838,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

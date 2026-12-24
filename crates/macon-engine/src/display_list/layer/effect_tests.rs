@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::{
     BackdropFilter, Blur, DropShadow, Effect, EffectEntry, EffectList, MAX_EFFECT_SIGMA_DP,
-    MAX_EFFECTS_PER_LAYER,
+    MAX_EFFECTS_PER_LAYER, Noise,
 };
 
 const RED: Color = Color::new(1.0, 0.0, 0.0, 0.5);
@@ -269,6 +269,25 @@ fn with_effect_entries_forces_fallback_alpha() {
         assert_eq!([stored.noise, stored.highlight], [0.0, 1.0]);
         assert_eq!(l, l.clone());
     }
+}
+
+/// `Noise` nằm trong danh sách nội bộ, không lộ ở `effects()`, tính vào trần bộ lọc nội dung (WP-GLASS `gl2`).
+#[test]
+fn with_effect_entries_accepts_noise() {
+    let grain = |amount: f32| EffectEntry::from(Noise::new(amount).with_seed(3));
+    let l = layer()
+        .with_effect_entries([grain(9.0), blur(1.0).into()])
+        .expect("hạt không cần hình");
+    assert_eq!(l.effect_entries(), [grain(1.0), blur(1.0).into()]);
+    assert_eq!(l.effects(), [blur(1.0)]);
+    assert_eq!(l.backdrop(), None);
+    let full = vec![grain(0.5); MAX_EFFECTS_PER_LAYER];
+    let with = |more: EffectEntry| {
+        let entries = full.iter().copied().chain([more]);
+        shaped().with_effect_entries(entries)
+    };
+    assert!(with(BackdropFilter::new(1.0).into()).is_ok());
+    assert!(matches!(with(grain(0.5)), Err(Error::InvalidEffect(_))));
 }
 
 /// WP-BACKDROP 3.1, bảng `effect_ram` mốc `bk2` (cận đăng ký trước, không nới ở đây): cỡ kiểu và byte cấp cho danh sách
