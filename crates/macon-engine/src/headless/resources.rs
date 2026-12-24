@@ -252,7 +252,8 @@ impl HeadlessResources {
         if let Some(budget) = self.budget {
             created.set_budget(budget);
         }
-        // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
+        // Như cửa sổ về ngân sách công: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5). Chỉ vậy:
+        // primitive bị bỏ vì ngân sách làm `headless::run` trả `Err(Budget)`, cửa sổ thì bỏ, đếm và vẫn present.
         created.use_window_path_budget();
         Ok(created)
     }
