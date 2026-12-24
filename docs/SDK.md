@@ -897,7 +897,16 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Đổi cỡ từ tám hướng, ở tỉ lệ 100 % và 150 %; con trỏ trở lại đúng hình khi rời mép; đổi cỡ xong nhấn lại ngay tại chỗ.
   - Kéo thanh cuộn giả ở mép phải khi chưa phóng to.
   - Nhấp đúp; phóng to, thu nhỏ rồi mở lại: biểu tượng đúng, console không có `MaximizedChanged` thừa.
-  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở. Với menu do ứng dụng mở (issue #297): hẹn giờ và hoạt ảnh của ứng dụng vẫn chạy trong lúc menu hiện; chọn từng mục vẫn có tác dụng. Hẹn giờ gọi `exit` (issue #330) lúc đang mở menu do ứng dụng mở, lúc đang mở menu Alt+Space và lúc đang kéo cửa sổ: menu đóng, ứng dụng thoát ngay. Hẹn giờ gọi `show_menu` lúc đang mở menu Alt+Space hoặc đang kéo: không có menu nào bật ra sau đó.
+  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở. Với menu do ứng dụng mở (issue #297): hẹn giờ và hoạt ảnh của ứng dụng vẫn chạy trong lúc menu hiện; chọn từng mục vẫn có tác dụng. Issue #330: làm theo các bước dưới đây.
+  - Phím E và M của ví dụ đặt một hẹn 5 giây, hết hẹn thì ứng dụng gọi `exit` (E) hoặc `show_menu` (M). Console đếm đều từng giây, kể cả khi menu đang mở hoặc đang giữ chuột kéo.
+  - Trước mỗi lần nhấn: tắt bộ gõ tiếng Việt, bấm vào cửa sổ ví dụ; nhấn xong phải thấy console in `Exit sau 5 giây` hoặc `Menu sau 5 giây` rồi mới làm tiếp.
+  - "Thanh tiêu đề" là thanh do ví dụ tự vẽ ở đầu cửa sổ; nhấp phải hoặc kéo ở thân cửa sổ thì không có tác dụng.
+  1. Nhấn E, nhấp phải thanh tiêu đề: giây thứ năm menu đóng và ứng dụng thoát.
+  2. Chạy lại, nhấn E, nhấn Alt+Space: giây thứ năm menu đóng và ứng dụng thoát.
+  3. Chạy lại, nhấn E, giữ chuột kéo thanh tiêu đề: giây thứ năm ngừng kéo và ứng dụng thoát.
+  4. Chạy lại, nhấn M, nhấn Alt+Space, đợi quá năm giây rồi đóng menu: không có menu thứ hai bật ra.
+  5. Nhấn M, giữ chuột kéo thanh tiêu đề quá năm giây rồi thả: không có menu nào bật ra.
+  6. Đối chứng: nhấn M rồi không làm gì: giây thứ năm menu mở giữa cửa sổ.
   - Hai màn hình khác tỉ lệ; thanh tác vụ tự ẩn khi phóng to.
 
 ## 10. Ví dụ chạy được
