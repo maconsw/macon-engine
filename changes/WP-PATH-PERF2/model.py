@@ -2564,7 +2564,8 @@ def sq10_levels(need):
 
 
 def sq10_forecast(prims):
-    """Đếm S-Q10 của một cảnh bằng mô hình nhận chỗ (issue #205 mục 3): một mức là hồi quy khi có primitive HEAD bỏ mà
+    """Đếm theo thước S-Q10 cho một cảnh (hai ca hiệu ứng nằm ngoài tập cảnh, Q-F12) bằng mô hình nhận chỗ
+    (issue #205 mục 3): một mức là hồi quy khi có primitive HEAD bỏ mà
     main vẽ, là lợi ích khi có primitive main bỏ mà HEAD vẽ; một mức có thể là cả hai (không bù trừ). Hiệu ứng (gradient
     lùi, bóng bỏ) không tính. Trả (nhu cầu đủ của main, N, R, B, mức vừa R vừa B, mức main `Ok` mà HEAD `Err`)."""
     def lost(layer):
@@ -4299,7 +4300,8 @@ def main():
     if not (offenders == () and caught == total > 0 and behaviour is not None):
         errs.append("A.9 vòng đời ca (fix11): có ca gọi begin hay gán ngân sách ngoài a9_begin_frame, phép kiểm tĩnh bỏ "
                     "sót đột biến mã, hay đột biến budget_after_begin không đỏ bằng hành vi")
-    # S-Q10 (issue #205 mục 3): hai ca "sát ngân sách" vượt ngưỡng (1) 1 % ngay ở mô hình, và có mức vừa R vừa B (Q-F12).
+    # S-Q10 (issue #205 mục 3): hai ca "sát ngân sách" vượt 1 % ngay ở mô hình, và có mức vừa R vừa B. Đó là lý do Q-F12
+    # (đã quyết 2026-12-24) bỏ chúng khỏi tập cảnh S-Q10; R/B/N của chúng báo riêng, không tính ngưỡng.
     if not all(100 * reg[f"a7.sq10.{k}"][2] > reg[f"a7.sq10.{k}"][1] and reg[f"a7.sq10.{k}"][4] > 0 for k in EFFECT_CASES):
         errs.append("A.7 dự báo S-Q10: ca sát ngân sách phải vượt 1 % và có mức vừa R vừa B (8.2, Q-F12)")
     strays, caught, total = reg["a9.budget_ast"]

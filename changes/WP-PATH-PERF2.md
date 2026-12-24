@@ -44,7 +44,7 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
 - **Mọi mục mới là `pub(crate)`.** Chỗ nào cần API công khai hay đổi hợp đồng công khai (giá trị bộ đếm công khai, nghĩa
   của `ResourceBudget`, hành vi của `headless::run`) đều nêu thành câu hỏi cho chủ dự án ở 8.2, không tự quyết. Chủ dự án
   đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); ADR cho kho GPU: đã quyết và đã merge (C-F1); điều còn chờ
-  chủ dự án là Q-F11 và Q-F12 (8.2), không tự quyết.
+  chủ dự án là Q-F11 (8.2), không tự quyết. Q-F12 đã quyết 2026-12-24 (Opus theo ủy quyền, 8.2).
 - **Ngoài phạm vi** (issue #175 có nêu, nhưng không thuộc năm hướng của đề bài): hai hàng CPU `render` `Off`/`Auto` "chưa
   đủ dữ liệu" (đang đo lại theo b9; số GPU thật là #116); `ns/u` của lần lặp chậm nhất 1,01–1,08 (đã báo ở b9, quy tắc D-4
   dùng trung vị); mọi số RTX (#116); chạy trên trình duyệt.
@@ -1206,7 +1206,7 @@ kiện mở lại theo dõi ở #241), nên f2..f5 đang chờ. Quyết định 
 
 | Bước | Bắt đầu khi | Lý do |
 |---|---|---|
-| f0 | #171 (kit b9) đã merge **và** home1 yên **và** Q-F10 đã quyết (có: A, 2026-12-21; kỳ vọng ca "gradient sát ngân sách" và "bóng sát ngân sách" của 6.2 theo A) | chỉ tài liệu và kit đo; không đổi `crates/*/src` |
+| f0 | #171 (kit b9) đã merge **và** home1 yên **và** Q-F10 đã quyết (có: A, 2026-12-21; kỳ vọng ca "gradient sát ngân sách" và "bóng sát ngân sách" của 6.2 theo A) **và** Q-F12 đã quyết (có: 2026-12-24; tập S-Q10 đăng ký 53 cảnh, không có hai ca đó) | chỉ tài liệu và kit đo; không đổi `crates/*/src` |
 | f1 | ngay (độc lập); Q-F2 = (a) đã có (2026-12-21) | chỉ tài liệu và một test khẳng định hành vi có sẵn |
 | ghim lại B | WP-LAYER b4 đã merge; làm xong trước commit sản phẩm đầu tiên của f2, f3, f5 | B1 của 6.2 "Lịch ghim cây B": A/B chỉ đo PERF2, không lẫn WP-LAYER |
 | f2 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** đã ghim lại B **và** Q-F3 duyệt (có, 2026-12-21) | đổi hành vi: path hôm nay bị từ chối nay vẽ được |
@@ -1575,11 +1575,16 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   - **Đặc tả S-Q10: điều kiện mở WP "ưu tiên primitive trước hiệu ứng trang trí" (QC 3).** Đây là đặc tả **duy nhất**
     (issue #205 mục 3): nó chép quyết định của chủ dự án 2026-12-21 (PR #193, bình luận 7916548559) và thay đề xuất cũ của
     kế hoạch (đếm `main` `Ok` → HEAD `Err(Budget)`, đăng ký ở f0). Ngưỡng không đổi so với quyết định.
-    - **Cảnh, ghim ở đây, trước f0** (55 cảnh, mỗi cảnh một lần; `Msaa::Off`, scale 1x, khung 1 của một
-      `OffscreenRenderer` mới): ba ô paint `path_*` #9–#11; hai ca "gradient sát ngân sách" và "bóng sát ngân sách" của
-      6.2 (list, không phải mức ngân sách của 6.2); 50 ca đầu theo `index` tăng dần của bộ sinh b7
-      (`offscreen/path_tests/random/generator.rs`, `generate`; `SEED` = `0x5eed_b007_0064_2000` ở `offscreen/path_tests/random.rs:63`; scale 1x) có ít nhất một
-      lớp với `paint` là gradient (bộ sinh này không sinh bóng). Kit in danh sách `index` ở commit đăng ký f0.
+    - **Cảnh, ghim ở đây, trước f0** (53 cảnh, mỗi cảnh một lần; `Msaa::Off`, scale 1x, khung 1 của một
+      `OffscreenRenderer` mới): ba ô paint `path_*` #9–#11; 50 ca đầu theo `index` tăng dần của bộ sinh b7
+      (`generate` ở `offscreen/path_tests/random/generator.rs`, `SEED` = `0x5eed_b007_0064_2000` ở
+      `offscreen/path_tests/random.rs:63`, scale 1x) có ít nhất một lớp với `paint` là gradient. Kit in danh sách `index`
+      ở commit đăng ký f0.
+    - **Ngoài tập cảnh** (Q-F12): hai ca "gradient sát ngân sách" và "bóng sát ngân sách" vẫn bắt buộc ở 6.2 và ở test
+      f3 (`a_kept_gradient_can_drop_a_later_primitive`, `a_kept_shadow_can_drop_a_later_primitive`); `R`/`B`/`N` của hai
+      ca báo riêng, **không** tính vào ngưỡng 1 % hay 10 %.
+    - **S-Q10 không phủ bóng** (bộ sinh b7 không sinh bóng, ba ô `path_*` cũng không): hồi quy do giữ bóng dựa vào ca
+      bóng của 6.2 (và test f3) và điều kiện mở (3).
     - **Mức ngân sách, ghim ở đây, trước f0**: `H + ⌊k·D/127⌋`, `k` = 0..127, bỏ mức trùng. `H` = phần giữ, `D` = byte
       instance để `main` vẽ đủ cảnh (gồm hiệu ứng), cả hai đọc ở cây B, tất định; cùng giá trị ngân sách ở hai cây. Kit ghi `H`, `D`,
       danh sách mức vào commit đăng ký trước lượt quét đầu tiên; ghim lại cây B (6.2) thì chỉ tính lại `H`, `D` theo cùng
@@ -1600,13 +1605,12 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
       một lượt ở f7, kết quả ghi mục 9; chạm ngưỡng thì PM báo chủ dự án, không tự sửa trong WP này. Đây chỉ là
       ngưỡng mở WP, không miễn correctness, hard cap hay golden.
     - **Dự báo của mô hình** (A.7, chưa phải số đo): "gradient sát ngân sách" `R` = 12, `B` = 16, `N` = 128; "bóng sát ngân
-      sách" `R` = 10, `B` = 18, `N` = 128. Hai cảnh này được dựng để chạm hệ quả I-F10 (d), nên điều kiện (1) gần như chắc chắn
-      đạt với tập đã ghim: xem Q-F12.
-- **Q-F12** (mở 2026-12-22, issue #205 mục 3; **chưa quyết, chờ chủ dự án; không chặn f0**). Theo dự báo trên, hai ca "sát ngân
-  sách" vượt ngưỡng 1 % ngay từ thiết kế (9,4 % và 7,8 % số mức), nên S-Q10 sẽ đòi mở WP "ưu tiên primitive" bất kể 53 cảnh còn
-  lại. Giữ tập cảnh này (và chấp nhận WP đó gần như chắc chắn mở), hay bỏ hai ca đó khỏi S-Q10 (chúng vẫn là ca khẳng
-  định của 6.2)? **Khuyến nghị: bỏ hai ca đó khỏi S-Q10**, vì ngưỡng khi đó mới phân biệt được cảnh thường với ca dựng sẵn.
-  Kế hoạch không tự đổi: tập đã ghim là đủ 55 cảnh; chỉ đổi được nếu chủ dự án trả lời **trước** commit đăng ký f0.
+      sách" `R` = 10, `B` = 18, `N` = 128. Hai cảnh này được dựng để chạm hệ quả I-F10 (d), nên nằm ngoài tập cảnh (Q-F12).
+- **Q-F12** (mở 2026-12-22, issue #205 mục 3; **đã quyết 2026-12-24**: Opus quyết theo ủy quyền của chủ dự án) **Bỏ hai
+  ca "sát ngân sách" khỏi S-Q10 trước f0** (55 → 53 cảnh). Lý do: theo dự báo trên, hai ca vượt ngưỡng 1 % ngay từ thiết
+  kế (9,4 % và 7,8 % số mức), nên S-Q10 sẽ đòi mở WP "ưu tiên primitive" bất kể 53 cảnh còn lại; bỏ chúng thì ngưỡng
+  mới phân biệt được cảnh thường với ca dựng sẵn. Hai ca vẫn bắt buộc ở 6.2 và test f3, `R`/`B`/`N` báo riêng, không tính
+  vào ngưỡng; ngưỡng 1 % và 10 % giữ nguyên. Hệ quả: S-Q10 không phủ bóng, hồi quy bóng dựa vào 6.2 và điều kiện mở (3).
 - **Duyệt hướng fix8 và điều kiện chặn của f4** (chủ dự án 2026-12-21, cùng bình luận 7916548559; ghi ở fix11, chỉ sao
   chép). Duyệt hướng fix8: lượt `Path` logic thực sự vẽ (không dùng độ dài buffer chung); pipeline/binding theo
   `PathDraw`; byte vật lý theo buffer. f4 **CHẶN** nếu thiếu: hai test f4 đã ghi; kiểm `Off`/`X4`/`Auto` ở khung trước
