@@ -1,7 +1,6 @@
 //! Pass 3D trên adapter phần mềm so với bộ vẽ chuẩn ở CPU. Dung sai: `graphics::scene3d_ref`, phần "So với GPU".
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use glam::{Mat4, Vec3};
 
@@ -16,6 +15,7 @@ use crate::graphics::scene3d::MeshData;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::resource::{GpuHealth, ResourceBudget};
+use crate::time::Instant;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (TARGET.width, TARGET.height);
