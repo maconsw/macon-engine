@@ -18,8 +18,8 @@ ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow
 **Trạng thái (2026-12-22): đang triển khai; mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
 Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
 Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
-vẽ), bl3 và bl4 (PR #324, 11.3): `Effect` còn `pub(crate)`, chưa khung thật nào vẽ blur. Phần encode của
-bl5, bl6 không cần lớp đã có (11.6); phần còn lại chờ `L-b4` merge (11.4).** Điều kiện bắt đầu implementation:
+vẽ), bl3 và bl4 (PR #324, 11.3), phần encode của bl5 và bl6 (PR #386, 11.6): `Effect` còn `pub(crate)`. bl5 (11.7) nằm trên
+nhánh xếp sau PR #379 (`L-b4`), chưa merge.** Điều kiện bắt đầu implementation:
 5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
 ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
@@ -663,7 +663,7 @@ toán `f64` (G-B1); cổng GPU là khoảng (G-B2); lệch GPU so lý tưởng c
 | Cổng | Đối tượng | Tiêu chí | Ở đâu |
 |---|---|---|---|
 | **G-B1** | Thuật toán `f64` của P-B (CPU, không lượng tử trung gian) so lý tưởng `f64` (Gaussian **rời rạc** lấy mẫu trên lưới pixel ở độ phân giải đầy đủ, nhân cắt 6σ, chuẩn hoá; không hạ mẫu), ảnh cuối ghép trên nền, mã sRGB 8 bit | Q4 nguyên văn: `d = 1` max ≤ 3; `d > 1` max ≤ 8 **và** trung bình ≤ 1 (mã) | `bl1`, CPU, CI |
-| **G-B2** | Ảnh GPU (llvmpipe) | Mọi pixel-kênh trong khoảng `[lo, hi]` của mô hình 8 bit (`ε_q` của `L-b0`, kênh alpha nếu đo được riêng) | `bl5`, `bl6`, `bl12`, GPU |
+| **G-B2** | Ảnh GPU (llvmpipe) | Mọi pixel-kênh trong khoảng `[lo, hi]` của mô hình 8 bit: ghi `*Srgb` sai tới 0,2 mã ngoài làm tròn, đọc sai tới 0,35 mã, mã 0 và 255 đọc đúng (quyết 2026-12-24, issue #325; 11.7). `adapter_srgb_error_within_model` canh hai hằng trên chính adapter của cổng | `bl5`, `bl6`, `bl12`, GPU |
 | **ĐO-B3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã), mỗi cảnh; không cổng | `bl5`, `bl6`, báo trong PR |
 | **G-B4** | Ảnh thuật toán `f64` lượng tử (CPU) của mỗi cảnh golden | sha256 ghim trong test; đổi `blur_ref` mà đổi ảnh ⇒ đỏ, PM duyệt ảnh mới (PNG ghi ra `target/`, không commit). Ghim sha256 có thể lệch giữa OS (`powf`, `exp`; ghi chú thực thi `bl1` (3)). **Quyết định của PM (2026-12-21):** (i) Q-B5 do chủ dự án quyết 2026-12-20 GIỮ NGUYÊN: không commit PNG, ghim sha256, PNG ra `target/`; (ii) PM chấp nhận dời GIAO G-B4 sang bl5 vì cảnh golden (bảy σ x ba cặp màu trên T 2D) chỉ được định nghĩa cùng test GPU của bl5; cổng KHÔNG bị bỏ: bl5 không được merge nếu thiếu G-B4; (iii) PM chọn phương án (a): ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới `1e-9` mã; cảnh nào không qua khẳng định đó mới dùng (b) (dung sai 1 mã như `golden_cpu`), và phải được ghi rõ từng cảnh. | `bl5` (dời từ `bl1`: cảnh golden định nghĩa ở `bl5`; `bl5` không merge nếu thiếu G-B4) |
 
@@ -676,7 +676,7 @@ toán `f64` (G-B1); cổng GPU là khoảng (G-B2); lệch GPU so lý tưởng c
   (C-B2).
 - **Bậc hạ** (không thuộc Q4, chỉ biết chất lượng): σ 4 px ép `d = 8` lệch max 29 (đỏ/trắng) và 38 (đen/trắng); σ 1 px ép
   `d = 8` lệch max 111 (đỏ/trắng) và 134 (đen/trắng) (C-B6).
-- **Bề rộng khoảng G-B2** (`ε_q = 0,4`): đỏ/trắng max 11 (σ 12 px, `d = 2`); đen/trắng max 22 (σ 4 và 8 px, `d = 1`);
+- **Bề rộng khoảng G-B2** (mô hình cũ `ε_q = 0,4`, đọc chính xác; số của mô hình đang dùng ở 11.7): đỏ/trắng max 11 (σ 12 px, `d = 2`); đen/trắng max 22 (σ 4 và 8 px, `d = 1`);
   trắng/đen max 3. Lý tưởng ngoài khoảng: đỏ/trắng tối đa 1 mã; đen/trắng tối đa 2 mã (1,56 % pixel-kênh ở σ 4 px);
   trắng/đen tối đa 1 mã (0,03 %). Vì vậy lý tưởng **không** thể là cổng GPU ≤ 3/255 được chứng minh trước (C-B3): ảnh
   GPU hợp lệ có thể ở bất kỳ đâu trong khoảng rộng 22 mã.
@@ -739,7 +739,7 @@ không có mô hình script; còn lại xác nhận ở `bl13`. Kết quả từ
 | PB-6 | `reach = ⌈3σ_px⌉` | `blur_reach_table`, `blur_clip_cut_matches_unclipped` |
 | PB-7 | Lề chuỗi lấy max thay tổng | X14 (a) |
 | PB-8 | Đổi dấu `dx`/`dy` trong lề `DropShadow` | X14 (a), `dropshadow_insets_cover_footprint` |
-| PB-9 | Đọc ngoài `T` kẹp toạ độ thay trả 0 | `blur_clip_cut_matches_unclipped` |
+| PB-9 | Đọc ngoài `T` kẹp toạ độ thay trả 0 | `effect_passes_match_reference` (mức pass). Không bắt được qua đường lớp: theo chứng minh ở 3.4, không pixel thấy được nào đọc tới giá trị khác 0 ngoài `T` (chạy thật ở 11.7) |
 | PB-10 | Lưới neo theo toạ độ khung | `blur_translation_invariant_integer` |
 | PB-11 | Mặt nạ ở pass ghép thay bước đầu | `blur_spills_outside_shape` |
 | PB-12 | Mặt nạ sau nội suy: `M` tại điểm lấy mẫu nhân sau phép trung bình (`Down`) hoặc sau song tuyến của bóng sắc, thay `M(q)` từng texel (3.5 `src`) | G-B2 cảnh hình cạnh lẻ pixel (`dropshadow_gpu_in_interval_shape_fractional`); ca bóng sắc của `dropshadow_content_outside_shape_masked` (cột `x = 24`: `Ã` = 1/4 thay 0, tính tay ở `bl6`) |
@@ -1599,10 +1599,10 @@ bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đ�
 | Mục | Trạng thái |
 |---|---|
 | `with_effects` cắt danh sách bằng `take(5)` | Xong. `collect_chain` (`graphics/effect.rs`) đọc tối đa 7 phần tử; danh sách hợp lệ dài nhất là 6 (bốn bộ lọc, `Backdrop`, `Refraction`), dài hơn luôn trái luật đếm. Test `collect_chain_never_drops_entries_silently` |
-| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Bỏ thêm ở `kernel_weights`, `MAX_KERNEL_RADIUS` (11.6). Phần còn lại chờ bộ dựng lớp gọi (bl5) hoặc công khai (bl9) |
+| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Bỏ thêm ở `kernel_weights`, `MAX_KERNEL_RADIUS` (11.6). bl5 bỏ tiếp ở mọi mục bộ dựng lớp gọi (11.7). Phần còn lại chờ công khai (bl9) |
 | Nhánh `PassWork::Effect` trong `draw.rs` | Xong (11.6): `Gpu::encode_effect` vẽ mọi loại pass; thiếu target hay tham số thì đếm `effects_skipped`, không im lặng |
-| Chi phí `effect_anchor` | Chờ bl5: chưa có khung nào gọi. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
-| Chạy lại A/B | Đã chạy cho phần encode (11.6). Cảnh lớp: chờ bl5 (6.3) |
+| Chi phí `effect_anchor` | Đã có khung gọi (bl5); phép đo đăng ký ở 11.7, chưa chạy. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
+| Chạy lại A/B | Đã chạy cho phần encode (11.6). Của bl5: đăng ký ở 11.7, chưa chạy |
 
 **#181:** `Effect`, `with_effects` có ở mức `pub(crate)` (bl3). Ca X2 "5 bộ lọc nội dung" chạy qua `with_effects`
 (`with_effects_errors`); 2 `Backdrop`, 2 `Refraction`, `Refraction` không `Backdrop`, `Backdrop` không hình chạy qua
@@ -1615,7 +1615,8 @@ X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần ch�
 |---|---|---|
 | bl0 | Chưa đo đủ | Gốc A/B cảnh lớp cần `L-b4` |
 | bl1, bl2, bl3, bl4 | **Xong** (11.1–11.3) | |
-| bl5, bl6 | Shader, uniform, pipeline, encode đã có (11.6). Phần nối vào lớp viết trên nhánh `feat/wp-blur-bl5-next` (11.4), dựng trên bản `L-b4` cũ | `L-b4`; bl6 thêm `L-b5`. Cần đặt lại trên bản `L-b4` được merge |
+| bl5 | Đã nối trên bản `L-b4` của PR #379 (11.7) | PR #379 merge trước |
+| bl6 | Shader, uniform, pipeline, encode của `DropShadow` đã có (11.6); chưa có mặt nạ hình | `L-b5` |
 | bl7..bl14 | Chưa làm | Bước trước và các bước `L-b*` ở bảng mục 5 |
 
 Sau 11.6, WP-BLUR không còn phần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
@@ -1647,10 +1648,83 @@ Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
 **Khi ghép với PR #379 (`L-b4`):** `gpu/context/replay.rs` ở đó liệt kê đủ trường của `Gpu`, nên cần thêm một dòng cho trường
 mới `effects` (giữ nguyên khi phát lại: pipeline tạo lười lúc encode).
 
-**Câu hỏi cho PM (chờ trước bl5):** mô hình 8 bit của G-B2 (6.1) coi phép đọc `*Srgb` là chính xác. Nhánh cũ ghi llvmpipe đọc lệch
-tới 0,342 mã và ghi lệch tới 0,158 mã, nên cổng theo đúng chữ kế hoạch sẽ đỏ dù shader đúng. Khuyến nghị: nhận
-`Store::Adapter { eps: 0,2; load: 0,35 }` của nhánh đó, kèm test canh hai hằng `adapter_srgb_error_within_model`. Chưa đưa vào ở đây.
+**Câu hỏi về sai số đọc `*Srgb` (đã quyết 2026-12-24, issue #325):** nhận `Store::Adapter { eps: 0,2; load: 0,35 }` với ba điều kiện;
+xem 11.7.
 
+### 11.7 bl5: lớp không hình có `Blur` vẽ được trên GPU (#325)
+
+**Phạm vi.** Lớp không hình mà chuỗi `E*` chỉ có `Blur` đi qua bộ dựng lớp của `L-b4` (`gpu/draw/layer.rs`): nội dung dựng vào `T`,
+thang H-B chọn bậc theo ngân sách, pass hiệu ứng đứng ngay sau pass nội dung (`FramePlan::tree`), cha ghép ảnh cuối, `Out(L) = T ∩ KD`.
+Shader và `encode_effect` lấy nguyên từ 11.6. API vẫn `pub(crate)`. Bỏ `allow(dead_code)` ở mọi mục đã có người gọi; còn hai trường
+`EffectPlan::passes` và `LayerFallback::skipped` chỉ test đọc.
+
+**Chưa có, thuộc bl6:** `DropShadow`, mặt nạ hình. Chuỗi có `DropShadow` hoặc lớp có hình vẽ như lớp không hiệu ứng (test
+`effects_outside_bl5_draw_the_plain_layer`). Lớp lồng, damage, cache theo các bước sau của mục 5.
+
+**Ba điều kiện của G-B2 (issue #325, 2026-12-24).**
+
+1. `adapter_srgb_error_within_model` chạy trên chính device của cổng, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`. llvmpipe (LLVM 20.1.2): đọc lệch
+   0,3424 mã (hằng 0,35), ghi lệch 0,1577 (hằng 0,2), alpha đọc 0,000019, alpha ghi 0. Đỏ trên adapter khác thì báo, không tăng hằng.
+2. Chạy lại A.4 và A.5 với mô hình mới (dưới).
+3. `blur_ref::composite` ở `Store::Adapter` chỉ nhận nền mã 0 hoặc 255, khác thì trả lỗi (`adapter_composite_takes_exact_backgrounds_only`); test
+   adapter khẳng định hai mã đó đọc đúng.
+
+**A.4 chạy lại** (script của phụ lục A, `eps` ghi 0,2 và đọc 0,35; chữ "eps_q = 0,4" trong đầu ra là chữ cố định của script). G-B1 không đổi: đạt hết.
+
+| Cặp màu | Bề rộng khoảng max, mã (mô hình cũ) | Lý tưởng ngoài khoảng, max |
+|---|---|---|
+| đỏ/trắng | 13 (11) | 1 |
+| đen/trắng | 22 (22) | 7 (σ 8 px) |
+| trắng/đen | 6 (3) | 1 |
+
+**A.5 chạy lại.** Đột biến nào mô hình cũ bắt bằng ảnh thì mô hình mới vẫn bắt ở ít nhất một cặp màu của cổng. Có hai chỗ hẹp đi: cắt nhân `3σ'` ở
+σ 12 px chỉ còn đen/trắng bắt; `Up` gần nhất và `Up` lệch nửa texel ở σ 48 px chỉ trắng/đen bắt. Cắt nhân ở σ 48 px không bắt được bằng ảnh, như
+trước; `blur_kernel_cut_4_sigma` giữ ca đó.
+
+**Đột biến trên GPU** (`changes/WP-BLUR-bl5/mut.py`, sửa mã sản phẩm rồi chạy test ảnh của lớp mờ): mười đột biến, cả
+mười có test bắt.
+
+| Đột biến | Bắt bởi |
+|---|---|
+| PB-1, PB-2, PB-4, PB-5, nhân một phía, mọi pass đọc ô uniform 0 | G-B2 ở cả ba cặp màu, và test khác |
+| PB-3 `Down` lấy mẫu điểm | chỉ `blur_gpu_in_interval_odd_edges` và `blur_passes_counted`: rect 64 × 64 nằm đúng lưới hạ mẫu nên ba test cặp màu không thấy |
+| PB-10 lưới neo theo khung | `blur_translation_invariant_integer` |
+| PB-14 lùi cả lớp đếm 1 | `fallback_layer_with_blur_counts_one_plus_n` |
+| PB-9 đọc ngoài `T` kẹp toạ độ | `effect_passes_match_reference`. Lượt đầu của kit chỉ chạy test qua lớp và PB-9 **lọt**, trái dự đoán ở 6.5; theo chứng minh ở 3.4 nó không đổi pixel thấy được, nên kit chạy nó với test mức pass |
+
+**G-B4.** `blur_golden_scenes_pinned` ghim sha256 của 21 ảnh thuật toán (bảy σ × ba cặp màu); mọi giá trị trước làm tròn cách `x,5` ít nhất `1e-9`
+mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra `target/blur-golden/` khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`; **PM chưa duyệt ảnh**.
+
+**ĐO-B3** (llvmpipe, rect 64 × 64 đặt ở (16, 16), đọc trong đích 96 × 96 px; chỉ báo số). Mỗi ô: max; trung bình; p99 (mã); tỉ lệ pixel-kênh lệch trên
+3 mã (%). Lý tưởng tính bằng tích ngoài của hai chập 1D, đúng với cảnh tách được. Chuỗi nhiều bước không đo.
+
+| σ (px) | đỏ/trắng | đen/trắng | trắng/đen |
+|---|---|---|---|
+| 1 | 1; 0,0453; 1; 0,000 | 2; 0,0790; 1; 0,000 | 1; 0,0560; 1; 0,000 |
+| 4 | 4; 0,1887; 2; 0,029 | 13; 0,4497; 6; 2,083 | 1; 0,1107; 1; 0,000 |
+| 8 | 3; 0,3005; 2; 0,000 | 11; 0,4666; 5; 2,691 | 1; 0,1970; 1; 0,000 |
+| 12 | 3; 0,3416; 2; 0,000 | 5; 0,2921; 2; 0,260 | 1; 0,3494; 1; 0,000 |
+| 24 | 1; 0,2216; 1; 0,000 | 1; 0,1871; 1; 0,000 | 2; 0,3776; 1; 0,000 |
+| 48 | 1; 0,1659; 1; 0,000 | 1; 0,2231; 1; 0,000 | 2; 0,3043; 1; 0,000 |
+| 128 | 0; 0,0000; 0; 0,000 | 0; 0,0000; 0; 0,000 | 1; 0,4232; 1; 0,000 |
+
+Đen/trắng lệch nhiều nhất, đúng dự đoán của 6.1 và R-B3 (alpha 8 bit tuyến tính ở vùng tối).
+
+**Test khác.** Đủ tên của hàng `bl5` ở mục 5. Thêm: `blur_ladder_follows_the_budget` (hạ một nấc, bỏ bước, không `over_budget`),
+`fallback_layer_with_blur_counts_one_plus_n`, `rejected_effect_pass_drops_its_layer_only` (lỗi tiêm ở pass hiệu ứng chỉ bỏ lớp chứa nó),
+`blur_gpu_in_interval_odd_edges`. Trước khi nối: 11 test ảnh đỏ, các test còn lại của lượt đó xanh.
+
+**Gate** (laptop, llvmpipe, 2026-12-24): fmt, clippy, doc, `check_boundaries.py` đạt; `cargo test --workspace --locked -- --skip offscreen_` (bỏ thêm hai test hết bộ nhớ) đạt, lib 2.004 qua, 0 hỏng; khung không hiệu ứng: `--test offscreen --test clip --test image --test text_rtl_golden` (không bỏ `offscreen_`) đạt, không golden nào đổi.
+Chưa chạy: wasm, di động, WARP, GPU thật (CI của PR và máy có GPU).
+
+**Phép đo đăng ký, CHƯA CHẠY.** Quy tắc theo 7.3; máy đo và lịch do PM xếp.
+
+| Phép đo | Cảnh | So | Đọc kết quả |
+|---|---|---|---|
+| Chi phí `effect_anchor` (N-B4) | Một lớp không hình, `Blur` 8 px, nội dung `n` rect và `n` đoạn chữ, `n ∈ {10, 100, 1.000}`; thêm ca nội dung cao 10 lần clip | A: mã này. B: gốc neo hằng `(0, 0)`, bỏ lượt `content_bounds` thứ hai | Hiệu `encode_ns` theo `n`; ảnh hai bên không cần bằng nhau. Báo số, PM chốt trần trước bl14 |
+| Kế hoạch thuần mỗi lớp (N-B4) | `E*`, `T`, thang H-B, dựng pass cho chuỗi 1 và 4 bước | — | µs mỗi lớp, báo số |
+| A/B I-B1, 82 ca `rt1_ab` | Khung không lớp | cây gốc là commit gộp `68f32a98`, vá `probe.py` cả hai cây | 164/164 sha256 bằng nhau, nếu không thì không merge |
+| A/B I-B1, cảnh lớp của WP-LAYER | Lớp không hiệu ứng | như trên | Cùng byte ảnh, cùng bộ đếm |
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
 Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một thư mục tạm, lệnh
