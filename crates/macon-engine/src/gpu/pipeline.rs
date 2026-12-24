@@ -84,7 +84,7 @@ pub(super) fn created_pipelines() -> (u64, u64) {
 /// Trạng thái multisample của pipeline vẽ cho đích `samples` mẫu: `MultisampleState::default()` với `count =
 /// samples` (1 mẫu: đúng giá trị mặc định cũ). Mọi hàm `create_*_pipeline` gọi hàm này đúng một lần mỗi
 /// pipeline; bản test đếm ở đây.
-fn multisample(samples: u32) -> wgpu::MultisampleState {
+pub(super) fn multisample(samples: u32) -> wgpu::MultisampleState {
     #[cfg(test)]
     CREATED.with(|created| {
         let (one, many) = created.get();
@@ -119,7 +119,7 @@ fn fragment_source<'a>(
 }
 
 /// Layout pipeline gồm `groups`, và layout bản ghi clip ở nhóm [`CLIP_GROUP`] nếu có.
-fn pipeline_layout(
+pub(super) fn pipeline_layout(
     device: &wgpu::Device,
     label: &str,
     groups: &[&wgpu::BindGroupLayout],
