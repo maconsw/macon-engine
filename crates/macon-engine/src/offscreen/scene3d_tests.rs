@@ -531,6 +531,60 @@ fn every_cell_gets_one_sample_before_any_cell_gets_four() {
     }
 }
 
+/// Danh sách và trần không đổi thì từ khung thứ ba không tạo lại texture nào và số mẫu đứng yên, kể cả khi trần chỉ dư chưa
+/// tới byte của một depth 1 mẫu so với mức vừa đủ. Một ô, hai ô, ô trong khung mà phần 2D cũng xin attachment.
+#[test]
+fn a_tight_ceiling_settles_without_recreating_textures() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let px = cell_px();
+    let (four, one) = (36 * px + 208, 8 * px + 208);
+    let attachment = 4 * frame_bytes();
+    let slack = [0, 1, 2 * px, 4 * px - 1, 4 * px];
+    let mut cases = Vec::new();
+    for extra in slack {
+        cases.push((Msaa::Auto, one + extra, 1, &[1][..]));
+        cases.push((Msaa::Auto, four + extra, 1, &[4]));
+        cases.push((Msaa::Auto, 2 * one + extra, 1, &[1, 1]));
+        cases.push((Msaa::Auto, four + one + extra, 1, &[4, 1]));
+        cases.push((Msaa::Auto, 2 * four + extra, 1, &[4, 4]));
+        cases.push((Msaa::X4, attachment + one + extra, 4, &[1]));
+        cases.push((Msaa::X4, attachment + four + extra, 4, &[4]));
+    }
+    cases.push((Msaa::Auto, four - 1, 1, &[1]));
+    // Phần 2D không lên được 4 mẫu, ô thì được.
+    cases.push((Msaa::X4, attachment + one - 1, 1, &[4]));
+    let mut moving = Vec::new();
+    for (msaa, room, root, samples) in cases {
+        let Some(mut r) = renderer(OffscreenConfig::new().with_msaa(msaa)) else {
+            return;
+        };
+        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
+        r.set_budget(ResourceBudget::new(base + room, 1 << 30));
+        let mut list = sandwich(None);
+        for i in 0..samples.len() {
+            let mut at = cell_rect();
+            at.origin.x += (i as u32 * TARGET.width) as f32;
+            list.push(scene3d(small_scene(mesh, at, 0.3)));
+        }
+        let case = format!("{msaa:?} chỗ {room} {samples:?}");
+        let first = render(&mut r, &list);
+        render(&mut r, &list);
+        let before = r.gpu.targets_created();
+        for step in 0..6 {
+            assert!(render(&mut r, &list).rgba == first.rgba, "{case}: ảnh");
+            assert_eq!(last_samples(&r), samples, "{case}: khung {step}");
+            let plan = r.gpu.last_plan.as_ref().unwrap();
+            assert_eq!(plan.root_samples(), root, "{case}: phần 2D");
+        }
+        let created = r.gpu.targets_created() - before;
+        if created > 0 {
+            moving.push(format!("{case}: {created} texture trong 6 khung"));
+        }
+    }
+    assert!(moving.is_empty(), "{moving:#?}");
+}
+
 /// `R` bị thả TRƯỚC khi ô hạ mẫu, và trước khi bỏ ô nếu `R` góp vào phần thiếu (ADR 0015 QĐ-4). Ô đủ lớn để chỗ dành cho
 /// nó chứa được `R`: đích của khung vừa mà chưa phải thả `R`, nên chính phép chọn chỗ của ô thả nó.
 #[test]

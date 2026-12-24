@@ -453,14 +453,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365, `replay_mark` L371, `begin_replay` L385
   - `Card` (`src/gpu/surface.rs:45`): `of` L46
   - `Renderer` (`src/gpu/surface.rs:117`): `new` L123, `retire` L139, `open` L149, `release_surface` L232, `restore_surface` L240, `resize` L256, `attach_memory` L285, `fit_memory` L293, `set_budget` L299, `handover` L304, `take_over` L309, `card` L314, `broken` L319, `resources` L325, `texture_turns` L330, `stats` L335, `begin_attempt` L340, `end_attempt` L346, `wants_path_frame` L352, `has_deferred_paths` L358, `on_device_lost` L364, `take_loss_report` L369, `surface_stalled` L374, `refused` L381, `render` L391
-  - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L396, `release_next_idle` L405, `idle_reclaimable` L413, `release_idle_msaa` L418, `unreserve_msaa` L428, `end_frame` L436, `fit_to_quota` L448, `idle_deadline` L454, `over_quota` L460, `format` L465, `set_transient_attachments` L472 (test-only), `slot_of` L478 (test-only), `output` L488, `bytes` L493, `bytes_transient` L498, `viewport_count` L503, `created` L508, `viewport_created` L513, `book` L518, `view` L530, `bind_group` L535
+  - `TargetPool` (`src/gpu/targets.rs:105`): `new` L108, `ensure_pipeline` L137, `msaa_desc` L153, `attach` L164, `detach` L181, `begin_frame` L187, `acquire` L197, `ensure_scene` L220, `drop_scene` L253, `scene_bytes` L262, `scene_view` L274, `copy_scene_to` L280, `release_idle` L396, `release_next_idle` L405, `idle_reclaimable` L413, `release_idle_msaa` L418, `unreserve_msaa` L428, `hold_depth` L434 (test-only), `unhold_depth` L440 (test-only), `holds_depth` L446 (test-only), `end_frame` L454, `fit_to_quota` L466, `idle_deadline` L472, `over_quota` L478, `format` L483, `set_transient_attachments` L490 (test-only), `slot_of` L496 (test-only), `output` L506, `bytes` L511, `bytes_transient` L516, `viewport_count` L521, `created` L526, `viewport_created` L531, `book` L536, `view` L548, `bind_group` L553
   - `TargetFormat` (`src/gpu/targets/book.rs:57`): `bytes_per_pixel` L59
   - `TargetUsage` (`src/gpu/targets/book.rs:74`): `union` L92, `contains` L97
   - `TargetDesc` (`src/gpu/targets/book.rs:111`): `viewport` L113, `scene` L123, `msaa` L138, `depth` L151, `checked_bytes` L164, `bytes` L172
   - `TargetOwner` (`src/gpu/targets/book.rs:183`): `kind` L185
   - `FramePins` (`src/gpu/targets/book.rs:243`): `insert` L251, `contains` L260, `pin_scene` L265, `scene` L270
   - `Slot` (`src/gpu/targets/book.rs:339`): `serial` L350, `lifetime` L355
-  - `PoolBook` (`src/gpu/targets/book.rs:509`): `new` L511, `detach` L531, `attach` L547, `begin_frame` L563, `acquire` L571, `ensure_persistent` L626, `drop_persistent` L657, `persistent` L669, `release_idle` L675, `release_idle_msaa` L681, `unreserve_msaa` L690, `idle_reclaimable` L707, `end_frame` L740, `fit_to_quota` L769, `idle_deadline` L797, `over_quota` L802, `quota` L810 (test-only), `held` L815, `bytes` L825, `bytes_of` L830, `bytes_transient` L838, `transient_bytes` L844, `has_idle` L861, `transient_count` L869, `created` L878, `viewport_created` L883, `slot` L888, `slot_count` L893, `msaa_slots` L899 (test-only), `slots_scanned` L905 (test-only)
+  - `PoolBook` (`src/gpu/targets/book.rs:524`): `new` L526, `detach` L548, `attach` L564, `begin_frame` L580, `acquire` L588, `hold_depth` L645 (test-only), `unhold_depth` L668 (test-only), `holds_depth` L685 (test-only), `ensure_persistent` L720, `drop_persistent` L751, `persistent` L763, `release_idle` L769, `release_idle_msaa` L775, `unreserve_msaa` L784, `idle_reclaimable` L801, `end_frame` L839, `fit_to_quota` L870, `idle_deadline` L898, `over_quota` L903, `quota` L911 (test-only), `held` L916, `bytes` L926, `bytes_of` L931, `bytes_transient` L939, `transient_bytes` L945, `has_idle` L965, `transient_count` L973, `created` L982, `viewport_created` L987, `slot` L992, `slot_count` L997, `msaa_slots` L1003 (test-only), `slots_scanned` L1009 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:42`): `new` L43, `allocate` L52, `reset` L76
   - `TextRenderer` (`src/gpu/text_render.rs:243`): `new` L244, `ensure_pipelines` L301, `color_atlas_bytes` L332, `color_bind_group` L340, `glyphs_dropped` L344, `glyphs_unsupported` L348, `texts_skipped` L352, `uploaded_bytes` L357, `set_counters` L361, `replay_mark` L369, `begin_replay` L414, `end_replay` L453, `stale_glyphs` L459 (test-only), `cache_entries` L463, `reset_if_overflowed` L468, `distrust` L491, `overflowed` L498, `fill_atlas` L505 (test-only), `queue_text` L518
   - `SubmitMarks` (`src/gpu/textures.rs:113`): `next` L115, `issue` L120, `cell` L126, `add_upload` L131, `over_cap` L141, `waiting` L158, `drain` L163, `finish` L169, `device_lost` L176, `upload_total` L184 (test-only)
@@ -484,10 +484,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Display for Card` (`src/gpu/surface.rs:56`): `fmt`
   - `From<Error> for CreateError` (`src/gpu/surface.rs:70`): `from`
   - `Quota for CacheLink` (`src/gpu/targets/book.rs:287`): `quota`, `try_reserve`, `release`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1214`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 580
+- Test đơn vị trong module (`#[test]`): 581
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -680,7 +680,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:112`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 370
+- Test đơn vị trong module (`#[test]`): 371
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -1038,7 +1038,7 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:146` `create_rect_pipeline`; `src/gpu/pipeline.rs:209` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:266` `PATH_WGSL`; `src/gpu/pipeline.rs:328` `SHADOW_WGSL`; `src/damage/tests.rs:57` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/backdrop_pass/tests.rs:93` `backdrop_shape_distance_matches_rect` (test-only); `src/gpu/clip/pipelines/tests.rs:6` `RECT` (test-only); `src/gpu/pipeline.rs:604` `rect_fragment_reads_no_interpolated_varying` (test-only)
 - [`src/gpu/scene3d.wgsl`](../crates/macon-engine/src/gpu/scene3d.wgsl): Pass 3D (ADR 0020): lưới tam giác đặc, một đèn hướng và ánh sáng nền, màu tuyến tính. Mọi dữ liệu của vật đi trong bản ghi theo instance (`scene3d.rs`, `record`), nên pipeline không có bind group.
   - Điểm vào: `vs_scene3d` (vertex, L40), `fs_scene3d` (fragment, L52)
-  - Dùng bởi (`include_str!`): `src/gpu/scene3d.rs:407` `create_pipeline` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/scene3d.rs:400` `create_pipeline` (test-only)
 - [`src/gpu/shadow.wgsl`](../crates/macon-engine/src/gpu/shadow.wgsl): Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
   - Điểm vào: `vs_shadow` (vertex, L34), `fs_shadow` (fragment, L136)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:328` `SHADOW_WGSL`; `src/gpu/pipeline.rs:654` `shadow_fragment_reads_no_interpolated_varying` (test-only); `src/gpu/shadow/tests.rs:972` `segment_count_is_the_smallest_that_meets_the_budget` (test-only)

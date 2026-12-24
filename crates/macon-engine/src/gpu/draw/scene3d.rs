@@ -4,7 +4,7 @@
 //! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport. Trong lớp thì bị bỏ và
 //!   đếm `nested_skipped` như viewport (WP-LAYER b4 vẽ một tầng).
 //! - Chỗ được xin hai bước (ADR 0015 QĐ-4: ô về 1 mẫu trước khi hình 2D nào bị bỏ). Lúc DỰNG, ô chỉ xin chỗ cho 1 mẫu: ảnh
-//!   kết quả được cấp, byte của depth 1 mẫu được giữ chỗ trong `Accounting::reserved_gpu`. Dựng xong và phần 2D đã xin
+//!   kết quả được cấp, byte của depth 1 mẫu được giữ chỗ trong sổ của pool (`PoolBook::hold_depth`). Dựng xong và phần 2D đã xin
 //!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
 //!   Cả hai bước đứng trước khi khung chọn đường và pin `R` (`Gpu::choose_path`), và không dựng lại khung.
 //! - Khung đọc `R` thì `R` không bao giờ bị thả vì ô 3D.
@@ -176,6 +176,7 @@ impl Gpu {
             .ok()?;
         let live = build.used();
         let scene_reads = self.retained.scene_reads();
+        self.targets.hold_depth(size);
         let room = cell.hold(
             &self.acct,
             self.targets.book(),
@@ -185,6 +186,7 @@ impl Gpu {
             scene_reads,
         );
         let Some(room) = room else {
+            self.targets.unhold_depth(size);
             // `R` đi trước khi khung mất nội dung, nếu nó góp vào phần thiếu (ADR 0015 QĐ-4).
             if build.live()
                 && !scene_reads
@@ -199,8 +201,8 @@ impl Gpu {
         self.make_room(room);
         let slot = cell
             .acquire_result(&self.core.device, &mut self.targets, &mut self.frame_pins)
+            .inspect_err(|_| self.targets.unhold_depth(size))
             .ok()?;
-        self.acct.reserved_gpu += cell.held_depth()?;
         let empty = LayerBuild::new(None, build.scale, size, false, false, false);
         Some(ChildLayer {
             built: empty.finish().0,
@@ -232,11 +234,14 @@ impl Gpu {
         for child in &mut children {
             let Some(node) = &child.scene else { continue };
             let mut cell = self.scene3d_cell(&node.scene, child.size, wanted);
-            // Từ đây tới lúc cấp không ai khác xin chỗ, nên depth 1 mẫu luôn còn chỗ vừa trả.
-            self.acct.reserved_gpu -= cell.held_depth().unwrap_or(0);
-            if wanted > 1 && !self.raise_scene3d(&cell, live) {
+            self.targets.unhold_depth(child.size);
+            let raised = wanted > 1 && self.raise_scene3d(&cell, live);
+            if !raised {
                 cell.samples = 1;
-                self.scene_counts.short += 1;
+                self.scene_counts.short += u32::from(wanted > 1);
+                // Từ lúc trả phần giữ tới lúc cấp không ai khác xin chỗ, nên depth 1 mẫu luôn vừa; có thể phải thả ô rảnh.
+                let fits = self.cell_room(&cell, live);
+                debug_assert!(fits, "depth 1 mẫu mất chỗ đã giữ");
             }
             let created = self.targets.created();
             let slots =
@@ -255,13 +260,18 @@ impl Gpu {
         children
     }
 
-    /// Có chỗ cho `cell` ở số mẫu nó xin không; có thì thả thứ phải thả.
+    /// Vẽ được `cell` ở nhiều mẫu như nó xin không; được thì thả thứ phải thả.
     fn raise_scene3d(&mut self, cell: &SceneCell, live: u64) -> bool {
         // Lần thử trước vừa cấp attachment mà GPU báo lỗi: chờ ở 1 mẫu như phần 2D.
         let budget = self.budget_key();
         if self.attachment_retry.blocks(budget) {
             return false;
         }
+        self.cell_room(cell, live)
+    }
+
+    /// Có chỗ cho depth và attachment của `cell` không; có thì thả thứ phải thả.
+    fn cell_room(&mut self, cell: &SceneCell, live: u64) -> bool {
         let room = cell.raise(
             &self.acct,
             self.targets.book(),

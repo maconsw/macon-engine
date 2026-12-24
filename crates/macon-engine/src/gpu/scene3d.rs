@@ -91,9 +91,8 @@ impl SceneCell {
     /// `SampleChoice::Single`), hoặc `None` là bỏ ô. Thử giữ mọi thứ, thả ô rảnh, rồi thả cả `R`, như phép chọn số mẫu của
     /// khung 2D. Chỉ đọc.
     ///
-    /// Nhu cầu gồm ảnh kết quả, depth 1 mẫu ([`SceneCell::held_depth`]), buffer bản ghi và một instance để lớp cha ghép ảnh.
-    /// Depth luôn tính đủ byte, kể cả khi pool có ô rảnh đúng khoá: ô đó chưa bị pin, nên ô 3D khác hay phần 2D còn lấy
-    /// hoặc thả được. `outside`, `live`: như [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã
+    /// Người gọi giữ chỗ cho depth 1 mẫu trong `book` trước (`PoolBook::hold_depth`), và trả lại nếu ô bị bỏ. Nhu cầu ở đây là
+    /// ảnh kết quả, buffer bản ghi và một instance để lớp cha ghép ảnh. `outside`, `live`: như [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã
     /// nhận trước trong khung. `scene_reads`: khung đọc `R`, nên không nấc nào thả `R`.
     pub(super) fn hold<Q: Quota>(
         &self,
@@ -105,7 +104,6 @@ impl SceneCell {
         scene_reads: bool,
     ) -> Option<SampleChoice> {
         let live = live.checked_add(self.instance_bytes()?)?;
-        let outside = outside.checked_add(self.held_depth()?)?;
         room_for(acct, book, pins, outside, live, &[self.result], scene_reads)
     }
 
@@ -124,11 +122,6 @@ impl SceneCell {
         let (_, depth, attachment) = self.targets(self.samples);
         let targets: Vec<_> = [depth].into_iter().chain(attachment).collect();
         room_for(acct, book, pins, outside, live, &targets, scene_reads)
-    }
-
-    /// Byte depth 1 mẫu: phần khung phải giữ chỗ cho ô từ lúc dựng tới lúc cấp depth thật.
-    pub(super) fn held_depth(&self) -> Option<u64> {
-        self.targets(1).1.checked_bytes()
     }
 
     /// Byte buffer bản ghi của cảnh; `None`: tràn `u64`.

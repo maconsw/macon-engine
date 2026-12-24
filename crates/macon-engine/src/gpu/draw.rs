@@ -1049,7 +1049,15 @@ impl Gpu {
                 self.scene_hold().shed_scene();
             }
             SampleChoice::Single => {
-                self.release_idle_attachments();
+                // Ô 3D đã nhận chỗ còn xin nhiều mẫu sau phần 2D: attachment rảnh có thể là của nó, thả ở đây thì mỗi khung lại
+                // tạo lại. Thiếu chỗ thì `settle_scene3d` tự thả.
+                #[cfg(test)]
+                let wanted = self.targets.holds_depth();
+                #[cfg(not(test))]
+                let wanted = false;
+                if !wanted {
+                    self.release_idle_attachments();
+                }
                 self.work.effects_degraded = 1;
             }
         }

@@ -429,6 +429,24 @@ impl TargetPool {
         self.book.unreserve_msaa();
     }
 
+    /// Xem [`PoolBook::hold_depth`].
+    #[cfg(test)]
+    pub(crate) fn hold_depth(&mut self, size: (u32, u32)) {
+        self.book.hold_depth(size);
+    }
+
+    /// Xem [`PoolBook::unhold_depth`].
+    #[cfg(test)]
+    pub(crate) fn unhold_depth(&mut self, size: (u32, u32)) {
+        self.book.unhold_depth(size);
+    }
+
+    /// Còn depth nào đang được giữ chỗ không.
+    #[cfg(test)]
+    pub(crate) fn holds_depth(&self) -> bool {
+        self.book.holds_depth()
+    }
+
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
     /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
     /// lần và chỉ khi pool có ô tạm (P-11). Trả nợ hạn mức của pool đo trước khi nhả pin (đã trả trong cùng

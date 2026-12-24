@@ -18,8 +18,8 @@ const DEPTH_1: TargetDesc = TargetDesc::depth(CELL, 1);
 const OTHER: TargetDesc = TargetDesc::viewport((7, 3), FMT);
 const RETAINED: TargetDesc = TargetDesc::scene((13, 5), FMT);
 
-/// Target mà mỗi bước phải cấp và byte mỗi pixel, chép tay từ bảng QĐ-6. Bước giữ chỗ còn tính 4 byte depth 1 mẫu mỗi pixel
-/// mà chưa cấp.
+/// Target mà mỗi bước phải cấp và byte mỗi pixel, chép tay từ bảng QĐ-6. Bước giữ chỗ còn giữ 4 byte depth 1 mẫu mỗi pixel
+/// mà chưa cấp; ô depth rảnh cùng cỡ, 1 hay 4 mẫu, đứng thay được cho phần đó tới khi nó bị thả.
 const AT_HOLD: &[(TargetDesc, u128)] = &[(RESULT, 4)];
 const AT_RAISE: &[(TargetDesc, u128)] = &[(COLOR_4, 16), (DEPTH_4, 16)];
 
@@ -73,13 +73,14 @@ fn total(descs: &[TargetDesc]) -> u128 {
 }
 
 /// Thang của một bước cần cấp `targets`: mỗi nấc là trần GPU nhỏ nhất để nấc đó vừa. Khung đọc `R` (`scene_reads`) không có
-/// nấc thả `R`.
+/// nấc thả `R`. `hold`: byte depth phải giữ chỗ.
 fn ladder(
     targets: &[(TargetDesc, u128)],
     idle: &[TargetDesc],
     lent: &[TargetDesc],
     (retained, scene_reads): (bool, bool),
     fixed: u128,
+    hold: u128,
 ) -> Vec<(u128, SampleChoice)> {
     let scene = if retained { total(&[RETAINED]) } else { 0 };
     let all: u128 = targets.iter().map(|(_, bpp)| bpp * PIXELS).sum();
@@ -88,10 +89,12 @@ fn ladder(
         .filter(|(desc, _)| !idle.contains(desc))
         .map(|(_, bpp)| bpp * PIXELS)
         .sum();
+    let backed = idle.contains(&DEPTH_1) || idle.contains(&DEPTH_4);
+    let owed = if backed { 0 } else { hold };
     let needs = [
-        fixed + total(lent) + total(idle) + scene + missing,
-        fixed + total(lent) + scene + all,
-        fixed + total(lent) + all,
+        fixed + total(lent) + total(idle) + scene + missing + owed,
+        fixed + total(lent) + scene + all + hold,
+        fixed + total(lent) + all + hold,
     ];
     needs
         .into_iter()
@@ -119,8 +122,11 @@ fn both_steps_match_the_model_around_every_threshold() {
             for (retained, scene_reads) in
                 [(false, false), (true, false), (false, true), (true, true)]
             {
-                let (book, pins) = book(idle, lent, retained);
                 for (raise, objects) in [(false, 0), (false, 3), (true, 3)] {
+                    let (mut book, pins) = book(idle, lent, retained);
+                    if !raise {
+                        book.hold_depth(CELL);
+                    }
                     for (reserved, pending, outside, live) in
                         [(0, 0, 0, 0), (1_000, 640, 5_000, 128)]
                     {
@@ -128,14 +134,14 @@ fn both_steps_match_the_model_around_every_threshold() {
                         // nâng thì chúng đã nằm trong `live`.
                         let own = if raise { 0 } else { 144 * objects as u64 + 64 };
                         let instances = pending + live + own;
-                        let mut fixed = u128::from(reserved + outside + instances);
-                        let targets = if raise {
-                            AT_RAISE
+                        let fixed = u128::from(reserved + outside + instances);
+                        let (targets, hold) = if raise {
+                            (AT_RAISE, 0)
                         } else {
-                            fixed += 4 * PIXELS;
-                            AT_HOLD
+                            (AT_HOLD, 4 * PIXELS)
                         };
-                        let ladder = ladder(targets, idle, lent, (retained, scene_reads), fixed);
+                        let kept = (retained, scene_reads);
+                        let ladder = ladder(targets, idle, lent, kept, fixed, hold);
                         let cell = cell(RESULT, 4, objects);
                         let ask = |max_gpu, max_cpu| {
                             let mut a = acct(max_gpu, max_cpu);
@@ -213,11 +219,16 @@ fn the_pool_takes_exactly_the_bytes_that_were_asked_for() {
         rig.pool.begin_frame();
         let mut cell = cell(TargetDesc::viewport(SIZE, rig.pool.output()), 4, 2);
         let a = acct(max, u64::MAX);
+        rig.pool.hold_depth(SIZE);
         let held = cell.hold(&a, rig.pool.book(), &pins, 0, 0, false);
+        if held.is_none() {
+            rig.pool.unhold_depth(SIZE);
+        }
         let drawn = held.map(|room| {
             assert_eq!(room, SampleChoice::Keep);
             cell.acquire_result(&rig.device, &mut rig.pool, &mut pins)
                 .unwrap();
+            rig.pool.unhold_depth(SIZE);
             let raised = cell.raise(&a, rig.pool.book(), &pins, 0, instances, false);
             assert!(matches!(raised, None | Some(SampleChoice::Keep)));
             if raised.is_none() {
@@ -230,4 +241,47 @@ fn the_pool_takes_exactly_the_bytes_that_were_asked_for() {
         assert_eq!(drawn, expected, "trần {max}");
         rig.pool.end_frame(Instant::now, pins);
     }
+}
+
+/// Phần giữ cho depth qua mọi việc của sổ: ô rảnh đứng thay thì tổng không đổi; ô đó bị thả hay được cấp thì phần giữ chuyển
+/// sang ô khác hoặc thành byte. `giữ − rảnh` luôn gồm đủ mọi phần giữ, và byte báo đã thả bằng đúng phần tổng giảm.
+#[test]
+fn a_depth_hold_survives_whatever_happens_to_its_slot() {
+    let one = DEPTH_1.bytes();
+    let sums = |book: &Book, pins: &FramePins| {
+        let bytes = book.transient_bytes(pins).unwrap();
+        assert_eq!(bytes.total, book.bytes_transient());
+        assert_eq!(bytes.idle, book.idle_reclaimable(4, pins));
+        (bytes.total, bytes.idle)
+    };
+
+    // Không có ô rảnh đúng cỡ: tính byte.
+    let (mut empty, pins) = book(&[OTHER], &[], false);
+    empty.hold_depth(CELL);
+    assert_eq!(sums(&empty, &pins), (OTHER.bytes() + one, OTHER.bytes()));
+    empty.unhold_depth(CELL);
+    assert_eq!(sums(&empty, &pins), (OTHER.bytes(), OTHER.bytes()));
+
+    // Hai phần giữ, hai ô rảnh: thả attachment thì ô 4 mẫu đi, phần giữ của nó thành byte.
+    let all = DEPTH_1.bytes() + DEPTH_4.bytes();
+    let (mut kept, pins) = book(&[DEPTH_1, DEPTH_4], &[], false);
+    kept.hold_depth(CELL);
+    kept.hold_depth(CELL);
+    assert_eq!(sums(&kept, &pins), (all, all - 2 * one));
+    assert_eq!(kept.release_idle_msaa(&pins), DEPTH_4.bytes() - one);
+    assert_eq!(sums(&kept, &pins), (2 * one, 0));
+    // Ô 1 mẫu chính là depth được giữ: thả ô rảnh không đụng nó.
+    assert_eq!(kept.release_idle(&pins), 0);
+    assert!(kept.has_idle(&DEPTH_1));
+    kept.unhold_depth(CELL);
+    kept.unhold_depth(CELL);
+    assert!(!kept.holds_depth());
+    assert_eq!(sums(&kept, &pins), (one, one));
+
+    // Ô đứng thay được cấp cho ô 3D khác: phần giữ chuyển sang ô rảnh còn lại.
+    let (mut moved, mut pins) = book(&[DEPTH_1, DEPTH_4], &[], false);
+    moved.hold_depth(CELL);
+    let got = moved.acquire(DEPTH_1, TargetKind::Depth, &mut pins);
+    assert!(got.is_ok_and(|acquired| !acquired.created));
+    assert_eq!(sums(&moved, &pins), (all, DEPTH_4.bytes() - one));
 }
