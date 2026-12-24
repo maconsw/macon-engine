@@ -161,6 +161,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   `MemoryPressure`.
 - Áp lực bộ nhớ: cửa sổ ẩn liên tục `HIDDEN_LONG` (30 s, `runtime/loop_state.rs`) thì `MemoryPressure::Hidden`, hạn
   mức lớp GPU về 0. Headless chỉ có áp lực khi kịch bản tiêm vào (`InputScript`).
+- Vùng an toàn (di động, Experimental): `platform/safe_area.rs` đổi vùng nội dung hệ thống báo thành lề dp. `Runner` đọc lại
+  trước mỗi `Resized` và ở `about_to_wait`, phát `SafeAreaChanged` khi giá trị khác lần báo trước; `Context` giữ bản chụp.
 - Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
   khi cửa sổ hiện ra. Lời xin đã giao cho winit mà chưa lần thử khung nào phục vụ (`LoopState::frame_attempted`) cũng được giữ khi
   cửa sổ ẩn.

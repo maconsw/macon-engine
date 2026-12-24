@@ -1,6 +1,6 @@
 # ISSUE-411: vùng an toàn (safe-area insets)
 
-Chỉ thiết kế, chưa có mã. Đường dẫn mã engine tính từ `crates/macon-engine/src/`. Điều nói về winit và android-activity đọc từ mã
+Đã có mã (Experimental), chưa kiểm trên điện thoại: cách kiểm ở `docs/SDK.md` mục 9, "Cần kiểm tay". Đường dẫn mã engine tính từ `crates/macon-engine/src/`. Điều nói về winit và android-activity đọc từ mã
 `winit-0.30.13` và `android-activity-0.6.1`; chỗ nào chưa chạy trên máy thật thì ghi rõ.
 
 ## Quyết định
