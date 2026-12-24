@@ -14,7 +14,7 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 | `proctree.py` | cây tiến trình con do hệ điều hành giữ: Windows Job Object (KILL_ON_JOB_CLOSE, tạo treo rồi gán, xác minh `ActiveProcesses` = 0), POSIX nhóm tiến trình riêng (`killpg`, xác minh nhóm trống); không dừng hay kiểm theo pid (mục 3.3) |
 | `sysquery.py` | đường DUY NHẤT hỏi trạng thái tiến trình/GPU bằng lệnh ngoài: truy vấn không chứng minh được là đã thành công ⇒ lỗi, không bao giờ thành "0 tiến trình" (mục 3.3); lệnh tay tìm tiến trình còn sót (mục 7, bước 5, 6) |
 | `provenance.py` | NƠI DUY NHẤT kiểm cây sạch và ghim đầu vào build theo git: HEAD, tree, toolchain, băm tệp chạy (mục 3.0) |
-| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, đòi bằng chứng bước 6 cho log thật (mục 3), báo số liệu (không kết luận, mục 1) |
+| `parse.py` | parser: kiểm log bằng bảng khoá `CROSS_RULES`, đòi bằng chứng bước 6 cho log thật (mục 3), báo số liệu, kết luận một hàng `gpu_chart_10k` (mục 1) |
 | `kitlib.py` | hằng đăng ký, lịch xoay vòng, mã hoá giá trị, băm kit, nhận diện adapter phần mềm |
 | `session.sh` | cả buổi đo bằng một lệnh, dừng ở bước lỗi đầu tiên (mục 3.5); không nằm trong băm kit (băm chỉ gồm `.py`), được ghim qua HEAD |
 | `fake_frame_report.py` | `frame_report` giả cho chế độ `--fake` (không GPU, không build) |
@@ -29,15 +29,15 @@ Bộ công cụ nằm ở `changes/WP-PATH-perf-rtx/`. Kit Linux `changes/WP-PAT
 
 ## 1. Điều gì đo, điều gì kết luận
 
-Đăng ký không đổi. Số vòng, số khung, phép lọc vòng sạch lấy nguyên từ 7.1. **Bộ công cụ không kết luận gì**: nó không
-tự đặt tiêu chí nghiệm thu (quyết định của PM, mục 4 của Codex pathb9rtx-r1). Từ 2026-12-22, 7.1 có tiêu chí cho MỘT hàng ở
-đây, `gpu_chart_10k` (mục 1.1), đăng ký trước mọi số đo. Parser CHƯA cài tiêu chí đó: nó vẫn in nhãn `CHƯA_ĐĂNG_KÝ` cho cả bốn
-hàng và chỉ báo số liệu; thêm hàng vào `CONCLUDED_ROWS` là việc sau. Các hàng khác không có tiêu chí áp dụng được: X4/Auto,
+Đăng ký không đổi. Số vòng, số khung, phép lọc vòng sạch lấy nguyên từ 7.1. **Bộ công cụ không
+tự đặt tiêu chí nghiệm thu ** (quyết định của PM, mục 4 của Codex pathb9rtx-r1). Từ 2026-12-22, 7.1 có tiêu chí cho MỘT hàng ở
+đây, `gpu_chart_10k` (mục 1.1), đăng ký trước mọi số đo. Parser đã cài nó (`CONCLUDED_ROWS`, 2026-12-24, trước mọi số đo).
+Các hàng khác không có tiêu chí áp dụng được: X4/Auto,
 H1, H2 chỉ là số liệu, và các hàng CPU đăng ký gắn với home1 (1 đơn vị công = 1 ns release home1).
 
 | hàng | nguồn | parser in |
 |---|---|---|
-| `gpu_chart_10k` | bảng mục 7 (ngưỡng), 7.1 (tiêu chí đăng ký 2026-12-22, parser chưa cài) | số liệu `Off:H3`, `Off:H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
+| `gpu_chart_10k` | bảng mục 7 (ngưỡng), 7.1 (tiêu chí đăng ký 2026-12-22) | `Off:H3` có kết luận (`ĐẠT`/`KHÔNG_ĐẠT`/`CHƯA_ĐỦ_DỮ_LIỆU`); `Off:H3-blank` là số liệu, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `gpu_chart_10k_msaa` | 7.1 "Chưa đo ở b9": GPU path ở `X4`/`Auto` | số liệu `X4`/`Auto` × `H3`, `H3-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `gpu_path_modes` | 7.1 "Chưa đo ở b9": GPU path ở Off/X4/Auto | số liệu ba cấu hình × `blank`, `H1`, `H2`, `H1-blank`, `H2-blank`, nhãn `CHƯA_ĐĂNG_KÝ` |
 | `cpu_path_modes` | CPU của `frame_report path` ở ba cấu hình (máy dev) | số liệu, nhãn `CHƯA_ĐĂNG_KÝ`; KHÔNG thay số đăng ký của home1 |
@@ -56,8 +56,10 @@ Mỗi khoá một dòng `RTX_DATA` (mỗi lượt):
 Dòng `RTX_ROW` của mỗi hàng ghi `data=ĐỦ_3_VÒNG` khi mọi khoá có ≥ 3 vòng dùng được và `det=0`, không thì
 `data=THIẾU_VÒNG`. Đây là tình trạng số liệu, không phải ĐẠT hay KHÔNG ĐẠT.
 
-`--verdict` in số của hai lượt cạnh nhau, rồi `VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only=<bốn hàng>`: không hàng nào có
-kết luận, cả bốn chỉ là dữ liệu. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
+`--verdict` in số của hai lượt cạnh nhau, rồi `VERDICT=<kết luận của gpu_chart_10k> concluded=gpu_chart_10k
+data_only=<ba hàng còn lại>`. Ô D ở `Off:H3` (số tất định lệch giữa các vòng) ⇒ lượt đó `CHƯA_ĐỦ_DỮ_LIỆU`: parser chọn
+cách chặt hơn vì 7.1 không nói. Dòng VERDICT ghi thêm `wgpu_backend=` là giá trị `WGPU_BACKEND` của lượt đo (`-` khi không
+đặt; hai lượt phải giống nhau). Đó là backend được XIN, `backend=unverified` giữ nguyên. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
 
 **Δ so `blank` không phải cận.** `blank` (một hình chữ nhật 1 × 1 dp) và `H3` đo ở các khung riêng. Chưa có cơ sở đo
 lường nào cho thấy `p50(H3) − p50(blank)` là cận dưới hay cận trên của chi phí GPU của nét. Bản trước của parser dùng nó
@@ -66,7 +68,7 @@ làm cận dưới để trả KHÔNG ĐẠT; nhánh đó đã bỏ. Δ chỉ c�
 ### 1.1 Tiêu chí GPU (PM đã đăng ký 2026-12-22, trước mọi số đo)
 
 Bản có hiệu lực là `changes/WP-PATH.md` mục 7.1 (commit riêng, chưa có số nào khi đăng ký); phần dưới là đề xuất mà nó theo.
-Parser chưa cài: thêm hàng vào `CONCLUDED_ROWS` cùng test là một thay đổi được duyệt riêng.
+Parser đã cài (`CONCLUDED_ROWS`), bảng quyết định ở `test_property.ChartCriterionTest`.
 
 - Đại lượng: p50 thời gian GPU theo `GpuTimings` của mỗi vòng, cảnh `H3` (biểu đồ 10.000 đoạn, chỉ nét), 1920 × 1080 px,
   `Msaa::Off`, 200 khung sau 5 khung khởi động; vòng dùng được như trên.
@@ -457,7 +459,7 @@ python changes/WP-PATH-perf-rtx/parse.py --verdict $R/rtx-P1.log $R/rtx-P2.log -
 
 Mã thoát và dòng cần đọc:
 
-- **0**: log hợp lệ. Đọc dòng `VERDICT=CHỈ_DỮ_LIỆU ...` (không hàng nào có kết luận, mục 1), các dòng `RTX_VERDICT`
+- **0**: log hợp lệ. Đọc dòng `VERDICT=...` (kết luận của `gpu_chart_10k`, mục 1), các dòng `RTX_VERDICT`
   (tình trạng số liệu của bốn hàng ở hai lượt) và `RTX_DATA` (số). Dòng VERDICT kết thúc bằng định danh GPU của cặp
   lượt: `adapter=<tên do bộ vẽ báo> identity=renderer_name backend=unverified burst_identity=none`, rồi bằng chứng
   binary đo là của HEAD sạch: `head=<HEAD> tree=<HEAD^{tree}> workload=<SHA-256 workload> bin=<SHA-256 tệp chạy>
@@ -470,7 +472,7 @@ Mã thoát và dòng cần đọc:
   Riêng [tree.gate]: chưa có bằng chứng bước 6 hợp lệ (cổng chấp nhận); đo trước khi bước 6 đạt thì phải đo lại.
 
 Báo cáo ghi số liệu là số liệu, không suy ra ĐẠT hay KHÔNG ĐẠT từ đầu ra của parser. Riêng `gpu_chart_10k` có tiêu chí đăng ký
-(mục 1.1): kết luận theo đúng quy tắc của 7.1, khi parser đã cài nó.
+(mục 1.1): parser kết luận theo đúng quy tắc của 7.1.
 
 Báo cáo ghi nguyên văn đầu ra của `--verdict`, kèm `gpu-pathb9-rtx-p1.log` và `gpu-pathb9-rtx-p2.log` của `gpu-run.sh`.
 
@@ -576,7 +578,7 @@ Parser kiểm tính nhất quán của các số này:
 
 - `parse.py` IMPORT phần dùng chung từ `changes/WP-PATH-perf/parse.py`, không chép: tách trường, `SCHEMA` của dòng
   `PATHM`, hằng đăng ký, số học hữu tỉ, trung vị `stats`, kiểm chuỗi khung `_frames_of`, dải thước đo. Phần KẾT LUẬN của kit
-  Linux (`key_status`, `combine`) không được dùng: kit này không kết luận (mục 1).
+  Linux (`key_status`, `combine`) không được dùng: kit này không dùng chúng (mục 1).
 - Trước khi import, nó so SHA-256 của tệp đó (CRLF đổi LF) với `LINUX_PARSE_SHA256`. Khác thì PARSE_ERROR [kit.linux].
   Mọi sửa ở kit Linux buộc xem lại phần dùng chung rồi ghim lại (`test_linux_parser_pin`).
 - Băm này nằm trong `RTX_META linux_parse=` của mọi log [meta.linux]. Băm của chính kit này nằm ở `kit=` [meta.kit]:
