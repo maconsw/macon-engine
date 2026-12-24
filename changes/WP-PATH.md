@@ -1127,8 +1127,7 @@ không dùng cho kết luận nào; điều duy nhất nó đổi là B4 đo ở
   - Số là của cả khung `H3`, gồm phần cố định (xoá đích, một lượt vẽ), không phải Δ so `blank`: ĐẠT chặt hơn đòi hỏi, KHÔNG ĐẠT có
     thể do phần cố định.
   - `X4`, `Auto`, `H1`, `H2` và Δ so `blank`: chỉ là số liệu, không tiêu chí.
-  - Parser của kit chưa kết luận hàng này (`CONCLUDED_ROWS` rỗng); thêm hàng vào parser là một thay đổi riêng, theo đúng quy tắc
-    trên.
+  - Parser của kit kết luận hàng này theo đúng quy tắc trên (`CONCLUDED_ROWS`, cài 2026-12-24, trước mọi số đo).
 
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 

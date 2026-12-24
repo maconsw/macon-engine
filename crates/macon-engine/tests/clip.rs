@@ -53,15 +53,23 @@ fn clip(r: Rect, content: DisplayList) -> ClipGroup {
 /// Vùng pixel `[x0, x1) x [y0, y1)`.
 type Area = (i64, i64, i64, i64);
 
-/// Vùng pixel của clip: gốc làm tròn, kích thước `ceil` (cùng quy tắc viewport).
+/// Cỡ pixel của cạnh `dp`: làm tròn lên, phần dư tới 1/256 px trên một số nguyên bị bỏ; cạnh dương ít nhất 1
+/// (như `gpu/target.rs` `ceil_size`).
+fn length_px(dp: f32, scale: f32) -> i64 {
+    let px = (dp * scale).max(0.0);
+    let whole = px.floor();
+    whole as i64 + i64::from(px - whole > if whole > 0.0 { 1.0 / 256.0 } else { 0.0 })
+}
+
+/// Vùng pixel của clip: gốc làm tròn, kích thước [`length_px`] (cùng quy tắc viewport).
 fn pixels(r: Rect, scale: f32) -> Area {
     let x0 = (r.origin.x * scale).round() as i64;
     let y0 = (r.origin.y * scale).round() as i64;
     (
         x0,
         y0,
-        x0 + (r.size.width * scale).ceil() as i64,
-        y0 + (r.size.height * scale).ceil() as i64,
+        x0 + length_px(r.size.width, scale),
+        y0 + length_px(r.size.height, scale),
     )
 }
 
@@ -580,7 +588,7 @@ const OUTSIDE: [Rect; 4] = [
 
 /// Phần của `area` nằm trong đích ở `scale`.
 fn on_target(area: Area, scale: f32) -> Area {
-    let side = |dp: f32| (dp * scale).ceil() as i64;
+    let side = |dp: f32| length_px(dp, scale);
     intersect(area, (0, 0, side(SIZE.width), side(SIZE.height)))
 }
 
@@ -877,4 +885,11 @@ fn rounded_clip_goldens() {
             );
         }
     }
+}
+
+/// Vùng pixel tham chiếu bỏ sai số `f32` như engine (issue #240).
+#[test]
+fn reference_pixels_ignore_f32_error_above_an_integer() {
+    let r = Rect::new(Point::new(0.0, 0.0), Size::new(25.0, 10.0));
+    assert_eq!(pixels(r, 1.2), (0, 0, 30, 12));
 }

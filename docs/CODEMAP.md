@@ -134,9 +134,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 4 test)
+  - `budget_slots.rs` (theo import; 6 test)
   - `budget_total.rs` (theo import; 3 test)
-  - `clip.rs` (theo import; 12 test)
+  - `clip.rs` (theo import; 13 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
@@ -208,9 +208,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 4 test)
+  - `budget_slots.rs` (theo import; 6 test)
   - `budget_total.rs` (theo import; 3 test)
-  - `clip.rs` (theo import; 12 test)
+  - `clip.rs` (theo import; 13 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -467,7 +467,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 549
+- Test đơn vị trong module (`#[test]`): 552
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -539,10 +539,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 356
+- Test đơn vị trong module (`#[test]`): 357
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
-  - `clip.rs` (theo import; 12 test)
+  - `clip.rs` (theo import; 13 test)
   - `image.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
   - `lifecycle.rs` (theo import; 6 test)
@@ -657,13 +657,13 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:109`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 285
+- Test đơn vị trong module (`#[test]`): 288
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
   - `budget.rs` (theo import; 10 test)
-  - `clip.rs` (theo import; 12 test)
+  - `clip.rs` (theo import; 13 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
@@ -803,7 +803,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `budget_slots.rs` (theo import; 4 test)
+  - `budget_slots.rs` (theo import; 6 test)
   - `budget_total.rs` (theo import; 3 test)
   - `image.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 6 test)
@@ -929,7 +929,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `clip.rs` (theo import; 12 test)
+  - `clip.rs` (theo import; 13 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)

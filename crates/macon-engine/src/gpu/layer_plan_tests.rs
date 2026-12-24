@@ -385,6 +385,11 @@ impl Driver {
                     let Some(((x, y), size)) = viewport_placement(&v.rect, self.scale, 8192) else {
                         continue;
                     };
+                    // Như `Gpu::add_list`: viewport không nhìn thấy không được dựng (issue #239).
+                    let placed = PixelRect::from_clip(&v.rect, self.scale);
+                    if clip.intersect(placed.pixel_box()).is_none() {
+                        continue;
+                    }
                     self.counts.viewports += 1;
                     let full = PixelBox::full(size).expect("cỡ khác 0");
                     let mut inner = Build::default();
@@ -767,7 +772,7 @@ impl Model {
                 Primitive::Viewport(v) if !in_vp => {
                     let q = m_placed(&v.rect, self.s);
                     let (w, h) = (q.2 - q.0, q.3 - q.1);
-                    if w <= 0 || h <= 0 {
+                    if w <= 0 || h <= 0 || m_inter(Some(q), Some(clip)).is_none() {
                         continue;
                     }
                     self.counts.viewports += 1;
@@ -1463,4 +1468,23 @@ fn content_bounds_cost_report() {
         samples[samples.len() - 1],
         per_layer / f64::from(leaves_per_layer),
     );
+}
+
+/// Như `Gpu::add_list` (issue #239): viewport ngoài clip hay ngoài đích không có nút, ở cả bộ lái lẫn mô hình.
+#[test]
+fn plan_tree_skips_viewports_outside_their_clip() {
+    let viewport =
+        |x: f32| ViewportPrimitive::new(rect(x, 0.0, 10.0, 10.0), Color::BLACK, DisplayList::new());
+    let mut hidden = DisplayList::new();
+    hidden.push_viewport(viewport(20.0));
+    let mut list = DisplayList::new();
+    let shape = ClipShape::Rect(rect(0.0, 0.0, 10.0, 10.0));
+    list.push_clip(ClipGroup::new(shape, hidden).expect("clip"));
+    list.push_viewport(viewport(-500.0));
+    for scale in SCALES {
+        let got = drive(&list, scale);
+        assert_eq!(got.targets, [], "scale {scale}");
+        assert_eq!(got.counts.viewports, 0, "scale {scale}");
+        assert_eq!(model(&list, scale), got, "scale {scale}");
+    }
 }

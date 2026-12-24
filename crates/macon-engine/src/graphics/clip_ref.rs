@@ -67,6 +67,14 @@ impl ShapePx {
     }
 }
 
+/// Cỡ `px` pixel làm tròn lên, phần dư tới 1/256 px trên một số nguyên bị bỏ; cỡ dương ít nhất 1 (như
+/// `gpu/target.rs` `ceil_size`, viết lại ở đây để tham chiếu độc lập với engine).
+fn length_px(px: f32) -> i64 {
+    let px = px.max(0.0);
+    let whole = px.floor();
+    whole as i64 + i64::from(px - whole > if whole > 0.0 { 1.0 / 256.0 } else { 0.0 })
+}
+
 /// Một nhóm clip, toạ độ dp.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Clip {
@@ -80,10 +88,10 @@ impl Clip {
     /// Scissor của nhóm (`[x0, y0, x1, y1)`) và hình cho mặt nạ, nếu có.
     fn at_scale(self, scale: f32) -> ([i64; 4], Option<ShapePx>) {
         match self {
-            // Quy tắc của clip chữ nhật hôm nay: gốc làm tròn, cỡ `ceil`.
+            // Quy tắc của clip chữ nhật hôm nay: gốc làm tròn, cỡ [`length_px`].
             Self::Rect([x, y, w, h]) => {
                 let (x0, y0) = ((x * scale).round() as i64, (y * scale).round() as i64);
-                let (w, h) = ((w * scale).ceil() as i64, (h * scale).ceil() as i64);
+                let (w, h) = (length_px(w * scale), length_px(h * scale));
                 ([x0, y0, x0 + w, y0 + h], None)
             }
             Self::Rounded(rect, radius) => {

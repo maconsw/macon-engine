@@ -555,6 +555,8 @@ def meta_line(kind, run, args, sampler, bin_sha, fake, guard=None, seconds=None,
         ("ac_power", ac_power()), ("expect_adapter", K.enc(args.expect_adapter)),
         ("lock", K.enc(lock)), ("lock_tag", K.enc(tag or "")),
         ("target_dir", K.enc(os.environ.get("CARGO_TARGET_DIR", "-"))),
+        # Backend được XIN (engine chỉ dựng instance với tập này); backend thật của bộ vẽ không đọc được.
+        ("wgpu_backend", K.enc(os.environ.get("WGPU_BACKEND", ""))),
         ("started", started or K.utc_now()),
     ]
     return "RTX_META " + kv(fields)
