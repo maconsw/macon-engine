@@ -1112,7 +1112,9 @@ Cổng:
     **lùi**: oracle chữ khi lùi (`T_f`, 6.4), cùng nguyên tắc thay chuỗi lá;
   - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
-    **trước** khi chạy test GPU có hình.
+    **trước** khi chạy test GPU có hình. **Đã chốt (2026-12-25, trước mọi mã và test GPU của b5):**
+    `ε_M = 7·10⁻⁵` cho cảnh nằm trong 256 px mỗi trục (mọi test b5; `layer_ref::EPS_M`), `2·10⁻³` cho cảnh tới 8.192 px.
+    Căn cứ và luật chọn: mục "Nhật ký eng-layer-b5". Không nới sau khi có số GPU.
   Cách lấy khoảng đầu ra tuỳ **dạng** tập (b1 sửa; bản trước cho rằng đầu mút của mọi tập là đủ, kể cả `M`: sai):
   - Tập là **tích theo kênh** (hộp mã gradient `sample ± 3`, hộp trạng thái `T_d ± 1`, giá trị đơn): mỗi bước (ghép
     `over`, nhân `o`, làm tròn) đơn điệu theo **từng** mã đầu vào khi giữ các mã khác (màu nội dung tăng, alpha nội dung
@@ -1515,7 +1517,6 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - WebGPU có cấm viewport ra ngoài attachment không (C-L8): không dùng nên không chặn.
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
 - Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
-- `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
 - Ảnh GPU đọc về là alpha thẳng (6.2) còn `[lo, hi]` của G-L2 là mã target premultiplied: ở pixel alpha < 255, b4 phải
   đổi một phía sang quy ước của phía kia trước khi so (chưa chọn cách; kế hoạch chưa nói). `layer_ref::straight` tính
   `f64`, `straight_channel` của `offscreen.rs` tính `f32`: có thể lệch 1 mã nếu giá trị sát điểm hoà; các giá trị golden
@@ -1526,7 +1527,6 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
 - Trần query timestamp khi thêm `PassGroup::Layer`.
 - Cỡ PNG của golden mới: đã đếm ở b1 (6.2, tổng 5.036 B).
-- Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: kiểm ở b4 (bộ đếm:
   `layer_replay_*` của layerb4-fix1; không tải lại glyph: `layer_replay_uploads_no_glyphs` của layerb4-fix7, byte glyph
@@ -4521,3 +4521,21 @@ bash "$RC" "$TREES/<cây>" b4r2-measure-n1-exe "python3 kit/run.py n1-exe"
 
 N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng đường hình trong lớp đã đổi (`place_written_rect`) và N-2 **chưa đo lại**:
 `python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" fee012ea`, rồi `python3 kit/run.py n2`. Main đi tiếp thì đếm lại trước khi đo.
+
+## Nhật ký eng-layer-b5 (2026-12-25, issue #174)
+
+### `ε_M` (ghi TRƯỚC mọi mã và test GPU của b5)
+
+`changes/WP-LAYER-b5/eps_mask.py` tính `M` bằng `f32` đúng thứ tự phép toán của mã (`clip_px`, trừ gốc, rồi `shape_mask` của
+`gpu/filter.wgsl`) và bằng `f64` (công thức của `layer_ref::RoundedBox`). Mỗi miền 4.000.000 pixel ngẫu nhiên ở dải mép (nới
+1 px), hình từ 1 px tới cả miền, bán kính 0 tới nửa cạnh ngắn, gốc 0 hoặc nguyên ngẫu nhiên.
+
+| Miền (px) | Sai số `f32` lớn nhất | × 2 (luật 6.1) | Cộng sai số xấu nhất của `length` theo WGSL | `ε_M` chốt |
+|---|---|---|---|---|
+| 256 | 2,272·10⁻⁵ | 4,544·10⁻⁵ | 6,468·10⁻⁵ | **7·10⁻⁵** |
+| 1.024 | 9,054·10⁻⁵ | 1,811·10⁻⁴ | 2,440·10⁻⁴ | (không dùng) |
+| 8.192 | 6,937·10⁻⁴ | 1,387·10⁻³ | 1,933·10⁻³ | **2·10⁻³** |
+
+- **Bổ sung luật 6.1:** hệ số 2 không phủ hết sai số mà WGSL cho phép ở `length` (5,5 ULP: `inverseSqrt` 2, phép chia 2,5,
+  `dot` và phép nhân 1). Vì vậy `ε_M` là số lớn hơn trong hai cột, làm tròn lên một chữ số có nghĩa.
+- Đây là quét ngẫu nhiên, không phải cận chứng minh. `python changes/WP-LAYER-b5/eps_mask.py --check` lặp lại bảng.
