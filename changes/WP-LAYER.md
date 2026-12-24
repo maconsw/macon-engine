@@ -4159,3 +4159,49 @@ ký, cần một lượt `test` và một lượt `exe` nữa trên đúng hai c
 
 Bộ kit thêm M52–M56, tổng 54 đột biến. M11, M15, M52–M55 (trước lần gộp cuối) và M50, M54, M56 (trên cây đã gộp) đều bị bắt; các
 đột biến còn lại không chạy lại.
+
+## Nhật ký layer-b4r (2026-12-24, issue #241)
+
+### Gộp
+
+Gốc là `main` `4d8ff350`, gộp `feat/wp-layer-b4-next` (`48ae1d93`: b4, ảnh trong lớp, `BuildSpare`), không phải `fd5ae5a`: nhánh đó
+đã chứa `fd5ae5a`. Chỗ phải quyết, không chỉ ghép chữ:
+
+- Clip bo góc (WP-CLIP c2) với lớp. `LayerBuild::local` và `placed_rect` nay nhận `ClipState`. Lớp làm phẳng hay lùi: từng lá giữ
+  tập clip tổ tiên. Lớp có target: nội dung không mang tập clip tổ tiên, lượt ghép cắt đúng một lần. Lượt biên và
+  `nested_skipped` cắt theo hộp ngoài của clip bo góc.
+- **Lỗi tìm thấy khi gộp, đã sửa:** clip bo góc NẰM TRONG nội dung của lớp có target được ghi ở toạ độ khung, nên lệch đúng
+  bằng gốc của target. `ClipRecords` nay giữ gốc và trừ lúc ghi buffer. Test `layer_rounded_clip_in_content_matches_direct` đỏ
+  trước khi sửa (1.167 pixel ngoài khoảng), `layer_under_a_rounded_clip_is_masked_once`,
+  `records_are_written_relative_to_the_target_origin`; đột biến M57–M60.
+- `Gpu::clip` (pipeline của clip) thuộc loại "Giữ" ở `gpu/context/replay.rs`.
+
+### Đăng ký phép đo (ghi TRƯỚC mọi số đo của cây này)
+
+Công cụ: `changes/WP-LAYER-perf/`. Quy tắc theo `docs/research/beta-budgets.md` 1.2, 1.4 và 1.5: home1, cổng độc quyền, lõi 24–27,
+`LP_NUM_THREADS=4`, chờ loadavg < 0,30 tối đa 30 phút.
+
+- Cây: A = nhánh (commit mã cuối, ghi ở `kit/commits`), B = `main` `4d8ff350`, A' = A dựng lần nữa. Chênh = A so B.
+- **N-1.** Hai loại nhị phân, mỗi loại một lượt: `exe` (example release, là mã phát hành) và `test` (bản test release với
+  `s20_measure.rs` nguyên văn, SHA-256 `8c1c76be…979c`, loại đã dùng khi N-1 trượt). Cảnh `direct` và `s0`, số đo `encode` và
+  `render`. 12 vòng ABBA kèm A'; một lần chạy là 15 tiến trình, số của nó là trung bình bỏ 20 % hai đầu của trung vị từng tiến
+  trình (50 hoặc 3 × 17 khung).
+- Vòng sạch: tải ngoài < 1 lõi và hai lần cùng nhãn chênh ≤ 3 %. Đủ phân giải: ≥ 8 vòng sạch ở A/B và ở A/A', IQR của A/A' trong
+  ±2 %. Đạt: trung vị A/B ≤ **+2 %** (không đổi). **N-1 đạt chỉ khi cả tám số đo đạt.** Không đủ phân giải là không kết luận được.
+- Báo mọi lượt. Chỉ chạy lại khi lượt hỏng vì công cụ hay vì cổng bị dừng, và ghi rõ.
+- **Từng pha** (điều kiện (a)): `phases`, bản release, 0/400/1.600/6.400 hình, mốc thời gian ở sáu chỗ của `draw_frame`. Thêm cây C = A
+  với `SPARE_MAX_BYTES = 0`, để tách phần do mã lớp thêm khỏi phần do giữ `Vec`. Chẩn đoán, không có kết luận đạt hay không.
+- Đã biết trước khi đăng ký: số của nhật ký layer-n1 (`encode` −9 tới −14 % ở cây cũ). `main` từ đó có thêm đường nhanh cho cạnh
+  hình (#318), nên số cũ không dùng lại được.
+
+### Đề xuất trần N-2 (ghi TRƯỚC khi đo lại N-2; chờ chủ dự án chọn số)
+
+Trần cũ ≤ +20 % của S20 so S20-phẳng chỉ là đề xuất, và S20 đã đo **+125 %**: **KHÔNG ĐẠT**, kết quả đó giữ nguyên. Đề xuất dưới đây là
+đổi thước đo sau khi đã trượt. Lý do: tỉ lệ này xấu đi mỗi khi phần chung nhanh lên (`BuildSpare`, #318), dù lớp không đắt thêm.
+
+- **N-2a: mỗi lớp có target tốn ≤ 10 µs CPU**, tính `(S20 − S20-phẳng) / 20` trên **`encode_ns` + `upload_ns`**. Phải gồm `upload_ns`: phần
+  này tăng từ 16 lên 129 µs mà N-2 cũ không thấy. Cơ sở là ngân sách khung, không phải số vừa đo: 20 lớp × 10 µs = 200 µs, bằng 1,2 %
+  khung 60 Hz và 2,4 % khung 120 Hz.
+- **N-2b: chi phí mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp**, để bắt chi phí tăng theo số lớp × số target.
+- Theo số cũ (~310 µs, tức ~15,5 µs mỗi lớp), N-2a **chưa đạt** nếu không tối ưu thêm. Vẫn báo tỉ lệ cũ bên cạnh số mới.
+- Chưa đo lại N-2 cho tới khi con số được chốt.

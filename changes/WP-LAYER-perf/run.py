@@ -1,0 +1,172 @@
+"""Đo N-1 (`n1-exe`, `n1-test`) và thời gian từng pha (`phases`) theo đăng ký ở `changes/WP-LAYER.md`, nhật ký layer-b4r.
+
+Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <n1-exe|n1-test|phases> [--smoke]
+     python3 changes/WP-LAYER-perf/run.py --self-test
+`--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo. Lịch, vòng sạch, phân giải và kết luận dùng nguyên hàm của
+`changes/BETA-BUDGETS-perf/run.py` (ở đây là `bb`) và `changes/WP-MSAA-perf/parse.py`.
+"""
+import hashlib
+import os
+import pathlib
+import re
+import statistics
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = pathlib.Path(__file__).resolve().parent
+if not (HERE / "bb.py").exists():  # chạy từ repo (--self-test)
+    sys.path[:0] = [str(HERE.parent / "WP-MSAA-perf"), str(HERE.parent / "BETA-BUDGETS-perf")]
+    sys.path.remove(str(HERE))
+    import run as bb  # noqa: E402
+else:
+    import bb  # noqa: E402
+import parse  # noqa: E402
+
+SMOKE = bb.SMOKE
+say = bb.say
+SCENES = ("direct", "s0")
+KEYS = [(s, k) for s in SCENES for k in ("encode", "render")]
+LIMIT = 2.0
+ROUNDS, PROCESSES = (1, 2) if SMOKE else (12, 15)
+TEST = "gpu::layer_plan_tests::s20_measure::measure"
+PHASE_SCENES = ("r0", "r400", "r1600", "r6400")
+
+
+def build(tree, kind):
+    where = bb.TOP / tree
+    env = dict(os.environ, CARGO_TARGET_DIR=str(bb.TOP / "target" / tree), CARGO_TERM_COLOR="never",
+               CARGO_BUILD_JOBS="3" if SMOKE else "8")
+    base = ["--release", "--locked", "-p", "macon-engine"]
+    cmd = (["cargo", "test", *base, "--lib", "--no-run"] if kind == "test"
+           else ["cargo", "build", *base, "--example", "layer_probe"])
+    p = subprocess.run(cmd, cwd=where, env=env, capture_output=True, text=True)
+    if p.returncode != 0:
+        say(p.stderr[-6000:])
+        raise SystemExit(3)
+    if f"({where}/crates/macon-engine)" not in p.stderr:
+        raise SystemExit(f"TREE_CHECK_FAILED {tree}: cargo không biên dịch {where}")
+    exe = (where / re.search(r"Executable unittests src/lib\.rs \((.*)\)", p.stderr).group(1) if kind == "test"
+           else bb.TOP / "target" / tree / "release/examples/layer_probe")
+    say(f"{hashlib.sha256(exe.read_bytes()).hexdigest()}  {tree} {kind}")
+    return str(exe)
+
+
+def build_all(trees, kind):
+    with ThreadPoolExecutor(len(trees)) as pool:
+        return dict(zip(trees, pool.map(lambda t: build(t, kind), trees)))
+
+
+def one(exe, kind):
+    """Một tiến trình đo (bản test: một tiến trình mỗi cảnh) -> `{(cảnh, số đo): trung vị ns}`."""
+    out = {}
+    if kind == "exe":
+        found = bb.run([exe, "50", *SCENES], "(?s)" + r".*?".join(
+            rf"PROBE scene={s} encode=(\d+) upload=\d+ render=(\d+) n=50 adapter=llvmpipe" for s in SCENES))
+        return dict(zip(KEYS, map(int, found)))
+    for s in SCENES:
+        bb.ENV.update(S20_SCENE=s, S20_FRAMES="17")
+        raw = bb.run([exe, "--exact", TEST, "--ignored", "--nocapture", "--test-threads=1"], r"(?s)(S20RAW.*)")[0]
+        for k in ("encode", "render"):
+            rows = re.findall(rf"S20RAW scene={s} luot=\d kind={k} ns=([\d,]+)", raw)
+            if len(rows) != 3 or "adapter=llvmpipe" not in raw:
+                raise SystemExit(f"RUN_FAILED {s} {k}: {len(rows)} dòng")
+            out[(s, k)] = statistics.median(int(x) for row in rows for x in row.split(","))
+    return out
+
+
+def n1(kind):
+    exe = build_all(("A", "B", "A2"), kind)
+    lock = bb.smoke_lock()  # noqa: F841 (giữ tới hết hàm)
+    bb.wait_idle()
+    runs, loads = {}, {}
+    for r in range(ROUNDS):
+        seen = dict.fromkeys(exe, 0)
+        with bb.Load() as load:
+            for t in parse.schedule(r):
+                seen[t] += 1
+                got = [one(exe[t], kind) for _ in range(PROCESSES)]
+                runs[(r, t, seen[t])] = {k: bb.trimmed_mean([g[k] for g in got]) for k in KEYS}
+        loads[r] = load
+        say(f"vòng {r} xong, {load.seconds:.0f} s, tải_ngoài {load.external:.3f}")
+    if not SMOKE:
+        report(kind, runs, loads)
+
+
+def report(kind, runs, loads):
+    head = " | ".join(f"{s} {k}" for s, k in KEYS)
+    say(f"\n### Số của từng lần chạy (µs)\n\n| vòng | lần | tải_ngoài | {head} |\n|---:|---|---:|" + "---:|" * 4)
+    for (r, t, n), v in runs.items():
+        say(f"| {r} | {t}.{n} | {loads[r].external:.3f} | " + " | ".join(f"{v[k] / 1e3:.2f}" for k in KEYS) + " |")
+    say("\n| số đo | vòng sạch A/B | trung vị A/B % | IQR A/B % | vòng sạch A/A' | IQR A/A' % | chưa lọc % | main → nhánh µs | "
+        "kết luận |\n|---|---:|---:|---:|---:|---:|---:|---|---|")
+    verdicts = []
+    for key in KEYS:
+        full = parse.compare(runs, loads, range(ROUNDS), "A", "B", key)
+        ab = [d for _, d, bad, _, _ in full if not bad]
+        aa = [d for _, d, bad, _, _ in parse.compare(runs, loads, range(ROUNDS), "A", "A2", key) if not bad]
+        s = parse.summarize(ab, aa)
+        verdicts.append(bb.judge_clip(s, LIMIT))
+        iqr = lambda xs: f"{parse.quantile(xs, .25):+.2f}..{parse.quantile(xs, .75):+.2f}" if xs else "—"  # noqa: E731
+        mid = lambda t: statistics.median(v[key] for (_, u, _), v in runs.items() if u == t) / 1e3  # noqa: E731
+        say(f"| {' '.join(key)} | {s.n_ab} | {parse.fmt(s.med_ab)} | {iqr(ab)} | {s.n_aa} | {iqr(aa)} | "
+            f"{statistics.median(d for _, d, _, _, _ in full):+.2f} | {mid('B'):.1f} → {mid('A'):.1f} | {verdicts[-1]} |")
+    say(f"\nVERDICT_N1_{kind.upper()}={worst(verdicts)}")
+
+
+def worst(verdicts):
+    return next(v for v in (bb.FAIL, bb.OPEN, bb.OK) if v in verdicts)
+
+
+def phases():
+    """Chẩn đoán, không kết luận: trung vị từng pha của main (B), nhánh (A), nhánh không giữ `Vec` (C)."""
+    exe = build_all(("A", "B", "C"), "exe")
+    lock = bb.smoke_lock()  # noqa: F841
+    bb.wait_idle()
+    got = {}
+    with bb.Load() as load:
+        for r in range(1 if SMOKE else 10):
+            for t in ("ABC", "CBA", "BCA", "ACB")[r % 4]:
+                rows = bb.run([exe[t], "60", *PHASE_SCENES], "(?s)" + r".*?".join(
+                    rf"PROBE scene={s} (encode=\d+ upload=\d+ render=\d+) .*?PHASES scene={s} ([^\n]*)"
+                    for s in PHASE_SCENES))
+                for i, s in enumerate(PHASE_SCENES):
+                    for k, v in re.findall(r"(\w+)=(\d+)", rows[2 * i] + " " + rows[2 * i + 1]):
+                        got.setdefault((s, k), {}).setdefault(t, []).append(int(v))
+    if SMOKE:
+        return
+    say(f"tải_ngoài {load.external:.3f}\n\n| hình | pha | main µs | nhánh µs | không giữ Vec µs | nhánh − main | "
+        "không giữ − main | A lớn nhất − nhỏ nhất |\n|---:|---|---:|---:|---:|---:|---:|---:|")
+    for (s, k), v in got.items():
+        m = {t: statistics.median(xs) / 1e3 for t, xs in v.items()}
+        say(f"| {s[1:]} | {k} | {m['B']:.2f} | {m['A']:.2f} | {m['C']:.2f} | {m['A'] - m['B']:+.2f} | {m['C'] - m['B']:+.2f} | "
+            f"{(max(v['A']) - min(v['A'])) / 1e3:.2f} |")
+
+
+def self_test():
+    load = type("L", (), {"external": 0.1})()
+    loads = dict.fromkeys(range(ROUNDS), load)
+
+    def fake(ratio):
+        return {(r, t, n): dict.fromkeys(KEYS, 1000.0 * (ratio if t != "B" else 1.0))
+                for r in range(ROUNDS) for t in ("A", "B", "A2") for n in (1, 2)}
+    for ratio, want in ((1.019, bb.OK), (1.021, bb.FAIL), (0.9, bb.OK)):
+        d = [x[1] for x in parse.compare(fake(ratio), loads, range(ROUNDS), "A", "B", KEYS[0])]
+        assert bb.judge_clip(parse.summarize(d, [0.0] * ROUNDS), LIMIT) == want, ratio
+    assert worst([bb.OK, bb.OPEN, bb.FAIL]) == bb.FAIL and worst([bb.OK, bb.OPEN]) == bb.OPEN
+    say("SELF_TEST_OK")
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    if "--self-test" in sys.argv:
+        return self_test()
+    say((HERE / "commits").read_text())
+    say(f"ghim lõi {bb.CORES}, vòng {ROUNDS}, tiến trình {PROCESSES}, smoke {SMOKE}")
+    {"n1-exe": lambda: n1("exe"), "n1-test": lambda: n1("test"), "phases": phases}[sys.argv[1]]()
+    say("loadavg cuối", os.getloadavg())
+    say("RUN_DONE")
+
+
+if __name__ == "__main__":
+    main()
