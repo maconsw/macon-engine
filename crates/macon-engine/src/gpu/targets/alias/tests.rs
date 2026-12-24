@@ -144,7 +144,7 @@ fn model_overlap(spans: &[(Key, usize, usize)]) -> Vec<(Key, usize)> {
 
 // ------------------------------------------------------------------------------------ kế hoạch thật từ cây
 
-fn flatten(n: &Node, out: &mut Vec<(TreeNode, bool)>) {
+fn flatten(n: &Node, out: &mut Vec<(TreeNode<'static>, bool)>) {
     for child in &n.children {
         flatten(child, out);
         out.push((
@@ -154,6 +154,7 @@ fn flatten(n: &Node, out: &mut Vec<(TreeNode, bool)>) {
                 slot: PoolSlot(0),
                 clear: CLEAR,
                 children: child.children.len() as u32,
+                effects: None,
             },
             child.msaa,
         ));

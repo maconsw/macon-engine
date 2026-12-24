@@ -6,6 +6,7 @@
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
 
 use super::clip::PixelRect;
+use super::effect_passes::NodeEffects;
 use super::effect_plan::StepPx;
 use super::targets::book::{
     FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind,
@@ -204,13 +205,15 @@ impl NodeKind {
 /// theo thứ tự trong list; lớp chính không phải nút và đứng sau mọi nút. `children` cây con đứng ngay trước nút là con
 /// trực tiếp của nó; các cây con còn lại sau nút cuối là con của lớp chính ([`tree_parents`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TreeNode {
+pub(crate) struct TreeNode<'a> {
     pub(crate) kind: NodeKind,
     pub(crate) desc: TargetDesc,
     pub(crate) slot: PoolSlot,
     /// Màu xoá của pass (premultiplied tuyến tính): nền của viewport, trong suốt với lớp.
     pub(crate) clear: [f64; 4],
     pub(crate) children: u32,
+    /// Hiệu ứng chạy trên target của nút, ngay sau pass của nó; cha lấy mẫu ảnh cuối (WP-BLUR 3.5).
+    pub(crate) effects: Option<&'a NodeEffects>,
 }
 
 /// Cha của từng nút trong danh sách hậu tố có số con `children` (`None`: con của lớp chính), dựng bằng một ngăn xếp.
@@ -429,6 +432,7 @@ impl FramePlan {
             slot,
             clear,
             children: 0,
+            effects: None,
         };
         self.node(&node, layer, Vec::new())
     }
@@ -438,7 +442,7 @@ impl FramePlan {
     /// timestamp theo loại. Trả tham chiếu để cha đưa vào `reads`. Lỗi của `declare` thì không thêm gì.
     pub(crate) fn node(
         &mut self,
-        node: &TreeNode,
+        node: &TreeNode<'_>,
         layer: LayerIndex,
         reads: Vec<TargetRef>,
     ) -> Result<TargetRef, DeclareError> {
@@ -461,7 +465,8 @@ impl FramePlan {
     /// với `LayerIndex(i)` và lấy mẫu target của các con trực tiếp của nó; trả target các con của lớp chính. Nút có
     /// `skipped` bị bỏ cùng cả cây con của nó (`skipped` được ghi cho mọi nút con cháu, để bộ encode không ghép chúng).
     /// Sau khi khai target của nút, `attach(plan, i, cỡ)` có thể trả attachment nhiều mẫu mà pass vừa thêm vẽ qua
-    /// ([`FramePlan::draw_last_through`]).
+    /// ([`FramePlan::draw_last_through`]). Pass hiệu ứng của nút (`TreeNode::effects`) đứng ngay sau pass đó; ô uniform đánh
+    /// liên tiếp qua cả khung.
     ///
     /// Lỗi khai (của nút hay của `attach`): `strict` thì trả `Err(i)` ngay (người gọi dựng lại cả kế hoạch, như kế hoạch
     /// nhiều mẫu); không `strict` thì bỏ cả cây con của nút `i` (xoá các pass và target tạm của cây con đã thêm, để
@@ -470,7 +475,7 @@ impl FramePlan {
     /// được rừng hậu tố (lỗi của bộ dựng): mọi nút bị bỏ.
     pub(crate) fn tree(
         &mut self,
-        nodes: &[TreeNode],
+        nodes: &[TreeNode<'_>],
         skipped: &mut [bool],
         strict: bool,
         mut attach: impl FnMut(&mut Self, usize, (u32, u32)) -> Result<Option<TargetId>, DeclareError>,
@@ -501,8 +506,9 @@ impl FramePlan {
         }
         let mut reads: Vec<Vec<TargetRef>> = vec![Vec::new(); nodes.len()];
         let mut marks = Vec::with_capacity(nodes.len());
+        let mut uniform_slot = 0;
         for (i, node) in nodes.iter().enumerate() {
-            marks.push((self.passes.len(), self.transients.len()));
+            marks.push((self.passes.len(), self.transients.len(), uniform_slot));
             if skipped[i] {
                 continue;
             }
@@ -513,7 +519,10 @@ impl FramePlan {
                     if let Some(id) = attach(self, i, node.desc.size)? {
                         self.draw_last_through(id);
                     }
-                    Ok(target)
+                    match node.effects {
+                        Some(effects) => effects.push(self, target, &mut uniform_slot),
+                        None => Ok(target),
+                    }
                 });
             match declared {
                 Ok(target) => match parents[i] {
@@ -522,7 +531,8 @@ impl FramePlan {
                 },
                 Err(_) if strict => return Err(i),
                 Err(_) => {
-                    let (passes, transients) = marks[first[i]];
+                    let (passes, transients, slot) = marks[first[i]];
+                    uniform_slot = slot;
                     self.passes.truncate(passes);
                     self.transients.truncate(transients);
                     skipped[first[i]..=i]

@@ -70,6 +70,7 @@ use super::clip::rounded::{ClipRecords, RECORD_STRIDE, clip_px};
 use super::clip::{ClipSetId, ClipState, PixelRect};
 use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
+use super::effect_passes::NodeEffects;
 use super::image::{BYTES_PER_IMAGE, ImageQuad, clamp_source};
 use super::instance::{
     clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
@@ -126,11 +127,12 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 }
 
 /// Lỗi tiêm vào kế hoạch khung (chỉ test, `Gpu::plan_fault`, dùng một lần) để chạy đường lùi của bản phát
-/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass của viewport đầu, hoặc pass của lớp chính.
+/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass của viewport đầu, pass hiệu ứng cuối, hoặc pass của lớp chính.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanFault {
     FirstViewport,
+    LastEffect,
     Root,
 }
 
@@ -570,6 +572,22 @@ struct ChildLayer {
     clear: Color,
     kind: NodeKind,
     children: u32,
+    /// Hiệu ứng chạy trên target của lớp (WP-BLUR); viewport và lớp không hiệu ứng: `None`.
+    effects: Option<NodeEffects>,
+}
+
+impl ChildLayer {
+    /// Byte vẽ của nút giữ tới khi khung submit: instance của nội dung và uniform của pass hiệu ứng.
+    fn deferred_bytes(&self) -> u64 {
+        self.built.used() + self.effects.as_ref().map_or(0, |fx| fx.uniform_bytes)
+    }
+
+    /// Ô mà cha lấy mẫu khi ghép.
+    fn shown(&self) -> PoolSlot {
+        self.effects
+            .as_ref()
+            .map_or(self.slot, |fx| fx.shown(self.slot))
+    }
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -814,8 +832,8 @@ impl Gpu {
         self.work.layers_flattened = self.layer_counts.flattened;
         self.work.layers_culled = self.layer_counts.culled;
         self.path.end_frame(scale, physical);
-        // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
-        let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
+        // 3.5: byte của các nút đã dựng, giữ trong `pending_instance` tới sau submit.
+        let deferred: u64 = children.iter().map(ChildLayer::deferred_bytes).sum();
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -858,6 +876,8 @@ impl Gpu {
         let root_samples = plan.root_samples();
         self.encode_plan(&plan, target, output, decision, built, children, &skipped);
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
+        // Sau khi chọn số mẫu (đặt lại bộ đếm): nấc hạ của thang H-B cộng thêm (WP-BLUR 3.11).
+        self.work.effects_degraded += u64::from(self.layer_counts.effects_degraded);
         if retained {
             // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
             // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
@@ -1110,7 +1130,12 @@ impl Gpu {
         {
             self.plan_fallbacks += 1;
         }
-        let child = error.pass.and_then(|pass| match plan.passes()[pass].work {
+        // Pass hiệu ứng thuộc nút có pass vẽ đứng ngay trước chuỗi của nó (`FramePlan::tree`).
+        let owner = error.pass.and_then(|pass| {
+            let mut before = plan.passes()[..=pass].iter().rev();
+            before.find(|p| !matches!(p.work, PassWork::Effect(_)))
+        });
+        let child = owner.and_then(|pass| match pass.work {
             PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
                 Some(layer as usize)
             }
@@ -1230,6 +1255,7 @@ impl Gpu {
                 slot: child.slot,
                 clear: clear_rgba(child.clear),
                 children: child.children,
+                effects: child.effects.as_ref(),
             })
             .collect();
         let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
@@ -1300,7 +1326,7 @@ impl Gpu {
         plan.validate(&env).map(|lifetimes| lifetimes.peak_bytes())
     }
 
-    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu hoặc pass vẽ
+    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu, pass hiệu ứng cuối hoặc pass vẽ
     /// của lớp chính đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
     fn inject_plan_fault(&mut self, plan: &mut FramePlan) -> bool {
         #[cfg(test)]
@@ -1310,6 +1336,10 @@ impl Gpu {
                 PlanFault::FirstViewport => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::LastEffect => passes
+                    .iter_mut()
+                    .rev()
+                    .find(|pass| matches!(pass.work, PassWork::Effect(_))),
                 PlanFault::Root => passes.iter_mut().rev().find(|pass| {
                     pass.group == super::plan::PassGroup::Scene
                         && matches!(pass.work, PassWork::Draw(_))
@@ -1345,7 +1375,7 @@ impl Gpu {
             .unwrap_or_else(|| vec![None; root]);
         let mut blits: Vec<Vec<Option<PoolSlot>>> = vec![Vec::new(); root + 1];
         for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
-            blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
+            blits[parent.unwrap_or(root)].push((!skip).then(|| child.shown()));
         }
         let mut quads = self.layer_quads(&children, skipped);
         let mut layers: Vec<Option<BuiltLayer>> = children
@@ -1997,6 +2027,7 @@ impl Gpu {
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
                         children: 0,
+                        effects: None,
                     });
                     #[cfg(not(test))]
                     let [tr, tg, tb, ta] = BLIT_TINT;

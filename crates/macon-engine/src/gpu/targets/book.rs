@@ -205,12 +205,8 @@ pub(crate) enum TargetKind {
     MsaaAttachment,
     /// Target tạm của một lớp (WP-LAYER 3.5, nhóm Khung của QĐ-3): cùng mô tả với target viewport
     /// (`TargetDesc::viewport`), nên ô rảnh dùng lại được giữa hai loại (sổ lọc theo mô tả, không theo loại).
-    /// Bộ vẽ chưa cấp (b4).
-    #[cfg_attr(not(test), allow(dead_code))]
     Layer,
     /// Target trung gian của hiệu ứng của một lớp (WP-BLUR 3.5, 3.8, nhóm Khung của QĐ-3): cùng mô tả với target lớp.
-    /// Bộ vẽ chưa cấp (bl5).
-    #[cfg_attr(not(test), allow(dead_code))]
     EffectTransient,
     /// Depth của một pass 3D (ADR 0020 QĐ-6, nhóm Khung của QĐ-3), mô tả `TargetDesc::depth`. Bộ vẽ chưa cấp (WP-3D
     /// bước 7).

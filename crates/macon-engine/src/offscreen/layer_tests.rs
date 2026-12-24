@@ -44,6 +44,8 @@ use crate::graphics::path::{FillRule, PathBuilder};
 use crate::resource::{BYTES_PER_QUAD, ResourceBudget};
 use crate::text::TextStyle;
 
+mod effect_tests;
+
 /// Đồng hồ đứng yên: ô rảnh của pool chỉ già theo số khung (`T_IDLE` không tới).
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 

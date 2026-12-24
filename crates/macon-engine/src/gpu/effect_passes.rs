@@ -1,18 +1,70 @@
 //! Pass hiệu ứng của một lớp trong kế hoạch khung (WP-BLUR 3.5, bảng P-B): từ các bước đã chọn bậc (`effect_plan`) và
 //! target đã khai tới danh sách `PassWork::Effect`. Thuần dữ liệu; `FramePlan::validate` kiểm như pass vẽ.
 //!
-//! Bộ vẽ encode được các pass này (`gpu/effect_draw.rs`); chưa có bộ dựng gọi (bl5 cấp target và ghép ảnh cuối vào cha).
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! `FramePlan::tree` gọi [`NodeEffects::push`] ngay sau pass nội dung của lớp; `gpu/effect_draw.rs` encode.
 
 use super::clip::PixelRect;
 use super::effect_plan::{EffectTargets, StepPx};
 use super::plan::{
-    EffectPass, EffectPassKind, FramePlan, Load, PassDesc, PassGroup, PassWork, Store, TargetRef,
+    DeclareError, EffectPass, EffectPassKind, FramePlan, Load, PassDesc, PassGroup, PassWork,
+    Store, TargetRef,
 };
+use super::targets::book::{PoolSlot, TargetDesc, TargetKind};
 
 #[cfg(test)]
 mod tests;
+
+/// Hiệu ứng đã chọn bậc và đã có target của một lớp (3.5, 3.6).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NodeEffects {
+    /// Các bước còn chạy (tiền tố của `E*`, khác rỗng).
+    pub(crate) steps: Vec<StepPx>,
+    /// Bậc `d` của từng bước.
+    pub(crate) divisors: Vec<u32>,
+    /// Cỡ `T`.
+    pub(crate) size: (u32, u32),
+    /// Target trung gian đã cấp từ pool.
+    pub(crate) targets: EffectTargets<(TargetDesc, PoolSlot)>,
+    /// Byte uniform của các pass, đã tính vào ngân sách khung.
+    pub(crate) uniform_bytes: u64,
+}
+
+impl NodeEffects {
+    /// Ô giữ ảnh cuối, `content` là ô của target nội dung: mỗi bóng đổi vai hai ảnh.
+    pub(crate) fn shown(&self, content: PoolSlot) -> PoolSlot {
+        let shadows = self
+            .steps
+            .iter()
+            .filter(|s| matches!(s, StepPx::DropShadow { .. }))
+            .count();
+        match self.targets.x {
+            Some((_, slot)) if shadows % 2 == 1 => slot,
+            _ => content,
+        }
+    }
+
+    /// Khai target và thêm pass hiệu ứng của nút có target nội dung `content` vào `plan`; trả target mà cha lấy mẫu.
+    pub(crate) fn push(
+        &self,
+        plan: &mut FramePlan,
+        content: TargetRef,
+        next_slot: &mut u32,
+    ) -> Result<TargetRef, DeclareError> {
+        let targets = self.targets.try_map(|(desc, slot)| {
+            plan.declare(desc, TargetKind::EffectTransient, slot)
+                .map(TargetRef::Transient)
+        })?;
+        Ok(push_effect_passes(
+            plan,
+            &self.steps,
+            &self.divisors,
+            self.size,
+            content,
+            &targets,
+            next_slot,
+        ))
+    }
+}
 
 /// Thêm vào `plan` các pass của `steps` (tiền tố còn chạy của `E*`) ở bậc `divisors`, trên ảnh nội dung `content` cỡ
 /// `size`; trả target giữ ảnh cuối để cha ghép (`content` hoặc `X`, bóng đổi vai hai ảnh). `next_slot` là ô uniform kế

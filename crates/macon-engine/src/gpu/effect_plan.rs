@@ -3,9 +3,7 @@
 //!
 //! Không wgpu, không cấp phát target: phép kiểm ngân sách do người gọi đưa vào. Lề lấy từ `gpu/effect_bounds.rs`, σ px và
 //! bậc từ `gpu/blur_plan.rs`. Test so với mô hình độc lập `graphics/blur_ref.rs`. Pass của kế hoạch này do
-//! `gpu/effect_passes.rs` dựng; chưa có bộ dựng lớp gọi (bl5).
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! `gpu/effect_passes.rs` dựng; người gọi là bộ vẽ lớp (`gpu/draw/layer.rs`).
 
 use crate::damage::PixelBox;
 use crate::geometry::Color;
@@ -165,7 +163,8 @@ pub(crate) struct EffectPlan {
     pub(crate) divisors: Vec<u32>,
     /// Byte target (`C` và `EffectTransient`) và byte uniform.
     pub(crate) demand: Demand,
-    /// `effect_passes`.
+    /// `effect_passes`; bộ vẽ đếm pass đã encode, chỉ test đọc trường này.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) passes: u32,
     /// `effects_degraded`: tổng số nấc thật đã hạ.
     pub(crate) degraded: u32,
@@ -182,7 +181,8 @@ pub(crate) enum EffectOutcome {
     LayerFallback {
         /// `T` vượt giới hạn cạnh của device: tất định, không phải thiếu ngân sách (không thử lại, 3.10).
         too_large: bool,
-        /// `effects_skipped`: `1 + n`.
+        /// `effects_skipped`: `1 + n`; bộ vẽ đếm ở `Gpu::layer_fallback`, chỉ test đọc trường này.
+        #[cfg_attr(not(test), allow(dead_code))]
         skipped: u32,
     },
 }
@@ -263,6 +263,24 @@ pub(crate) struct EffectTargets<T> {
     pub(crate) z: Option<T>,
     /// Cặp `L1_d`, `L2_d` cỡ `T / d` cho mỗi bậc `d > 1` có mặt.
     pub(crate) low: Vec<(u32, [T; 2])>,
+}
+
+impl<T: Copy> EffectTargets<T> {
+    /// Đổi từng target bằng `f`, theo thứ tự `X`, `Z`, rồi từng cặp bậc; dừng ở lỗi đầu.
+    pub(crate) fn try_map<U, E>(
+        &self,
+        mut f: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<EffectTargets<U>, E> {
+        Ok(EffectTargets {
+            x: self.x.map(&mut f).transpose()?,
+            z: self.z.map(&mut f).transpose()?,
+            low: self
+                .low
+                .iter()
+                .map(|&(d, [a, b])| Ok((d, [f(a)?, f(b)?])))
+                .collect::<Result<_, E>>()?,
+        })
+    }
 }
 
 /// Target mà các bước `steps` ở bậc `divisors` cần, ngoài `C`. Nguồn duy nhất của byte ngân sách và của target được cấp.

@@ -312,7 +312,7 @@ struct Build {
 
 struct Driver {
     scale: f32,
-    nodes: Vec<TreeNode>,
+    nodes: Vec<TreeNode<'static>>,
     book: PoolBook<NoQuota>,
     pins: FramePins,
     counts: Counts,
@@ -349,6 +349,7 @@ impl Driver {
             slot,
             clear: [0.0; 4],
             children,
+            effects: None,
         });
     }
 
@@ -1006,6 +1007,7 @@ fn plan_tree_drops_whole_subtree() {
             slot,
             clear: [0.0; 4],
             children,
+            effects: None,
         }
     };
     // Lớp A(con: lớp a1, viewport a2), lớp B(con: lớp b1(con: lớp b11)), viewport C. Hậu tố: a1 a2 A b11 b1 B C.
@@ -1567,7 +1569,7 @@ fn content_bounds_cost_report() {
     let mut book: PoolBook<NoQuota> = PoolBook::new(IdlePolicy::ADR);
     book.begin_frame();
     let mut pins = FramePins::default();
-    let nodes: Vec<TreeNode> = cells
+    let nodes: Vec<TreeNode<'static>> = cells
         .iter()
         .map(|_| {
             let desc = TargetDesc::viewport((600, 450), FMT);
@@ -1580,6 +1582,7 @@ fn content_bounds_cost_report() {
                     .slot,
                 clear: [0.0; 4],
                 children: 0,
+                effects: None,
             }
         })
         .collect();

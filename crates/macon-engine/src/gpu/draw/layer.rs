@@ -27,6 +27,12 @@
 //! `TextSystem`) của lần phát lại không cộng (3.6 (iv)); trạng thái và công thật (cache, atlas, công tessellation,
 //! shaping) giữ. Cull sau dựng (L6) hoàn trả số stop của khung.
 //!
+//! # Hiệu ứng (WP-BLUR bl5, `changes/WP-BLUR.md` 3.4–3.6)
+//! Lớp không hình chỉ có `Blur`: nội dung dựng vào target `T` (`effect_plan::effect_target` của hộp mà D-L trả, neo lưới ở
+//! `effect_anchor`), cắt theo `SKD_fx`; lần kiểm cuối chọn bậc bằng thang H-B và cấp target trung gian; pass hiệu ứng đứng
+//! ngay sau pass nội dung trong kế hoạch khung; cha ghép ảnh cuối, `Out(L) = T ∩ KD`. Chưa vẽ hiệu ứng (lớp vẽ như không
+//! có): chuỗi có `DropShadow`, và lớp có hình (cần mặt nạ của L-b5): bl6.
+//!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
 //! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
@@ -43,13 +49,20 @@ use crate::gpu::clip::rounded::ClipRecords;
 use crate::gpu::clip::{ClipState, PixelRect};
 use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
+use crate::gpu::effect_passes::NodeEffects;
+use crate::gpu::effect_plan::{
+    EffectChain, EffectLimits, EffectOutcome, StepPx, effect_target, effect_targets,
+    effective_chain, plan_effects, uniform_stride,
+};
 use crate::gpu::instance::write_floats;
-use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds, layer_shape_box, nested_skipped};
+use crate::gpu::layer_bounds::{
+    DRAW_NESTING, content_bounds, effect_anchor, layer_shape_box, nested_skipped,
+};
 use crate::gpu::layer_decide::{
-    ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
+    ContentBounds, Ink, LayerFacts, LayerShapeBox, OpacityClass, Row, Step, contains, decide,
 };
 use crate::gpu::plan::NodeKind;
-use crate::gpu::targets::book::{TargetDesc, TargetKind};
+use crate::gpu::targets::book::{PoolSlot, TargetDesc, TargetKind};
 use crate::resource::{BYTES_PER_QUAD, Demand};
 
 use super::{BuiltLayer, ChildLayer, LayerBuild};
@@ -109,7 +122,12 @@ pub(crate) struct LayerCounters {
     pub(crate) denials: [[u32; 3]; 3],
     /// Target lớp lấy lại từ ô rảnh của pool (không tạo mới, 3.8).
     pub(crate) reused: u32,
-    /// Lớp lùi vì ngân sách (không gồm `TooLarge`), cộng dồn qua mọi lần vẽ: góp `Gpu::drop_mark` (3.14).
+    /// Pass hiệu ứng đã encode (WP-BLUR 3.5, 3.11).
+    pub(crate) effect_passes: u32,
+    /// Nấc hạ bậc của thang H-B (WP-BLUR 3.6); `draw_frame` cộng vào `FrameWork::effects_degraded`.
+    pub(crate) effects_degraded: u32,
+    /// Lớp lùi, hay lớp hạ hoặc bỏ bước hiệu ứng, vì ngân sách (không gồm `TooLarge`), cộng dồn qua mọi lần vẽ: góp
+    /// `Gpu::drop_mark` (3.14).
     pub(crate) budget_fallbacks: u64,
 }
 
@@ -140,6 +158,9 @@ impl LayerCounters {
             overflow_after_rebuild: _,
             denials: _,
             reused: _,
+            // Đếm sau lần phát lại: lúc chọn kế hoạch hiệu ứng và lúc encode.
+            effect_passes: _,
+            effects_degraded: _,
             budget_fallbacks: _,
         } = self;
         *nested_skipped = mark.nested_skipped;
@@ -156,6 +177,38 @@ impl LayerCounters {
 /// `[floor(x), ceil(x + w))` của lượt biên (`gpu/layer_bounds.rs`), để lá đã chứng minh không bao giờ vượt `E_p`.
 pub(super) fn leaf_ink(quad: [f32; 4], clip: ClipState) -> Option<PixelBox> {
     quad_pixels(quad).and_then(|b| b.intersect(clip.scissor.pixel_box()))
+}
+
+/// Phần hiệu ứng của lớp đang vẽ (WP-BLUR 3.4).
+struct LayerEffects {
+    chain: EffectChain,
+    /// Clip tổ tiên giao đích (`KD`).
+    kd: PixelBox,
+    /// Gốc neo của lưới hạ mẫu.
+    anchor: (i64, i64),
+    /// Clip của nội dung trong target: `SKD_fx`.
+    content: ClipState,
+}
+
+impl LayerEffects {
+    /// Target `T` của hộp nội dung `b`; `b` nằm trong `SKD_fx` nên giao không rỗng.
+    fn target(&self, b: PixelBox) -> PixelBox {
+        effect_target(b, self.kd, self.chain.insets, self.anchor).unwrap_or(b)
+    }
+}
+
+/// Chuỗi `E*` mà bộ vẽ vẽ được cho `layer`: chỉ `Blur`, lớp không hình (bl5). Ngoài phạm vi đó: rỗng.
+fn drawn_chain(layer: &LayerPrimitive, shape: LayerShapeBox, scale: f32) -> EffectChain {
+    let chain = effective_chain(layer.effects(), scale);
+    let blur_only = chain
+        .steps
+        .iter()
+        .all(|step| matches!(step, StepPx::Blur { .. }));
+    if blur_only && shape == LayerShapeBox::None {
+        chain
+    } else {
+        EffectChain::default()
+    }
 }
 
 /// Một lần dựng nội dung lớp: phần đã dựng và mực của nó.
@@ -186,6 +239,7 @@ impl Gpu {
         let k = clip.scissor.pixel_box();
         let opacity = OpacityClass::of(layer.opacity());
         let shape = layer_shape_box(layer.shape(), scale);
+        let chain = drawn_chain(layer, shape, scale);
         let mut facts = LayerFacts {
             bounds: ContentBounds::default(),
             ink: Ink::NotBuilt,
@@ -196,22 +250,23 @@ impl Gpu {
             pre_ok: true,
             fin_ok: true,
             rebuilt: None,
-            // Hiệu ứng của lớp chưa vẽ (WP-BLUR bl5): lớp vẽ như không có hiệu ứng.
-            effects: None,
+            effects: (!chain.steps.is_empty()).then_some(chain.insets),
         };
         // L1 (`o = 0`) và L2 (`SKD = S ∩ K ∩ D` rỗng: lớp ngoài vùng vẽ) không duyệt nội dung (3.14): hai dòng không đọc
         // biên, nên lượt biên (dàn chữ) chỉ chạy khi `o > 0` và `SKD ≠ ∅` (Codex layerb4-r7 mục 2). Chữ trong lượt biên
         // cắt theo hạn ngân sách: chỗ của mọi phiên nhận chỗ trong khung không vượt hạn này
         // (`Accounting::headroom_split`), nên đường vẽ không dàn quá phần đầu đó.
+        let room = (
+            self.acct.budget.max_gpu_bytes,
+            self.acct.budget.max_cpu_bytes,
+        );
         if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {
-            let room = (
-                self.acct.budget.max_gpu_bytes,
-                self.acct.budget.max_cpu_bytes,
-            );
+            // Có hiệu ứng: nội dung ngoài clip còn góp vào pixel trong clip (WP-BLUR 3.4).
+            let reached = facts.effects.map_or(k, |ins| ins.swapped().grow(k));
             facts.bounds = content_bounds(
                 layer.content(),
                 scale,
-                k,
+                reached,
                 build.text_system.as_deref_mut(),
                 room,
                 DRAW_NESTING,
@@ -229,7 +284,25 @@ impl Gpu {
                 ..clip
             });
         let mut log = LayerLog::new(layer, facts.geometry().v);
-        let out = match decide(&facts) {
+        let step = decide(&facts);
+        let kd = PixelBox::full(build.physical).and_then(|d| k.intersect(d));
+        let effects = match (&step, facts.effects, kd) {
+            // Lớp không hình: gốc neo cần thêm một lượt biên trên toàn nội dung, nên chỉ tính khi lớp được dựng.
+            (Step::Build { .. }, Some(_), Some(kd)) => Some(LayerEffects {
+                anchor: effect_anchor(
+                    layer,
+                    scale,
+                    build.text_system.as_deref_mut(),
+                    room,
+                    DRAW_NESTING,
+                ),
+                kd,
+                content: ClipState::scissor_only(PixelRect::from_box(facts.geometry().skd)),
+                chain,
+            }),
+            _ => None,
+        };
+        let out = match step {
             Step::Cull => {
                 self.layer_counts.culled += 1;
                 let g = facts.geometry();
@@ -254,9 +327,16 @@ impl Gpu {
                 log.row = Row::L4;
                 self.layer_into_parent(build, layer, inner, 1.0, None)
             }
-            Step::Build { v } => {
-                self.layer_target(build, layer, &mut facts, inner, v, clip, &mut log)
-            }
+            Step::Build { v } => self.layer_target(
+                build,
+                layer,
+                &mut facts,
+                inner,
+                v,
+                clip,
+                effects.as_ref(),
+                &mut log,
+            ),
             other => {
                 debug_assert!(false, "giai đoạn A của D-L trả {other:?}");
                 None
@@ -278,17 +358,21 @@ impl Gpu {
         inner: Option<ClipState>,
         v: Option<PixelBox>,
         clip: ClipState,
+        effects: Option<&LayerEffects>,
         log: &mut LayerLog,
     ) -> Option<PixelBox> {
+        // Hộp của target cho hộp nội dung `b`, và clip của nội dung trong target (WP-BLUR 3.4: `T`, `SKD_fx`).
+        let target_of = |b: PixelBox| effects.map_or(b, |fx| fx.target(b));
+        let content = effects.map_or(inner, |fx| Some(fx.content));
         // (i) Kiểm trước khi `V ≠ ∅`: không `acquire`, không pin.
         if let Some(v) = v
-            && let Err(cause) = self.layer_room(build, layer, v, Check::Pre)
+            && let Err(cause) = self.layer_room(build, layer, target_of(v), Check::Pre)
         {
             facts.pre_ok = false;
             debug_assert_eq!(decide(facts), Step::Fallback, "L5");
             log.row = Row::L5;
             log.denial = Some((Check::Pre, cause));
-            return self.layer_fallback(build, layer, inner, Check::Pre, cause, None);
+            return self.layer_fallback(build, layer, inner, effects, Check::Pre, cause, None);
         }
         let skd = facts.geometry().skd;
         // `W = V`, hoặc `SKD` khi `V = ∅` (chỉ khi có chữ; `G` bảo đảm `SKD ≠ ∅`).
@@ -299,7 +383,7 @@ impl Gpu {
         // Trạng thái hạch toán trước lần dựng đầu (`gpu/context/replay.rs`): lần phát lại và cull sau dựng hạch toán lại
         // từ bản chụp này.
         let mark = self.replay_mark(build.text_system.as_deref());
-        let first = self.layer_content(build, layer, inner, w, None, log);
+        let first = self.layer_content(build, layer, content, target_of(w), None, log);
         facts.ink = Ink::Built(first.ink);
         match decide(facts) {
             Step::Cull => {
@@ -318,9 +402,10 @@ impl Gpu {
                     layer,
                     facts,
                     first,
-                    rect,
+                    target_of(rect),
                     inner,
                     clip,
+                    effects,
                     Check::Final,
                     &mark,
                     log,
@@ -330,7 +415,8 @@ impl Gpu {
                 // (iv) Tràn: dựng lại MỘT lần với `W = V'`, ở chế độ phát lại.
                 self.layer_counts.rebuilds += 1;
                 drop(first);
-                let second = self.layer_content(build, layer, inner, v2, Some(&mark), log);
+                let second =
+                    self.layer_content(build, layer, content, target_of(v2), Some(&mark), log);
                 let ink = second.ink.and_then(|i| skd.and_then(|s| i.intersect(s)));
                 if !contains(Some(v2), ink) {
                     // (vi): không xảy ra với cài đặt đúng; scissor (= target) cắt phần tràn.
@@ -345,9 +431,10 @@ impl Gpu {
                             layer,
                             facts,
                             second,
-                            rect,
+                            target_of(rect),
                             inner,
                             clip,
+                            effects,
                             Check::Rebuilt,
                             &mark,
                             log,
@@ -438,6 +525,7 @@ impl Gpu {
         rect: PixelBox,
         inner: Option<ClipState>,
         clip: ClipState,
+        effects: Option<&LayerEffects>,
         check: Check,
         mark: &ReplayMark,
         log: &mut LayerLog,
@@ -449,25 +537,15 @@ impl Gpu {
         // Byte instance của nội dung sống tới khi khung submit (3.5, như viewport); `draw_frame` trừ lại.
         let used = content.built.used();
         self.acct.pending_instance += used;
-        let slot = self.layer_room(build, layer, rect, check).and_then(|()| {
-            let desc = TargetDesc::viewport(size, self.targets.output());
-            let created = self.targets.created();
-            let slot = self
-                .targets
-                .acquire(
-                    &self.core.device,
-                    desc,
-                    TargetKind::Layer,
-                    &mut self.frame_pins,
-                )
-                .map_err(|_| Denial::TooLarge)?;
-            if self.targets.created() == created {
-                self.layer_counts.reused += 1;
-            }
-            Ok(slot)
-        });
-        let slot = match slot {
-            Ok(slot) => slot,
+        let slots = match effects {
+            None => self
+                .layer_room(build, layer, rect, check)
+                .and_then(|()| self.layer_slot(size))
+                .map(|slot| (slot, None)),
+            Some(fx) => self.effect_slots(build, layer, rect, size, fx, check),
+        };
+        let (slot, node_effects) = match slots {
+            Ok(slots) => slots,
             Err(cause) => {
                 self.acct.pending_instance -= used;
                 facts.fin_ok = false;
@@ -479,7 +557,7 @@ impl Gpu {
                 };
                 log.denial = Some((check, cause));
                 drop(content);
-                return self.layer_fallback(build, layer, inner, check, cause, Some(mark));
+                return self.layer_fallback(build, layer, inner, effects, check, cause, Some(mark));
             }
         };
         self.layer_counts.layers += 1;
@@ -490,6 +568,7 @@ impl Gpu {
             clear: CLEAR,
             kind: NodeKind::Layer,
             children: 0,
+            effects: node_effects,
         });
         // Ghép (3.7): quad = `T_L` trừ gốc của cha, uv cả texture, tint `(1, 1, 1, o · a)`.
         let quad = [
@@ -525,16 +604,107 @@ impl Gpu {
         build.note_ink(rect.intersect(clip.scissor.pixel_box()));
         log.target = Some(rect);
         log.quad = Some(quad);
-        Some(rect)
+        match effects {
+            // `Out(L) = T ∩ KD` (WP-BLUR 3.4): phần của `T` ngoài clip bị scissor cắt.
+            Some(fx) => rect.intersect(fx.kd),
+            None => Some(rect),
+        }
+    }
+
+    /// Cấp và pin target nội dung cỡ `size` của một lớp.
+    fn layer_slot(&mut self, size: (u32, u32)) -> Result<PoolSlot, Denial> {
+        let desc = TargetDesc::viewport(size, self.targets.output());
+        let created = self.targets.created();
+        let slot = self
+            .targets
+            .acquire(
+                &self.core.device,
+                desc,
+                TargetKind::Layer,
+                &mut self.frame_pins,
+            )
+            .map_err(|_| Denial::TooLarge)?;
+        if self.targets.created() == created {
+            self.layer_counts.reused += 1;
+        }
+        Ok(slot)
+    }
+
+    /// Chọn kế hoạch hiệu ứng bằng thang H-B (WP-BLUR 3.6) rồi cấp target nội dung `C` và target trung gian. Mọi bước bị
+    /// bỏ: lớp có target, không hiệu ứng (`None`). Byte uniform giữ trong `pending_instance` tới khi khung submit.
+    fn effect_slots(
+        &mut self,
+        build: &LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        rect: PixelBox,
+        size: (u32, u32),
+        fx: &LayerEffects,
+        check: Check,
+    ) -> Result<(PoolSlot, Option<NodeEffects>), Denial> {
+        #[cfg(test)]
+        if let Some(cause) = hooks::denied(check, layer) {
+            return Err(cause);
+        }
+        let _ = (layer, check);
+        let device = self.core.device.limits();
+        let format = self.targets.output();
+        let limits = EffectLimits {
+            max_dimension: device.max_texture_dimension_2d,
+            uniform_stride: uniform_stride(device.min_uniform_buffer_offset_alignment),
+            format,
+        };
+        let outcome = plan_effects(rect, &fx.chain.steps, limits, |demand| {
+            let demand = Demand {
+                gpu: demand.gpu,
+                instance: demand.instance + BYTES_PER_QUAD as u64,
+            };
+            self.target_room(build, demand)
+        });
+        let plan = match outcome {
+            EffectOutcome::Plan(plan) => plan,
+            EffectOutcome::LayerFallback {
+                too_large: true, ..
+            } => return Err(Denial::TooLarge),
+            EffectOutcome::LayerFallback { .. } => return Err(Denial::Demand),
+        };
+        let content = self.layer_slot(size)?;
+        let steps = fx.chain.steps[..plan.divisors.len()].to_vec();
+        let targets = effect_targets(&steps, &plan.divisors, size, format).try_map(|desc| {
+            self.targets
+                .acquire(
+                    &self.core.device,
+                    desc,
+                    TargetKind::EffectTransient,
+                    &mut self.frame_pins,
+                )
+                .map(|slot| (desc, slot))
+                .map_err(|_| Denial::TooLarge)
+        })?;
+        self.acct.pending_instance += plan.demand.instance;
+        self.acct.diagnostics.effects_skipped += u64::from(plan.skipped);
+        self.layer_counts.effects_degraded += plan.degraded;
+        if plan.level > 0 || plan.skipped > 0 {
+            self.layer_counts.budget_fallbacks += 1;
+        }
+        let effects = (!steps.is_empty()).then_some(NodeEffects {
+            steps,
+            divisors: plan.divisors,
+            size,
+            targets,
+            uniform_bytes: plan.demand.instance,
+        });
+        Ok((content, effects))
     }
 
     /// Phương án lùi (3.10, D-L L5, L8, L10): nội dung vẽ thẳng vào build cha với hệ số nhân thêm `o`, đếm. `replay`:
-    /// lùi sau dựng (lá phát lại từ bản chụp trước lần dựng đầu).
+    /// lùi sau dựng (lá phát lại từ bản chụp trước lần dựng đầu). Bước hiệu ứng của `effects` bị bỏ theo lớp.
+    #[allow(clippy::too_many_arguments)]
     fn layer_fallback(
         &mut self,
         build: &mut LayerBuild<'_>,
         layer: &LayerPrimitive,
         inner: Option<ClipState>,
+        effects: Option<&LayerEffects>,
         check: Check,
         cause: Denial,
         replay: Option<&ReplayMark>,
@@ -546,7 +716,9 @@ impl Gpu {
         if cause != Denial::TooLarge {
             counts.budget_fallbacks += 1;
         }
-        self.acct.diagnostics.effects_skipped += 1;
+        // Lớp và mọi bước hiệu ứng của nó (WP-BLUR 3.9).
+        let steps = effects.map_or(0, |fx| fx.chain.steps.len());
+        self.acct.diagnostics.effects_skipped += 1 + steps as u64;
         out
     }
 

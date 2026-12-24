@@ -415,12 +415,13 @@ impl Gpu {
             render.draw(0..3, 0..1);
         }
         self.work.passes += 1;
+        self.layer_counts.effect_passes += 1;
     }
 }
 
 /// Móc test của pass hiệu ứng.
 #[cfg(test)]
-pub(super) mod hooks {
+pub(crate) mod hooks {
     use std::cell::Cell;
 
     thread_local! {
@@ -428,7 +429,7 @@ pub(super) mod hooks {
     }
 
     /// Ép số ô mỗi khối uniform trên luồng này (3.7, `UNIFORM_SLOTS_PER_CHUNK`); `None`: theo giới hạn device.
-    pub(in crate::gpu) fn set_slots_per_chunk(slots: Option<u32>) {
+    pub(crate) fn set_slots_per_chunk(slots: Option<u32>) {
         SLOTS_PER_CHUNK.with(|cell| cell.set(slots));
     }
 

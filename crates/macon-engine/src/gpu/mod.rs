@@ -142,6 +142,8 @@ pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::{LayerCheck, LayerDenial, PlanFault, layer_hooks, set_test_blit_tint};
+#[cfg(test)]
+pub(crate) use effect_draw::hooks as effect_hooks;
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
@@ -178,6 +180,8 @@ pub(crate) use retained::{
 // Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
+#[cfg(test)]
+pub(crate) use srgb_probe_tests::srgb_errors;
 pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]

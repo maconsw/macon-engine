@@ -145,7 +145,6 @@ pub(crate) fn content_bounds(
 /// Gốc neo của lưới hạ mẫu của một lớp có hiệu ứng (WP-BLUR 3.3, Q-B10), toạ độ khung: góc trên-trái của hình lớp, không
 /// hình thì của biên nội dung CHƯA cắt theo clip tổ tiên, nên cuộn dưới mép clip không đổi lưới. Nội dung rỗng: gốc 0.
 /// `room`, `nesting` như [`content_bounds`].
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn effect_anchor(
     layer: &LayerPrimitive,
     scale: f32,

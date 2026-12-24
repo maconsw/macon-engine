@@ -119,6 +119,7 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
             clear: Color::new(0.0, 0.0, 0.0, 0.0),
             kind: NodeKind::Layer,
             children: 0,
+            effects: None,
         });
     }
     let empty = DisplayList::new();
