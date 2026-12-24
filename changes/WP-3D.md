@@ -112,7 +112,16 @@ Sau khi sửa: 0 pixel sai ở cả 12 lượt trên lavapipe (home1). Pixel kh�
 14 đột biến của shader và pass (bỏ `centroid`, nội suy tuyến tính, bỏ lật mặt sau, đảo mặt trước, `GreaterEqual`, bỏ ghi depth, bỏ chuẩn hoá ở đỉnh hay ở pixel, pháp
 tuyến bằng ma trận vật hay nghịch đảo chuyển vị, nhân ma trận bằng `f32`, bỏ chặn trên, bỏ chặn dưới, sai bản ghi): cả 14 đỏ với luật đã sửa. Kit không commit.
 
-Chưa kiểm: WARP, GPU thật (RTX 5060), web, di động.
+WARP (CI Windows của `main` `fddc2a98`, run 51501795802): cũng 0 pixel sai ở cả 12 lượt.
+
+Hai việc bổ sung sau khi merge #362:
+
+- Buffer bản ghi vượt `max_buffer_size`: `SceneCell::plan` trả `TooManyObjects` trước khi cấp hay khai target. Đếm theo số vật của cảnh, kể cả
+  vật sẽ bị bỏ. Trước đó lỗi chỉ lộ ra ở wgpu, lúc tạo buffer trong pass.
+- `tools/check_boundaries.py` báo lỗi khi kiểu `glam` lộ ở API công khai (WP-GAME3D mục 8).
+
+Chưa kiểm: GPU thật (RTX 5060), web, di động. Pass chưa có đường nào tới cửa sổ nên chưa kiểm được ở cửa sổ thật; sau bước 8 thì mở ứng dụng mẫu,
+đặt hai khối đan nhau, xoay và xem đường giao, rồi đổi cỡ cửa sổ.
 
 ## 9. Đề xuất chữ ký cho bước 8 — CHƯA DUYỆT
 
@@ -202,5 +211,5 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
    chỉ tới lớp 2D; K14 đổi theo.
 4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
-   phải kiểm cả `max_buffer_size` của device: vượt thì bỏ ô và đếm `scenes_skipped` (S6). `ScenePass::encode` hiện chưa kiểm.
+   vượt `max_buffer_size` của device thì `SceneCell::plan` đã trả `TooManyObjects`; bước này bỏ ô và đếm `scenes_skipped` (S6).
 5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.

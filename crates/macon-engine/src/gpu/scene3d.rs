@@ -5,6 +5,7 @@
 //! - Ma trận vật nhân với ma trận camera bằng `f64` ở CPU, tích đổi sang `f32` (QĐ-9).
 //! - Dữ liệu từng vật là bản ghi [`RECORD_FLOATS`] số thực trong một buffer đỉnh bước theo instance, mỗi lần vẽ gắn một
 //!   đoạn của buffer: không cần bind group, không cần `first_instance`.
+//! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::plan` từ chối cả ô, trước khi cấp hay khai target nào.
 //! - Vật có ma trận không dùng được, hay lưới không vẽ được, bị bỏ và đếm; phần còn lại vẫn vẽ (QĐ-7).
 //!
 //! Chỉ biên dịch trong test tới khi mở API (bước 8). Chưa nối vào `Gpu::encode_plan`: nối cùng với `Primitive::Scene3d`.
@@ -50,6 +51,8 @@ pub(super) struct SceneCell {
     /// Màu nền, tuyến tính, đã nhân alpha.
     pub(super) clear: [f64; 4],
     pub(super) layer: LayerIndex,
+    /// Số vật của cảnh, kể cả vật sẽ bị bỏ: `ScenePass::encode` phải nhận đúng cảnh này.
+    pub(super) objects: usize,
 }
 
 /// Những thứ của khung mà pass đọc.
@@ -71,6 +74,10 @@ impl SceneCell {
         pool: &mut TargetPool,
         pins: &mut FramePins,
     ) -> Result<TargetRef, SceneTargetError> {
+        let records = (self.objects as u64).checked_mul(RECORD_BYTES);
+        if records.is_none_or(|bytes| bytes > device.limits().max_buffer_size) {
+            return Err(SceneTargetError::TooManyObjects);
+        }
         let size = self.result.size;
         let mut target = |desc, kind| -> Result<TargetRef, SceneTargetError> {
             let slot = pool
@@ -113,6 +120,8 @@ impl SceneCell {
 pub(super) enum SceneTargetError {
     /// Cỡ target không biểu diễn được.
     TooLarge,
+    /// Buffer bản ghi của các vật vượt `max_buffer_size` của device.
+    TooManyObjects,
     /// Kế hoạch không nhận target.
     Declare(DeclareError),
 }
