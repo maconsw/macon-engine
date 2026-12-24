@@ -1373,7 +1373,14 @@ fn content_bounds_contains_right_aligned_rtl_ink() {
             Color::BLACK,
             style,
         ));
-        let bounds = content_bounds(&list, s, pixel_box(clip).expect("clip"), Some(&mut system));
+        let bounds = content_bounds(
+            &list,
+            s,
+            pixel_box(clip).expect("clip"),
+            Some(&mut system),
+            UNLIMITED,
+            Nesting::Full,
+        );
         let mut oracle = InkOracle::default();
         oracle.walk(&list, s, clip, &mut system);
         assert_eq!(oracle.text.len(), 2);
