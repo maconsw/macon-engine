@@ -382,7 +382,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/effect_passes/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/effect_plan.rs`: Kế hoạch hiệu ứng của một lớp (WP-BLUR 3.4–3.6, bl4a), thuần CPU: chuỗi hiệu dụng `E*` ([`effective_chain`]), target `T` ([`effect_target`]), byte và số pass theo bảng P-B, thang hạ H-B ([`plan_effects`]).
     - `src/gpu/effect_plan/tests.rs` (test-only): (test đơn vị)
-    - `src/gpu/srgb_probe_tests.rs` (test-only): Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.
+    - `src/gpu/srgb_probe_tests.rs` (test-only): Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].
   - Texture của ứng dụng:
     - `src/gpu/textures.rs`: Kho texture thật của một bộ vẽ (ADR 0013, ADR 0015 QĐ-3..QĐ-5): phần GPU (`wgpu::Texture`) của kho thuần CPU `graphics::texture::Textures`, byte qua sổ `ResourceLedger` của chính kho.
   - Đo thời gian GPU:
@@ -507,7 +507,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 655
+- Test đơn vị trong module (`#[test]`): 658
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -582,7 +582,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 378
+- Test đơn vị trong module (`#[test]`): 379
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)

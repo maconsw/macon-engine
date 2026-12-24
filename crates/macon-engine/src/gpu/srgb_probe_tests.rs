@@ -1,19 +1,15 @@
 //! Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã
-//! một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.
+//! một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào
+//! so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].
 //!
-//! Chạy tay: `cargo test -p macon-engine --lib srgb_errors_of_the_software_adapter -- --ignored --nocapture`.
+//! Xem số đo: `cargo test -p macon-engine --lib software_adapter -- --nocapture`.
 
 use super::format_tests::software_device;
 use super::lock::lock_gpu;
+use crate::graphics::backdrop_ref::SrgbErrors;
 use crate::graphics::layer_ref;
 
-// Trần của mô hình khoảng (`SRGB_DECODE_DELTA`, `INTERVAL_EPS_Q` của `changes/WP-BACKDROP-model/model.py`): số đo trên
-// llvmpipe Mesa 25.2.8, LLVM 20.1.2, làm tròn lên. Vượt trần là mô hình không còn phủ adapter đang chạy.
-/// `δ` (mã sRGB) của kênh màu; đo 0,3424 ở mã 30.
-const DECODE_DELTA: f64 = 0.35;
-/// `ε_q` (mã) khi ghi kênh màu không trộn; đo 0,1577 ở ngưỡng 55/56. Có trộn thì khác (WP-PATH mục 10: 0,3997).
-const STORE_EPS: f64 = 0.16;
-/// `ε_q` khi ghi kênh alpha (lưu tuyến tính); đo 0, trần là một bước quét.
+/// `ε_q` khi ghi kênh alpha (lưu tuyến tính) không trộn; đo 0 trên cả llvmpipe lẫn WARP, trần là một bước quét.
 const STORE_EPS_ALPHA: f64 = 0.001;
 
 /// Số điểm thử trong mỗi khoảng giữa hai mã liền nhau; bước `1/STEPS` mã là độ phân giải của `ε_q`.
@@ -40,6 +36,30 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
+/// Cặp trần của adapter đã đo; `None` khi chưa đo.
+fn measured_errors(info: &wgpu::AdapterInfo) -> Option<SrgbErrors> {
+    if info.device_type != wgpu::DeviceType::Cpu {
+        return None;
+    }
+    match (info.backend, info.name.as_str()) {
+        (wgpu::Backend::Vulkan, name) if name.starts_with("llvmpipe") => Some(SrgbErrors::LLVMPIPE),
+        (wgpu::Backend::Dx12, "Microsoft Basic Render Driver") => Some(SrgbErrors::WARP),
+        _ => None,
+    }
+}
+
+/// Cặp trần `δ`, `ε_q` của adapter đang chạy. Adapter chưa đo thì panic, kể cả khi không đặt `MACON_REQUIRE_GPU`: mượn số
+/// của adapter khác cho kết quả không có nghĩa.
+pub(in crate::gpu) fn srgb_errors(info: &wgpu::AdapterInfo) -> SrgbErrors {
+    measured_errors(info).unwrap_or_else(|| {
+        panic!(
+            "chưa đo sai số sRGB của adapter \"{}\" ({:?}, {:?}): lấy số ở dòng MEASURED của \
+             `srgb_errors_of_the_software_adapter`, rồi thêm một cặp vào `SrgbErrors`",
+            info.name, info.backend, info.device_type
+        )
+    })
+}
+
 /// Độ lệch có dấu (mã) của giá trị tuyến tính `value` đọc từ texel mã `code`.
 fn decode_error(code: u8, value: f64) -> f64 {
     255.0 * layer_ref::encode(value) - f64::from(code)
@@ -49,6 +69,64 @@ fn decode_error(code: u8, value: f64) -> f64 {
 /// đúng. Trên 0,5 nghĩa là không mã kề nào giải thích được.
 fn store_eps(v: f64, stored: u8) -> f64 {
     ((f64::from(stored) - v).abs() - 0.5).max(0.0)
+}
+
+fn adapter(name: &str, backend: wgpu::Backend, device_type: wgpu::DeviceType) -> wgpu::AdapterInfo {
+    let mut info = wgpu::AdapterInfo::new(device_type, backend);
+    info.name = name.into();
+    info
+}
+
+const WARP_NAME: &str = "Microsoft Basic Render Driver";
+
+/// Chỉ đúng tổ hợp backend, loại và tên đã đo mới có cặp số.
+#[test]
+fn srgb_errors_only_for_measured_adapters() {
+    use wgpu::Backend::{Dx12, Gl, Vulkan};
+    use wgpu::DeviceType::{Cpu, DiscreteGpu, Other};
+    let llvmpipe = Some(SrgbErrors::LLVMPIPE);
+    let warp = Some(SrgbErrors::WARP);
+    for (name, backend, device_type, want) in [
+        ("llvmpipe (LLVM 20.1.2, 256 bits)", Vulkan, Cpu, llvmpipe),
+        ("llvmpipe (LLVM 22.1.2, 256 bits)", Vulkan, Cpu, llvmpipe),
+        (WARP_NAME, Dx12, Cpu, warp),
+        // Đúng tên, sai backend hoặc loại.
+        ("llvmpipe (LLVM 20.1.2, 256 bits)", Gl, Cpu, None),
+        ("llvmpipe (LLVM 20.1.2, 256 bits)", Dx12, Cpu, None),
+        ("llvmpipe (LLVM 20.1.2, 256 bits)", Vulkan, Other, None),
+        (WARP_NAME, Vulkan, Cpu, None),
+        (WARP_NAME, Dx12, DiscreteGpu, None),
+        // Tên khác.
+        ("Mesa llvmpipe", Vulkan, Cpu, None),
+        ("SwiftShader Device (LLVM 10.0.0)", Vulkan, Cpu, None),
+        ("Microsoft Basic Render Driver 2", Dx12, Cpu, None),
+        ("", Dx12, Cpu, None),
+    ] {
+        let got = measured_errors(&adapter(name, backend, device_type));
+        assert_eq!(got, want, "{name:?}, {backend:?}, {device_type:?}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "chưa đo sai số sRGB")]
+fn srgb_errors_reject_an_unmeasured_adapter() {
+    let info = adapter(WARP_NAME, wgpu::Backend::Vulkan, wgpu::DeviceType::Cpu);
+    srgb_errors(&info);
+}
+
+/// Số đo của mỗi adapter nằm trong cặp của chính nó và ngoài cặp của adapter kia, nên gán nhầm cặp thì phép dò đỏ.
+#[test]
+fn srgb_errors_of_one_adapter_do_not_cover_the_other() {
+    use wgpu::Backend::{Dx12, Vulkan};
+    let cpu = wgpu::DeviceType::Cpu;
+    let llvmpipe = srgb_errors(&adapter("llvmpipe (LLVM 22.1.2, 256 bits)", Vulkan, cpu));
+    let warp = srgb_errors(&adapter(WARP_NAME, Dx12, cpu));
+    // `δ`, `ε_q` lớn nhất đã đo (CI của PR #430).
+    let (on_llvmpipe, on_warp) = ((0.3424, 0.15869), (0.00004, 0.34326));
+    assert!(llvmpipe.cover(on_llvmpipe.0, on_llvmpipe.1));
+    assert!(warp.cover(on_warp.0, on_warp.1));
+    assert!(!warp.cover(on_llvmpipe.0, on_llvmpipe.1));
+    assert!(!llvmpipe.cover(on_warp.0, on_warp.1));
 }
 
 #[test]
@@ -340,7 +418,8 @@ fn measure_store(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureFormat
     (color, alpha)
 }
 
-/// `δ` của đủ 256 mã và `ε_q` lúc ghi, hai định dạng; in từng mã. Đỏ khi adapter vượt số mà mô hình khoảng dùng.
+/// `δ` của đủ 256 mã và `ε_q` lúc ghi, hai định dạng; in từng mã. Đỏ khi adapter vượt cặp số của chính nó trong mô hình
+/// khoảng, hoặc chưa có cặp số (số đo vẫn được in trước).
 #[test]
 fn srgb_errors_of_the_software_adapter() {
     let _gpu = lock_gpu();
@@ -367,9 +446,9 @@ fn srgb_errors_of_the_software_adapter() {
         let moved = codes.iter().zip(&back).filter(|(a, b)| a != b).count();
         println!("MEASURED đọc rồi ghi {format:?}: {moved}/1024 kênh đổi mã");
     }
+    let limit = srgb_errors(&info);
     assert!(
-        decode <= DECODE_DELTA && store <= STORE_EPS && alpha <= STORE_EPS_ALPHA,
-        "δ {decode:.5} (trần {DECODE_DELTA}), ε_q màu {store:.5} (trần {STORE_EPS}), ε_q alpha {alpha:.6} (trần \
-         {STORE_EPS_ALPHA})"
+        limit.cover(decode, store) && alpha <= STORE_EPS_ALPHA,
+        "δ {decode:.5}, ε_q màu {store:.5} (trần {limit:?}), ε_q alpha {alpha:.6} (trần {STORE_EPS_ALPHA})"
     );
 }

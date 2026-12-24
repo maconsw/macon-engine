@@ -570,18 +570,43 @@ fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width 
     width
 }
 
-/// Bề rộng khoảng của sáu cảnh ở [`Precision::GATE`] bằng đúng cột cổng của bảng ở 6.1, do mô hình Python
+/// Bề rộng khoảng của sáu cảnh ở cặp của llvmpipe bằng đúng cột llvmpipe của bảng ở 6.1, do mô hình Python
 /// `changes/WP-BACKDROP-model/model.py` tính riêng.
 #[test]
 fn backdrop_ref_interval_widths_match_the_python_model() {
-    let want = [
-        ("a", (10, 24.0, 1, 0)),
-        ("b", (12, 12.0, 1, 0)),
-        ("c", (53, 12.0, 1, 54)),
-        ("d", (12, 4.0, 1, 0)),
-        ("e", (19, 12.0, 1, 0)),
-        ("f", (12, 12.0, 1, 0)),
-    ];
+    assert_widths(
+        SrgbErrors::LLVMPIPE,
+        [
+            ("a", (10, 24.0, 1, 0)),
+            ("b", (12, 12.0, 1, 0)),
+            ("c", (53, 12.0, 1, 54)),
+            ("d", (12, 4.0, 1, 0)),
+            ("e", (19, 12.0, 1, 0)),
+            ("f", (12, 12.0, 1, 0)),
+        ],
+    );
+}
+
+/// Như test trên, ở cặp của WARP.
+#[test]
+fn backdrop_ref_interval_widths_on_warp_match_the_python_model() {
+    assert_widths(
+        SrgbErrors::WARP,
+        [
+            ("a", (6, 4.0, 1, 0)),
+            ("b", (5, 48.0, 1, 0)),
+            ("c", (29, 12.0, 1, 1)),
+            ("d", (13, 4.0, 1, 0)),
+            ("e", (20, 4.0, 0, 0)),
+            ("f", (3, 4.0, 1, 0)),
+        ],
+    );
+}
+
+/// Một hàng của bảng 6.1: chữ đầu tên cảnh, rồi rộng nhất, σ và lọc của ca đó, số pixel-kênh vượt ngưỡng.
+type WidthRow = (&'static str, (u8, f64, usize, usize));
+
+fn assert_widths(errors: SrgbErrors, want: [WidthRow; 6]) {
     let scenes = scenes();
     // Mỗi cảnh một luồng: bản test không tối ưu chạy lần lượt thì lâu.
     let got: Vec<_> = std::thread::scope(|scope| {
@@ -589,7 +614,7 @@ fn backdrop_ref_interval_widths_match_the_python_model() {
             .iter()
             .map(|scene| {
                 let sigmas = &[0.0, 4.0, 12.0, 24.0, 48.0, 128.0];
-                scope.spawn(move || interval_width(scene, sigmas, Precision::GATE))
+                scope.spawn(move || interval_width(scene, sigmas, errors.precision()))
             })
             .collect();
         let widths = runs.into_iter().map(|run| run.join().expect("luồng"));
@@ -599,7 +624,7 @@ fn backdrop_ref_interval_widths_match_the_python_model() {
             .map(|(scene, w)| (&scene.name[..1], (w.most, w.sigma, w.tone, w.over)))
             .collect()
     });
-    println!("MEASURED bề rộng khoảng {got:?}");
+    println!("MEASURED bề rộng khoảng ở {errors:?}: {got:?}");
     assert_eq!(got, want);
 }
 
@@ -614,7 +639,7 @@ fn backdrop_ref_scene_c_width_before_the_measurement() {
     assert_eq!([width(4.0), width(12.0)], [23, 30]);
 }
 
-/// Ngưỡng 24 mã **không đạt** ở cảnh (c) (năm cảnh kia đạt: cột cuối của test trên). Vì vậy bk6 không được dùng khoảng cộng
+/// Ngưỡng 24 mã **không đạt** ở cảnh (c) trên cả hai adapter đã đo (năm cảnh kia đạt: cột cuối của hai test bề rộng). Vì vậy bk6 không được dùng khoảng cộng
 /// dồn làm cổng cho cảnh (c): bước đó đọc lại target sau từng pass và so từng pass với đầu vào GPU thật, vẫn ngưỡng 24
 /// (11.3, #384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; lúc đó xem lại quyết định, đừng nới [`INTERVAL_LIMIT`].
 #[test]
@@ -622,8 +647,10 @@ fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
     assert_eq!(INTERVAL_LIMIT, 24);
     let scene = &scenes()[2];
     assert_eq!(scene.name, "c: sát mép đích");
-    let width = interval_width(scene, &[12.0], Precision::GATE);
-    assert!(width.most > INTERVAL_LIMIT, "{width:?}");
+    for errors in [SrgbErrors::LLVMPIPE, SrgbErrors::WARP] {
+        let width = interval_width(scene, &[12.0], errors.precision());
+        assert!(width.most > INTERVAL_LIMIT, "{errors:?}: {width:?}");
+    }
 }
 
 /// G-K4: dấu của ảnh thuật toán. Dấu là FNV-1a 64 bit (repo không có hàm băm sha256 và không thêm phụ thuộc cho test);

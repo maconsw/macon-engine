@@ -2,7 +2,8 @@
 //! `glass_ref` (`f64`) và khoảng 8 bit của `backdrop_ref`.
 
 use super::*;
-use crate::graphics::backdrop_ref::{self, INTERVAL_LIMIT, Pane, Precision, Root};
+use crate::gpu::srgb_probe_tests::srgb_errors;
+use crate::graphics::backdrop_ref::{self, INTERVAL_LIMIT, Pane, Root};
 use crate::graphics::blur_ref::{Bounds, IRect, Plane};
 use crate::graphics::glass_ref::{Glass, LayerPx};
 use crate::graphics::layer_ref::Code;
@@ -409,16 +410,15 @@ fn glass_fallback_equals_backdrop_fallback() {
 }
 
 /// G-K2 cho riêng lệnh ghép: ảnh vào sRGB 8 bit như khi chạy thật, mỗi pixel nằm trong khoảng của `glass_interval` qua
-/// `composite`, với `δ`, `ε_q` của cổng. Ảnh mờ dựng sẵn nên khoảng không cộng dồn qua các pass mờ.
+/// `composite`, với `δ`, `ε_q` của adapter đang chạy. Ảnh mờ dựng sẵn nên khoảng không cộng dồn qua các pass mờ.
 #[test]
 fn glass_gpu_in_interval() {
     let _gpu = lock_gpu();
     let Some((device, queue)) = software_device() else {
         return;
     };
-    let Precision::Interval { delta, .. } = Precision::GATE else {
-        panic!("cổng là khoảng");
-    };
+    let errors = srgb_errors(&device.adapter_info());
+    let delta = errors.delta;
     let pipelines = BackdropPipelines::new(&device, FORMAT, 1);
     let inputs = Inputs::noisy();
     let whole = IRect {
@@ -480,7 +480,7 @@ fn glass_gpu_in_interval() {
                     scale: f64::from(scale),
                     content: &content,
                 };
-                let want = backdrop_ref::composite(&root, &pane, &whole, &n0, Precision::GATE);
+                let want = backdrop_ref::composite(&root, &pane, &whole, &n0, errors.precision());
                 let gpu = (&device, &queue);
                 let got = inputs.draw(gpu, &pipelines.layouts, &pipelines.run, FORMAT, &case);
                 let mut width = 0;

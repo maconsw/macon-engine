@@ -30,13 +30,43 @@ mod tests;
 
 // ---------------------------------------------------------------- (a)–(c): ảnh
 
-/// `δ` của cổng G-K2: sai số giải mã sRGB khi đọc texel, tính theo mã. Đo trên llvmpipe đủ 256 mã (#384): từ −0,3424 tới
-/// +0,3206, làm tròn lên.
-pub(crate) const SRGB_DECODE_DELTA: f64 = 0.35;
+/// Trần sai số sRGB của một adapter **đã đo** (#384), đầu vào của cổng G-K2. Mỗi adapter có một cặp riêng: gộp hai cặp
+/// lấy số lớn hơn thì cổng rộng hơn sai số thật của cả hai. `gpu::srgb_probe_tests` đo và chọn cặp theo adapter đang chạy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SrgbErrors {
+    /// `δ`: sai số giải mã sRGB khi đọc texel, tính theo mã.
+    pub(crate) delta: f64,
+    /// `ε_q`: chỗ làm tròn khi ghi target `*Srgb` **không trộn** (`Down`, `H`, `V`, `fs_backdrop`).
+    /// [`layer_ref::EPS_Q`] là số của một lần ghi có trộn.
+    pub(crate) eps: f64,
+}
 
-/// `ε_q` của cổng G-K2: chỗ làm tròn khi ghi target `*Srgb` **không trộn** (`Down`, `H`, `V`, `fs_backdrop`). Đo trên
-/// llvmpipe (#384): 0,1577, làm tròn lên. [`layer_ref::EPS_Q`] là số của một lần ghi có trộn.
-pub(crate) const EPS_Q_UNBLENDED: f64 = 0.16;
+impl SrgbErrors {
+    /// llvmpipe (Vulkan). Đo đủ 256 mã: `δ` từ −0,3424 tới +0,3206; `ε_q` 0,1577 (Mesa 25.2.8), 0,1587 (Mesa 26.2.4).
+    pub(crate) const LLVMPIPE: Self = Self {
+        delta: 0.35,
+        eps: 0.16,
+    };
+
+    /// WARP (D3D12, `Microsoft Basic Render Driver`). Đo trong CI: `δ` 0,00004; `ε_q` 0,34326.
+    pub(crate) const WARP: Self = Self {
+        delta: 0.001,
+        eps: 0.35,
+    };
+
+    /// Khoảng của cổng G-K2 trên adapter này.
+    pub(crate) const fn precision(self) -> Precision {
+        Precision::Interval {
+            eps: self.eps,
+            delta: self.delta,
+        }
+    }
+
+    /// Hai số đo `delta`, `eps` có nằm trong trần này không.
+    pub(crate) fn cover(self, delta: f64, eps: f64) -> bool {
+        delta <= self.delta && eps <= self.eps
+    }
+}
 
 /// Ngưỡng bề rộng khoảng của 6.1 (mã). Cảnh nào vượt thì khoảng cộng dồn không dùng làm cổng cho cảnh đó được.
 pub(crate) const INTERVAL_LIMIT: u8 = 24;
@@ -63,12 +93,6 @@ impl Precision {
             Self::Interval { delta, .. } => delta,
         }
     }
-
-    /// Khoảng của cổng G-K2.
-    pub(crate) const GATE: Self = Self::Interval {
-        eps: EPS_Q_UNBLENDED,
-        delta: SRGB_DECODE_DELTA,
-    };
 }
 
 /// Gốc backdrop: nền đã vẽ xong trước lớp, trên target `T_P`.

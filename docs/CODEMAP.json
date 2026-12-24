@@ -3034,7 +3034,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.",
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].",
           "doc_items": [],
           "path": "src/gpu/srgb_probe_tests.rs"
         },
@@ -7535,7 +7535,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 655
+        "unit": 658
       },
       "used_by": [
         "offscreen",
@@ -8607,7 +8607,7 @@
             "tests": 5
           }
         ],
-        "unit": 378
+        "unit": 379
       },
       "used_by": [
         "damage",
@@ -15263,7 +15263,7 @@
       ]
     }
   ],
-  "src_tests": 2067,
+  "src_tests": 2071,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
