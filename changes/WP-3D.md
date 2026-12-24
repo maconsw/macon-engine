@@ -47,7 +47,7 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 `load(&[u8])` trả danh sách vật: `MeshData`, ma trận, `baseColorFactor` tuyến tính. Đọc gì, không đọc gì: `//!` đầu tệp.
 
 - **Lệch ADR 0020:** ADR ghi đọc tệp mô hình nằm ngoài engine (ứng dụng mẫu). Bản này đặt trong engine nhưng chỉ cho test, nên bản phát hành
-  vẫn không có mã đọc tệp và không kéo `gltf`. Khi đưa vào dùng thật phải quyết lại: chuyển ra ứng dụng mẫu hay sửa ADR.
+  vẫn không có mã đọc tệp và không kéo `gltf`. Đã quyết (mục 9, S5): chuyển ra ứng dụng mẫu ở bước 9, trước đó chỉ trong test.
 - `gltf` 1.4.1 panic ở hai chỗ với tệp hỏng, bộ đọc kiểm trước: độ dài `.glb` nhỏ hơn 12; `POSITION` trỏ ra ngoài `accessors`. Accessor được
   đọc bằng mã riêng có kiểm biên, không qua `Reader` của `gltf`.
 - Trần (đề xuất, chưa đo): tệp 256 MiB, 4.096 vật; đỉnh và tam giác của cả mô hình bằng trần của một lưới (2²²).
@@ -181,16 +181,18 @@ pub fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error>;
 pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
 ```
 
-### Câu cần quyết
+### Quyết định sau review (2026-12-24)
 
-| # | Câu hỏi | Khuyến nghị |
+S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của chủ dự án. **S1 vẫn chờ chủ dự án.**
+
+| # | Câu hỏi | Quyết |
 |---|---|---|
-| S1 | Duyệt chữ ký ở trên? | Có |
-| S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | Riêng: tên đúng nghĩa. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
-| S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Web sẽ cần; ứng dụng viết đúng từ đầu |
-| S4 | Nhận luật dung sai đã sửa ở mục 8? ADR 0020 QĐ-9 ghi 1/255, luật mới cho 2/255 ở pixel 4 mẫu có mẫu khác nhau, và khoảng màu theo điểm `centroid` | Nhận, rồi ghi vào QĐ-9. Cách khác là so ở 1 mẫu thôi, mất phần kiểm MSAA |
-| S5 | Bộ đọc `.glb` ở đâu (mục 5)? | Chuyển ra ứng dụng mẫu, đúng ADR; engine không kéo `gltf` |
-| S6 | Trần số vật mỗi cảnh? | Không đặt hằng. Byte bản ghi (144 mỗi vật) đi qua phép nhận chỗ như byte instance |
+| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có |
+| S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
+| S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
+| S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận, đã ghi vào ADR 0020 QĐ-9. Ca 1 mẫu giữ 1/255 |
+| S5 | Bộ đọc `.glb` ở đâu (mục 5)? | Chuyển ra ứng dụng mẫu ở bước 9. Trước đó chỉ trong test; engine không kéo `gltf` vào bản phát hành |
+| S6 | Trần số vật mỗi cảnh? | Không đặt hằng. Byte bản ghi (144 mỗi vật) đi qua phép nhận chỗ như byte instance, và phải kiểm `max_buffer_size` (việc 4 của bước 8) |
 
 ### Việc của bước 8
 
@@ -199,5 +201,6 @@ pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
    submit rỗng khi khung bị từ chối, như kho texture.
 3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
    chỉ tới lớp 2D; K14 đổi theo.
-4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler.
+4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
+   phải kiểm cả `max_buffer_size` của device: vượt thì bỏ ô và đếm `scenes_skipped` (S6). `ScenePass::encode` hiện chưa kiểm.
 5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.
