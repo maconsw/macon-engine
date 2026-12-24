@@ -6913,7 +6913,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 547
+        "unit": 548
       },
       "used_by": [
         "offscreen",
@@ -9341,7 +9341,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 298,
+          "line": 323,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -9775,11 +9775,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 339,
+          "line": 364,
           "methods": [
             {
               "class": "production",
-              "line": 340,
+              "line": 365,
               "name": "wake",
               "vis": ""
             }
@@ -9791,11 +9791,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 349,
+          "line": 374,
           "methods": [
             {
               "class": "production",
-              "line": 350,
+              "line": 375,
               "name": "wake",
               "vis": ""
             }
@@ -9807,41 +9807,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 944,
+          "line": 969,
           "methods": [
             {
               "class": "production",
-              "line": 947,
+              "line": 972,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 951,
+              "line": 976,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 955,
+              "line": 980,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 959,
+              "line": 984,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 971,
+              "line": 996,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 975,
+              "line": 1000,
               "name": "request_frame",
               "vis": ""
             }
@@ -9853,41 +9853,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 980,
+          "line": 1005,
           "methods": [
             {
               "class": "production",
-              "line": 981,
+              "line": 1006,
               "name": "mark_suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 985,
+              "line": 1010,
               "name": "cancel_touch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 989,
+              "line": 1014,
               "name": "restart_opening",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 993,
+              "line": 1018,
               "name": "measure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1007,
+              "line": 1032,
               "name": "update_pressure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1011,
+              "line": 1036,
               "name": "arm_alarm",
               "vis": ""
             }
@@ -9899,41 +9899,81 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1026,
+          "line": 1041,
           "methods": [
             {
               "class": "production",
-              "line": 1027,
-              "name": "resumed",
+              "line": 1044,
+              "name": "menu",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1046,
-              "name": "suspended",
+              "line": 1048,
+              "name": "take_requests",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1050,
-              "name": "user_event",
+              "line": 1053,
+              "name": "leaving",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 1057,
+              "name": "serve_deadlines",
               "vis": ""
             },
             {
               "class": "production",
               "line": 1064,
+              "name": "set_alarm",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/mod.rs",
+          "trait": "MessageHost",
+          "type": "WindowHost"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 1079,
+          "methods": [
+            {
+              "class": "production",
+              "line": 1080,
+              "name": "resumed",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 1099,
+              "name": "suspended",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 1103,
+              "name": "user_event",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 1107,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1072,
+              "line": 1115,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1102,
+              "line": 1145,
               "name": "window_event",
               "vis": ""
             }
@@ -10048,7 +10088,7 @@
             "tests": 5
           }
         ],
-        "unit": 191
+        "unit": 194
       },
       "used_by": [],
       "visibility": "pub"
@@ -14388,7 +14428,7 @@
       ]
     }
   ],
-  "src_tests": 1868,
+  "src_tests": 1872,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
