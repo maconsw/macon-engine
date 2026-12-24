@@ -117,11 +117,18 @@ impl GpuRecovery {
 
     /// Lần thử vừa chạy hỏng; `permanent`: thử lại cũng vô ích. `true` nếu vừa thôi tự thử và phải báo ứng dụng.
     /// Lần thử do `nudge` hỏng thì không báo nữa: hộp thoại của ứng dụng, khi đóng, trả focus và sẽ mở lại chính nó.
-    pub(crate) fn failed(&mut self, permanent: bool) -> bool {
+    ///
+    /// `now`: lúc biết là hỏng. Lần thử kế tiếp cách đó ít nhất bằng khoảng của lịch: lần thử kéo dài (web chờ tới 30 giây)
+    /// không làm các mốc còn lại quá hạn rồi chạy dồn (issue #349).
+    pub(crate) fn failed(&mut self, permanent: bool, now: Instant) -> bool {
         match &mut self.phase {
-            Phase::Recovering { failed, .. }
+            Phase::Recovering { lost_at, failed }
                 if !permanent && *failed + 1 < ATTEMPT_DELAYS.len() =>
             {
+                let late = now
+                    .saturating_duration_since(*lost_at)
+                    .saturating_sub(ATTEMPT_DELAYS[*failed]);
+                *lost_at += late;
                 *failed += 1;
                 false
             }
@@ -192,7 +199,7 @@ mod tests {
         let mut seen = Vec::new();
         while let Some(at) = recovery.next_attempt() {
             let attempt = recovery.due(at).expect("đến hẹn thì phải có lần thử");
-            let stopped = recovery.failed(false);
+            let stopped = recovery.failed(false, at);
             seen.push(((at - start).as_millis(), attempt, stopped));
             assert!(seen.len() < 20, "thử mãi không thôi");
         }
@@ -219,13 +226,30 @@ mod tests {
         assert_eq!(recovery.due(start + STORM_WINDOW), None, "đã thôi");
     }
 
+    /// Issue #349: lần thử kéo dài (web chờ 30 s) thì các lần sau vẫn cách nhau như lịch, tính từ lúc nó hỏng.
+    #[test]
+    fn a_slow_attempt_pushes_the_rest_of_the_schedule() {
+        let start = ManualClock::new().now();
+        let mut recovery = GpuRecovery::default();
+        assert!(recovery.lost(start));
+        let mut now = start + ms(30_000);
+        assert!(!recovery.failed(false, now));
+        for gap in [250, 750, 2000, 5000] {
+            let at = recovery.next_attempt().expect("còn lần thử");
+            assert_eq!(at, now + ms(gap));
+            now = at;
+            recovery.failed(false, now);
+        }
+        assert_eq!(recovery.next_attempt(), None);
+    }
+
     #[test]
     fn nothing_is_due_between_attempts() {
         let start = ManualClock::new().now();
         let mut recovery = GpuRecovery::default();
         assert_eq!(recovery.due(start), None, "chưa mất gì");
         assert!(recovery.lost(start));
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         assert_eq!(recovery.due(start + ms(249)), None);
         assert_eq!(recovery.next_attempt(), Some(start + ms(250)));
         assert!(recovery.due(start + ms(250)).is_some());
@@ -236,7 +260,7 @@ mod tests {
         let start = ManualClock::new().now();
         let mut recovery = GpuRecovery::default();
         assert!(recovery.lost(start));
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         recovery.restored(start + ms(300));
         assert_eq!(recovery.next_attempt(), None);
         assert_eq!(recovery.due(start + ms(9000)), None);
@@ -247,7 +271,7 @@ mod tests {
         let start = ManualClock::new().now();
         let mut recovery = GpuRecovery::default();
         assert!(recovery.lost(start));
-        assert!(recovery.failed(true));
+        assert!(recovery.failed(true, start));
         assert_eq!(recovery.next_attempt(), None);
     }
 
@@ -294,7 +318,7 @@ mod tests {
             })
         );
         // Ứng dụng đã được báo rồi: báo nữa thì hộp thoại của nó, khi đóng, lại trả focus và mở chính nó.
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         assert_eq!(recovery.next_attempt(), None);
     }
 
@@ -305,7 +329,7 @@ mod tests {
         recovery.nudge(start);
         assert_eq!(recovery.next_attempt(), None, "đang có GPU");
         assert!(recovery.lost(start));
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         recovery.nudge(start + ms(10));
         assert_eq!(recovery.next_attempt(), Some(start + ms(250)));
     }
@@ -326,7 +350,7 @@ mod tests {
         let start = Instant::now();
         let mut recovery = GpuRecovery::default();
         assert!(recovery.lost(start));
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         recovery.suspend(start + ms(100));
         // Báo lặp: mốc đầu được giữ.
         recovery.suspend(start + ms(60_000));
@@ -381,12 +405,12 @@ mod tests {
         let start = ManualClock::new().now();
         let mut recovery = GpuRecovery::default();
         assert!(recovery.lost(start));
-        assert!(recovery.failed(true));
+        assert!(recovery.failed(true, start));
         recovery.suspend(start + ms(10));
         let back = start + ms(1000);
         recovery.resume(back);
         assert!(recovery.due(back).is_some());
-        assert!(!recovery.failed(false));
+        assert!(!recovery.failed(false, start));
         recovery.nudge(back + ms(200));
         assert_eq!(
             recovery.next_attempt(),
@@ -407,14 +431,14 @@ mod tests {
         assert_eq!(recovery.next_attempt(), None, "có GPU");
 
         assert!(recovery.lost(start));
-        assert!(recovery.failed(true));
+        assert!(recovery.failed(true, start));
         recovery.suspend(start + ms(20));
         // Focus về trước khi chạy lại.
         recovery.nudge(start + ms(30));
         assert_eq!(recovery.next_attempt(), None);
         recovery.resume(start + ms(40));
         assert_eq!(recovery.next_attempt(), Some(start + ms(40)));
-        assert!(!recovery.failed(false), "không báo lại");
+        assert!(!recovery.failed(false, start), "không báo lại");
         assert_eq!(recovery.next_attempt(), None);
         recovery.suspend(start + ms(50));
         recovery.resume(start + ms(60));
