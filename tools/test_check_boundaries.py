@@ -522,6 +522,33 @@ class PublicApiLeaks(unittest.TestCase):
         text = "pub struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
         self.assertEqual(self.check({"api.rs": text}), [])
 
+    # Issue #382, lỗ 3: `pub use h::*` từ module riêng tư.
+    def test_glob_reexport_of_private_module(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        for files in (
+            {"h.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub struct S { pub m: glam::Mat4 }"},
+            {"h.rs": "pub use glam::Mat4;"},
+            {"h.rs": "mod inner;\npub use inner::*;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "mod inner;\npub use inner::f;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub mod sub;", "h/sub.rs": "pub fn f(m: glam::Mat4) {}"},
+        ):
+            errs = self.check({"lib.rs": lib, "api.rs": "", **files})
+            self.assertEqual(len(errs), 1, (files, errs))
+
+    def test_glob_reexport_in_a_public_module_or_of_an_inline_module(self):
+        files = {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::*;", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(len(self.check(files)), 1)
+        lib = "mod h {\n    pub fn f(m: glam::Mat4) {}\n}\npub use h::*;\n"
+        errs = self.check({"lib.rs": lib})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_clean_or_non_public_glob_is_allowed(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        h = "pub fn f(m: u8) {}\npub(crate) fn g(m: glam::Mat4) {}\nmod inner;\npub(crate) use inner::*;"
+        files = {"lib.rs": lib, "api.rs": "", "h.rs": h, "h/inner.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(self.check(files), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):
