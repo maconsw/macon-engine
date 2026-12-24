@@ -94,11 +94,11 @@ Kiểm: 9 test, đỏ trên bản chỉ có khung hàm. Lỗi validation là l�
 
 `gpu/scene3d.rs`, `gpu/scene3d.wgsl`, chỉ biên dịch trong test.
 
-- `SceneCell::plan` khai ảnh kết quả, attachment 4 mẫu (nếu có) và depth, rồi thêm một pass `Draw` có depth vào `FramePlan`. Kế hoạch qua đủ luật K1–K14.
+- `SceneCell::plan` khai ảnh kết quả, attachment 4 mẫu (nếu có) và depth, rồi thêm một pass có depth vào `FramePlan`. Kế hoạch qua đủ luật K1–K14. Từ mục 13 pass đó là `PassWork::Scene3d`.
 - `ScenePass::encode` ghi pass: xoá depth về 0, so `Greater`, bỏ depth sau pass. Không có bind group; dữ liệu từng vật đi trong buffer theo instance.
 - Vật có ma trận không dùng được, tích ma trận tràn `f32`, hoặc lưới không vẽ được: bỏ và đếm.
 - Ma trận vật × camera nhân bằng `f64`; `scene3d_ref` đổi theo (ADR 0020 QĐ-9). Cảnh cách gốc 10⁶ đơn vị cho đúng ảnh như ở gốc.
-- `Gpu::encode_plan` **chưa** gọi pass này: `debug_assert!` ở đó giữ nguyên, vì đường vẽ lớp đang được sửa ở việc khác.
+- `Gpu::encode_plan` gọi pass này từ mục 13.
 
 ### Dung sai so với GPU
 
@@ -211,11 +211,11 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 1. Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
 2. **Xong, còn sau `#[cfg(test)]` (mục 11).** Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
    submit rỗng khi khung bị từ chối, như kho texture.
-3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
+3. **Xong, còn sau `#[cfg(test)]` (mục 13).** Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
    chỉ tới lớp 2D; K14 đổi theo.
-4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
+4. **Xong, còn sau `#[cfg(test)]`, trừ hai trường công khai của `Diagnostics` (mục 13).** Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
    vượt `max_buffer_size` của device thì `SceneCell::plan` đã trả `TooManyObjects`; bước này bỏ ô và đếm `scenes_skipped` (S6).
-5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.
+5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden. Bằng chứng ở mục 13; phải kiểm lại khi bỏ `#[cfg(test)]`.
 
 ## 10. Hạ mẫu và bỏ ô khi thiếu chỗ (bước 8, một phần việc 4)
 
@@ -226,14 +226,13 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 - Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. Khớp ADR 0015 QĐ-4 (thả `R` ở bước 3, trước hạ mẫu ở
   bước 5). **Đã nhận** (2026-12-24, review độc lập theo ủy quyền của chủ dự án).
 - Điều kiện khi nối: gọi `fit` trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
-  được thả (`fit` chưa có tham số này).
+  được thả (tham số `scene_reads` của `fit`).
 - Nhu cầu gồm target (36 hoặc 8 byte mỗi pixel), bản ghi 144 byte mỗi vật và một instance 64 byte để ghép ảnh. Thiếu CPU thì bỏ ô ngay.
 - `fit` và `plan` lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
 
 Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh mọi ngưỡng của thang; tràn số; trần đúng bằng nhu cầu so với byte pool cấp thật.
 
-Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
-`scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
+Phần còn lại của việc 4 làm cùng lúc nối vào `encode_plan`: mục 13.
 
 ## 11. Kho lưới trong `Gpu` (bước 8, việc 2)
 
@@ -265,4 +264,48 @@ GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm 
 
 - Không có ngưỡng đạt; chỉ có điều kiện "đủ dữ liệu". Ngưỡng xét instancing (CPU ở 10.000 vật quá một phần tư khung 60 Hz) là **đề xuất**.
 - Phần không phụ thuộc máy (mọi vật được vẽ, thứ tự cân bằng, luật đọc) có test thường. Đường chạy trên GPU thật chưa chạy lần nào.
-- Chưa có phép so khung 2D trước và sau (ADR 0020 QĐ-8): cần việc 3.
+- Chưa có phép so thời gian khung 2D trước và sau (ADR 0020 QĐ-8). Việc 3 đã xong nên làm được khi bỏ `#[cfg(test)]`.
+
+## 13. Ô 3D trong khung (bước 8, việc 3 và phần còn lại của việc 4)
+
+Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trên PR #379 (đường vẽ lớp), nên chỉ merge được sau PR đó.
+
+> **Số mẫu theo một đề xuất CHƯA DUYỆT.** Mã viết theo sửa 20 của ADR 0015 (PR #416, chờ chủ dự án): ô 3D xin 4 mẫu ở `Msaa::X4` và `Msaa::Auto`, 1 mẫu
+> ở `Off`, và tự hạ về 1 mẫu mà không kéo theo phần 2D hay ô khác. Nếu đề xuất bị bác thì sửa `Gpu::scene3d_node` (`gpu/draw/scene3d.rs`).
+
+**Kế hoạch khung**
+
+- `Primitive::Scene3d` là lá của danh sách vẽ. Ô thành một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport; lớp cha ghép
+  ảnh của nó như ảnh của viewport.
+- Pass 3D là `PassWork::Scene3d`, nhóm timestamp `PassGroup::Scene3d`. **K14 mới:** pass có depth khi và chỉ khi nó là pass 3D.
+- Pass 3D bị kế hoạch từ chối, hay hết `TargetId`: chỉ mất ô đó. Hết `TargetId` khi khung nhiều mẫu thì phần 2D về 1 mẫu trước, như viewport.
+- Ô trong một lớp (WP-LAYER) bị bỏ và đếm `nested_skipped`, như viewport trong lớp ở b4.
+
+**Chỗ và số mẫu**
+
+- `fit` chạy lúc dựng, nên trước `choose_path` và trước khi pin `R`. Thả theo `CellFit::room`. Bỏ ô mà `R` góp vào phần thiếu thì `R` bị thả.
+- `TooManyObjects` được xét trước mọi phép thả: ô không bao giờ vẽ được thì không lấy chỗ của ai.
+- Ô thiếu chỗ (hạ mẫu hay bỏ) làm khung thành thiếu, nên khung sau vẽ lại và ô được thử lại. `scenes_skipped` không cộng `over_budget` (S1).
+- Attachment mới cấp mà GPU báo lỗi: các ô chờ ở 1 mẫu theo cùng luật chờ của phần 2D.
+
+**Damage, bộ đếm, profiler**
+
+- Ô là khối nguyên: đổi camera, đèn hay một vật thì cả ô là damage. Huỷ một lưới thì khung ghi kế tiếp là damage toàn khung.
+- Bộ đếm nội bộ `SceneCounters`; ô hạ mẫu cộng vào `effects_degraded`. Profiler thấy pass, số lượt vẽ, byte bản ghi, buffer và thời gian tải của ô.
+
+**Khung không có 3D không đổi (QĐ-8)**
+
+- So kế hoạch của mọi khung trong 308 test 2D có sẵn, trước và sau khi nối: 24.643 kế hoạch, cùng đường vẽ và cùng nút bị bỏ, không cái nào khác.
+  Kit in mã băm không commit.
+- Mọi golden đạt, không sửa ảnh nào. `a_frame_without_3d_uses_nothing_of_3d`: không pipeline, target hay pass 3D.
+- Chạy trên lavapipe (laptop), bản test. Bản phát hành chưa biên dịch phần 3D nào.
+
+**Còn lại**
+
+- `scenes_skipped`, `mesh_draws_skipped` là trường công khai: chờ S1.
+- `Gpu` chưa có người gọi nào bật `scene_reads` (chờ backdrop), nên nhánh đó chỉ được kiểm ở mức `fit`, không qua khung thật.
+- Ô trong lớp: chờ WP-LAYER b6. Damage theo từng lưới bị huỷ: chưa làm, hiện là toàn khung.
+- Chỗ được nhận theo thứ tự danh sách, như viewport. Ô 4 mẫu có thể lấy chỗ mà hình đứng **sau** nó cần, khi đó hình bị bỏ dù ô hạ về 1 mẫu thì đủ
+  cho cả hai. Phần 2D không có điểm yếu này vì attachment của nó được cấp sau khi dựng. Cần quyết trước khi mở API.
+- Buffer bản ghi tạo mới mỗi pass; phép đo ở mục 12 cho biết có cần dùng lại không.
+- Chưa kiểm trên GPU thật, WARP, web, di động. Chưa đo thời gian khung 2D trước và sau.
