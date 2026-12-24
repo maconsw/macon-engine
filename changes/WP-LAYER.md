@@ -1438,7 +1438,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
 | N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1); cây gộp `main` mới (`b9705187`): **CHƯA ĐO** (nhật ký layer-b4r) |
-| N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
+| N-2 | CPU của lớp có target: `encode_ns + upload_ns` | N-2a ≤ 10 µs mỗi lớp ở 20 lớp; N-2b mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp; phải đạt cả hai (đăng ký 2026-12-24, nhật ký layer-b4r). Trần cũ `encode_ns` S20 ≤ +20 % so S20-phẳng: **KHÔNG ĐẠT** (+125 %) | home1, theo đăng ký mới: **CHƯA ĐO** |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
 | N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
@@ -4208,6 +4208,37 @@ Trần cũ ≤ +20 % của S20 so S20-phẳng chỉ là đề xuất, và S20 đ
 - **N-2b: chi phí mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp**, để bắt chi phí tăng theo số lớp × số target.
 - Theo số cũ (~310 µs, tức ~15,5 µs mỗi lớp), N-2a **chưa đạt** nếu không tối ưu thêm. Vẫn báo tỉ lệ cũ bên cạnh số mới.
 - Chưa đo lại N-2 cho tới khi con số được chốt.
+
+### Đăng ký N-2 (2026-12-24, ghi TRƯỚC mọi số đo mới của N-2)
+
+Quyết định của bản soát (Opus), thay cho đề xuất ở mục trên. Số đã biết khi đăng ký: S20 cũ (+125 %, ~15,5 µs mỗi lớp) và ước tính
+~13,8 µs mỗi lớp sau `51994178`. Trần +20 % cũ vẫn **KHÔNG ĐẠT** theo đăng ký cũ; mục này không đổi kết quả đó.
+
+- **Trần. N-2a: ≤ 10 µs CPU mỗi lớp có target ở 20 lớp. N-2b: chi phí mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp.** N-2 đạt chỉ khi đạt
+  cả hai. Căn cứ: dành cho lớp tối đa 2,5 % khung 8,3 ms, tức ~208 µs, chia 20 lớp được ~10 µs (1,2 % khung 16,7 ms). 20 lớp là cảnh
+  nặng; giả định UI thường có dưới 10 lớp cùng lúc **chưa có số đo**.
+- **Đại lượng:** `encode_ns + upload_ns`, cộng theo TỪNG khung rồi mới lấy trung vị. `c20 = (S20 − S20-phẳng) / 20`,
+  `c40 = (S40 − S40-phẳng) / 40`; N-2a xét `c20`, N-2b xét `c40 / c20`. S40 là danh sách S20 lặp hai lần. Báo kèm S20 − S20-thẳng (không
+  có trần), vì bản phẳng cũng trả lượt biên nên hiệu với bản phẳng giấu phần đó. Báo cả tỉ lệ cũ `encode` S20 so S20-phẳng.
+- **Điều kiện:** home1 độc quyền, lõi 24–27, llvmpipe, bản **test release** của `s20_measure.rs` (API lớp còn `pub(crate)`).
+- **Lịch:** 36 vòng xen kẽ, mỗi vòng bốn lần chạy của A (nhánh) và A' (A dựng lần nữa): A A' A' A ở vòng chẵn, A' A A A' ở vòng lẻ.
+  Một lần chạy là 15 tiến trình mỗi cảnh, năm cảnh xoay thứ tự theo tiến trình; số của cảnh là trung bình bỏ 20 % hai đầu của trung vị
+  từng tiến trình. Số của vòng: tính `c20`, `c40 / c20` từ trung bình hai lần chạy cùng cây.
+- **Vòng dùng:** tải ngoài < 1 lõi, cần ≥ 30 vòng. **Đúng một lượt**; chỉ chạy lại khi lượt hỏng vì công cụ hay cổng bị dừng trước
+  khi có kết luận, và ghi rõ.
+- **Kết luận** theo KTC 95 % của trung vị theo thứ hạng (`median_ci`): **đạt** khi cận trên ≤ trần, **trượt** khi cận dưới > trần, còn
+  lại không kết luận được và **chưa đạt**. KTC của A − A' phải nằm trọn trong ±0,5 µs mỗi lớp (N-2a) và ±0,05 (tỉ số, N-2b).
+- **Cảnh hợp lệ:** mọi lớp của S20, S40 có target (`layers` = 20, 40), không lùi (`effects_skipped` = 0), không `over_budget`; bản phẳng
+  làm phẳng mọi lớp. Sai ở bất kỳ khung nào thì tiến trình đo dừng với lỗi.
+- **Trước khi đo:** thêm `upload_ns` và S40 vào `s20_measure.rs`, đăng ký SHA-256 mới, rồi tối ưu. Số đo trong lúc tối ưu là **THĂM DÒ**,
+  không dùng để kết luận. PM quyết khi nào đo.
+
+Quyết định kèm theo cho N-1:
+
+- 36 vòng là sửa đăng ký **hợp lệ**: sửa trước bảng từng pha, khi `n1-exe` chưa có số; trần +2 % giữ nguyên và xét cận trên chặt hơn
+  xét trung vị. Từ nay **khoá quy tắc**. Mục 1.6 của `beta-budgets.md` chỉ có trên `main`, từ commit `1c5062c0`.
+- Hoãn `n1-exe` đang chờ: tối ưu cho N-2 đổi mã, và N-1 phải đo trên đúng cây cuối. Lệnh có `b9705187` ở mục "Trạng thái N-1" không còn
+  dùng được; phải dựng lại từ commit mã cuối.
 
 ### Kết quả A/B I-L1 (điều kiện (d))
 
