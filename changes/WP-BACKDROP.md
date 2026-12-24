@@ -1288,9 +1288,12 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 - **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
   `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
   `backdrop_ref` (Rust) chưa có `δ` và cảnh (f): làm trước `bk6`, ngoài phạm vi của lượt chỉ sửa `changes/**` này.
-- **Câu hỏi cho PM (trước `bk6`):** cổng G-K2 xử thế nào ở cảnh rộng hơn 24 mã? **Khuyến nghị:** đo `δ` thật của llvmpipe
-  trước (đọc đủ 256 mã vào `Rgba32Float`), thay trần `0,5` bằng số đo; giữ ngưỡng 24; cảnh nào vẫn vượt thì chủ dự án
-  quyết, không nới ngầm.
+- **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
+  chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
+  ghi `*Srgb` (`EPS_Q = 0,4` đang là số tạm). Chạy thử ở cảnh (c), `δ = 0`: `ε_q` 0,4 / 0,2 / 0,1 cho 30 / 24 / 11 mã; `ε_q` 0,2 với
+  `δ` 0,05 ra 25; bỏ làm tròn ở target trung gian còn 1 mã, tức bề rộng đến từ làm tròn 8 bit dồn qua các pass.
+- **Nếu đo xong vẫn > 24:** `bk6` không qua cổng bằng khoảng cộng dồn. Đọc lại target sau từng pass (`Down`, `H`, `V`, ghép) và kiểm
+  từng pass với đầu vào GPU thật, vẫn ngưỡng 24 (cách này chưa chạy thử). Theo dõi ở #384.
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.
