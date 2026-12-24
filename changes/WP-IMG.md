@@ -486,7 +486,8 @@ số (p50 / p95, µs, `encode_ns + upload_ns`):
 | atlas 1.000 chỗ 16², cập nhật mỗi khung | 975,4 / 1.161,6 |
 | atlas 10.000 chỗ 16², cập nhật mỗi khung | 12.761,1 / 13.354,8 |
 
-Đột biến Rust của i4 (mục 7) vẫn chưa chạy đủ; #355 không gồm chúng (theo dõi ở #377). Tham chiếu CPU của I27 vẫn vay `upload_pixels` và hàm sRGB của
+Đột biến Rust của i4 (mục 7) chạy ở #377, kết quả ở [`WP-IMG-mutations.md`](WP-IMG-mutations.md): mọi đột biến áp được đều
+bị bắt; hai đột biến của R1 chờ i5. Tham chiếu CPU của I27 vẫn vay `upload_pixels` và hàm sRGB của
 sản phẩm; chấp nhận vì phép nhân alpha có test `f64` riêng.
 
 **Cảnh atlas, quyết định** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): KHÔNG đặt ngưỡng, giữ làm số theo dõi trong
