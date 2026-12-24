@@ -1,15 +1,20 @@
 //! Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng
-//! (`changes/WP-T3.md` mục 4.1, H1 và H2).
+//! (`changes/WP-T3.md` mục 4.1, H1 và H2). GPU mất thì bộ vẽ được thay theo quy tắc của cửa sổ (`platform/gpu_slot.rs`; ADR 0014
+//! mục 9.13): thả cái cũ TRƯỚC, tạo cái mới SAU, lúc nào thử là việc của [`GpuRecovery`].
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
-use crate::offscreen::{OffscreenConfig, OffscreenRenderer};
+use crate::offscreen::{Card, CreateError, OffscreenConfig, OffscreenRenderer};
 use crate::profile::ProfileLevel;
-use crate::resource::ResourceBudget;
+use crate::resource::{Handover, ResourceBudget, ResourceStats};
 use crate::runtime::event::PlatformEvent;
+use crate::runtime::gpu_recovery::GpuRecovery;
 use crate::runtime::resources::{ResourceService, TextureTurns};
+use crate::time::Instant;
 
 #[cfg(test)]
 thread_local! {
@@ -17,6 +22,8 @@ thread_local! {
     pub(super) static CREATIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Móc test: chừng này lần tạo kế tiếp trên luồng này coi như máy không có adapter.
     pub(super) static NO_ADAPTER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Móc test: thả bộ vẽ đã mất GPU trên luồng này thì panic, như wgpu khi driver trả một lỗi lạ.
+    pub(super) static CLOSE_PANICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Sở hữu bộ vẽ (không mượn) để `Context` mượn được nó mà vẫn hiệp biến.
@@ -28,13 +35,34 @@ pub(super) struct HeadlessResources {
     /// Bộ vẽ đã dùng sổ cái của runner chưa. Bộ vẽ tạo giữa `App::event` còn dùng sổ riêng, vì `Context` đang mượn sổ của
     /// runner.
     attached: bool,
-    /// GPU đang mất theo kịch bản (`InputScript::with_gpu_loss`), từ `lose` tới `restore`.
-    lost: bool,
+    /// Lý do mất GPU, từ `lose` tới `restore` (kịch bản, `InputScript::with_gpu_loss`), hoặc từ `discard` tới lúc
+    /// `try_restore` có bộ vẽ mới.
+    lost: Option<String>,
+    /// Lịch thử tạo lại bộ vẽ khi GPU mất thật; lần mất theo kịch bản không đụng tới nó.
+    recovery: GpuRecovery,
+    /// Phần chép sang bộ vẽ kế tiếp; chỉ có nghĩa từ `discard` tới lúc có bộ vẽ mới.
+    handover: Handover,
+    /// Card của bộ vẽ đã bị `discard` gần nhất.
+    pub(super) card: Option<Card>,
 }
+
+/// Kết quả của [`HeadlessResources::try_restore`].
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Restore {
+    /// Không lần thử nào đến hạn, hoặc nó hỏng và còn lần sau.
+    Waiting,
+    /// Đã có bộ vẽ mới.
+    Restored,
+    /// Thôi thử, vì lỗi này.
+    GaveUp(Error),
+}
+
+/// Lý do của lần mất GPU theo kịch bản, dạng chữ.
+const SCRIPTED: &str = "simulated";
 
 /// Lý do của lần mất GPU theo kịch bản.
 pub(super) fn scripted_loss() -> Error {
-    Error::DeviceLost("simulated".into())
+    Error::DeviceLost(SCRIPTED.into())
 }
 
 impl HeadlessResources {
@@ -44,13 +72,108 @@ impl HeadlessResources {
             config,
             budget: None,
             attached: false,
-            lost: false,
+            lost: None,
+            recovery: GpuRecovery::default(),
+            handover: Handover::default(),
+            card: None,
+        }
+    }
+
+    /// Lỗi `DeviceLost` của lần mất GPU mà bộ vẽ chưa được thay; `None` khi có GPU, hoặc chưa cần tới nó.
+    pub(super) fn lost(&self) -> Option<Error> {
+        self.lost.clone().map(Error::DeviceLost)
+    }
+
+    /// Bộ vẽ đang giữ đã mất device: lý do, để `discard`.
+    pub(super) fn broken(&self) -> Option<Error> {
+        self.renderer.as_ref()?.check_device().err()
+    }
+
+    /// Thả bộ vẽ đã mất GPU vì `reason`. `Err`: không thử tạo lại, vì lỗi này. Như `GpuSlot::discard` của cửa sổ, kể cả việc bắt
+    /// panic của wgpu lúc thả.
+    pub(super) fn discard(&mut self, reason: Error, now: Instant) -> Result<(), Error> {
+        self.lost = Some(match &reason {
+            Error::DeviceLost(reason) => reason.clone(),
+            other => other.to_string(),
+        });
+        if let Some(old) = self.renderer.take() {
+            self.handover = old.handover();
+            self.card = Some(old.card().clone());
+            self.attached = false;
+            if catch_unwind(AssertUnwindSafe(|| close(old))).is_err() {
+                self.recovery.abandon();
+                return Err(Error::Device(format!(
+                    "the lost GPU could not be released, restart the application ({reason})"
+                )));
+            }
+        }
+        if self.recovery.lost(now) {
+            Ok(())
+        } else {
+            Err(reason)
+        }
+    }
+
+    /// Mốc của lần thử tạo lại kế tiếp; `None` khi không có gì để chờ.
+    pub(super) fn next_attempt(&self) -> Option<Instant> {
+        self.recovery.next_attempt()
+    }
+
+    /// Chạy lần thử tạo lại đã đến hạn, nếu có. Mỗi lần thử ghi một dòng ra stderr.
+    pub(super) fn try_restore(&mut self, clock: impl Fn() -> Instant) -> Restore {
+        let Some(attempt) = self.recovery.due(clock()) else {
+            return Restore::Waiting;
+        };
+        let number = attempt.number;
+        // Vốn chạy bằng card phần mềm thì không có card thật nào để chờ.
+        let accept_software = attempt.last || self.card.as_ref().is_none_or(|card| card.software);
+        let created = self.create(accept_software);
+        let name = |card: Option<&Card>| card.map_or("no card".into(), Card::to_string);
+        let before = name(self.card.as_ref());
+        let reason = self.lost.as_deref().unwrap_or_default();
+        match created {
+            Ok(mut renderer) => {
+                eprintln!(
+                    "macon-engine: GPU restored on {} at attempt {number}, was {before}, after: {reason}",
+                    renderer.card()
+                );
+                renderer.take_over(&self.handover);
+                self.renderer = Some(renderer);
+                self.lost = None;
+                self.recovery.restored(clock());
+                Restore::Restored
+            }
+            Err(CreateError { error, card }) => {
+                eprintln!(
+                    "macon-engine: GPU recovery attempt {number} failed on {} ({error}), was {before}, after: {reason}",
+                    name(card.as_ref())
+                );
+                // Đúng card cũ mà không còn chạy được cấu hình này thì thử lại cũng vậy; card khác thì card cũ có thể chỉ tạm vắng mặt.
+                let permanent =
+                    matches!(error, Error::Unsupported(_)) && card.is_some() && card == self.card;
+                if self.recovery.failed(permanent, clock()) {
+                    Restore::GaveUp(error)
+                } else {
+                    Restore::Waiting
+                }
+            }
+        }
+    }
+
+    /// Số liệu của bộ vẽ; 0 khi chưa có. Lúc chờ có lại GPU: bộ đếm giữ nguyên, số đang giữ là 0.
+    pub(super) fn stats(&self) -> ResourceStats {
+        match &self.renderer {
+            Some(renderer) => renderer.resource_stats(),
+            None if self.lost.is_some() => {
+                ResourceStats::default().continuing(&self.handover.counters)
+            }
+            None => ResourceStats::default(),
         }
     }
 
     /// GPU mất: tới `restore`, mọi lời gọi texture trả lỗi như ở cửa sổ, và không bộ vẽ nào được tạo.
     pub(super) fn lose(&mut self) {
-        self.lost = true;
+        self.lost = Some(SCRIPTED.into());
         if let Some(renderer) = &self.renderer {
             renderer.simulate_device_lost();
         }
@@ -59,7 +182,7 @@ impl HeadlessResources {
     /// Có GPU lại: thay bộ vẽ, thả cái cũ TRƯỚC rồi mới tạo cái mới như cửa sổ. Tạo ngay chứ không đợi khung đầu, để lỗi tạo lộ ra
     /// ở đây. Chưa từng có bộ vẽ thì không tạo: ứng dụng không vẽ vẫn không cần adapter.
     pub(super) fn restore(&mut self) -> Result<(), Error> {
-        self.lost = false;
+        self.lost = None;
         let Some(old) = self.renderer.take() else {
             return Ok(());
         };
@@ -77,6 +200,7 @@ impl HeadlessResources {
 
     pub(super) fn set_budget(&mut self, budget: ResourceBudget) {
         self.budget = Some(budget);
+        self.handover.budget = budget;
         if let Some(renderer) = &mut self.renderer {
             renderer.set_budget(budget);
         }
@@ -84,21 +208,37 @@ impl HeadlessResources {
 
     /// Bộ vẽ, tạo nếu chưa có. Lỗi tạo không để lại gì: lần gọi sau thử lại.
     pub(super) fn renderer_or_create(&mut self) -> Result<&mut OffscreenRenderer, Error> {
-        if self.lost && self.renderer.is_none() {
-            return Err(scripted_loss());
-        }
-        match &mut self.renderer {
-            Some(renderer) => Ok(renderer),
-            none => {
-                let mut created = create(self.config)?;
-                if let Some(budget) = self.budget {
-                    created.set_budget(budget);
-                }
-                // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
-                created.use_window_path_budget();
-                Ok(none.insert(created))
+        if self.renderer.is_none() {
+            if let Some(lost) = self.lost() {
+                return Err(lost);
             }
+            self.renderer = Some(self.create(true).map_err(|e| e.error)?);
         }
+        self.renderer.as_mut().ok_or_else(no_texture_yet)
+    }
+
+    /// Bộ vẽ mới theo cấu hình và ngân sách của lần chạy. `accept_software`: xem [`OffscreenRenderer::open`].
+    fn create(&self, accept_software: bool) -> Result<OffscreenRenderer, CreateError> {
+        let mut created = create(self.config, accept_software)?;
+        if let Some(budget) = self.budget {
+            created.set_budget(budget);
+        }
+        // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
+        created.use_window_path_budget();
+        Ok(created)
+    }
+
+    /// Lỗi của một lời gọi texture khi không có bộ vẽ.
+    fn absent(&self) -> Error {
+        self.lost().unwrap_or_else(no_texture_yet)
+    }
+
+    /// Bộ vẽ đang có, cho lời gọi texture không tạo nó.
+    fn existing(&mut self) -> Result<&mut OffscreenRenderer, Error> {
+        let absent = self.renderer.is_none().then(|| self.absent());
+        self.renderer
+            .as_mut()
+            .ok_or_else(|| absent.unwrap_or_else(no_texture_yet))
     }
 
     /// Chuyển bộ vẽ vừa tạo sang sổ cái của runner (H2). Không làm gì nếu chưa có bộ vẽ hoặc đã chuyển.
@@ -113,15 +253,28 @@ impl HeadlessResources {
     }
 }
 
-fn create(config: OffscreenConfig) -> Result<OffscreenRenderer, Error> {
+fn create(
+    config: OffscreenConfig,
+    accept_software: bool,
+) -> Result<OffscreenRenderer, CreateError> {
     #[cfg(test)]
     {
         CREATIONS.with(|c| c.set(c.get() + 1));
         if NO_ADAPTER.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
-            return Err(Error::NoAdapter("injected by a test".into()));
+            return Err(Error::NoAdapter("injected by a test".into()).into());
         }
     }
-    OffscreenRenderer::new(config)
+    OffscreenRenderer::open(config, accept_software)
+}
+
+/// Thả bộ vẽ (nó tự giữ khoá GPU lúc huỷ device). Có thể panic nếu driver báo lỗi lạ.
+fn close(renderer: OffscreenRenderer) {
+    drop(renderer);
+    #[cfg(test)]
+    assert!(
+        !CLOSE_PANICS.with(std::cell::Cell::take),
+        "injected by a test"
+    );
 }
 
 /// Chưa có bộ vẽ thì mọi tay cầm chắc chắn không thuộc về nó.
@@ -140,30 +293,28 @@ impl ResourceService for HeadlessResources {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error> {
-        self.renderer
-            .as_mut()
-            .ok_or_else(no_texture_yet)?
-            .update_texture(texture, origin, image)
+        self.existing()?.update_texture(texture, origin, image)
     }
 
     fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
-        self.renderer
-            .as_mut()
-            .ok_or_else(no_texture_yet)?
-            .destroy_texture(texture)
+        // Texture cũ đã đi cùng bộ vẽ cũ nên huỷ là xong việc (như `LostGpu` của cửa sổ).
+        if self.renderer.is_none() && self.lost.is_some() {
+            return Ok(());
+        }
+        self.existing()?.destroy_texture(texture)
     }
 
     fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
         self.renderer
             .as_ref()
-            .ok_or_else(no_texture_yet)?
+            .ok_or_else(|| self.absent())?
             .texture_info(texture)
     }
 
     fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
         self.renderer
             .as_ref()
-            .ok_or_else(no_texture_yet)?
+            .ok_or_else(|| self.absent())?
             .texture_status(texture)
     }
 
@@ -179,9 +330,7 @@ impl ResourceService for HeadlessResources {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error> {
-        self.renderer
-            .as_mut()
-            .ok_or_else(no_texture_yet)?
+        self.existing()?
             .update_texture_blocking(texture, origin, image)
     }
 

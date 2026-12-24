@@ -509,7 +509,7 @@ R tồn tại    ⇔  R được muốn  ∧  qua trần cứng  ∧  MemoryLedg
 |---|---|
 | Đổi cỡ vật lý | Texture cỡ cũ vô dụng. Không tạo lại trong khung có đổi cỡ (xem quy tắc quay lại), **trừ** khung có pass đọc cảnh: thử cấp `R` cỡ mới ngay trong khung đó (QĐ-9.2; WP-BACKDROP Q-K13) |
 | Đổi định dạng bề mặt | `R` phải cùng định dạng để trộn y hệt (QĐ-10) |
-| Mất device | Mất mọi tài nguyên; engine không tự tạo lại device (`runtime/frame.rs:42-44`). **[Chấp nhận 2026-12-23; cửa sổ đã có mã, headless chỉ có giả lập; ADR 0014 9.13]** Cửa sổ và headless tạo bộ vẽ mới (ADR 0014 9.13): `R` của nó bắt đầu ở Vắng |
+| Mất device | Mất mọi tài nguyên; engine không tự tạo lại device (`runtime/frame.rs:42-44`). **[Chấp nhận 2026-12-23; cửa sổ và headless đã có mã; ADR 0014 9.13]** Cửa sổ và headless tạo bộ vẽ mới (ADR 0014 9.13): `R` của nó bắt đầu ở Vắng |
 | Hạn mức `GpuLayer` của `R` tụt dưới `bytes(R)` (áp lực/ẩn theo Q8, đổi profile, cache khác đăng ký: QĐ-12) | Engine là chủ cache `R` nên tự đuổi (QĐ-12.3 bước 2) |
 | Trần cứng `ResourceBudget` không còn chỗ | `R` là tối ưu, nên bị thả **trước** khi engine bỏ bất kỳ primitive nào. Khung có pass đọc cảnh: giữ `R` khi còn backdrop đọc nó; hết thì thả bằng một lần dựng lại (ADR 0015 QĐ-4 bước 3) |
 | Tắt cờ damage rendering, **và** không còn pass đọc cảnh trong `K_SCENE` khung gần nhất (sửa bởi ADR 0015 mục 9.2, điểm 2b) | `R` không còn được muốn. Cờ tắt mà còn pass đọc cảnh thì `R` vẫn được muốn và giữ lại |
@@ -598,7 +598,7 @@ Sửa bởi ADR 0015 mục 9.2: điểm 2c (khung có backdrop không đi D, tr�
 - **E-D5:** hiện thực các bảng của QĐ-9.1:
   - Bề mặt mất hoặc lỗi thời: cấu hình lại như hôm nay (`gpu/recovery.rs`). `R` giữ nguyên trạng thái; khung sau chọn đường theo QĐ-9.2.
   - Đổi cỡ: `R` Vắng; khung đầu tiên không đổi cỡ thì cấp lại và đi F. Khung có pass đọc cảnh thử cấp `R` cỡ mới ngay trong khung đổi cỡ (QĐ-9.2; Q-K13).
-  - Mất device: `R` Vắng. Engine không tự tạo lại device (`runtime/frame.rs:42-44`). **[Chấp nhận 2026-12-23; cửa sổ đã có mã, headless chỉ có giả lập; ADR 0014 9.13]** Thay câu trước cho cửa sổ và headless: engine thả cả bộ vẽ rồi tạo bộ vẽ mới (ADR 0014 9.13). `R` và lịch sử damage không chép sang, nên `R` Vắng và khung đầu vẽ toàn khung (QĐ-8); đường vẽ do QĐ-9.2 chọn. `OffscreenRenderer` dùng trực tiếp không đổi.
+  - Mất device: `R` Vắng. Engine không tự tạo lại device (`runtime/frame.rs:42-44`). **[Chấp nhận 2026-12-23; cửa sổ và headless đã có mã; ADR 0014 9.13]** Thay câu trước cho cửa sổ và headless: engine thả cả bộ vẽ rồi tạo bộ vẽ mới (ADR 0014 9.13). `R` và lịch sử damage không chép sang, nên `R` Vắng và khung đầu vẽ toàn khung (QĐ-8); đường vẽ do QĐ-9.2 chọn. `OffscreenRenderer` dùng trực tiếp không đổi.
   - Cửa sổ bị che lâu: áp lực bộ nhớ hạ hạn mức `GpuLayer` (QĐ-12, Q8). Hạn mức dưới `bytes(R)` thì `R` Vắng; khung đầu khi hiện lại đi F nếu có ngân sách, không thì D.
   - Bề mặt alpha (ứng dụng Desktop trong suốt): `R` giữ alpha, chép giữ nguyên. Chưa kiểm với `CompositeAlphaMode` thật.
 

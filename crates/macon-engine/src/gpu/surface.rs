@@ -42,7 +42,7 @@ pub(crate) struct Card {
 }
 
 impl Card {
-    fn of(info: &wgpu::AdapterInfo) -> Self {
+    pub(crate) fn of(info: &wgpu::AdapterInfo) -> Self {
         Self {
             name: info.name.clone(),
             backend: info.backend.to_string(),
@@ -58,7 +58,7 @@ impl std::fmt::Display for Card {
     }
 }
 
-/// Không tạo được bộ vẽ cửa sổ.
+/// Không tạo được bộ vẽ.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CreateError {
     pub(crate) error: Error,
@@ -635,7 +635,7 @@ pub(super) struct WindowGpu {
 
 /// Có dùng `card` không. Lúc tạo lại GPU, card thật có thể tạm vắng mặt mà không báo lỗi (wgpu bỏ qua card tạo
 /// lỗi khi liệt kê), khi đó chỉ còn bộ vẽ phần mềm: chưa nhận nó (`accept_software` là `false`) để lần thử sau gặp lại card.
-fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
+pub(crate) fn check_card(card: &Card, accept_software: bool) -> Result<(), Error> {
     if card.software && !accept_software {
         return Err(Error::NoAdapter(format!(
             "only the software adapter {card} is available"

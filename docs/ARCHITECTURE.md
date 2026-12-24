@@ -168,15 +168,17 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Mất device: đường cửa sổ trả lỗi GPU ở khung đó (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
-- Tự phục hồi (chỉ cửa sổ): `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `suspend::resume`, phát nốt `TextureStatus`,
+- Tự phục hồi ở cửa sổ: `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `suspend::resume`, phát nốt `TextureStatus`,
   thả cả `Renderer`, rồi tạo `Renderer` mới từ cùng cửa sổ. Lịch thử và giới hạn: `GpuRecovery` (`runtime/gpu_recovery.rs`). Bộ vẽ
   mới chỉ nhận ngân sách và bộ đếm cộng dồn (`Handover`); lúc chưa có nó, `LostGpu` trả lời các lời gọi texture. Bề mặt không
   cứu được (`rebuild_reason`, `restore_surface`, `gpu/surface.rs`) đi cùng đường. Ứng dụng bị treo (di động) thì lịch thử dừng tới
   lúc chạy lại (`platform/suspend.rs`: thứ tự các bước lúc treo và chạy lại). Tạo bộ vẽ (native), và thả bộ vẽ đã mất
-  GPU, giữ khoá GPU; wgpu panic lúc thả thì `GpuSlot::discard` bắt lại và thôi hẳn. Headless chỉ giả lập:
-  `InputScript::with_gpu_loss` → `Driver::lose_gpu`. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU
+  GPU, giữ khoá GPU; wgpu panic lúc thả thì `GpuSlot::discard` bắt lại và thôi hẳn. Web không được chặn luồng: `GpuHost::create` trả `Pending` trong lúc GPU
   được xin (`Runner::poll_renderer`), lần thử đó được hỏi lại khi `Waker` đánh thức vòng lặp. Trình duyệt không trả lời trong `ANSWER_LIMIT` (30 s,
   `platform/opening.rs`; không tính thời gian trang bị treo) thì lần đó hỏng với `Error::Device`.
+- Tự phục hồi ở headless: `Driver::serve_gpu` (`headless.rs`), gọi ở đầu mỗi bước, cùng thứ tự và cùng `GpuRecovery`;
+  `HeadlessResources` (`headless/resources.rs`) thả, tạo lại `OffscreenRenderer` và trả lời các lời gọi texture lúc chưa có nó. Thôi
+  thử, hoặc hết `duration` lúc còn chờ, thì lần chạy kết thúc bằng lỗi. Giả lập: `InputScript::with_gpu_loss` → `Driver::lose_gpu`.
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
   của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.

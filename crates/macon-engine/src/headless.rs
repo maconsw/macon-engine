@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use self::resources::{HeadlessResources, scripted_loss};
+use self::resources::{HeadlessResources, Restore, scripted_loss};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::graphics::msaa::Msaa;
@@ -725,8 +725,8 @@ impl InputScript {
     ///
     /// Khác cửa sổ: phục hồi luôn được ở lần đầu, nên không có khoảng chờ giữa bước 2 và 3, không giới hạn số lần mất, và
     /// `GpuUnavailable` không bao giờ tới. Không tạo lại được bộ vẽ thì [`HeadlessRunner::run`] trả lỗi đó. Ứng dụng chưa vẽ và chưa
-    /// tạo texture nào vẫn nhận các sự kiện trên mà không cần adapter. Đây là giả lập: driver và thiết bị thật không bị động tới, và
-    /// GPU mất thật trong headless vẫn làm `run` trả [`Error::DeviceLost`].
+    /// tạo texture nào vẫn nhận các sự kiện trên mà không cần adapter. Đây là giả lập: driver và thiết bị thật không bị động tới.
+    /// GPU đang mất thật và chưa có lại ở mốc `at` thì sự kiện này bị bỏ qua. GPU mất thật: xem "Mất GPU" ở [`HeadlessRunner`].
     ///
     /// Trả [`Error::Budget`] nếu kịch bản đã đủ [`MAX_SCRIPT_EVENTS`] sự kiện.
     ///
@@ -946,6 +946,18 @@ impl InputScript {
 /// app cho kết quả xác định. Yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước, và lúc nó tới
 /// so với các bước của driver do lịch chạy luồng quyết định, không do đồng hồ ảo: kết quả chỉ xác
 /// định nếu luồng đó tự đồng bộ với driver (vd. chỉ gọi sau khi nhận một sự kiện đã phát).
+///
+/// # Mất GPU
+///
+/// GPU mất thật (driver khởi động lại, thiết bị bị huỷ) thì runner tạo lại bộ vẽ như cửa sổ, giữa hai bước. Ứng dụng nhận
+/// `Frame(GpuError(Error::DeviceLost(..)))` một lần, `TextureStatus` của các texture còn chờ, rồi [`PlatformEvent::GpuRestored`]
+/// (nạp lại texture ở đây) và một `RedrawRequested`. Tạo chưa được thì runner thử lại vài lần, thưa dần, theo đồng hồ của lần
+/// chạy: ở [`TimeMode::Virtual`] các lần thử đi liền nhau, không chờ thật. Lúc đó các việc khác vẫn được phát, trừ khung.
+///
+/// Thôi thử thì ứng dụng nhận [`PlatformEvent::GpuUnavailable`], rồi [`run`](Self::run) trả chính lỗi đó. Hết `duration` khi GPU
+/// chưa có lại thì `run` trả [`Error::DeviceLost`]. Ứng dụng gọi `exit` thì `run` trả `Ok`, trừ khi chính khung
+/// được vẽ trong lần gọi đó mất GPU: khi đó `run` trả [`Error::DeviceLost`]. GPU hết bộ nhớ trong một khung vẫn
+/// kết thúc lần chạy bằng [`Error::Budget`], kể cả khi thiết bị mất theo.
 ///
 /// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
 /// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
@@ -1264,10 +1276,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         );
         ctx.frame_stats = frame_stats;
         ctx.frame_attempt = attempt;
-        // Số liệu thật của bộ vẽ offscreen (0 khi chưa có: bộ vẽ tạo lười).
-        if let Some(renderer) = &self.resources.renderer {
-            ctx.stats = renderer.resource_stats();
-        }
+        ctx.stats = self.resources.stats();
         self.resources.set_profile_level(self.profiler.level());
         ctx.resources = Some(&mut self.resources);
         self.app.event(event, &mut ctx);
@@ -1322,8 +1331,13 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         if let Some(level) = commands.profile_level {
             self.profiler.set_level(level);
         }
-        if let Some(image) = drawn? {
-            (self.on_frame)(&image);
+        match drawn {
+            Ok(Some(image)) => (self.on_frame)(&image),
+            Ok(None) => {}
+            // GPU mất: khung này không có ảnh; vòng phát báo ứng dụng và thay bộ vẽ (`serve_gpu`).
+            // App vừa gọi `exit` thì không còn vòng nào để báo, nên khung mất GPU này là lỗi của lần chạy.
+            Err(Error::DeviceLost(_)) if self.resources.broken().is_some() && !commands.exit => {}
+            Err(e) => return Err(e),
         }
         // Khung vừa vẽ có path bị hoãn và van còn cho xin (WP-PATH I-P11): tự xin khung kế tiếp, như cửa sổ.
         let path_frame = settled_draw
@@ -1467,7 +1481,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         let woken = self.woken.map(|w| (w.mark, w.stamp, Source::Woken));
         let turn = self.turn.map(|(turn, _)| turn).or(self.next_turn);
         let texture = turn.map(|t| (t.mark, t.stamp, Source::Texture));
-        let frame = self.frame.map(|f| (f.mark, f.stamp, Source::Frame));
+        // Chưa có lại GPU thì khung đợi, như ở cửa sổ; mọi lời xin gộp thành khung sau `GpuRestored`.
+        let frame = self.frame.filter(|_| self.resources.lost().is_none());
+        let frame = frame.map(|f| (f.mark, f.stamp, Source::Frame));
         [script, timer, woken, texture, frame]
             .into_iter()
             .flatten()
@@ -1555,7 +1571,50 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
 
     /// Mất GPU theo kịch bản rồi có lại, theo thứ tự của cửa sổ (`serve_gpu`, `platform/gpu_slot.rs`). `lost` là sự kiện báo mất.
     fn lose_gpu(&mut self, lost: PlatformEvent) -> Result<bool, Error> {
+        // GPU đã mất thật và chưa có lại: không còn gì để mất.
+        if self.resources.lost().is_some() {
+            return Ok(false);
+        }
         self.resources.lose();
+        if self.report_loss(lost)? {
+            return Ok(true);
+        }
+        self.resources.restore()?;
+        self.gpu_restored()
+    }
+
+    /// Thay bộ vẽ đã mất GPU thật, và chạy lần thử tạo lại đã đến hạn; vòng phát gọi nó giữa hai bước. Cùng thứ tự với
+    /// `serve_gpu` của cửa sổ. Khác cửa sổ: thôi thử thì lần chạy kết thúc bằng lỗi đó, vì không có lúc nào người dùng quay lại.
+    /// Trả `true` nếu app yêu cầu thoát.
+    fn serve_gpu(&mut self) -> Result<bool, Error> {
+        if let Some(reason) = self.resources.broken() {
+            let lost = PlatformEvent::Frame(FrameOutcome::GpuError(reason.clone()));
+            if self.report_loss(lost)? {
+                return Ok(true);
+            }
+            if let Err(error) = self.resources.discard(reason, self.pacer.now()) {
+                eprintln!("macon-engine: giving up on the lost GPU: {error}");
+                return self.give_up(error);
+            }
+        }
+        let pacer = self.pacer;
+        match self.resources.try_restore(|| pacer.now()) {
+            Restore::Waiting => Ok(false),
+            Restore::Restored => self.gpu_restored(),
+            Restore::GaveUp(error) => self.give_up(error),
+        }
+    }
+
+    /// Báo ứng dụng rằng engine thôi thử, rồi kết thúc lần chạy bằng `error`, trừ khi ứng dụng tự thoát.
+    fn give_up(&mut self, error: Error) -> Result<bool, Error> {
+        if self.deliver(PlatformEvent::GpuUnavailable(error.clone()))? {
+            return Ok(true);
+        }
+        Err(error)
+    }
+
+    /// Báo ứng dụng GPU đã mất, bằng `lost`. Trả `true` nếu app yêu cầu thoát.
+    fn report_loss(&mut self, lost: PlatformEvent) -> Result<bool, Error> {
         if self.deliver(lost)? {
             return Ok(true);
         }
@@ -1569,7 +1628,11 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         // Lượt phát đang dở là của bộ vẽ cũ.
         self.turn = None;
         self.next_turn = None;
-        self.resources.restore()?;
+        Ok(false)
+    }
+
+    /// Bộ vẽ mới vào sổ của runner, rồi ứng dụng nhận `GpuRestored` và một khung. Trả `true` nếu app yêu cầu thoát.
+    fn gpu_restored(&mut self) -> Result<bool, Error> {
         self.resources.attach_memory(&self.memory)?;
         if self.deliver(PlatformEvent::GpuRestored)? {
             return Ok(true);
@@ -1582,7 +1645,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
     /// Vòng phát duy nhất. Mỗi bước: nhận yêu cầu `Proxy`, đọc lại đồng hồ, chọn việc kế tiếp theo
     /// [`next`](Self::next); nếu nó đã đến hạn (mốc `<= now` và `<= end`) thì phát đúng việc đó rồi
     /// quay lại đầu vòng. Không có gì đến hạn: đồng hồ đã tới `end` thì dừng, chưa thì chờ tới mốc
-    /// của việc kế tiếp (hoặc `end`). Quy tắc đầy đủ ở "Thứ tự phát" của [`HeadlessRunner`].
+    /// của việc kế tiếp (hoặc `end`, hoặc lần thử tạo lại GPU). Hết `end` mà GPU đã mất chưa có lại là lỗi. Quy tắc đầy đủ
+    /// ở "Thứ tự phát" của [`HeadlessRunner`].
     ///
     /// Việc có mốc nhỏ nhất mà chưa đến hạn thì không việc nào đến hạn (mọi mốc khác lớn hơn hoặc
     /// bằng), nên chỉ cần xét việc kế tiếp.
@@ -1595,6 +1659,13 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             return Ok(());
         }
         loop {
+            if self.serve_gpu()? {
+                return Ok(());
+            }
+            // Mất tiếp ngay trong `GpuRestored`: thay bộ vẽ trước mọi việc khác. Số lần phục hồi có hạn nên không lặp mãi.
+            if self.resources.broken().is_some() {
+                continue;
+            }
             let now = self.pacer.now();
             self.take_proxy_requests(now);
             let next = self.next();
@@ -1608,9 +1679,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 continue;
             }
             if end.is_some_and(|end| now >= end) {
-                return Ok(());
+                return self.resources.lost().map_or(Ok(()), Err);
             }
-            let until = [next.map(|(mark, _)| mark), end]
+            let attempt = self.resources.next_attempt();
+            let until = [next.map(|(mark, _)| mark), attempt, end]
                 .into_iter()
                 .flatten()
                 .min();

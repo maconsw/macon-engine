@@ -1938,6 +1938,14 @@
         {
           "class": "production",
           "kind": "use",
+          "line": 162,
+          "name": "check_card",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
+          "class": "production",
+          "kind": "use",
           "line": 163,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
@@ -5174,6 +5182,22 @@
         {
           "class": "production",
           "impl": "inherent",
+          "line": 44,
+          "methods": [
+            {
+              "class": "production",
+              "line": 45,
+              "name": "of",
+              "vis": "pub(crate)"
+            }
+          ],
+          "path": "src/gpu/surface.rs",
+          "trait": null,
+          "type": "Card"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
           "line": 116,
           "methods": [
             {
@@ -7936,7 +7960,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 978,
+          "line": 990,
           "name": "HeadlessRunner",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -7960,7 +7984,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 1030,
+          "line": 1042,
           "name": "run",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -8016,7 +8040,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng (`changes/WP-T3.md` mục 4.1, H1 và H2).",
+          "doc": "Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng (`changes/WP-T3.md` mục 4.1, H1 và H2). GPU mất thì bộ vẽ được thay theo quy tắc của cửa sổ (`platform/gpu_slot.rs`; ADR 0014 mục 9.13): thả cái cũ TRƯỚC, tạo cái mới SAU, lúc nào thử là việc của [`GpuRecovery`].",
           "doc_items": [],
           "path": "src/headless/resources.rs"
         }
@@ -8141,23 +8165,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 983,
+          "line": 995,
           "methods": [
             {
               "class": "production",
-              "line": 985,
+              "line": 997,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 993,
+              "line": 1005,
               "name": "with_script",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1007,
+              "line": 1019,
               "name": "run",
               "vis": "pub"
             }
@@ -8229,11 +8253,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 47,
+          "line": 48,
           "methods": [
             {
               "class": "production",
-              "line": 48,
+              "line": 49,
               "name": "event",
               "vis": ""
             }
@@ -8245,53 +8269,53 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 132,
+          "line": 285,
           "methods": [
             {
               "class": "production",
-              "line": 133,
+              "line": 286,
               "name": "create_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 137,
+              "line": 290,
               "name": "update_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 149,
+              "line": 299,
               "name": "destroy_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 156,
+              "line": 307,
               "name": "texture_info",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 163,
+              "line": 314,
               "name": "texture_status",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 322,
               "name": "create_texture_blocking",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 327,
               "name": "update_texture_blocking",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 188,
+              "line": 337,
               "name": "max_texture_dimension",
               "vis": ""
             }
@@ -8303,23 +8327,23 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 196,
+          "line": 345,
           "methods": [
             {
               "class": "production",
-              "line": 197,
+              "line": 346,
               "name": "open_turn",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 203,
+              "line": 352,
               "name": "next_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 207,
+              "line": 356,
               "name": "has_work",
               "vis": ""
             }
@@ -8370,7 +8394,7 @@
             "tests": 5
           }
         ],
-        "unit": 101
+        "unit": 111
       },
       "used_by": [],
       "visibility": "pub"
@@ -8778,7 +8802,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 235,
+          "line": 236,
           "name": "Image",
           "path": "src/offscreen.rs",
           "vis": "pub"
@@ -8786,7 +8810,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 127,
+          "line": 128,
           "name": "OffscreenConfig",
           "path": "src/offscreen.rs",
           "vis": "pub"
@@ -8794,7 +8818,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 285,
+          "line": 286,
           "name": "OffscreenRenderer",
           "path": "src/offscreen.rs",
           "vis": "pub"
@@ -9011,35 +9035,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 140,
+          "line": 141,
           "methods": [
             {
               "class": "production",
-              "line": 152,
+              "line": 153,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 163,
+              "line": 164,
               "name": "with_prefer_software",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 181,
+              "line": 182,
               "name": "with_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 208,
+              "line": 209,
               "name": "with_retained_target",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 225,
+              "line": 226,
               "name": "with_msaa",
               "vis": "pub"
             }
@@ -9051,23 +9075,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 244,
+          "line": 245,
           "methods": [
             {
               "class": "production",
-              "line": 246,
+              "line": 247,
               "name": "pixel",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 261,
+              "line": 262,
               "name": "max_channel_diff",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 273,
+              "line": 274,
               "name": "write_png",
               "vis": "pub"
             }
@@ -9079,113 +9103,113 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 296,
+          "line": 297,
           "methods": [
             {
               "class": "production",
-              "line": 301,
+              "line": 302,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 386,
+              "line": 410,
               "name": "set_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 417,
               "name": "last_frame_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 422,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 429,
               "name": "set_gpu_timing",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 416,
+              "line": 440,
               "name": "take_gpu_time_ns",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 421,
+              "line": 445,
               "name": "adapter_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 444,
+              "line": 468,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 702,
+              "line": 758,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 740,
+              "line": 796,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 757,
+              "line": 813,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 770,
+              "line": 826,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 777,
+              "line": 833,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 802,
+              "line": 858,
               "name": "texture_status",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 837,
+              "line": 893,
               "name": "flush_resources",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 862,
+              "line": 918,
               "name": "create_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 900,
+              "line": 956,
               "name": "update_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 911,
+              "line": 967,
               "name": "max_texture_dimension",
               "vis": "pub"
             }
@@ -9197,11 +9221,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 95,
+          "line": 96,
           "methods": [
             {
               "class": "production",
-              "line": 97,
+              "line": 98,
               "name": "deref",
               "vis": ""
             }
@@ -9213,11 +9237,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 102,
+          "line": 103,
           "methods": [
             {
               "class": "production",
-              "line": 103,
+              "line": 104,
               "name": "deref_mut",
               "vis": ""
             }
@@ -9229,11 +9253,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 108,
+          "line": 109,
           "methods": [
             {
               "class": "production",
-              "line": 109,
+              "line": 110,
               "name": "drop",
               "vis": ""
             }
@@ -14440,7 +14464,7 @@
       ]
     }
   ],
-  "src_tests": 1884,
+  "src_tests": 1894,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
