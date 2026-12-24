@@ -32,7 +32,27 @@ Windows 11, RTX 5060, engine `4d8ff350`, sdk `deed8ed`, bản build release. **C
 | Rút màn hình phụ | `image_window` | ĐẠT | |
 | Ngủ máy rồi thức | `image_window` | BỎ QUA | |
 
-Còn nợ: sleep; mất surface hoặc device thật (gồm nạp lại texture sau `GpuRestored`); soak thu nhỏ; chạy lại trên commit phát hành đóng băng (issue #285).
+Còn nợ: sleep; mất surface hoặc device thật (gồm nạp lại texture sau `GpuRestored`); chạy lại trên commit phát hành đóng băng (issue #285). Soak thu nhỏ bị bỏ qua ở lượt kiểm tay này, đã có ở lượt chạy tự động dưới đây.
+
+## Chạy tự động 2026-12-24
+
+Cùng máy (Windows 11, RTX 5060, màn chính 1920x1080), engine `4d8ff350`, bản build release. **Chưa phải commit phát hành đóng băng.** Một script đổi cỡ, phóng to, thu nhỏ rồi mở lại, chụp cửa sổ và đóng từng chương trình. Chạy hai lượt: backend mặc định (Vulkan trên máy này) và `WGPU_BACKEND=dx12`. Người chạy kiểm riêng rằng lượt DX12 không nạp `vulkan-1.dll`; báo cáo của script không ghi mục này.
+
+21 chương trình ví dụ cửa sổ:
+
+- engine (7): `runtime_window`, `runtime_animation`, `custom_frame`, `msaa_window x4`, `image_window`, `texture_window`, `input`;
+- macon-ui (10): `table`, `split`, `dock`, `canvas_grid`, `checkbox`, `focus_demo`, `image`, `custom_header`, `hello`, `form`;
+- SDK (4): `form`, `settings`, `screens`, `header`.
+
+Mỗi chương trình qua 7 cỡ (1280x800, 800x600, 420x300, 200x120, 1900x1040, 2600x1500, 1024x700), phóng to, thu nhỏ/mở lại 5 lần, rồi đóng. Ở cả hai lượt, cả 21 chương trình thoát mã 0; Windows không báo treo ở 7 cỡ và sau 5 lần thu nhỏ/mở; log không có dòng khớp `panic`, `error`, `lỗi`, `VUID`, `validation`.
+
+`soak_window` chạy riêng: thu nhỏ sau 8 giây thì in `FAIL` (`cửa sổ bị thu nhỏ (Resized 0x0 dp)`) và tự thoát mã 1, ở cả hai lượt. Mục "Thu nhỏ trong lúc soak thì in `FAIL` và thoát" **đã đạt**. Dòng `FAIL: dừng trước khi đủ thời lượng` ở lượt kiểm tay là do đóng sớm, không phải dòng này.
+
+Giới hạn của lượt này:
+
+- Script không gửi phím hay chuột. `texture_window` vì thế không tạo texture nào.
+- Ảnh chụp chỉ được đếm số màu trên lưới thưa, không so với ảnh chuẩn: không chứng minh nội dung vẽ đúng.
+- Không phải phép đo hiệu năng.
 
 ## Rủi ro đã biết
 - Tạo nhiều GPU device đồng thời (17 luồng) từng treo/quay 100% CPU/crash ngẫu nhiên. Đã tránh bằng khoá quanh `OffscreenRenderer::new`; nguyên nhân gốc chưa xác định. Chi tiết và số đo: `docs/research/gpu-concurrency.md`.
