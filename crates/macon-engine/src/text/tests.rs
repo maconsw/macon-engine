@@ -933,10 +933,39 @@ mod system_fonts {
         assert_eq!(pick(&faces[1..2], FontFamily::SansSerif), None);
     }
 
+    /// Họ tên bắt đầu bằng dấu chấm là phông ẩn của Apple (San Francisco, LastResort toàn ô vuông):
+    /// không bao giờ chọn làm generic.
     #[test]
-    fn android_generics_fall_back_to_fonts_that_exist() {
+    fn fallback_face_skips_hidden_families() {
+        use super::super::font::fallback_face;
+        let faces = [
+            face(".LastResort", 400, false),
+            face(".SF Mono", 400, true),
+            face("Vendor Text", 400, false),
+        ];
+        let pick = |faces: &[fontdb::FaceInfo], generic| {
+            fallback_face(faces.iter(), generic, |_, _| true).map(|f| f.families[0].0.clone())
+        };
+        assert_eq!(
+            pick(&faces, FontFamily::SansSerif),
+            Some("Vendor Text".to_owned())
+        );
+        assert_eq!(pick(&faces, FontFamily::Monospace), None);
+    }
+
+    #[test]
+    fn mobile_generics_fall_back_to_fonts_that_exist() {
+        use super::super::font::{ANDROID_DEFAULT_GENERICS, IOS_DEFAULT_GENERICS};
+        // Font thử không trùng họ ứng viên nào nên hai bảng cho cùng kết quả.
+        let mut ios = fake_system(&[MONO, BEVIETNAM]);
+        ios.apply_generics_with_fallback(IOS_DEFAULT_GENERICS);
+        let sans = ios.font_by_name(BEVIETNAM_FAMILY);
+        let mono = ios.font_by_name("MaconTestMono");
+        assert!(sans.is_some() && mono.is_some());
+        assert_eq!(ios.generics, [sans, sans, mono]);
+
         let mut system = fake_system(&[MONO, BEVIETNAM]);
-        system.apply_android_generics();
+        system.apply_generics_with_fallback(ANDROID_DEFAULT_GENERICS);
         let sans = system.font_by_name(BEVIETNAM_FAMILY);
         let mono = system.font_by_name("MaconTestMono");
         assert!(sans.is_some() && mono.is_some());
@@ -944,14 +973,14 @@ mod system_fonts {
 
         // Không có font đơn cách: dùng font sans.
         let mut system = fake_system(&[BEVIETNAM]);
-        system.apply_android_generics();
+        system.apply_generics_with_fallback(ANDROID_DEFAULT_GENERICS);
         let sans = system.font_by_name(BEVIETNAM_FAMILY);
         assert!(sans.is_some());
         assert_eq!(system.generics, [sans; 3]);
 
         // Không có font nào: không panic, không gán gì.
         let mut system = fake_system(&[]);
-        system.apply_android_generics();
+        system.apply_generics_with_fallback(ANDROID_DEFAULT_GENERICS);
         assert!(generics_unset(&system));
     }
 
