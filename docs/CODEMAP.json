@@ -1698,7 +1698,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 180,
+          "line": 183,
           "name": "non_test_lines",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1706,7 +1706,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 70,
+          "line": 71,
           "name": "damage_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1714,7 +1714,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 80,
+          "line": 81,
           "name": "frame_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1722,7 +1722,7 @@
         {
           "class": "test-only",
           "kind": "mod",
-          "line": 94,
+          "line": 95,
           "name": "msaa_probe_tests",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1730,7 +1730,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 128,
+          "line": 131,
           "name": "AdmitItem",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1738,7 +1738,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "Card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1746,7 +1746,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "CreateError",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1754,7 +1754,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 148,
+          "line": 151,
           "name": "FRAME_TESSELLATION_UNITS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1762,7 +1762,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "Fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1770,7 +1770,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "FaultPoint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1778,7 +1778,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 134,
+          "line": 137,
           "name": "Gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1786,7 +1786,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "MAX_CHAIN_RESTARTS",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1794,7 +1794,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 153,
+          "line": 156,
           "name": "MAX_FRAME_RETRIES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1802,7 +1802,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "MAX_PENDING_UPLOAD_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1810,7 +1810,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "MSAA_SAMPLES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1818,7 +1818,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "MUTATION",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1826,7 +1826,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "Mutation",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1834,7 +1834,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 175,
+          "line": 178,
           "name": "Observed",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1842,7 +1842,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 147,
+          "line": 150,
           "name": "PaintFallback",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1850,7 +1850,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "PathCaps",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1858,7 +1858,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "PathCounters",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1866,7 +1866,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 136,
+          "line": 139,
           "name": "PlanFault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1874,7 +1874,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 155,
+          "line": 158,
           "name": "REFUSE_DROP",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1882,7 +1882,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "RETRY_AFTER_FRAMES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1890,7 +1890,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "Released",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1898,7 +1898,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "Renderer",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1906,7 +1906,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "SCENE_TARGET_NAME",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1914,7 +1914,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "TargetDesc",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1922,7 +1922,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 172,
+          "line": 175,
           "name": "TargetUsage",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1930,7 +1930,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 130,
+          "line": 133,
           "name": "admit_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1938,7 +1938,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 132,
+          "line": 135,
           "name": "admit_probe",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1946,7 +1946,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 193,
+          "line": 196,
           "name": "arm_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1954,7 +1954,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 169,
+          "line": 172,
           "name": "check_card",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1962,7 +1962,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 170,
+          "line": 173,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1970,7 +1970,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 137,
+          "line": 140,
           "name": "drawn_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1978,7 +1978,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "effective_tolerance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1986,7 +1986,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 142,
+          "line": 145,
           "name": "lock_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1994,7 +1994,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 137,
+          "line": 140,
           "name": "offscreen_result",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2002,7 +2002,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "panic_text",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2010,7 +2010,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "presented_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2018,7 +2018,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 153,
+          "line": 156,
           "name": "recovery_after",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2026,7 +2026,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 173,
+          "line": 176,
           "name": "require_msaa",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2034,7 +2034,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 159,
+          "line": 162,
           "name": "retained_mutated",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2042,7 +2042,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 156,
+          "line": 159,
           "name": "safe_to_drop",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2050,7 +2050,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "scene_drop_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2058,7 +2058,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 163,
+          "line": 166,
           "name": "scene_select_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2066,7 +2066,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "set_destroy_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2074,7 +2074,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "set_lock_hook",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2082,7 +2082,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 164,
+          "line": 167,
           "name": "set_reserve_first",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2090,7 +2090,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 136,
+          "line": 139,
           "name": "set_test_blit_tint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2098,7 +2098,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 168,
+          "line": 171,
           "name": "shadow_model",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2106,7 +2106,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "surface_attempt_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2114,7 +2114,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 140,
+          "line": 143,
           "name": "surface_failure_outcome",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2122,7 +2122,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "test_gpu",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2130,7 +2130,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 145,
+          "line": 148,
           "name": "test_watchdog",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2138,7 +2138,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 133,
+          "line": 136,
           "name": "wgpu_instance",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2146,7 +2146,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 150,
+          "line": 153,
           "name": "write_mesh",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2189,6 +2189,7 @@
         "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
         "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
         "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
+        "`srgb_probe_tests` (chỉ test, issue #384): đo sai số giải mã và làm tròn sRGB của adapter phần mềm.",
         "`damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.",
         "`format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo định dạng thật.",
         "`frame_fault` (chỉ test, issue #202): lỗi GPU tiêm vào từng chặng của một lượt vẽ.",
@@ -2331,7 +2332,8 @@
             "src/gpu/effect_passes.rs",
             "src/gpu/effect_passes/tests.rs",
             "src/gpu/effect_plan.rs",
-            "src/gpu/effect_plan/tests.rs"
+            "src/gpu/effect_plan/tests.rs",
+            "src/gpu/srgb_probe_tests.rs"
           ],
           "title": "Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)"
         },
@@ -2715,6 +2717,7 @@
             "`lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).",
             "`limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.",
             "`msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.",
+            "`srgb_probe_tests` (chỉ test, issue #384): đo sai số giải mã và làm tròn sRGB của adapter phần mềm.",
             "`damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.",
             "`format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo định dạng thật.",
             "`frame_fault` (chỉ test, issue #202): lỗi GPU tiêm vào từng chặng của một lượt vẽ.",
@@ -2885,6 +2888,13 @@
           "doc": "Test CPU của bóng (chạy ở mọi job CI, không cần GPU): điều kiện bỏ, mã hoá instance theo byte, biên (`rect_shadow_bounds`, tức `effect_chain_bounds` của `gpu/effect_bounds.rs`), chọn số đoạn cầu phương `SEGMENTS` bằng đo so với tham chiếu CPU (`graphics::shadow_ref`), kiểm chéo mô hình `f64` (`n = 4.096`) với tham chiếu, và mô hình `f32` của shader (đọc đúng byte instance) so với mô hình `f64` trên ca ngẫu nhiên.",
           "doc_items": [],
           "path": "src/gpu/shadow/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.",
+          "doc_items": [],
+          "path": "src/gpu/srgb_probe_tests.rs"
         },
         {
           "class": "production",
@@ -7063,7 +7073,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 563
+        "unit": 565
       },
       "used_by": [
         "offscreen",
@@ -14637,7 +14647,7 @@
       ]
     }
   ],
-  "src_tests": 1911,
+  "src_tests": 1913,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
