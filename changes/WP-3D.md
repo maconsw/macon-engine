@@ -37,10 +37,9 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 ## 4. Còn lại
 
-- Trần 2²² đỉnh và tam giác chưa đo.
+- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa đo thời gian, chưa thử GPU thật.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
-- Dung sai so với GPU ghi ở bước 7, trước khi chạy.
-- Bước kế: 6 (kho lưới bền trên GPU), rồi 7 (pass 3D, encode depth). Bước 8 (mở API) chờ chủ dự án duyệt chữ ký.
+- Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9).
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -72,4 +71,133 @@ Kiểm bằng: ca sai đúng một điều kiện cho từng vế của K14; byt
 30 % kịch bản có depth; mô hình sổ pool thêm bốn khoá depth; tạo và gắn texture depth thật ở 1 và 4 mẫu trên adapter phần mềm.
 Sáu test đỏ trên bản chỉ có kiểu dữ liệu, chưa có luật. Chưa chạy kit đột biến cho K14.
 
-Để bước 7 quyết: có thêm cờ `TRANSIENT` cho depth 4 mẫu khi adapter tiết kiệm bộ nhớ thật hay không (attachment màu đã làm); hiện K14 từ chối cờ này.
+Bước 7 quyết: **chưa thêm** cờ này, vì chưa có số đo trên GPU dạng tile. Câu hỏi gốc: có thêm cờ `TRANSIENT` cho depth 4 mẫu khi adapter tiết kiệm bộ nhớ thật hay không (attachment màu đã làm); hiện K14 từ chối cờ này.
+
+## 7. Kho lưới bền trên GPU (bước 6)
+
+`gpu/meshes.rs`, `MeshStore`, chỉ biên dịch trong test. Buffer đỉnh (24 byte mỗi đỉnh) và buffer chỉ số `u32` sống qua khung. Hợp đồng của kho
+texture (ADR 0013, ADR 0015): tay cầm có thế hệ, sổ `ResourceLedger` riêng, huỷ thì byte về khi GPU xong submit kế tiếp, mất device thì tay cầm chết
+mà huỷ vẫn `Ok`. Loại mới `ResourceKind::AppMesh`: trần cứng, không bao giờ bị đuổi.
+
+- Lỗi CPU trả `Err` và không đổi gì: vượt ngân sách, buffer lớn hơn `max_buffer_size` thật của device (cả hai là `Error::Budget`), mất device.
+- Lỗi GPU thành trạng thái `Failed`; lưới đó không vẽ được và vẫn tính byte tới khi huỷ.
+- Kết quả GPU biết ngay trong lời gọi tạo, nên bên trong chưa có trạng thái chờ. Web cần trạng thái này (error scope không đồng bộ).
+- Dữ liệu ghi theo khối 1 MiB: byte CPU tạm không tăng theo cỡ lưới. Staging của wgpu theo trần 64 MiB như texture, đếm riêng với texture.
+
+Kiểm: 9 test, đỏ trên bản chỉ có khung hàm. Lỗi validation là lỗi thật của một device có `max_buffer_size` 64 KiB. Test
+`the_largest_mesh_can_be_created_and_drawn` (`#[ignore]`, chạy tay) tạo và vẽ lưới đúng trần, 2²² đỉnh và 2²² tam giác, 144 MiB, trên lavapipe.
+
+## 8. Pass 3D (bước 7)
+
+`gpu/scene3d.rs`, `gpu/scene3d.wgsl`, chỉ biên dịch trong test.
+
+- `SceneCell::plan` khai ảnh kết quả, attachment 4 mẫu (nếu có) và depth, rồi thêm một pass `Draw` có depth vào `FramePlan`. Kế hoạch qua đủ luật K1–K14.
+- `ScenePass::encode` ghi pass: xoá depth về 0, so `Greater`, bỏ depth sau pass. Không có bind group; dữ liệu từng vật đi trong buffer theo instance.
+- Vật có ma trận không dùng được, tích ma trận tràn `f32`, hoặc lưới không vẽ được: bỏ và đếm.
+- Ma trận vật × camera nhân bằng `f64`; `scene3d_ref` đổi theo (ADR 0020 QĐ-9). Cảnh cách gốc 10⁶ đơn vị cho đúng ảnh như ở gốc.
+- `Gpu::encode_plan` **chưa** gọi pass này: `debug_assert!` ở đó giữ nguyên, vì đường vẽ lớp đang được sửa ở việc khác.
+
+### Dung sai so với GPU
+
+Luật nằm ở `//!` của `scene3d_ref.rs`, commit trước lần chạy GPU đầu tiên (`77b9a029`). **Lần chạy đầu: 6 pixel sai trên 14.533 pixel có vật** (12 lượt: 6 cảnh ×
+1 và 4 mẫu), đều ở 4 mẫu. Luật được sửa hai chỗ **sau** khi thấy kết quả; ảnh hưởng chỉ ở 4 mẫu:
+
+| Giả định sai của luật đầu | Bằng chứng, không dùng bộ vẽ chuẩn 3D | Sửa |
+|---|---|---|
+| Một lần làm tròn 8 bit mỗi pixel | Màu phẳng, mép phủ 1–3 mẫu: resolve của lavapipe lệch 1 mã ở 65/360 giá trị, không lệch 2. Bốn mẫu giống nhau thì không thêm sai số | Pixel có mẫu khác nhau: dung sai 1 cho lưu mẫu và 1 cho resolve |
+| Pixel phủ kín thì `centroid` là tâm pixel | Shader dò: `position` luôn ở tâm, biến nội suy `centroid` lệch 0,03–0,06 px ở một số pixel phủ kín | Khoảng màu tính trên các mẫu bị phủ, cho mọi pixel |
+
+Sau khi sửa: 0 pixel sai ở cả 12 lượt trên lavapipe (home1). Pixel không chắc tối đa 3,1 % số pixel có vật (trần 5 %).
+
+14 đột biến của shader và pass (bỏ `centroid`, nội suy tuyến tính, bỏ lật mặt sau, đảo mặt trước, `GreaterEqual`, bỏ ghi depth, bỏ chuẩn hoá ở đỉnh hay ở pixel, pháp
+tuyến bằng ma trận vật hay nghịch đảo chuyển vị, nhân ma trận bằng `f32`, bỏ chặn trên, bỏ chặn dưới, sai bản ghi): cả 14 đỏ với luật đã sửa. Kit không commit.
+
+Chưa kiểm: WARP, GPU thật (RTX 5060), web, di động.
+
+## 9. Đề xuất chữ ký cho bước 8 — CHƯA DUYỆT
+
+Bám mục 3 của ADR 0020; chỗ khác ADR được ghi ở dưới. Mọi mục là cộng thêm.
+
+```rust
+// graphics/scene3d.rs, công khai lại ở `macon_engine::graphics`
+#[derive(Debug, Clone)]
+pub struct MeshData { /* riêng tư; clone rẻ */ }
+impl MeshData {
+    pub fn new(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, indices: Vec<u32>) -> Result<Self, Error>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MeshHandle { /* riêng tư */ }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshStatus { Pending, Ready, Failed(MeshFailure) }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MeshFailure { OutOfMemory, Validation }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera3d { /* riêng tư */ }
+impl Camera3d {
+    /// `fov_y`: góc mở dọc, radian.
+    pub fn new(eye: [f32; 3], target: [f32; 3], up: [f32; 3], fov_y: f32, near: f32, far: f32) -> Result<Self, Error>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Light3d { pub to_light: [f32; 3], pub diffuse: f32, pub ambient: f32 }
+impl Light3d { pub fn new(to_light: [f32; 3], diffuse: f32, ambient: f32) -> Self; }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Object3d { pub mesh: MeshHandle, pub transform: [[f32; 4]; 4], pub color: Color }
+impl Object3d {
+    pub fn new(mesh: MeshHandle, color: Color) -> Self; // ma trận đơn vị
+    pub fn with_transform(self, transform: [[f32; 4]; 4]) -> Self;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Scene3dPrimitive {
+    pub rect: Rect, // dp
+    pub background: Color,
+    pub camera: Camera3d,
+    pub light: Light3d,
+    pub objects: Arc<[Object3d]>,
+}
+impl Scene3dPrimitive {
+    pub fn new(rect: Rect, camera: Camera3d, light: Light3d, objects: impl Into<Arc<[Object3d]>>) -> Self; // nền trong suốt
+    pub fn with_background(self, background: Color) -> Self;
+}
+
+// enum Primitive  { …, Scene3d(Scene3dPrimitive) }
+// enum Error      { …, InvalidScene(String) }
+// struct Diagnostics { …, pub mesh_draws_skipped: u64, pub scenes_skipped: u64 }
+
+// Context và OffscreenRenderer
+pub fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error>;
+pub fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error>;
+pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
+```
+
+### Câu cần quyết
+
+| # | Câu hỏi | Khuyến nghị |
+|---|---|---|
+| S1 | Duyệt chữ ký ở trên? | Có |
+| S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | Riêng: tên đúng nghĩa. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
+| S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Web sẽ cần; ứng dụng viết đúng từ đầu |
+| S4 | Nhận luật dung sai đã sửa ở mục 8? ADR 0020 QĐ-9 ghi 1/255, luật mới cho 2/255 ở pixel 4 mẫu có mẫu khác nhau, và khoảng màu theo điểm `centroid` | Nhận, rồi ghi vào QĐ-9. Cách khác là so ở 1 mẫu thôi, mất phần kiểm MSAA |
+| S5 | Bộ đọc `.glb` ở đâu (mục 5)? | Chuyển ra ứng dụng mẫu, đúng ADR; engine không kéo `gltf` |
+| S6 | Trần số vật mỗi cảnh? | Không đặt hằng. Byte bản ghi (144 mỗi vật) đi qua phép nhận chỗ như byte instance |
+
+### Việc của bước 8
+
+1. Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
+2. Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
+   submit rỗng khi khung bị từ chối, như kho texture.
+3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
+   chỉ tới lớp 2D; K14 đổi theo.
+4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler.
+5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.

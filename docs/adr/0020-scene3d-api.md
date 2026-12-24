@@ -170,9 +170,8 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 
 ## Chưa kiểm chứng
 
-- Chưa có pass GPU: độ khớp giữa `scene3d_ref` và lavapipe, WARP, RTX 5060 chưa biết.
-- `Depth32Float` 4 mẫu được bảo đảm theo bảng định dạng của wgpu-types 31.0.1; chưa thử tạo.
-- Nội suy `centroid` lấy điểm nào là do phần cứng chọn, nên màu ở mép tam giác có pháp tuyến cong có thể lệch bộ vẽ chuẩn.
+- Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP và RTX 5060 chưa biết.
+- Dung sai dùng ở đó rộng hơn QĐ-9 ở 4 mẫu (2/255 ở pixel có mẫu khác nhau; điểm `centroid` do phần cứng chọn, kể cả ở pixel phủ kín). Chờ chủ dự án duyệt (WP-3D mục 9, S4).
 - Thời gian tạo lưới lớn và thời gian vẽ: chưa đo.
 
 ## Lịch sử
