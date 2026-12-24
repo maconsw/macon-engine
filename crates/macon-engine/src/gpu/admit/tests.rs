@@ -167,7 +167,7 @@ fn random_demand(rng: &mut Rng, item: Item, max_gpu: u64) -> Demand {
             gpu: gpu(rng),
             instance: 64,
         },
-        Item::Target | Item::AppTexture => Demand {
+        Item::Target | Item::AppTexture | Item::AppMesh => Demand {
             gpu: gpu(rng),
             instance: 0,
         },

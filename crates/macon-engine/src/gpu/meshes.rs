@@ -6,7 +6,8 @@
 //!   `MeshStatus::Pending`. Web không đọc được scope đồng bộ: khi 3D chạy ở đó, kho phải đặt trạng thái này.
 //! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
 //!
-//! Chỉ biên dịch trong test tới khi mở API (bước 8): chưa nối vào `Gpu`, người gọi đưa phần ngân sách còn lại vào `create`.
+//! Một kho nằm trong `Gpu` (`Gpu::create_mesh`), dùng chung ngân sách với texture và khung. Mọi thứ chỉ biên dịch trong
+//! test tới khi mở API (WP-3D bước 8), kể cả các chỗ `Gpu` gọi kho.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -19,13 +20,17 @@ use crate::resource::ledger::{
     NoPins, ReserveRequest, ResourceId, ResourceKind, ResourceLedger, Retention,
 };
 use crate::resource::table::{ResourceTable, next_renderer_id};
-use crate::resource::{GpuHealth, ResourceBudget};
+use crate::resource::{Demand, GpuHealth, ResourceBudget};
 
+use super::admit::Item;
+use super::context::Gpu;
 use super::scope::with_frame_scopes;
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
 
 /// Cỡ một lần ghi vào hàng đợi, cũng là byte CPU tạm tối đa của một lần tạo. Chia hết cho 4 (`COPY_BUFFER_ALIGNMENT`).
 const UPLOAD_CHUNK: usize = 1 << 20;
@@ -252,6 +257,22 @@ impl MeshStore {
         });
     }
 
+    /// Byte của lưới đã huỷ mà GPU có thể chưa xong.
+    pub(super) fn pending_release(&self) -> u64 {
+        self.ledger.pending_release()
+    }
+
+    /// Khung bị bỏ trước submit vì ngân sách: còn byte chờ thì gửi một submit rỗng để chúng có mốc, rồi rút tiến độ. Không
+    /// chờ, không `poll` (như `TextureStore::submit_release`, issue #276, #281).
+    pub(super) fn submit_release(&mut self, queue: &wgpu::Queue) {
+        if self.health.is_lost() || self.pending_release() == 0 {
+            return;
+        }
+        queue.submit([]);
+        self.note_submit(queue);
+        self.drain_progress();
+    }
+
     /// Trả về sổ mọi byte mà GPU đã báo xong. Không gọi wgpu.
     pub(super) fn drain_progress(&mut self) {
         if self.health.is_lost() {
@@ -283,6 +304,40 @@ impl MeshStore {
             self.marks.device_lost();
             self.ledger.device_lost();
         }
+    }
+}
+
+impl Gpu {
+    /// Tạo lưới (xem [`MeshStore::create`]). Thiếu chỗ thì `R` bị thả trước, như texture; kho nhận phần ngân sách mà
+    /// tài nguyên khác của bộ vẽ chưa dùng.
+    pub(crate) fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error> {
+        // `false` không chặn ở đây: kho có thể lấy lại byte của lưới đã huỷ rồi vừa.
+        let demand = Demand {
+            gpu: mesh.gpu_bytes(),
+            instance: 0,
+        };
+        self.admit(Item::AppMesh, 0, demand);
+        let others = self.gpu_bytes_held().saturating_sub(self.meshes.bytes());
+        let total = self.acct.budget;
+        let room = total.max_gpu_bytes.saturating_sub(others);
+        let budget = ResourceBudget::new(room, total.max_cpu_bytes);
+        let (device, queue) = (&self.core.device, &self.core.queue);
+        self.meshes.create(device, queue, budget, mesh)
+    }
+
+    /// Huỷ lưới (xem [`MeshStore::destroy`]).
+    pub(crate) fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        self.meshes.destroy(mesh)
+    }
+
+    /// Trả byte lưới mà GPU đã báo xong (xem [`MeshStore::drain_progress`]).
+    pub(crate) fn drain_meshes(&mut self) {
+        self.meshes.drain_progress();
+    }
+
+    /// Trạng thái lưới (xem [`MeshStore::status`]).
+    pub(crate) fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        self.meshes.status(mesh)
     }
 }
 

@@ -37,10 +37,11 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 ## 4. Còn lại
 
-- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa đo thời gian, chưa thử GPU thật.
+- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa thử GPU thật. Phép đo thời gian đã đăng ký, chưa chạy (mục 14).
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
-  của việc 4 đã viết trước, không cần chữ ký (mục 10).
+  của việc 4 đã viết trước, không cần chữ ký (mục 10). Việc 2 xong (mục 13).
+- Bước 8 còn: việc 1 (chờ S1), việc 3 và phần còn lại của việc 4 (chờ PR #379), việc 5.
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -208,7 +209,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 ### Việc của bước 8
 
 1. Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
-2. Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
+2. **Xong, còn sau `#[cfg(test)]` (mục 13).** Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
    submit rỗng khi khung bị từ chối, như kho texture.
 3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
    chỉ tới lớp 2D; K14 đổi theo.
@@ -290,3 +291,38 @@ chạy trước phép chọn số mẫu của khung 2D, nên ô 3D giữ 4 mẫu
 nhưng trái ADR 0020 QĐ-6 và mất cả cảnh. Đề nghị chọn ngoại lệ ở trên.
 
 **Dòng lịch sử đề nghị cho ADR 0015:** "sửa N: QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi."
+
+## 13. Kho lưới trong `Gpu` (bước 8, việc 2)
+
+`Gpu` giữ một `MeshStore`; `Gpu::create_mesh`, `destroy_mesh`, `mesh_status` là `pub(crate)`. Trường, hàm và mọi chỗ gọi đều sau `#[cfg(test)]`:
+không có API mới. Khi mở API (việc 1): bỏ các `#[cfg(test)]` đó, và làm mục "Quyết ở việc 1" dưới đây.
+
+- **Byte:** cộng ở một chỗ, `Gpu::fixed_bytes`, nên `gpu_bytes_held`, `held_outside_pool` và `texture_budget` cùng thấy. Kho lưới nhận phần còn lại
+  sau atlas, pool, bề mặt và texture.
+- **Tạo lưới** qua `Gpu::admit` (`Item::AppMesh`): `R` bị thả trước khi tạo, như texture.
+- **Byte về:** `note_submit` sau submit của khung; `drain_progress` ở đầu lần thử vẽ, ở đầu lượt phát sự kiện, và sau lần đọc ảnh offscreen.
+- **Khung bị từ chối** (bề mặt `PostMultiplied`): kho gửi submit rỗng nếu còn byte chờ. `PostMultipliedOutput::refusal` cũng phải trừ byte chờ của
+  lưới; thiếu nó thì khung chỉ đang chờ GPU bị coi là lỗi cứng và vòng `Continuous` dừng (issue #281). Bản kế hoạch chưa ghi chỗ này.
+- **Mất device:** kho dùng chung `GpuHealth` với kho texture. Byte chờ về 0, `mesh_status` và `create_mesh` trả `DeviceLost`, huỷ vẫn `Ok`; bộ vẽ
+  thay thế trả `InvalidHandle` cho tay cầm cũ.
+
+Kiểm: năm test (`gpu/meshes/window_tests.rs` và `retained_target_is_shed_before_an_app_mesh`), cả năm đỏ khi kho đã ở trong `Gpu` mà chưa có chỗ
+nối nào.
+
+Quyết ở việc 1:
+
+- Hai kho không lấy lại byte chờ của nhau. Huỷ lưới rồi tạo texture ngay trong ngân sách đầy thì nhận `Budget` tới khi một khung sau đó xong
+  (và ngược lại); huỷ rồi tạo cùng loại thì kho tự chờ GPU. **Chấp nhận tới việc 1, và là điều kiện chặn mở API** (2026-12-24, review độc lập theo ủy quyền của chủ dự án):
+  thiếu chỗ thì rút tiến độ cả hai kho, rồi chờ GPU nhiều nhất một lần nếu tổng byte chờ đủ bù; thêm test hai chiều.
+- `ResourceStats::pending_release_bytes` chỉ gồm texture; `gpu_bytes_held` đã gồm lưới.
+
+## 14. Phép đo mốc 1.5: đã đăng ký, CHƯA CHẠY
+
+`scene3d_frame_times` ở `gpu/scene3d/tests/timing_tests.rs`, `#[ignore]`: 100, 1.000, 10.000 vật và lưới ở trần 2²², ô 1920 × 1080, 4 mẫu, bản release trên
+GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm ở `//!` của tệp, ghi trước khi có số nào.
+
+- Không có ngưỡng đạt; chỉ có điều kiện "đủ dữ liệu". Ngưỡng xét instancing (CPU ở 10.000 vật quá một phần tư khung 60 Hz) là **đề xuất**.
+- Phần không phụ thuộc máy (mọi vật được vẽ, thứ tự cân bằng, luật đọc) có test thường. Đường chạy trên GPU thật chưa chạy lần nào.
+- Ghi thêm trước lần chạy đầu: chỉ RTX 5060 mới tính là lượt đo; lượt đầu không ổn định thì chạy lại và lấy lượt hai cho **mọi** ca. GPU được chờ rảnh sau
+  mỗi khung nên có thể hạ xung: `done` không đại diện cho số khung mỗi giây khi vẽ liên tục.
+- Chưa có phép so khung 2D trước và sau (ADR 0020 QĐ-8): cần việc 3.
