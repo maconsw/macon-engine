@@ -995,6 +995,14 @@ impl Primitive {
         }
     }
 
+    /// Số lớp có `Backdrop` trong lệnh này, kể cả chính nó; đệ quy và bão hoà như `layer_count`.
+    fn backdrop_count(&self) -> u32 {
+        let own = matches!(self, Primitive::Layer(layer) if layer.backdrop().is_some());
+        self.nested()
+            .map_or(0, |content| content.backdrop_count)
+            .saturating_add(u32::from(own))
+    }
+
     /// Kẹp nội dung của lệnh lồng này về độ sâu `budget` ([`DisplayList::limit_depth`]); lệnh lá: không
     /// làm gì. Độ sâu clip lưu sẵn (segment, nhóm clip, lớp) và độ sâu lớp lưu sẵn (lớp) được tính lại vì nội dung
     /// có thể mất nhóm clip hay lớp.
@@ -1053,6 +1061,9 @@ pub struct DisplayList {
     /// Số lớp trong list, đệ quy qua mọi lệnh lồng (`Primitive::layer_count`), bão hoà ở `u32::MAX`. Cập nhật cùng
     /// chỗ với `layer_depth`. Dùng cho danh tính lớp của lịch thử lại (WP-LAYER 3.12, b9). Không tham gia `==`.
     layer_count: u32,
+    /// Số lớp có `Backdrop` trong list (`Primitive::backdrop_count`), cập nhật cùng chỗ với `layer_count`. Không tham
+    /// gia `==`.
+    backdrop_count: u32,
 }
 
 impl Drop for DisplayList {
@@ -1178,6 +1189,9 @@ impl DisplayList {
         self.depth = self.depth.max(primitive.nesting());
         self.layer_depth = self.layer_depth.max(primitive.layer_depth());
         self.layer_count = self.layer_count.saturating_add(primitive.layer_count());
+        self.backdrop_count = self
+            .backdrop_count
+            .saturating_add(primitive.backdrop_count());
         self.primitives.push(primitive);
     }
 
@@ -1265,6 +1279,14 @@ impl DisplayList {
         self.layer_count
     }
 
+    /// Số lớp có `Backdrop` trong list, đệ quy qua mọi lệnh lồng; bão hoà ở `u32::MAX`. Khác 0: khung có pass đọc cảnh
+    /// (WP-BACKDROP 3.9).
+    // Người nhận: `scene_reads` của `Retained::begin_frame` (bk5); hôm nay chỉ test đọc.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn backdrop_count(&self) -> u32 {
+        self.backdrop_count
+    }
+
     /// Kẹp: bỏ mọi lệnh lồng nằm ở độ sâu lớn hơn `budget` tính từ list này (lệnh lồng nằm thẳng trong
     /// list có độ sâu 1), cùng nội dung của chúng; mỗi lệnh bị bỏ cộng một vào `too_deep` của list trực
     /// tiếp chứa nó. Chỉ đi vào nhánh có `depth` lưu sẵn lớn hơn phần còn lại của `budget`; đệ quy tối
@@ -1289,6 +1311,9 @@ impl DisplayList {
         self.layer_count = kept
             .iter()
             .fold(0_u32, |sum, p| sum.saturating_add(p.layer_count()));
+        self.backdrop_count = kept
+            .iter()
+            .fold(0_u32, |sum, p| sum.saturating_add(p.backdrop_count()));
     }
 
     /// Độ sâu lồng clip lớn nhất của danh sách này, tính mọi nhóm và tính riêng nhóm bo góc (0 nếu không có clip), đi xuyên segment và lớp (không
@@ -1430,6 +1455,7 @@ impl DisplayList {
         self.too_deep = 0;
         self.layer_depth = 0;
         self.layer_count = 0;
+        self.backdrop_count = 0;
     }
 }
 
@@ -2459,7 +2485,8 @@ pub(crate) mod deep {
         let mut deepest = 0;
         let mut pending = vec![(list, 0_usize)];
         while let Some((list, depth)) = pending.pop() {
-            let (mut local, mut layers, mut count) = (0, 0, 0_u32);
+            let (mut local, mut layers) = (0, 0);
+            let (mut count, mut backdrops) = (0_u32, 0_u32);
             for primitive in &list.primitives {
                 let Some((kind, content)) = content_of(primitive) else {
                     continue;
@@ -2471,6 +2498,10 @@ pub(crate) mod deep {
                 count = count
                     .saturating_add(is_layer as u32)
                     .saturating_add(content.layer_count);
+                let own = matches!(primitive, Primitive::Layer(l) if l.backdrop().is_some());
+                backdrops = backdrops
+                    .saturating_add(u32::from(own))
+                    .saturating_add(content.backdrop_count);
                 let clip = stored_clip_depth(content);
                 let stored = match primitive {
                     Primitive::Clip(g) => {
@@ -2523,6 +2554,12 @@ pub(crate) mod deep {
                 return Err(format!(
                     "layer_count lưu sẵn {} khác quy tắc đếm {count} ở độ sâu {depth}",
                     list.layer_count
+                ));
+            }
+            if backdrops != list.backdrop_count {
+                return Err(format!(
+                    "backdrop_count lưu sẵn {} khác quy tắc đếm {backdrops} ở độ sâu {depth}",
+                    list.backdrop_count
                 ));
             }
         }
