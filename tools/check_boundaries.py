@@ -28,8 +28,8 @@ module trong câu `use` mà parser không đọc trọn (`rust_scan.malformed_re
 mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
 tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được `pub use` ở `lib.rs`;
-không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export. Ngoại lệ
-duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
+không thấy kiểu lộ qua `type` hay bí danh khai ở tệp khác, `impl Trait` trả về từ macro, hay `pub` trong module riêng tư
+không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
 
 Dùng:  python tools/check_boundaries.py [--root .]
 Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
@@ -207,18 +207,64 @@ _PUB_DECL = re.compile(
     r"^[ \t]*pub[ \t]+(?:(?:async|const|unsafe)[ \t]+)*(fn|struct|enum|trait|type|const|static|use)[ \t]+(\w+)", re.M
 )
 # Crate ngoài mà kiểu của nó không được lộ ở API công khai. `glam`: ADR 0020 QĐ-10 (ma trận là `[[f32; 4]; 4]`).
-_EXTERNAL = "(?:wgpu|winit|glam)"
-_EXTERNAL_USE = re.compile(rf"\buse\s+{_EXTERNAL}::([^;]*);")
+_EXTERNAL_CRATES = ("wgpu", "winit", "glam")
+_EXTERNAL = "(?:" + "|".join(_EXTERNAL_CRATES) + ")"
 _EXTERNAL_PATH = re.compile(rf"\b{_EXTERNAL}::|\buse\s+{_EXTERNAL}\b")
+_EXTERN_CRATE = re.compile(r"(?:\b(pub)\s+)?\bextern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(\w+))?\s*;")
 
 
-def _external_names(text):
-    """Tên (hoặc bí danh) nhập từ `wgpu`/`winit`/`glam` bằng `use`: dùng tên trần trong chữ ký vẫn là lộ kiểu."""
-    names = set()
-    for m in _EXTERNAL_USE.finditer(text):
-        stmt = re.sub(r"\b\w+\s+as\s+(\w+)", r"\1", m.group(1))  # `X as Y` chỉ gắn tên `Y` vào phạm vi
-        names |= set(re.findall(r"\b([A-Z]\w*)\b", stmt))
-    return names
+def _external_imports(text):
+    """Những gì `text` (đã che) nhập từ `wgpu`/`winit`/`glam`: (tên, imports, globs).
+
+    `tên`: tên hoặc bí danh đưa vào phạm vi (kể cả bí danh của chính crate, và `use` đi tiếp qua bí danh đó).
+    `imports`: [(vị trí, có `pub` trần, tên gắn, đường dẫn)] của `use`/`extern crate`. `globs`: [(vị trí, đường dẫn)]."""
+    leaves, imports, globs, names = [], [], [], set()
+    for m in _EXTERN_CRATE.finditer(text):
+        public, crate, alias = m.groups()
+        if crate in _EXTERNAL_CRATES:
+            names.add(alias or crate)
+            imports.append((m.start(), bool(public), alias or crate, crate))
+    for st in rs.use_statements(text):
+        for segs, alias, _pos in st.leaves:
+            if len(segs) > 1 and segs[-1] == "self":
+                segs = segs[:-1]
+            leaves.append((st.start, st.vis == "pub", segs, alias))
+    while leaves:  # lặp vì bí danh có thể khai báo sau câu dùng nó
+        rest = []
+        for leaf in leaves:
+            pos, public, segs, alias = leaf
+            if segs[0] not in _EXTERNAL_CRATES and segs[0] not in names:
+                rest.append(leaf)
+            elif segs[-1] == "*":
+                globs.append((pos, "::".join(segs)))
+            else:
+                name = alias or segs[-1]
+                if name != "_":
+                    names.add(name)
+                imports.append((pos, public, name, "::".join(segs)))
+        if len(rest) == len(leaves):
+            break
+        leaves = rest
+    return names, imports, globs
+
+
+def _name_pattern(names):
+    """Mẫu tìm tên đã nhập trong chữ ký: kiểu (viết hoa) khớp tên trần; module/bí danh crate chỉ khớp đầu đường dẫn."""
+    parts = [rf"\b{n}\b" if n[0].isupper() else rf"(?<![\w:]){n}::" for n in sorted(names - {"_"})]
+    return re.compile("|".join(parts)) if parts else None
+
+
+def _trait_body(text, start):
+    """Thân trait mở tại `text[start] == "{"`, bỏ nội dung mọi khối lồng (thân mặc định không thuộc chữ ký)."""
+    out, depth = [], 0
+    for c in text[start:]:
+        depth -= c == "}"
+        if depth <= 1:
+            out.append(c)
+        depth += c == "{"
+        if depth == 0:
+            break
+    return "".join(out)
 
 
 def _pub_fields(body):
@@ -249,7 +295,9 @@ PUBLIC_REEXPORT_ALLOW = {"platform/android.rs": "pub use winit::platform::androi
 
 
 def check_public_api(src, allow=None):
-    """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::`/`glam::` (hoặc tên đã nhập từ chúng).
+    """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::`/`glam::` (hoặc tên đã nhập từ chúng),
+    gồm chữ ký trong `pub trait`; không `pub use`/`pub extern crate` chúng. Glob (`use glam::*`) bị cấm ở mọi tệp không
+    phải test-only, vì không biết nó đưa tên nào vào phạm vi.
 
     `allow`: danh sách chuỗi `"tệp.rs:tên_mục"` được miễn (kèm lý do ở chỗ gọi). Mặc định không miễn mục nào.
     """
@@ -259,25 +307,38 @@ def check_public_api(src, allow=None):
         return [f"không thấy {lib}"]
     lib_text = _strip_comments(lib.read_text(encoding="utf-8"))
     public_mods = set(re.findall(r"^pub mod (\w+);", lib_text, re.M))
-    reexported = set()
+    reexported, lib_names = set(), set()
     for m in re.finditer(r"^pub use ([^;]+);", lib_text, re.M):
         reexported |= set(re.findall(r"\b([A-Z]\w*)\b", m.group(1)))
-        if _EXTERNAL_PATH.search(m.group(0)):
-            return [f"lib.rs: `pub use` re-export kiểu wgpu/winit/glam: {m.group(0).strip()}"]
+        lib_names |= set(re.findall(r"\w+", m.group(1)))
     allow = set(allow or ())
     errors = []
+    crate = rs.Crate(src)
     for path in sorted(src.rglob("*.rs")):
         mod = _module_of(path, src)
-        if mod == "lib":
-            continue
         text = _source(path)
         stmt = PUBLIC_REEXPORT_ALLOW.get(path.relative_to(src).as_posix())
         if stmt:
             text = text.replace(stmt, " " * len(stmt))  # giữ độ dài để số dòng không lệch
-        external = _external_names(text)
-        name_pat = re.compile(r"\b(" + "|".join(map(re.escape, sorted(external))) + r")\b") if external else None
+        external, imports, globs = _external_imports(text)
+        at = lambda pos: f"{path.as_posix()}:{text.count(chr(10), 0, pos) + 1}"
+        if not crate.files[path.relative_to(src).as_posix()].test_only:
+            for pos, target in globs:
+                errors.append(f"{at(pos)}: glob `{target}` của wgpu/winit/glam không kiểm được: nhập từng tên")
+        reported = set()
+        for pos, public, bound, target in imports:
+            if not public or pos in reported or f"{path.name}:{bound}" in allow:
+                continue
+            if mod == "lib" or mod in public_mods or bound in lib_names:
+                reported.add(pos)
+                errors.append(f"{at(pos)}: `pub` re-export `{target}` của wgpu/winit/glam")
+        if mod == "lib":
+            continue
+        name_pat = _name_pattern(external)
         for m in _PUB_DECL.finditer(text):
             kind, name = m.groups()
+            if kind == "use":
+                continue  # đã xét theo cây `use` ở trên
             if not (mod in public_mods or name in reexported):
                 continue
             if f"{path.name}:{name}" in allow:
@@ -296,6 +357,8 @@ def check_public_api(src, allow=None):
                 body = text[end:j]
                 if kind == "struct":  # chỉ trường `pub`; enum thì mọi biến thể là công khai
                     body = "\n".join(_pub_fields(body))
+            elif kind == "trait" and text[end:end + 1] == "{":
+                body = _trait_body(text, end)
             sig = text[m.start():end] + body
             hit = _EXTERNAL_PATH.search(sig) or (name_pat.search(sig) if name_pat else None)
             if hit:

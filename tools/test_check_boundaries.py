@@ -416,6 +416,57 @@ class PublicApiLeaks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(len(cb.check_public_api(d)), 1)
 
+    # Issue #371: các dạng `use`/`extern crate`/trait từng lọt, cho cả ba crate (dùng glam và wgpu làm mẫu).
+    def assert_rejected(self, text, where="api.rs"):
+        for crate, ty in (("glam", "Mat4"), ("wgpu", "Device")):
+            src = text.replace("CRATE", crate).replace("TYPE", ty)
+            errs = self.check({where: self.LIB + src if where == "lib.rs" else src})
+            self.assertEqual(len(errs), 1, (src, errs))
+
+    def test_crate_alias_in_signature(self):
+        self.assert_rejected("use CRATE as g;\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("use CRATE::{self as g};\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("extern crate CRATE as g;\npub fn f(m: g::TYPE) {}")
+        self.assert_rejected("use CRATE as g;\nuse g::TYPE as T;\npub struct S { pub m: T }")
+
+    def test_glob_import(self):
+        self.assert_rejected("use CRATE::*;\npub fn f(m: TYPE) {}")
+        self.assert_rejected("use ::CRATE::{sub::*};\npub fn f(m: TYPE) {}")
+
+    def test_pub_use_forms(self):
+        for stmt in (
+            "pub use ::CRATE::TYPE;",
+            "pub use ::CRATE;",
+            "pub use {CRATE::TYPE};",
+            "pub use {CRATE as g};",
+            "pub use {std::fmt, CRATE::TYPE};",
+            "pub extern crate CRATE;",
+            "pub extern crate CRATE as g;",
+            "use CRATE as g;\npub use g::TYPE;",
+        ):
+            self.assert_rejected(stmt)
+            self.assert_rejected(stmt, "lib.rs")
+
+    def test_pub_use_in_private_module_reexported_by_lowercase_alias(self):
+        lib = "mod hidden;\npub use hidden::g;\n"
+        errs = self.check({"lib.rs": lib, "hidden.rs": "pub use glam as g;"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_trait_method_signatures(self):
+        self.assert_rejected("pub trait T { fn f(&self, m: CRATE::TYPE); }")
+        self.assert_rejected("use CRATE::TYPE;\npub trait T {\n    fn a(&self) {}\n    fn f(&self) -> TYPE;\n}")
+        self.assert_rejected("pub trait T { type A: Into<CRATE::TYPE>; }")
+
+    def test_trait_default_body_is_not_part_of_signature(self):
+        text = "use glam::Mat4;\npub trait T {\n    fn f(&self) -> u8 {\n        if true { let _ = Mat4::IDENTITY; }\n        0\n    }\n}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    def test_private_and_test_only_imports_are_not_leaks(self):
+        text = "pub(crate) use glam::Mat4;\nuse wgpu::util::DeviceExt as _;\nuse winit::window;\npub fn f(window: u8) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+        files = {"api.rs": "#[cfg(test)]\nmod tests;", "api/tests.rs": "use glam::*;"}
+        self.assertEqual(self.check(files), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):
