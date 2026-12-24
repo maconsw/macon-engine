@@ -4439,7 +4439,7 @@ dòng cache theo pha và theo hàm. Thêm một mô hình đường ống (4 l�
 **số chu kỳ là suy luận từ mô hình**, không phải đo. `rep movs/stos` dừng một lần mỗi vòng lặp nên được gộp thành một lệnh. Công cụ ở ngoài
 repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag10.log` (cây cuối).
 
-### Nguyên nhân
+### Nguyên nhân khả dĩ (chưa chứng minh bằng thời gian)
 
 - **Bác bỏ:** nhiều lệnh hơn, nhiều nhánh hơn, nhiều lỗi L1 hơn, struct phình to, cấp phát thêm. Ở `370f43b2` nhánh chạy ÍT lệnh hơn main ở cả
   bốn ca (bảng dưới).
@@ -4474,7 +4474,10 @@ repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag10.
 - Main cũ `4d8ff350`, trước sửa `370f43b2`, main mới `327f16f8`, cây cuối `fee012ea`.
 - **Main mới tự có lỗi đọc bị chặn này ở example release** (`add_list`, cách lần ghi 19 lệnh). Nên `n1-exe` so với `327f16f8` có thể đẹp hơn
   so với `4d8ff350`: một phần chênh là main chậm đi, không phải nhánh nhanh lên. Muốn tách ra thì đo thêm với `4d8ff350`.
-- Bản test của nhánh sau khi gộp nhiều lệnh hơn trước khi gộp vì main mới cũng nhiều lệnh hơn (544.511 → 582.520 ở `s0`).
+- **Bản test cũng lệch theo cây đối chứng:** ở `s0`, main mới nhiều hơn main cũ 7,0 % lệnh (mô hình +6,5 %). So với main mới, nhánh ít hơn 4,9 %
+  lệnh; so với main **cũ**, nhánh **nhiều hơn 1,8 %** lệnh (mô hình +1,2 %), sát trần +2 %.
+- Bản test của nhánh tăng lệnh sau khi gộp, chỉ một phần vì main tăng: từ `7717936b` nhánh tăng khoảng 41,7 nghìn lệnh ở `s0`, main tăng khoảng
+  25,6 nghìn.
 
 ### Gộp `origin/main` (`647c7d59`, `20251b77`, `fee012ea`)
 
@@ -4494,14 +4497,26 @@ repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag10.
 - A/B I-L1 (Phụ lục B, bản vá v3; A = `327f16f8`, B = `fee012ea`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai.
 - Đột biến M50, M51 (đổi neo) và M63, M64 (mới): 4/4 KILLED, chạy trên `20251b77` (mã `gpu/draw*` không đổi ở `fee012ea`). Các đột biến khác không chạy lại; neo của chúng vẫn khớp.
 
+### Đăng ký sửa đổi cho lần đo lại (2026-12-25, ghi TRƯỚC khi có số nào của cây này)
+
+Đăng ký cũ ghi cây đối chứng là `4d8ff350`. Sau khi gộp, main đã là `327f16f8`, và main mới tự chậm hơn theo số lệnh. Chỉ so với main mới thì phần
+main chậm đi sẽ che phần nhánh chậm đi. Theo review độc lập, lần đo lại **chặt hơn**:
+
+- Nhánh `fee012ea`, đo với **cả hai** cây đối chứng: `4d8ff350` (mốc đã đăng ký) và `327f16f8` (main hiện tại).
+- **N-1 đạt chỉ khi cả tám số đo đạt với cả hai cây (16 trên 16).** Trần +2 %, cảnh, số vòng, điều kiện loại vòng và công cụ không đổi.
+- Một lượt CHƯA ĐẠT thì dừng, không đo tiếp. Lượt không kết luận được thì chạy lại đúng lượt đó; không gộp số giữa các lượt.
+- Chênh giữa hai main là việc riêng của main, không dùng để miễn cho nhánh.
+
 ### Lệnh đo cho PM
 
-N-1 đạt chỉ khi cả tám số đo đạt; trần +2 %, cảnh, số vòng và công cụ không đổi. Chạy lần lượt:
+Thứ tự: so main cũ trước (dễ trượt nhất), rồi main mới, rồi N-2.
 
 ```sh
-python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r-n1" fee012ea 327f16f8
-bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-test "python3 kit/run.py n1-test" > "$LOGS/measure-n1-test-2.log" 2>&1
-bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-exe "python3 kit/run.py n1-exe" > "$LOGS/measure-n1-exe-2.log" 2>&1
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r2-n1old" fee012ea 4d8ff350
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r2-n1" fee012ea 327f16f8
+# mỗi cây hai lượt, chạy lần lượt:
+bash "$RC" "$TREES/<cây>" b4r2-measure-n1-test "python3 kit/run.py n1-test"
+bash "$RC" "$TREES/<cây>" b4r2-measure-n1-exe "python3 kit/run.py n1-exe"
 ```
 
 N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng đường hình trong lớp đã đổi (`place_written_rect`) và N-2 **chưa đo lại**:
