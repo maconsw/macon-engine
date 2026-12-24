@@ -429,6 +429,14 @@ fn the_window_loop_hears_what_ends_a_pause() {
     assert!(heard.is_some() && heard < drawn, "{heard:?}, {drawn:?}");
     let resized = body(&platform, "fnwindow_resized(", "(physical,maximized)}");
     assert!(resized.contains("loop_state.set_window_size("));
+    // Issue #395: bộ vẽ mới có bề mặt mới.
+    let host = body(
+        &platform,
+        "GpuHostforWindowHost",
+        "SuspendHostforWindowHost",
+    );
+    let create = body(host, "fncreate(", "fndispatch(");
+    assert!(create.contains("self.runner.loop_state.surface_renewed();"));
 }
 
 /// Hai điểm nối còn lại của issue #226, kiểm bằng quét nguồn. `path_frame_due` đọc số lần submit của lần thử nên phải được

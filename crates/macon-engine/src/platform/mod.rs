@@ -990,11 +990,15 @@ impl<A: App> GpuHost for WindowHost<'_, A> {
             return Poll::Ready(Err(Error::Window("no window".into()).into()));
         };
         let window = gfx.window.clone();
-        if cfg!(target_arch = "wasm32") {
+        let created = if cfg!(target_arch = "wasm32") {
             self.runner.poll_renderer(&window, accept_software)
         } else {
             Poll::Ready(self.runner.create_renderer(&window, accept_software))
+        };
+        if matches!(created, Poll::Ready(Ok(_))) {
+            self.runner.loop_state.surface_renewed();
         }
+        created
     }
 
     fn dispatch(&mut self, event: PlatformEvent) -> bool {
