@@ -1602,7 +1602,7 @@ bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đ�
 | `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Bỏ thêm ở `kernel_weights`, `MAX_KERNEL_RADIUS` (11.6). bl5 bỏ tiếp ở mọi mục bộ dựng lớp gọi (11.7). Phần còn lại chờ công khai (bl9) |
 | Nhánh `PassWork::Effect` trong `draw.rs` | Xong (11.6): `Gpu::encode_effect` vẽ mọi loại pass; thiếu target hay tham số thì đếm `effects_skipped`, không im lặng |
 | Chi phí `effect_anchor` | Đã có khung gọi (bl5); phép đo đăng ký ở 11.7, chưa chạy. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
-| Chạy lại A/B | Đã chạy cho phần encode (11.6). Của bl5: đăng ký ở 11.7, chưa chạy |
+| Chạy lại A/B | Đã chạy cho phần encode (11.6). Của bl5: đã chạy trên llvmpipe (11.7); GPU thật chưa chạy |
 
 **#181:** `Effect`, `with_effects` có ở mức `pub(crate)` (bl3). Ca X2 "5 bộ lọc nội dung" chạy qua `with_effects`
 (`with_effects_errors`); 2 `Backdrop`, 2 `Refraction`, `Refraction` không `Backdrop`, `Backdrop` không hình chạy qua
@@ -1682,7 +1682,7 @@ Shader và `encode_effect` lấy nguyên từ 11.6. API vẫn `pub(crate)`. Bỏ
 trước; `blur_kernel_cut_4_sigma` giữ ca đó.
 
 **Đột biến trên GPU** (`changes/WP-BLUR-bl5/mut.py`, sửa mã sản phẩm rồi chạy test ảnh của lớp mờ): mười đột biến, cả
-mười có test bắt.
+mười có test bắt. Sau review thêm ba đột biến (ba hàng cuối), cũng đều đỏ.
 
 | Đột biến | Bắt bởi |
 |---|---|
@@ -1690,10 +1690,24 @@ mười có test bắt.
 | PB-3 `Down` lấy mẫu điểm | chỉ `blur_gpu_in_interval_odd_edges` và `blur_passes_counted`: rect 64 × 64 nằm đúng lưới hạ mẫu nên ba test cặp màu không thấy |
 | PB-10 lưới neo theo khung | `blur_translation_invariant_integer` |
 | PB-14 lùi cả lớp đếm 1 | `fallback_layer_with_blur_counts_one_plus_n` |
-| PB-9 đọc ngoài `T` kẹp toạ độ | `effect_passes_match_reference`. Lượt đầu của kit chỉ chạy test qua lớp và PB-9 **lọt**, trái dự đoán ở 6.5; theo chứng minh ở 3.4 nó không đổi pixel thấy được, nên kit chạy nó với test mức pass |
+| PB-9 đọc ngoài `T` kẹp toạ độ | `effect_passes_match_reference`. Lượt đầu của kit chỉ chạy test qua lớp và PB-9 **lọt**, trái dự đoán ở 6.5; theo chứng minh ở 3.4 nó không đổi pixel thấy được, nên kit chạy nó với test mức pass. Dòng đỏ nguyên văn ở dưới |
+| Khối uniform luôn là khối 0 | `effect_uniform_slots_multi_layer`, ở đoạn khối 3 ô |
+| X13: σ trên 64 px dừng ở `d = 4` | `blur_d8_large_sigma` (σ 128 px); `blur_large_sigma_scale5_clamped` (σ 150 px trở lên, nhân vượt chỗ chứa) |
+| X13: σ px kẹp ở 100 | ba test cặp màu, đều ở hàng σ 128 px; `blur_large_sigma_scale5_clamped` |
+
+PB-9 chạy lại sau review (laptop, llvmpipe, 2026-12-25, `mut.py PB-9`, bản gốc xanh trước đó), nguyên văn:
+
+```text
+test gpu::draw::effect_tests::effect_passes_match_reference ... FAILED
+thread 'gpu::draw::effect_tests::effect_passes_match_reference' (2353167) panicked at crates/macon-engine/src/gpu/draw/effect_tests.rs:315:9:
+[(Blur { sigma: 3.0 }, 1)]: lệch 0.3148521478013618
+```
+
+Kit sửa và khôi phục tệp trong bản chép ở máy kiểm; worktree không bị đụng tới.
 
 **G-B4.** `blur_golden_scenes_pinned` ghim sha256 của 21 ảnh thuật toán (bảy σ × ba cặp màu); mọi giá trị trước làm tròn cách `x,5` ít nhất `1e-9`
-mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra `target/blur-golden/` khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`; **PM chưa duyệt ảnh**.
+mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra `target/blur-golden/` khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`; **PM chưa duyệt ảnh**
+(21 ảnh đã xuất ngày 2026-12-25 cho PM, để ngoài repo).
 
 **ĐO-B3** (llvmpipe, rect 64 × 64 đặt ở (16, 16), đọc trong đích 96 × 96 px; chỉ báo số). Mỗi ô: max; trung bình; p99 (mã); tỉ lệ pixel-kênh lệch trên
 3 mã (%). Lý tưởng tính bằng tích ngoài của hai chập 1D, đúng với cảnh tách được. Chuỗi nhiều bước không đo.
@@ -1710,11 +1724,21 @@ mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra `target/blur
 
 Đen/trắng lệch nhiều nhất, đúng dự đoán của 6.1 và R-B3 (alpha 8 bit tuyến tính ở vùng tối).
 
-**Test khác.** Đủ tên của hàng `bl5` ở mục 5. Thêm: `blur_ladder_follows_the_budget` (hạ một nấc, bỏ bước, không `over_budget`),
+**Test của hàng `bl5` (mục 5).** Bản đầu của mục này ghi "đủ tên"; câu đó sai, thiếu hai tên:
+
+- `blur_d8_large_sigma` (X13, σ 128 px): ảnh, số pass và `effects_degraded` đã có ở hàng σ 128 px của ba test cặp màu
+  `blur_gpu_in_interval_*`. Không test ảnh nào khẳng định lớp chạy ở `d = 8`: số pass ở `d = 4` cũng là 4. Đã thêm test đúng tên này; nó
+  kiểm đỉnh byte `T + 2 · T/64`, bốn pass như σ 64 px, không hạ bậc, không bỏ bước.
+- `effect_uniform_chunks_split_same_image`: gộp vào cuối `effect_uniform_slots_multi_layer` (bốn lớp, 12 pass, khối 3 ô, cùng byte với khối
+  mặc định); mức pass có thêm `effect_nodes_share_a_frame_without_mixing`. Gộp là đủ: đột biến "khối uniform luôn là khối 0" làm đoạn đó đỏ.
+
+**Test khác.** Thêm: `blur_ladder_follows_the_budget` (hạ một nấc, bỏ bước, không `over_budget`),
 `fallback_layer_with_blur_counts_one_plus_n`, `rejected_effect_pass_drops_its_layer_only` (lỗi tiêm ở pass hiệu ứng chỉ bỏ lớp chứa nó),
 `blur_gpu_in_interval_odd_edges`. Trước khi nối: 11 test ảnh đỏ, các test còn lại của lượt đó xanh.
 
 **Gate** (laptop, llvmpipe, 2026-12-24): fmt, clippy, doc, `check_boundaries.py` đạt; `cargo test --workspace --locked -- --skip offscreen_` (bỏ thêm hai test hết bộ nhớ) đạt, lib 2.004 qua, 0 hỏng; khung không hiệu ứng: `--test offscreen --test clip --test image --test text_rtl_golden` (không bỏ `offscreen_`) đạt, không golden nào đổi.
+Sau review (laptop, llvmpipe, 2026-12-25): fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và 348 test Python đạt; `cargo test` cùng bộ lọc,
+lib 2.005 qua, 0 hỏng.
 Chưa chạy: wasm, di động, WARP, GPU thật (CI của PR và máy có GPU).
 
 **Phép đo đăng ký, CHƯA CHẠY.** Quy tắc theo 7.3; máy đo và lịch do PM xếp.
@@ -1723,8 +1747,22 @@ Chưa chạy: wasm, di động, WARP, GPU thật (CI của PR và máy có GPU).
 |---|---|---|---|
 | Chi phí `effect_anchor` (N-B4) | Một lớp không hình, `Blur` 8 px, nội dung `n` rect và `n` đoạn chữ, `n ∈ {10, 100, 1.000}`; thêm ca nội dung cao 10 lần clip | A: mã này. B: gốc neo hằng `(0, 0)`, bỏ lượt `content_bounds` thứ hai | Hiệu `encode_ns` theo `n`; ảnh hai bên không cần bằng nhau. Báo số, PM chốt trần trước bl14 |
 | Kế hoạch thuần mỗi lớp (N-B4) | `E*`, `T`, thang H-B, dựng pass cho chuỗi 1 và 4 bước | — | µs mỗi lớp, báo số |
-| A/B I-B1, 82 ca `rt1_ab` | Khung không lớp | cây gốc là commit gộp `68f32a98`, vá `probe.py` cả hai cây | 164/164 sha256 bằng nhau, nếu không thì không merge |
-| A/B I-B1, cảnh lớp của WP-LAYER | Lớp không hiệu ứng | như trên | Cùng byte ảnh, cùng bộ đếm |
+
+**A/B I-B1 (6.3): so pixel, ĐÃ CHẠY trên adapter phần mềm** (laptop, `llvmpipe (LLVM 20.1.2, 256 bits)`, 2026-12-25; gốc `68f32a98`, cây mới là
+nhánh này sau review; bộ so `changes/WP-BLUR-bl5/ab.py`). **GPU thật: CHƯA CHẠY.**
+
+| Cảnh | Kết quả |
+|---|---|
+| 82 ca `rt1_ab` (khung không lớp) | 164/164 tệp cùng sha256: 81 ảnh, 1 lỗi, 82 bộ đếm |
+| Mọi khung của 49 test `offscreen::layer_tests` (lớp không hiệu ứng, lùi, làm phẳng, cull, khung không lớp): 445 khung | 358 ảnh và 87 lỗi: bằng nhau hết. Bộ đếm (`FrameWork`, `LayerCounters`): 886/890 tệp bằng nhau |
+
+Bốn tệp bộ đếm còn lại đều thuộc khung 3 và 6 của `layer_counters_zero_without_layers`. Chúng khác cả khi so cây gốc với chính nó, và bảng của
+cây mới bằng nguyên bảng của lượt thứ hai trên cây gốc, nên bl5 không phải nguyên nhân. Test đó trộn `render` (đồng hồ thật) với `Rig` (đồng hồ
+đứng yên), nên việc thả ô rảnh sau `T_IDLE` = 1 s tuỳ lúc test chạy (suy ra từ mã). Bộ so giờ dùng một đồng hồ cho cả hai cây. Chạy lại riêng
+test đó và `rt1_ab`: mọi tệp bằng nhau (`AB_ALL_EQUAL`); chưa chạy lại cả 49 test với bộ so đã sửa.
+
+104 khung của `effect_tests` không có ở cây gốc nên không so. `ResourceStats::diagnostics` không ghi (bản vá không có).
+
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
 Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một thư mục tạm, lệnh
