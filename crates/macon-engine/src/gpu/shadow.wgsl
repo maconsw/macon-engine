@@ -1,6 +1,7 @@
 // Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module
 // (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu
-// đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.
+// đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Vùng cắt của
+// hình có cạnh dưới 1 px dùng lại `is_thin` và `thin_cover` (issue #263), để khớp độ phủ của chính hình.
 // Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`.
 // Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.
 
@@ -142,12 +143,13 @@ fn fs_shadow(in: ShadowOut) -> @location(0) vec4<f32> {
     let d = rounded_box_distance(local_shape, shape_half, in.params.x);
     let inner = in.kind > 0.5;
     var clip: f32;
-    if inner {
+    if is_thin(shape_half) {
+        // Hình rỗng cũng vào đây và có độ phủ 0, nên không cắt bóng ngoài (issue #262).
+        let cover = thin_cover(local_shape, shape_half - vec2(select(0.0, in.params.w, inner)));
+        clip = select(1.0 - cover, cover, inner);
+    } else if inner {
         // Vùng bên trong viền (`inner_cover` của `rect.wgsl`; không viền: độ phủ của hình).
         clip = clamp(0.5 - (d + in.params.w), 0.0, 1.0);
-    } else if in.shape.z <= 0.0 || in.shape.w <= 0.0 {
-        // Hình rỗng không phủ pixel nào nên không cắt bóng; công thức dưới cho 0,5 tại mép của nó (issue #262).
-        clip = 1.0;
     } else {
         // Bóng ngoài bị cắt trong vùng của chính hình.
         clip = 1.0 - clamp(0.5 - d, 0.0, 1.0);
