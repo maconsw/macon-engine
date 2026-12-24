@@ -68,7 +68,47 @@ pub(super) struct BatchPlan {
     image_sources: Vec<ImageSource>,
 }
 
+/// `Vec` CPU của lớp chính, giữ lại từ khung trước để khung sau không cấp phát và chép lại từ đầu (WP-LAYER N-1). Chỉ là
+/// dung lượng: mọi `Vec` ở đây đều rỗng, nên không tính vào ngân sách instance và không đổi nội dung khung.
+#[derive(Debug, Default)]
+pub(super) struct BuildSpare {
+    pub(super) rects: Vec<u8>,
+    pub(super) glyphs: Vec<u8>,
+    pub(super) batches: Vec<Batch>,
+}
+
+/// Dung lượng tối đa (byte) của mỗi `Vec` trong [`BuildSpare`]: 4.096 hình. `Vec` lớn hơn được trả bộ nhớ sau khung, để
+/// một khung lớn không giữ bộ nhớ mãi.
+pub(super) const SPARE_MAX_BYTES: usize = 256 * 1024;
+
+impl BuildSpare {
+    /// Nhận lại `Vec` của một lớp đã encode. Mỗi loại giữ `Vec` có dung lượng lớn nhất trong khung mà không quá
+    /// [`SPARE_MAX_BYTES`]; `Vec` còn lại bị thả.
+    pub(super) fn give_back(&mut self, rects: Vec<u8>, glyphs: Vec<u8>, batches: Vec<Batch>) {
+        keep_larger(&mut self.rects, rects);
+        keep_larger(&mut self.glyphs, glyphs);
+        keep_larger(&mut self.batches, batches);
+    }
+}
+
+fn keep_larger<T>(kept: &mut Vec<T>, mut used: Vec<T>) {
+    let bytes = used.capacity().saturating_mul(size_of::<T>());
+    if used.capacity() > kept.capacity() && bytes <= SPARE_MAX_BYTES {
+        used.clear();
+        *kept = used;
+    }
+}
+
 impl BatchPlan {
+    /// Kế hoạch rỗng dùng lại dung lượng của `batches` (đã rỗng).
+    pub(super) fn reusing(batches: Vec<Batch>) -> Self {
+        debug_assert!(batches.is_empty(), "lượt vẽ của khung trước còn lại");
+        Self {
+            batches,
+            ..Self::default()
+        }
+    }
+
     /// Lớp có ít nhất một lượt path (cờ "lớp có path" của `Msaa::Auto`, WP-PATH 3.10).
     pub(super) fn has_path(&self) -> bool {
         self.path_indices > 0
@@ -237,6 +277,33 @@ mod tests {
     use super::*;
 
     const FULL: ClipState = ClipState::scissor_only(PixelRect::new(0, 0, 100, 100));
+
+    /// `Vec` giữ lại luôn rỗng, là cái lớn nhất của khung, và không bao giờ quá trần.
+    #[test]
+    fn build_spare_keeps_the_largest_empty_buffer_within_the_cap() {
+        let batch = Batch {
+            kind: BatchKind::Rect,
+            first: 0,
+            count: 1,
+            scissor: FULL.scissor,
+            clip: FULL.set,
+        };
+        let mut spare = BuildSpare::default();
+        spare.give_back(vec![1; 640], vec![2; 64], vec![batch; 3]);
+        spare.give_back(vec![3; 64], vec![4; 128], Vec::new());
+        assert!(spare.rects.is_empty() && spare.glyphs.is_empty() && spare.batches.is_empty());
+        assert!(spare.rects.capacity() >= 640, "giữ Vec lớn hơn của khung");
+        assert!(spare.glyphs.capacity() >= 128 && spare.batches.capacity() >= 3);
+        let kept = spare.rects.capacity();
+        let too_many = SPARE_MAX_BYTES / size_of::<Batch>() + 1;
+        spare.give_back(
+            vec![5; SPARE_MAX_BYTES + 1],
+            Vec::new(),
+            vec![batch; too_many],
+        );
+        assert_eq!(spare.rects.capacity(), kept, "Vec quá trần không được giữ");
+        assert!(spare.batches.capacity() * size_of::<Batch>() <= SPARE_MAX_BYTES);
+    }
 
     #[test]
     fn split_range_follows_chunk_boundaries() {

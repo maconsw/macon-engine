@@ -36,6 +36,9 @@ use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::TextureStore;
 
+mod replay;
+pub(super) use replay::ReplayMark;
+
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
 /// [`Gpu::discard_frame`] bỏ (vẽ lại vì atlas đầy).
@@ -164,10 +167,11 @@ pub(crate) struct Gpu {
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
     pub(crate) attachment_fault: Option<usize>,
-    /// Số lớp (`Primitive::Layer`) bộ vẽ gặp và bỏ qua vì chưa vẽ được lớp (chỉ test, WP-LAYER b2; b4 thay bằng bộ
-    /// đếm 3.13). Cộng dồn qua mọi khung.
-    #[cfg(test)]
-    pub(crate) layers_not_drawn: u64,
+    /// Bộ đếm lớp của lần vẽ gần nhất (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`) và số lớp
+    /// lùi vì ngân sách cộng dồn (góp vào [`Gpu::drop_mark`], 3.14).
+    pub(crate) layer_counts: super::draw::LayerCounters,
+    /// `Vec` instance của lớp chính, dùng lại giữa các khung (N-1).
+    pub(super) build_spare: super::batch::BuildSpare,
 }
 
 impl Gpu {
@@ -266,8 +270,8 @@ impl Gpu {
             frame_timer_inits: 0,
             #[cfg(test)]
             attachment_fault: None,
-            #[cfg(test)]
-            layers_not_drawn: 0,
+            layer_counts: super::draw::LayerCounters::default(),
+            build_spare: super::batch::BuildSpare::default(),
         })
     }
 
@@ -1016,7 +1020,8 @@ impl Gpu {
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
     /// màu lùi vì ngân sách hay vì trần stop của khung, hoặc path bị hoãn (hết công của khung) hay bị bỏ vì chỗ của lớp
-    /// (buffer paint, `max_buffer_size`) (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// (buffer paint, `max_buffer_size`), hoặc lớp lùi vì ngân sách (WP-LAYER 3.14; lùi vì `TooLarge` không tính) (khung
+    /// coi như thiếu: damage toàn khung, `R` Cũ).
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
@@ -1035,6 +1040,7 @@ impl Gpu {
             .saturating_add(self.shadow.budget_fallbacks())
             .saturating_add(d.paths_deferred)
             .saturating_add(self.path.room_drops)
+            .saturating_add(self.layer_counts.budget_fallbacks)
     }
 
     /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.
@@ -1074,6 +1080,18 @@ impl Gpu {
         self.path.cache.counters()
     }
 
+    /// Dấu tập khoá path của lần vẽ khung gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_frame_keys(&self) -> u64 {
+        self.path.cache.frame_keys()
+    }
+
+    /// Van redraw tự xin sau khung đã submit gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_valve(&self) -> super::RedrawValve {
+        self.path.valve
+    }
+
     /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
     /// device; chỉ test).
     #[cfg(test)]
@@ -1086,6 +1104,18 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn set_paint_byte_cap(&mut self, cap: Option<u64>) {
         self.paint.set_byte_cap(cap);
+    }
+
+    /// Dung lượng byte hình giữ cho khung sau (chỉ test, N-1).
+    #[cfg(test)]
+    pub(crate) fn spare_rect_capacity(&self) -> usize {
+        self.build_spare.rects.capacity()
+    }
+
+    /// Số glyph của lần phát bị bỏ còn chờ lần phát lại dùng lại (chỉ test): 0 ngoài lần phát lại nội dung lớp.
+    #[cfg(test)]
+    pub(crate) fn stale_glyphs(&self) -> usize {
+        self.text.stale_glyphs()
     }
 
     /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).

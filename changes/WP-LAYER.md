@@ -186,8 +186,11 @@ impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
     (3.10); lùi có hình ở b5 (`fallback_shape_scissors_bbox`); tint viewport và tint ghép lớp con trong lớp lùi ở b6, cùng
     lúc viewport trong lớp và lớp lồng vẽ được (`fallback_b6_viewport_and_child_scaled`); lùi lồng ở b7. b4–b5 chưa vẽ
     `Viewport` hay `Layer` trong nội dung lớp (b4 vẽ một tầng): mọi phần tử như vậy trong nội dung lớp (dù lớp có target,
-    làm phẳng hay lùi) bị bỏ và đếm ở bộ đếm `pub(crate)` `nested_in_layer_skipped` (như viewport trong viewport hôm nay,
-    `gpu/draw.rs:1559-1563`); test `layer_b4_skips_nested_content`; b6 bỏ hạn chế, bộ đếm và test này. Khi công khai ở b8,
+    làm phẳng hay lùi) bị bỏ và đếm ở bộ đếm `pub(crate)` `LayerCounters::nested_skipped` (như viewport trong viewport
+    hôm nay, `gpu/draw.rs:1559-1563`); lớp mà D-L cull ở L3 (biên rỗng vì nội dung chỉ có phần tử như vậy) cũng đếm
+    đúng số đó, như khi nội dung được vẽ (`layer_bounds::nested_skipped`, layerb4-fix6); L1 (`o = 0`) và L2 (ngoài vùng
+    vẽ) không duyệt nội dung nên không đếm; test `layer_b4_skips_nested_content`,
+    `layer_b4_nested_only_culled_counts_same`; b6 bỏ hạn chế, bộ đếm và test này. Khi công khai ở b8,
     mọi đường lùi đã có test.
 
 ### 3.2 Phạm vi V1 và những gì KHÔNG làm
@@ -265,7 +268,7 @@ Mọi biên là hộp pixel, làm tròn ra ngoài, toạ độ khung.
 pub(crate) struct ContentBounds {          // giai đoạn A, từ content_bounds (3.6), trước mọi lần dựng
     pub(crate) proven: Option<PixelBox>,          // E_p
     pub(crate) text_estimate: Option<PixelBox>,   // E_t
-    pub(crate) has_text: bool,                    // có lá chữ có glyph (đệ quy qua Clip, Segment, Layer; không qua Viewport)
+    pub(crate) has_text: bool,                    // có lá chữ với chuỗi không rỗng (đệ quy qua Clip, Segment, Layer; không qua Viewport)
 }
 pub(crate) enum Ink { NotBuilt, Built(Option<PixelBox>) }   // giai đoạn B/C, từ LayerBuild.ink giao SKD
 pub(crate) struct LayerFacts { bounds: ContentBounds, ink: Ink, /* o, hình, SKD, pre_ok, fin_ok, đã dựng lại */ }
@@ -399,7 +402,11 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
   - path: hộp bao lưới, như WP-PATH mục 9, vào `E_p`;
   - chữ: hộp layout (góc trên-trái = `TextPrimitive::origin`, `display_list.rs:419-420`) cộng lề 1 em (nhắm bảo thủ cho
     dấu và nét nghiêng; chưa kiểm đủ với mọi phông), vào `E_t` (**ước lượng**, không bao giờ tự nó gây cull: D-L chỉ cull
-    theo `V_p` khi không có chữ); đặt `has_text` nếu lá có glyph;
+    theo `V_p` khi không có chữ); đặt `has_text` nếu chuỗi của lá KHÔNG rỗng, có glyph hay không (layerb4-fix5,
+    quyết định PM; bản trước: "nếu lá có glyph". Lý do: I-L1 ưu tiên. Đường vẽ cắt chuỗi theo chỗ CÒN LẠI lúc vẽ và
+    ghi phần bị cắt vào `over_budget` trước khi dàn, kể cả chuỗi không glyph như dòng trống; lượt biên không biết chỗ
+    còn lại, nên cull L3 theo glyph có thể làm lớp trả `Ok` trong khi vẽ thẳng trả `Error::Budget`. Giá: lớp chỉ chứa
+    chữ không glyph không còn bị cull L3 mà làm phẳng hoặc dựng rồi cull L6; hiếm);
   - viewport: rect của viewport, vào `E_p` (chữ trong viewport bị rect của viewport chặn, không đặt `has_text`);
   - clip: giao `E_p` và `E_t` của nội dung với scissor của clip;
   - segment: đệ quy;
@@ -673,7 +680,7 @@ khẳng định đúng một dòng và bằng một cài đặt thủ tục vi�
     (`gpu/draw.rs:101`), lớp con đặt thẳng với `o = 0,25` (cùng nội dung target, tint ghép `(1, 1, 1, 0,25)` như nhau). Ảnh
     bằng từng byte; `effects_skipped == 1`, `layers == 1` (lớp con).
   - `layer_b4_skips_nested_content` (b4, chỉ b4–b5): lớp `o = 0,5` chứa một rect, một viewport và một lớp con. Kỳ vọng
-    `nested_in_layer_skipped == 2`, ảnh bằng cảnh chỉ có lớp chứa rect; test và bộ đếm bị xoá ở b6.
+    `nested_skipped == 2`, ảnh bằng cảnh chỉ có lớp chứa rect; test và bộ đếm bị xoá ở b6.
 
 ### 3.11 `B_eff`: hạ ngân sách sau OOM thật (ADR 0019 8.2, phạm vi và nghiệm thu)
 
@@ -701,7 +708,7 @@ tắc của bản trước để hở ca sau khi hết lượt (`max` với `Non
   L10), lớp có pass hạ 1 mẫu, mọi lớp có target của khung OOM (bảng 2 (b)). **Danh tính** = `LayerOrdinal(u32)`: chỉ số
   tiền tố của primitive `Layer` trong cây của list khung, đếm **mọi** `Layer` (đi qua `Clip`, `Segment`, `Viewport` và
   nội dung lớp). Ở mọi chỗ bộ vẽ không duyệt một nội dung (D-L L1–L3 cull ở giai đoạn A; viewport trong viewport bị bỏ;
-  `nested_in_layer_skipped` của b4–b5), bộ đếm tiến thêm `layer_count` của nội dung đó (3.3). Bộ đếm `next: u32` của
+  `nested_skipped` của b4–b5), bộ đếm tiến thêm `layer_count` của nội dung đó (3.3). Bộ đếm `next: u32` của
   khung cộng bằng `saturating_add` (mỗi lớp gặp: lấy `LayerOrdinal(next)` rồi `+1`; bỏ qua nội dung: `+ layer_count`), nên
   `next = min(chỉ số tiền tố thật, u32::MAX)` (cùng lập luận "đúng hoặc bão hoà" của 3.3). **Tràn có kết quả xác định**
   (layerplan-fix5, review r5): mọi danh tính `< u32::MAX` là chỉ số tiền tố đúng, nên duy nhất; mọi lớp có chỉ số tiền tố
@@ -976,7 +983,7 @@ Bất biến đếm: `layers + layers_flattened + layers_culled + số lớp lù
 
 | # | Bất biến | Kiểm bằng |
 |---|---|---|
-| I-L1 | Khung **không** có lớp: ảnh từng byte và mọi bộ đếm có sẵn bằng `main`; bộ đếm mới bằng 0/`None`/`false` | A/B 82/82 (6.3) |
+| I-L1 | Khung **không** có lớp: ảnh từng byte và mọi bộ đếm có sẵn bằng `main`; bộ đếm mới bằng 0/`None`/`false`. Ưu tiên cao nhất của WP (chủ dự án duyệt): mọi thay đổi hành vi nằm trong đường lớp (dựng, phát lại, lùi), kể cả ở biên tài nguyên (trần cache glyph, layerb4-fix7) | A/B 82/82 (6.3) cộng 3 ca biên cache glyph (Phụ lục B); `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`, chạy nguyên văn trên `main`); vế bộ đếm: phương pháp A/B được chủ dự án chấp nhận ở I-L1 (2026-12-21) thay baseline b0 riêng, không giảm tiêu chí; A/B trên head cuối (layerb4-fix9, bản vá v3): `FULL_EQUAL 170/170` (Phụ lục B.4, ghi chú thực thi 11) |
 | I-L2 | Lớp làm phẳng: ảnh bằng cùng nội dung đặt thẳng (từng byte), `targets_created`, `passes` không đổi | A/B cảnh cặp (6.3) |
 | I-L3 | Lớp rơi vào D-L L1, L2, L3 hoặc L6: ảnh bằng cảnh không có lớp, không target, `layers_culled` đúng. Ước lượng chữ không bao giờ tự nó gây cull (D-L không dùng `V_t` để cull); lớp `F` (L4) không bao giờ bị cull theo mực | `layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_inside_clip_ink_outside_culled` (b4) |
 | I-L4 | Lớp lùi: ảnh bằng tham chiếu CPU của phương án lùi (G-L2 với đầu vào lùi của 6.1), khung `Ok`, offscreen `Ok`, `effects_skipped` đúng, `over_budget` không đổi | X4 hàng `Layer` (b7) |
@@ -1032,7 +1039,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b1** | Tham chiếu CPU (chỉ test): mới `graphics/layer_ref.rs` (`cfg(test)`): mô hình 8 bit theo từng lần ghi, mô hình khoảng (6.1), mô hình `f64`, mặt nạ SDF `f64`, công thức `0019:134` đầy đủ (`N` tham số), ca số X19 (a) và bất biến X19 (b) phần không `Backdrop`, X21 (a) trên hàm mặt nạ; golden CPU `layer_*` (6.2, **PM duyệt ảnh**) | `layer_ref_matches_hand_cases`, `ideal_deviation_counterexample_k1`, `ideal_deviation_counterexample_k20`, `ideal_deviation_counterexample_k50` (ba ca cố định `ε_q = EPS_Q_HIST = 0,4`), `interval_monotone_in_eps` (`ε_q` hiệu chuẩn), `ideal_deviation_report` (chỉ in, ĐO-L3), `design_scenes_interval_equals_ideal` (G-L3: 34 loại pixel và duyệt toàn ảnh), `x19_identity_filter_keeps_pixels`, `mask_band_values`, `layer_ref_fallback_scale_once`, `interval_endpoints_match_dense_sweep` (tập đầu vào, 6.1: hộp mã bằng quét dày, đoạn `M` ở lần ghi trung gian chứa quét dày), `layer_cpu_goldens_match_stored_images` (thêm ở b1: PNG đã lưu, alpha thẳng 6.2) | Trần golden CPU < 100 KiB | M |
 | **b2** | Display list (`pub(crate)`): `LayerPrimitive`, `LayerShape`, `CacheHint`, `layer_depth`, `layer_count` (3.3), nhánh `Layer` trong `nested`/`nesting`/`limit_content`/`Drop`/`==`/`Debug`/`has_text`/`max_clip_depth`/`iter_flat`; `Error::InvalidEffect` (`pub`: biến thể của enum `#[non_exhaustive]`, chưa ai trả về ngoài crate) | X2 đủ trừ các ca lỗi của `with_effects` (bộ lọc nội dung, `Backdrop`, `Refraction`: hoãn sang WP-BLUR cùng API, Q-L3; các ca độ sâu lớp, clip, segment, viewport và stack ở đây) (gồm ca 10.000 tầng trong stack 1 MiB), X1 phần opacity, 5 đột biến `DEPTH_MUTATION`, `layer_count_tracks_push_and_limit` (`push`, viewport gán thẳng, `limit_content`), `layer_count_saturates_shared_arc` (3.3) | Đo `size_of::<Primitive>()` sau (2.3) | M |
 | **b3** | Kế hoạch và pool (không vẽ): `TargetKind::Layer`, `PassGroup::Layer`, cây hậu tố trong `frame_plan`, lượt biên `content_bounds` (trả `ContentBounds`), hàm thuần `decide` của D-L (`gpu/layer_decide.rs`, 3.4), mô hình CPU của cây (đỉnh, số target, số pass) | `plan_tree_matches_model` (ngẫu nhiên ≥ 10.000 cây, CPU), `content_bounds_contains_ink`, `layer_decision_table_exhaustive` (vét cạn D-L, A.7) | `validate` xanh với mọi cây ngẫu nhiên; đo `content_bounds` (2.3) | L |
-| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`, PNG alpha thẳng 6.2), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1); đo S20 so S20-phẳng (2.3) | L |
+| **b4** | Vẽ lớp **một tầng** (`pub(crate)`, chưa công khai, 3.1): `push_layer` nội bộ, gốc toạ độ, ghép không hình (blit), làm phẳng, cull, lùi của lớp không hình (`alpha_scale` qua mọi loại **lá**, hệ số áp một lần, 3.10; viewport và lớp con trong nội dung lớp bị bỏ và đếm tới b6, 3.1), bộ đếm 3.13 | X5 (golden `layer_opacity_*`, PNG alpha thẳng 6.2), X7 phần lớp, I-L2 (`layer_flatten_matches_direct`), I-L3 (`layer_cull_opacity_zero`, `layer_cull_outside_clip`, `layer_cull_empty_content`), `layer_texel_edges_exact`, `layer_rebuilds == 0`, ba test `layer_rebuild_*` một tầng (3.6; `layer_rebuild_keeps_child_target` ở b6), `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`, `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `fallback_after_build_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_text_matches_direct`, `layer_text_over_gradient` (6.4) | A/B 82/82 (I-L1; vế bộ đếm nghiệm thu bằng phương pháp A/B được chủ dự án chấp nhận ở I-L1, chạy lại trên head cuối ở layerb4-fix9: Phụ lục B.4); đo S20 so S20-phẳng (2.3): **chưa đo, PM đo ở bước nghiệm thu b4** (Phụ lục C), không tuyên bố đạt | L |
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
@@ -1430,7 +1437,7 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
-| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1, chưa đo: cần home1 |
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1) |
 | N-2 | CPU lập kế hoạch lớp: `encode_ns` của S20 so S20-phẳng | Đề xuất ≤ +20 %; chưa có cơ sở, b4 cho số đầu (b0 cho biến thiên của S20-thẳng), PM chốt sau b4, **trước** b13 (Q-L8, PM quyết 2026-12-20) | home1, chưa đo: cần home1 |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
@@ -1521,7 +1528,11 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Cỡ PNG của golden mới: đã đếm ở b1 (6.2, tổng 5.036 B).
 - Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
-- Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: suy ra từ mã, kiểm ở b4.
+- Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: kiểm ở b4 (bộ đếm:
+  `layer_replay_*` của layerb4-fix1; không tải lại glyph: `layer_replay_uploads_no_glyphs` của layerb4-fix7, byte glyph
+  tải lên ở từng lần phát nội dung, đột biến M43). Từ layerb4-fix8, lần phát lại lùi cache glyph và bộ xếp atlas về bản
+  chụp; glyph lần phát bị bỏ đã ghi texel mà được cấp lại đúng chỗ cũ thì không tải lại, cấp chỗ khác thì tải lại
+  (`layer_replay_moved_glyphs_uploaded_again`, M44).
 - Cận trên của độ lệch lý tưởng–khoảng (ĐO-L3): không có, và không cần (lý tưởng không là cổng, 6.1). Số trong A.5, A.10
   là kết quả tìm kiếm.
 - Cách bản ghi damage xử lý khung `Err` (OOM) khi `R` bật (R-D D11, 3.14): đọc ở b8.
@@ -1647,6 +1658,174 @@ lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh
 `plan_tree_matches_model` (10.000 cây): 19.481 lớp, trong đó 3.816 có target, 2.013 phẳng, 12.167 cull, 1.485 fallback,
 314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
 2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
+
+- 2026-12-20: b4 (nhánh `feat/wp-layer-b4`), ghi chú thực thi bên dưới.
+
+**Ghi chú thực thi b4 (vẽ lớp một tầng; mọi mục mới `pub(crate)`, `Primitive::Layer` vẫn ẩn tới b8).**
+Mã: `gpu/draw/layer.rs` (module con của `gpu/draw.rs`, mới): `Gpu::add_layer` (lượt biên, móc test, `decide` giai đoạn
+A), `layer_target` (kiểm trước (i), dựng, giai đoạn B, dựng lại một lần (iv), giai đoạn C), `layer_content` (build mới
+gốc `g` = góc trên-trái của `W`, cỡ `W`, `pending_instance` giữ byte của cha như nhánh viewport), `layer_finish` (kiểm
+cuối (iii)/(iv), `acquire(TargetKind::Layer)`, nút `NodeKind::Layer`, instance ghép), `layer_fallback` và
+`layer_into_parent` (làm phẳng `factor = 1`, lùi `factor = o`), `layer_room` (bước T, bước 0 vô hạn, phép nhận chỗ).
+Nhánh tạm của b2 ở `add_list` thay bằng `add_layer`; `DisplayList::push_layer` (nội bộ) thêm ở `display_list/layer.rs`.
+Toạ độ (3.6): mọi quyết định, clip, mực, damage ở toạ độ khung; `LayerBuild` mang `origin`, `alpha`, `tracks_ink`,
+`ink`, `in_layer`, `layer_target`. Trừ gốc lúc ghi instance: rect và viền (`place_rect`, cả nhân alpha thẳng ở chỉ số
+7 và 11), bóng (bốn cặp toạ độ của instance, màu premultiplied nhân alpha), path (`write_mesh` nhận `offset − g`, quad trả
+về vẫn ở toạ độ khung; bản ghi màu premultiplied nhân alpha), gradient (`paint::Place`: header dời `−g/scale` dp tính
+`f64`, màu stop nhân alpha vào bản sao, khoá dedupe `PaintKey` thêm alpha), glyph (`text_render::GlyphPlace`: quad trừ
+`g`, alpha thẳng nhân hệ số; mực tính từ quad toạ độ khung trước khi dời). Scissor trong build lớp (`LayerBuild::local`)
+dời `−g` rồi kẹp vào target (`PixelRect::from_box`). `g = 0` và hệ số 1 không chạm số nào (I-L1).
+Bộ đếm (3.13): `LayerCounters` thay `layers_not_drawn` của b2 (`Gpu::layer_counts`, đặt lại đầu mỗi lần vẽ):
+`layers`, `flattened`, `culled`, `fallbacks`, `rebuilds`, `overflow_after_rebuild`, `nested_skipped`, `denials[lần
+kiểm][nguyên nhân]`, `reused`; `budget_fallbacks` cộng dồn. `FrameStats`/`FrameWork` có `layers`, `layers_flattened`,
+`layers_culled` (`pub(crate)` tới b8). Test b2 `offscreen_layer_b2_is_skipped_and_counted` bị xoá: hành vi nó khẳng định
+(lớp bị bỏ) không còn; bộ đếm thật được X7 kiểm. Móc test (`gpu::layer_hooks`): `DENY_LAYER_TARGETS` (`set_deny`: lần
+kiểm, nguyên nhân, bộ chọn theo con trỏ nội dung), `BOUNDS_SHRINK_PX` (`set_shrink`: cạnh phải hoặc trái-trên),
+`TEXT_BOUNDS_SHIFT_PX` (`set_text_shift`, áp trong lượt biên **trước** khi cắt clip: áp sau thì ca +40 px của
+`layer_text_estimate_inside_clip_ink_outside_culled` cho `V = ∅`), bản ghi lớp (`records`: dòng D-L, `V`, mọi `W`,
+`T_L`, quad, `Out(L)`, lần kiểm thiếu).
+
+Lệch kế hoạch và quyết định thực thi (có lý do):
+1. **Lớp trong nội dung viewport cũng bị bỏ và đếm** (`nested_skipped`), không chỉ viewport/lớp trong nội dung lớp:
+   build của viewport có gốc riêng và ngân sách của pass viewport; vẽ lớp ở đó là "lớp trong viewport" của b6 (3.1).
+   `layer_b4_skips_nested_content` có ca này. Lớp lồng bị bỏ ghi một lá damage rỗng (như lá không vẽ).
+2. **Lớp có hình mà cần target**: ở b4 nội dung bị cắt cứng theo hộp hình `S` (scissor `K ∩ S`), ghép blit không mặt
+   nạ; mặt nạ SDF ở b5. Lớp có hình không công khai và không test nào ngoài ca L2 dùng hình.
+3. **Phép kiểm ngân sách** (3.8) dùng `Item::Viewport` của phép nhận chỗ và thang thả của viewport (tách thành
+   `Gpu::target_room`, cùng mã với nhánh viewport cũ); `Item::Layer` và thả target lớp rảnh riêng ở b7. Bước 0 (`B_eff`)
+   vô hạn tới b10: biến thể `Denial::EffectBudget` chưa nơi nào dựng (`allow(dead_code)` có chú thích).
+4. **`budget_fallbacks` góp `Gpu::drop_mark` ngay ở b4** (cơ chế R-D 3.14: khung có lớp lùi vì ngân sách coi như có lệnh
+   bị bỏ, khung sau vẽ lại toàn bộ; lùi vì `TooLarge` thì không). Test R-D ở b8 như kế hoạch.
+5. **Phát lại** (dựng lại, lùi sau dựng) hạch toán theo nội dung CUỐI CÙNG (layerb4-fix1; thiết kế lại ở layerb4-fix2
+   thành cơ chế chụp/khôi phục tổng quát, `gpu/context/replay.rs`): trước lần dựng đầu bộ vẽ chụp TOÀN BỘ trạng thái
+   hạch toán của khung; mỗi trường thuộc một trong ba loại, bảng phân loại ở đầu `gpu/context/replay.rs`.
+   **Khôi phục** (mặc định): TRƯỚC mỗi lần phát lại về bản chụp, rồi lần phát lại tự đếm phần của nó (chẩn đoán, chữ,
+   `primitives`, `shadows`, `nested_skipped`, số stop của khung, các bộ đếm lùi/bỏ góp `drop_mark`, bộ đếm path
+   `culled`/`deferred`/`vertices`/`indices`, dấu tập khoá path, `glyphs_missing`/`glyphs_fallback` của `TextSystem`): phần
+   của lần dựng bị bỏ không rò vào, phần của lần phát lại (kể cả lá nó bỏ hay lùi) không mất. **Không cộng** (3.6 (iv)):
+   lượt tra cache (`layout_cache_hits` của `TextSystem`, `hits`/`misses`/`screens` của path) giữ giá trị của lần dựng
+   đầu; lần phát lại tra lại cache mà không đếm. **Giữ**: trạng thái và công thật (cache path và bố cục, atlas glyph,
+   công tessellation đã tiêu, `shapes`, pin và target, sự kiện của lần thử, quyết định của chính lớp). Mỗi hàm chụp
+   destructure đầy đủ struct của nó: thêm trường mà không xếp loại là lỗi biên dịch. Cull sau dựng (L6) hoàn trả số
+   stop của khung (nội dung bị bỏ không được tải, như cull ở giai đoạn A), giữ chẩn đoán của lần dựng (kết quả cuối của
+   lớp).
+6. **Lượt ghép dùng `BatchKind::Viewport`** (cùng pipeline blit, một lượt mỗi texture, thứ tự theo cây hậu tố); tint
+   `(1, 1, 1, o · a)` với `a` là hệ số của build cha (ở b4 luôn 1 vì lớp chỉ ở lớp chính).
+7. **`layer_texel_edges_exact`** không đọc texture target lớp (không có móc đọc texture; thêm móc đó cần đường đọc về
+   riêng cho target pool). Thay bằng ảnh cuối: mọi pixel trong `V` bằng nhau từng byte và nằm trong khoảng bề rộng 0, mọi
+   pixel ngoài `V` (gồm hàng và cột ngay ngoài) là nền từng byte; bản ghi lớp cho `V`, `W` (gốc `g`) và quad. PL-6 vẫn bị
+   bắt (cột 29 trong suốt ⇒ khác pixel giữa; xem bảng đột biến).
+8. **`layer_cull_outside_clip`**: không hình thì `K` luôn nằm trong `D` (nhóm clip rỗng bị bỏ trước khi tới lớp), nên ca
+   "nội dung ngoài clip" là dòng L3; thêm ca có hình ngoài clip cho dòng L2 của D-L.
+9. **`layer_rebuild_once_on_overflow`** chạy hai ca: thu cạnh phải (`g' = g`) và thu cạnh trái-trên (`g` = (16, 12), `g'`
+   = (8, 4)): bản một tầng của ca (b) trong `layer_rebuild_keeps_child_target` (b6), để lần dựng hai ghi lại instance
+   với gốc mới có test ngay ở b4.
+10. **Test thêm** `layer_leaves_in_target_match_direct`: không test nào trong danh sách b4 so ảnh của bóng, viền hay path
+    trong target lớp (gốc khác 0); test này dùng oracle `T_d ± 1` của 6.4 cho mọi pixel của `T_L`. Nó bắt M15, M16.
+11. **A/B I-L1, vế bộ đếm (tới fix8: CÒN MỞ, kiểm ở b0; từ layerb4-fix9: nghiệm thu bằng phương pháp A/B được chủ dự án
+    chấp nhận ở I-L1, đoạn cuối mục này).** Bước b0 chưa chạy (mục 10 không có
+    b0), nên chưa có baseline `<ca>.stats` của 6.3 và bản vá thăm dò chưa được commit như 6.3 dự kiến; tiêu chí không
+    nới. Thăm dò thay thế ở layerb4-fix1 (bản vá KHÔNG commit, như bl2): cả hai cây ghi thêm `<ca>.stats` cho 82 ca, mỗi
+    dòng `tên=giá trị` theo danh sách cố định = mọi trường công khai của `FrameStats` trừ 8 trường thời gian của 6.3, cộng
+    dòng `diagnostics=` (`ResourceStats::diagnostics` sau ca) ở 58 ca của `rt1_ab_images` (24 khung của
+    `rt1_ab_short_pool_quota` không có bộ vẽ trong sink nên không có dòng này). Kết quả: **82/82 `.stats` bằng nhau**
+    (82 giá trị sha256 khác nhau, tức tệp mang số của từng ca); trường mới `layers*` là `pub(crate)`, không nằm trong
+    danh sách (test tích hợp không đọc được, và `main` không có chúng). Vế sau của I-L1 (bộ đếm lớp mới bằng 0 ở khung
+    không lớp) khẳng định trực tiếp từ layerb4-fix2 bằng `layer_counters_zero_without_layers` (nhật ký cuối tệp).
+    **Tái lập (layerb4-fix7):** bản vá thăm dò v2 (bản fix1 cộng 3 ca biên cache glyph) và kịch bản A/B lưu nguyên văn
+    ở Phụ lục B, cùng từng bước (cây A/B, lệnh, cách so). Thăm dò này KHÔNG phải baseline b0: nó so `origin/main` với
+    nhánh ở cùng một lần chạy, không so với số lưu từ trước khi có WP; tới fix8 tiêu chí theo baseline b0 vẫn **MỞ**.
+    **Nghiệm thu (layerb4-fix9):** chủ dự án (2026-12-21, bình luận PR #199 id 7916550736) chấp nhận phương pháp A/B ở
+    I-L1 thay baseline b0 riêng cho ảnh và bộ đếm tất định, không giảm tiêu chí; đây không phải baseline b0 lịch sử. A/B
+    trên head cuối (A = `origin/main` `c1f5059`, B = mã engine của HEAD cuối, bản vá v3 có cả `diagnostics=` của 24 khung
+    `short_pool_quota`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL` (Phụ lục B.4). Không miễn: CI (GPU WARP, wasm), các mục
+    EPS_Q, cỡ, S20 của b0, nghiệm thu S20 (Phụ lục C).
+12. `paint::encode` thành `#[cfg(test)]` (bộ vẽ gọi `encode_placed`); `Place::IDENTITY` chỉ test; `GlyphPlace` không có
+    hằng đồng nhất (không ai dùng).
+13. Tài liệu công khai của `FrameStats::targets_created`/`transient_peak_bytes` chưa nói target lớp (đợt công khai b8).
+14. **Nội dung nào được tính vào biên của lớp ở b4** (layerb4-fix4, Codex layerb4-r4). Biên (`E_p`, `E_t`, cờ chữ) là
+    cận trên của mực mà ĐƯỜNG VẼ phát ở cấp lớp này, nên chỉ lá mà đường vẽ vẽ mới góp. Lá nào được vẽ trong nội dung
+    một lớp do MỘT định nghĩa quyết: `layer_bounds::Nesting::draws` với hằng `DRAW_NESTING` (b4–b5: `OneLevel`). Đường
+    vẽ (`Gpu::add_list`, nội dung lớp có target, làm phẳng hay lùi: `in_layer`) bỏ và đếm `nested_skipped` đúng những lá
+    mà `draws` trả `false`; lượt biên (`content_bounds(.., DRAW_NESTING)`) bỏ qua đúng những lá đó. Ở b4: viewport và
+    lớp lồng trong nội dung lớp (kể cả trong clip hay segment của nội dung) không được vẽ nên không góp biên; quy tắc
+    "viewport" và "lớp lồng" của lượt biên ở 3.6 chỉ áp khi chúng được vẽ (b6 đổi `DRAW_NESTING`, một chỗ cho cả hai).
+    Căn cứ: 3.1 "b4–b5 chưa vẽ `Viewport` hay `Layer` trong nội dung lớp (b4 vẽ một tầng)" và 3.6 "lượt biên **bảo
+    thủ**" (cận trên của mực): lá không vẽ không có mực, nên bỏ nó khỏi biên vẫn bảo thủ, còn cộng nó làm `V` phình,
+    lần kiểm trước dựng (i) thiếu và lớp lùi (L5) dù target của phần được vẽ vừa ngân sách; với lá chồng nhau, lùi đổi
+    màu (mỗi lá nhân `o` riêng). Kế hoạch không buộc biên của b4 tính nội dung không vẽ. Cây kế hoạch của b3 (test
+    `plan_tree_matches_model`, mô hình V1) gọi `content_bounds(.., Nesting::Full)` (biến thể chỉ có trong test).
+    Lớp trong nội dung VIEWPORT (không phải lớp trong lớp) vẫn bị bỏ ở `Gpu::add_layer` (ghi chú 1): không liên quan
+    biên của lớp nào. Cờ chữ: lá chữ đặt cờ khi chuỗi không rỗng, có glyph hay không (`text_bounds`; 3.6, nhật ký
+    fix4 mục 3 và fix5 mục 1; bản fix4 "có glyph HOẶC bị cắt theo hạn" còn để lệch khi chuỗi không glyph vừa hạn mà
+    vượt chỗ còn lại lúc vẽ).
+
+Test (`src/offscreen/layer_tests.rs`, test đơn vị của crate theo mục 0, không thêm dòng `GPU_TESTS`): golden
+`layer_opacity_golden` (X5: G-L1 ≤ 3/255 so hai PNG đã duyệt, G-L2, `layer_rebuilds == 0`), `layer_counters_exact` (X7,
+I-L9, `FrameStats` của `render`), `layer_flatten_matches_direct` (I-L2), `layer_cull_opacity_zero`,
+`layer_cull_outside_clip`, `layer_cull_empty_content` (I-L3), `layer_texel_edges_exact`, `layer_fractional_coords` (bốn
+ca, gốc 8.003 và 8.000 trên offscreen 8.192 px), `layer_gradient_origin`, `layer_text_matches_direct`,
+`layer_text_over_gradient`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_estimate_outside_clip_flattened`,
+`layer_text_estimate_inside_clip_ink_outside_culled`, `layer_bounds_union_of_clipped_parts`, ba test `layer_rebuild_*`
+một tầng, `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after_build_denied`,
+`fallback_b4_real_budget_denied`, `layer_b4_skips_nested_content`, `layer_target_reuse_frames`,
+`layer_leaves_in_target_match_direct`; layerb4-fix1 thêm `layer_replay_stop_cap_matches_single_build`,
+`layer_cull_after_build_refunds_stops`, `layer_replay_drops_of_discarded_build_not_counted`,
+`layer_replay_keeps_its_own_drops`; layerb4-fix2 thêm `layer_replay_path_accounting_matches_direct`,
+`layer_replay_text_lookups_not_counted_again`, `layer_counters_zero_without_layers` (nhật ký cuối tệp). Mọi khung khẳng
+định `layer_overflow_after_rebuild == 0`.
+Ngân sách tính tay (dựng lại, lùi thật) = phần giữ ngoài pool + đích + buffer đọc về (như `msaa_budget_tests`) + byte
+target, với lề 1.024 B hoặc 512 B cho instance (đủ cho một rect và một quad ghép, nhỏ hơn hiệu `bytes(V') − bytes(V)`
+= 768 B ở ca "chỉ đủ `V`").
+
+Kết quả chạy: xem "Kết quả b4" ngay dưới.
+
+**Kết quả b4.** Nhãn: **chưa nghiệm thu** (Q-L9: chưa có số đo hiệu năng).
+
+Test (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`): 24
+passed, 0 failed, không `SKIPPED`. Golden `layer_opacity_1x`, `layer_opacity_1_5x`: không ghi lại, so hai PNG của b1 đã
+duyệt; mọi golden hiện có không đổi byte (b4 không chạm `tests/golden/`).
+
+Đột biến (17, home1, mỗi đột biến thay đúng một đoạn mã rồi chạy 24 test lớp với `MACON_REQUIRE_GPU=1`; baseline 24/24
+xanh). Kết quả **17/17 bị bắt**. Script nay ở `changes/WP-LAYER/mut_b4.py` (layerb4-fix1; self-test
+`changes/WP-LAYER/test_mut_b4.py`: mỗi đoạn cần thay khớp đúng một lần trong mã thật); lượt chạy lại của layerb4-fix1
+(28 test, 21 đột biến, M12 vá theo mã mới, M18–M21 mới) ở nhật ký cuối tệp. Bảng của b4:
+
+| # | Đột biến (tệp: thay đổi) | Test đỏ |
+|---|---|---|
+| M1 | PL-2, alpha áp hai lần (`draw/layer.rs`: tint ghép `o · o · a`) | `layer_opacity_golden`, `layer_fractional_coords`, `layer_gradient_origin`, `layer_leaves_in_target_match_direct`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_once_on_overflow`, `layer_texel_edges_exact`, `layer_text_estimate_outside_clip_not_culled`, `layer_text_matches_direct`, `layer_text_over_gradient` |
+| M2 | PL-48, bỏ cull L6 (`draw/layer.rs`: `Step::Cull` sau dựng vẫn `layer_finish` cỡ `W`) | `layer_text_estimate_inside_clip_ink_outside_culled`, `layer_text_estimate_outside_clip_not_culled` |
+| M3 | PL-6, gốc lệch 1 texel (`draw.rs`: `instance[0] -= g.x + 1`) | `layer_opacity_golden`, `layer_texel_edges_exact`, `layer_fractional_coords`, `layer_leaves_in_target_match_direct`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_once_on_overflow`, `layer_text_over_gradient` |
+| M4 | Làm phẳng bỏ clip (`draw/layer.rs`: `inner` thay bằng cả đích) | `layer_flatten_matches_direct` |
+| M5 | PL-18, lùi không nhân `alpha_scale` (`draw/layer.rs`: `factor = 1` ở `layer_fallback`) | `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_after_build_denied`, `fallback_b4_real_budget_denied`, `layer_rebuild_budget_fits_v_only` |
+| M6 | Đếm sai: lớp làm phẳng cộng vào `layers` | `layer_counters_exact`, `layer_flatten_matches_direct`, `layer_text_estimate_outside_clip_flattened` |
+| M7 | Dùng lại target theo khoá sai (`draw/layer.rs`: điều kiện `created` đảo) | `layer_target_reuse_frames` |
+| M8 | PL-28, không trừ gốc ở instance glyph (`text_render.rs`) | `layer_text_matches_direct`, `layer_text_over_gradient`, `layer_text_estimate_outside_clip_not_culled`, `layer_leaves_in_target_match_direct` |
+| M9 | PL-5, không dời header gradient theo gốc (`draw.rs`: `origin: [0, 0]`) | `layer_gradient_origin`, `layer_text_over_gradient`, `layer_leaves_in_target_match_direct` |
+| M10 | PL-58, quad ghép theo `V` thay `T_L` | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target` |
+| M11 | Mực của chữ không ghi (`draw.rs`: bỏ `note_ink` của chữ) | `layer_text_estimate_outside_clip_not_culled`, `layer_text_matches_direct` |
+| M12 | PL-25, lùi sau dựng không trả bộ đếm (`draw/layer.rs`: bỏ `restore_counters`) | `fallback_after_build_denied` |
+| M13 | Viewport trong lớp bị bỏ mà không đếm `nested_skipped` (`draw.rs`) | `layer_b4_skips_nested_content` |
+| M14 | PL-37, bỏ lần kiểm trước (i) | `fallback_b4_budget_denied_matches_scaled_direct`, `fallback_b4_real_budget_denied`, `layer_counters_exact` |
+| M15 | Không trừ gốc ở instance bóng (`draw.rs`) | `layer_leaves_in_target_match_direct` |
+| M16 | Không trừ gốc ở đỉnh path (`draw.rs`: `write_mesh` nhận `offset` thay `offset − g`) | `layer_leaves_in_target_match_direct` |
+| M17 | PL-52, mực của lá cắt theo hộp dựng `W` (che tràn, không bao giờ dựng lại) | `layer_rebuild_once_on_overflow`, `layer_rebuild_budget_fits_one_target`, `layer_rebuild_budget_fits_v_only` |
+
+A/B I-L1 (home1, llvmpipe): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1` rồi `sha256sum *` trong `target/tmp/rt1-ab`, ở hai cây: A = `origin/main`
+`2518887` (worktree tạm, đã xoá; so với gốc nhánh `7337bb2` chỉ khác tài liệu ADR), B = nhánh b4. Hai lần chạy đều
+`2 passed`, mỗi cây 82 tệp (81 `.rgba`, 1 `flood_first.err` như mong đợi). **82/82 sha256 bằng nhau**; bảng 82 dòng
+(đầu ra `sha256sum *`, thứ tự tên tệp, dòng kết thúc LF) có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B. Vế bộ đếm của I-L1: tới fix8 CÒN MỞ;
+nghiệm thu ở layerb4-fix9 bằng phương pháp A/B được chủ dự án chấp nhận ở I-L1 (ghi chú 11, Phụ lục B.4); thăm dò không commit ở layerb4-fix1 cho 82/82 `.stats` bằng nhau (nhật ký cuối tệp).
+
+Hiệu năng (2.3, 7): **CHƯA ĐO, PM đo ở bước nghiệm thu b4** (Phụ lục C: lệnh và bảng thu số). Tệp tín hiệu
+`home1-alone` (PM báo máy yên) chưa có khi chạy b4, nên `render` và `encode_ns` của S20 có lớp so S20-phẳng (`o = 1`, 3
+lượt × 200 khung) và chi phí `content_bounds` trong khung chưa đo; phép đo cần home1 yên và thứ tự ABBA (7.3) nên PM
+làm. Ngân sách của 7 áp nguyên khi đo; tới khi có số, N-2 và N-5 của b4 là "chưa nghiệm thu", không tuyên bố đạt.
+
+Kích thước: b4 không đổi kiểu nào của `display_list` (chỉ thêm `DisplayList::push_layer` nội bộ), nên `size_of` của b2
+(`Primitive` 112 B, `LayerPrimitive` 88 B) giữ nguyên (suy ra từ mã, không đo lại).
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -2700,6 +2879,263 @@ Kết luận: phản ví dụ r4 **đúng** (`[lo, hi] = [0, 0]`, lý tưởng `
 ca `k = 50` lệch 4 mã so với lý tưởng (suy ra từ mô hình, chưa đo GPU), nên lý tưởng `f64` không là tham chiếu ±3 ngoài
 pixel golden (C-L10, Q-L11); G-L3 đúng trên đủ 34 loại pixel của ba họ golden (lý tưởng = `lo = hi`, assert).
 
+## Phụ lục B. A/B I-L1 cùng vế bộ đếm (phương pháp A/B được chủ dự án chấp nhận ở I-L1; không commit mã)
+
+Cơ chế dùng từ layerb4-fix1 (ghi chú thực thi 11, Codex layerb4-r7 mục 3). Nó so `origin/main` với nhánh trong cùng một
+lần chạy; nó **không** phải baseline b0 lịch sử (số đo lưu trên `main` trước khi WP đổi mã) và không được gọi như vậy.
+
+**Nghiệm thu I-L1 (chủ dự án, 2026-12-21, bình luận PR #199 id 7916550736):** phương pháp A/B được chủ dự án chấp nhận
+ở I-L1, thay baseline b0 riêng cho ảnh và bộ đếm tất định, KHÔNG giảm tiêu chí: hai bảng `sha256sum` đầy đủ (170 tệp)
+bằng nhau từng byte, gồm 82 ca ảnh/lỗi (bảng 82 dòng giữ hash như mọi lần từ b4), 82 `.stats` và 3 ca biên cache glyph
+4.095/4.096/4.097; bộ đếm lớp mới (không có ở `main`) do `layer_counters_zero_without_layers` khẳng định. KHÔNG miễn: CI
+(GPU WARP, wasm), các mục khác của b0 (EPS_Q, cỡ, S20), nghiệm thu hiệu năng S20 riêng (Phụ lục C, PM đo; không tuyên bố
+đã đo). Đổi đường sản phẩm liên quan sau một lượt A/B thì A/B phải chạy lại trên head sẽ merge (B.4). Không thêm mã sản
+phẩm hay mã tạm nào vào cây, không thêm `pub`: bản vá chỉ áp lên hai bản sao dùng một lần.
+
+### B.1 Các bước
+
+1. Hai cây từ `git archive` đầy đủ (không dùng `<commit>:<thư mục con>`, dạng đó cho CRLF trên máy dev): A =
+   `origin/main`, B = HEAD của nhánh. Ví dụ trong worktree nhánh: `mkdir -p .ab/a .ab/b && git archive origin/main | tar
+   -x -C .ab/a && git archive HEAD | tar -x -C .ab/b`. Thư mục `.ab/` chưa theo dõi: tạo ngay trước lượt chạy và xoá
+   ngay sau; không `git add -A` khi nó còn.
+2. Chép bản vá thăm dò (B.2, lưu thành `.ab/probe.py`) và kịch bản A/B (B.3, `.ab/ab.sh`).
+3. Chạy trên home1 qua `remote-check.sh` (khoá chung, nên có thể chờ): `bash <pm>/tools/remote-check.sh
+   <worktree> <tên> "bash .ab/ab.sh" > <tệp log ngoài worktree> 2>&1`. Kịch bản áp bản vá lên từng cây, chạy
+   `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture
+   --test-threads=1` trong cây đó (mỗi cây một thư mục `target` riêng), rồi `sha256sum *` trong `target/tmp/rt1-ab`.
+4. Đọc kết quả: mỗi cây `3 passed` (`rt1_ab_images`, `rt1_ab_short_pool_quota`, `rt1_ab_glyph_cap`) và 170 tệp = 82 ca
+   ảnh/lỗi + 82 `.stats` + 3 ca `glyph_cap_*` × (ảnh hay lỗi, `.stats`). Đạt khi hai bảng đầy đủ bằng nhau (`cmp`, dòng
+   `AB_ALL_EQUAL`), và bảng 82 dòng ảnh/lỗi (bỏ `.stats` và `glyph_cap_*`) có sha256
+   `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` như mọi lần từ b4 (dòng `TABLE82_a`, `TABLE82_b`).
+   Kịch bản in nguyên nội dung `.stats` và tên tệp ảnh/lỗi của ba ca `glyph_cap_*` ở cả hai cây.
+5. `.stats`: mỗi dòng `tên=giá trị` theo danh sách cố định = mọi trường công khai của `FrameStats` trừ 8 trường thời gian
+   của 6.3, cộng dòng `diagnostics=` (`ResourceStats::diagnostics`): 58 ca của `rt1_ab_images` và 3 ca `glyph_cap_*`
+   đọc từ bộ vẽ sau ca (ba ca này thêm `glyph_cache_entries=`); 24 khung của `rt1_ab_short_pool_quota` (sink không có bộ
+   vẽ, khung vẽ trong vòng headless) đọc qua `Context::resource_stats` của app ở lần hẹn giờ ngay sau khung, cùng lúc
+   đọc `Context::frame_stats` (bản vá v3, layerb4-fix9; bản v1, v2 không có dòng này ở 24 khung đó). Trường mới của WP
+   (`layers*`, `pub(crate)`) không nằm trong danh sách: `layer_counters_zero_without_layers` khẳng định chúng.
+6. Ca biên cache glyph (fix7, mục 1): khung không lớp có 4.095, 4.096 hay 4.097 khoá glyph rồi đoạn "AB" đã nạp, mỗi ca
+   một bộ vẽ và `TextSystem` mới; cùng cảnh với `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`), test
+   này chạy nguyên văn trên `main` (cách làm ở nhật ký layerb4-fix7).
+
+### B.2 Bản vá thăm dò v3 (`probe.py`, nguyên văn)
+
+Bản v2 (layerb4-fix7) là bản này bỏ ba phần tử đầu của `PATCHES` (dòng `diagnostics=` của 24 khung `short_pool_quota`)
+và câu tương ứng trong chuỗi tài liệu; bản v1 (layerb4-fix1) là bản v2 bỏ test `rt1_ab_glyph_cap` ở cuối `TAIL`.
+
+```python
+"""Bản vá thăm dò (KHÔNG commit) cho A/B I-L1 vế bộ đếm của WP-LAYER b4, bản 3 (layerb4-fix9).
+
+Bản 2 (layerb4-fix7) = bản 1 (layerb4-fix1) cộng ca biên cache glyph của fix7; bản 3 = bản 2 cộng dòng `diagnostics=`
+cho 24 khung của `rt1_ab_short_pool_quota` (đọc qua `Context::resource_stats` của app headless). Áp lên
+`crates/macon-engine/tests/offscreen/rt1_ab.rs` của cây <gốc>:
+- mỗi ca của hai test `#[ignore]` `rt1_ab_images`, `rt1_ab_short_pool_quota` ghi thêm `<ca>.stats` (dòng `tên=giá trị`
+  theo danh sách cố định = mọi trường công khai của `FrameStats` trừ 8 trường thời gian `frame_ns`, `encode_ns`,
+  `upload_ns`, `acquire_ns`, `present_ns`, `present_interval_ns`, `gpu`, `gpu_samples_dropped`); ca của
+  `rt1_ab_images` ghi thêm dòng `diagnostics=` (`ResourceStats::diagnostics` sau ca, `{:?}`); khung của
+  `rt1_ab_short_pool_quota` (sink không có bộ vẽ) ghi thêm dòng `diagnostics=` do app headless đọc qua
+  `Context::resource_stats` ở lần hẹn giờ ngay sau khung, cùng lúc đọc `Context::frame_stats` (bản 3);
+- test `#[ignore]` mới `rt1_ab_glyph_cap` (fix7): khung KHÔNG lớp ở trần cache glyph, 4.095, 4.096, 4.097 khoá rồi
+  đoạn "AB" đã nạp (cảnh của `glyph_cache_cap_without_layers_matches_main`, `tests/budget.rs`), mỗi ca một bộ vẽ và
+  `TextSystem` mới; ghi `glyph_cap_<khoá>.<rộng>x<cao>.rgba` hay `.err` và `.stats` (dòng `diagnostics=` cộng
+  `glyph_cache_entries=`).
+Dùng: python probe.py <gốc cây>
+"""
+import sys
+
+FIELDS = (
+    "frame_attempt_id presented_frame_id outcome level primitives batches passes instance_bytes bytes_uploaded "
+    "buffers_created effects_skipped effects_degraded shadows shapes layout_cache_hits gpu_passes_untimed full_redraw "
+    "damage_rects damage_px damage_px_merged duplicate_segment_keys render_path direct_reason damage_fraction "
+    "scene_target scene_target_bytes targets_created transient_peak_bytes pinned_over_quota_bytes"
+).split()
+
+PATCHES = [
+    # Bản 3 (layerb4-fix9): chẩn đoán của từng khung `short_pool_quota`.
+    (
+        "    degraded: u64,\n}\n",
+        "    degraded: u64,\n    diags: Vec<String>,\n}\n",
+    ),
+    (
+        "                    measured.degraded = ctx.resource_stats().diagnostics.effects_degraded;\n",
+        "                    measured.degraded = ctx.resource_stats().diagnostics.effects_degraded;\n"
+        "                    measured.diags.push(format!(\"{:?}\", ctx.resource_stats().diagnostics));\n",
+    ),
+    (
+        "        sink(format!(\"short_pool_quota_f{frame:02}\"), Ok(image), *stats);\n",
+        "        let diag = measured.diags[frame as usize - 1].clone();\n"
+        "        DIAG.with(|d| *d.borrow_mut() = Some(diag));\n"
+        "        sink(format!(\"short_pool_quota_f{frame:02}\"), Ok(image), *stats);\n",
+    ),
+    (
+        "        let result = r.render(list, size, scale, clear, text);\n"
+        "        sink(name, result, r.last_frame_stats());\n",
+        "        let result = r.render(list, size, scale, clear, text);\n"
+        "        DIAG.with(|d| *d.borrow_mut() = Some(format!(\"{:?}\", r.resource_stats().diagnostics)));\n"
+        "        sink(name, result, r.last_frame_stats());\n",
+    ),
+    (
+        "    image_cases(Msaa::Off, &mut |name, result, _| record(&name, result));\n",
+        "    image_cases(Msaa::Off, &mut |name, result, stats| {\n"
+        "        probe_stats(&name, &stats);\n"
+        "        record(&name, result)\n"
+        "    });\n",
+    ),
+    (
+        "    short_pool_cases(Msaa::Off, &mut |name, result, _| record(&name, result));\n",
+        "    short_pool_cases(Msaa::Off, &mut |name, result, stats| {\n"
+        "        probe_stats(&name, &stats);\n"
+        "        record(&name, result)\n"
+        "    });\n",
+    ),
+]
+
+TAIL = (
+    "\nthread_local! {\n"
+    "    static DIAG: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };\n"
+    "}\n\n"
+    "/// Thăm dò (không commit): bộ đếm của ca.\n"
+    "fn probe_stats(name: &str, s: &FrameStats) {\n"
+    "    let mut out = String::new();\n"
+    + "".join(f"    out.push_str(&format!(\"{f}={{:?}}\\n\", s.{f}));\n" for f in FIELDS)
+    + "    if let Some(d) = DIAG.with(|d| d.borrow_mut().take()) {\n"
+    "        out.push_str(&format!(\"diagnostics={d}\\n\"));\n"
+    "    }\n"
+    "    std::fs::write(out_dir().join(format!(\"{name}.stats\")), out).expect(\"ghi stats\");\n"
+    "}\n"
+    "\n"
+    "/// Thăm dò (không commit, layerb4-fix7): khung không lớp ở trần cache glyph.\n"
+    "#[test]\n"
+    "#[ignore = \"thăm dò layerb4-fix7\"]\n"
+    "fn rt1_ab_glyph_cap() {\n"
+    "    const LETTERS: &str = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\";\n"
+    "    for glyphs in [4_095_usize, 4_096, 4_097] {\n"
+    "        let mut list = DisplayList::new();\n"
+    "        let mut left = glyphs;\n"
+    "        let mut size = 6.0;\n"
+    "        while left > 0 {\n"
+    "            let n = left.min(LETTERS.len());\n"
+    "            let style = TextStyle::new(size);\n"
+    "            list.push_text(TextPrimitive::new(Point::new(8.0, 6.0), &LETTERS[..n], Color::BLACK, style));\n"
+    "            left -= n;\n"
+    "            size += 0.0625;\n"
+    "        }\n"
+    "        let style = TextStyle::new(6.0);\n"
+    "        list.push_text(TextPrimitive::new(Point::new(8.0, 28.0), \"AB\", Color::BLACK, style));\n"
+    "        let mut text = TextSystem::with_font_data(super::TEST_FONT.to_vec()).expect(\"font\");\n"
+    "        let mut r = software(false, Msaa::Off);\n"
+    "        let size = Size::new(48.0, 40.0);\n"
+    "        let result = r.render(&list, size, 1.0, BACKGROUND, Some(&mut text));\n"
+    "        let s = r.resource_stats();\n"
+    "        let diag = format!(\"{:?}\\nglyph_cache_entries={}\", s.diagnostics, s.glyph_cache_entries);\n"
+    "        DIAG.with(|d| *d.borrow_mut() = Some(diag));\n"
+    "        let name = format!(\"glyph_cap_{glyphs}\");\n"
+    "        probe_stats(&name, &r.last_frame_stats());\n"
+    "        record(&name, result);\n"
+    "    }\n"
+    "}\n"
+)
+
+
+def main(root):
+    path = f"{root}/crates/macon-engine/tests/offscreen/rt1_ab.rs"
+    text = open(path, encoding="utf-8").read()
+    for old, new in PATCHES:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    open(path, "w", encoding="utf-8", newline="\n").write(text + TAIL)
+    print(f"probe applied: {path}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
+```
+
+### B.3 Kịch bản A/B (`ab.sh`, nguyên văn)
+
+```bash
+#!/bin/bash
+# A/B I-L1 (layerb4-fix7, fix9): chạy trong bản sao của remote-check, cây A = .ab/a (origin/main), B = .ab/b (HEAD), mỗi
+# cây một thư mục target riêng; bản vá thăm dò v3 (.ab/probe.py) áp lên cả hai.
+set -o pipefail
+export MACON_REQUIRE_GPU=1
+root=$(pwd)
+for t in a b; do
+  python3 .ab/probe.py .ab/$t || exit 11
+  (cd .ab/$t && cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 > "$root/.ab/test_$t.log" 2>&1)
+  rc=$?
+  echo "TREE_$t test_exit=$rc"
+  grep -E "^test |^test result|panicked|FAILED" "$root/.ab/test_$t.log"
+  [ $rc -eq 0 ] || { tail -40 "$root/.ab/test_$t.log"; exit 12; }
+  (cd .ab/$t/target/tmp/rt1-ab && sha256sum * > "$root/.ab/sha_$t.txt") || exit 13
+  echo "TREE_$t files=$(wc -l < .ab/sha_$t.txt)"
+done
+echo "=== FULL TABLE (images, errors, stats incl. glyph_cap) ==="
+if cmp .ab/sha_a.txt .ab/sha_b.txt; then echo "FULL_EQUAL $(wc -l < .ab/sha_a.txt)/$(wc -l < .ab/sha_b.txt)"; else echo FULL_DIFF; diff .ab/sha_a.txt .ab/sha_b.txt; fi
+for t in a b; do
+  echo "TABLE82_$t lines=$(grep -v -E "\.stats$| glyph_cap_" .ab/sha_$t.txt | wc -l) sha=$(grep -v -E "\.stats$| glyph_cap_" .ab/sha_$t.txt | sha256sum | cut -d" " -f1)"
+  echo "STATS82_$t lines=$(grep -E "\.stats$" .ab/sha_$t.txt | grep -v " glyph_cap_" | wc -l)"
+done
+echo "=== glyph_cap cases ==="
+for t in a b; do
+  grep " glyph_cap_" .ab/sha_$t.txt | sed "s/^/$t: /"
+  for f in .ab/$t/target/tmp/rt1-ab/glyph_cap_*; do
+    case $f in *.rgba) echo "$t: $(basename $f) (rgba)";; *) echo "--- $t: $(basename $f)"; cat "$f"; echo;; esac
+  done
+done
+cmp .ab/sha_a.txt .ab/sha_b.txt && echo AB_ALL_EQUAL
+```
+
+### B.4 Ghim các lượt A/B và điều kiện chạy lại
+
+Mọi lượt: home1, adapter `llvmpipe (LLVM 15.0.7, 256 bits)` (Mesa, phần mềm; dòng `MEASURED rt1 ab adapter` của test),
+`MACON_REQUIRE_GPU=1`, `remote-check.sh` (khoá chung). SHA đầy đủ (40 ký tự) đọc bằng `git rev-parse` từ SHA ngắn ở
+nhật ký fix7, fix8.
+
+| Lượt | A = `origin/main` | B | Bản vá | Kết quả | Log, bảng hash |
+|---|---|---|---|---|---|
+| fix7 | `f619a083974a584bc1eda3732df1f3cdc7c4043b` | `4919a081a0dd62f5141cead17e89ee52688b3042` | v2 | mỗi cây `3 passed`, 170 tệp; `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; bảng 82 dòng `9a148d92…5b2906` ở A và B; 82 `.stats` bằng nhau; ba ca `glyph_cap_*` A = B | log không lưu trong repo; số ở nhật ký fix7 |
+| fix8 | `c1f50598716864b9f7f8059ede523c1d263c626a` | `f8d5c4cfae29443a90906d1679ce5ef0224a5b61` (mã engine bằng HEAD cuối của fix8) | v2 | như fix7, `REMOTE_EXIT=0` | log không lưu trong repo; số ở nhật ký fix8 |
+| fix9 | `c1f50598716864b9f7f8059ede523c1d263c626a` | `3eac8b0f37b9495aa0bb27bff4524d1afff3de1d` (mã engine bằng HEAD cuối của fix9: commit sau chỉ đổi `changes/WP-LAYER.md`) | v3 | mỗi cây `3 passed`, 170 tệp; `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; bảng 82 dòng `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở A và B; `STATS82` 82 dòng mỗi cây, bằng nhau, nay cả 24 khung `short_pool_quota` có dòng `diagnostics=`; ba ca `glyph_cap_*` A = B từng byte (4.095 `Presented`; 4.096, 4.097 `GPU device: glyph atlas too small for this scene`, `Failed`); bảng `sha256sum` 170 dòng của B có sha256 `f4e0a35dade75a1b1ee2ea820619c3fb9808839ef4fa0e03c2518654b9af6704`; `REMOTE_EXIT=0` | `<pm>/macon-engine/results/layerb4-fix9-ab.log` (ngoài repo): đầu ra `ab.sh`, rồi bảng 170 dòng của B nguyên văn |
+
+Từ 4919a08 tới 7a40155 (fix7 cộng gộp `origin/main` `c1f5059`) chỉ thêm `graphics/blur_ref.rs` và test của nó
+(`#[cfg(test)]`), một comment của `round_options` ở `graphics/layer_ref.rs` (mô hình tham chiếu của test), tài liệu và
+bộ kit (`git diff 4919a08 7a40155 -- crates/macon-engine/src`); không đổi đường render b4. Sau đó fix8 ĐÃ đổi đường sản
+phẩm liên quan (đường phát lại trong `gpu/text_render.rs`, cùng `gpu/draw/layer.rs`, `gpu/context.rs`), nên A/B của
+7a40155 không còn phủ head; A/B đã chạy lại trên head cuối (lượt fix9). Quy tắc giữ: đổi đường sản phẩm liên quan sau
+lượt fix9 thì phải chạy lại A/B trên head sẽ merge trước khi merge.
+
+## Phụ lục C. Đo S20 ở bước nghiệm thu b4 (CHƯA ĐO, PM đo)
+
+Hàng b4 của mục 5, 2.3, N-2 và N-5 đòi số đo S20 so S20-phẳng; b4 tới fix9 **chưa đo** (Codex layerb4-r1 mục 6, r7 mục
+4, r8 mục 3, r9 mục 2). Phép đo cần home1 yên (tệp tín hiệu `home1-alone`) và thứ tự ABBA (7.3), nên PM đo ở bước nghiệm thu b4. Không
+tuyên bố đạt trước khi có số. Quy tắc 7.3 đăng ký trước, áp nguyên. **PM đo ở nghiệm thu, không phải việc của vòng sửa**
+(PM, layerb4-fix9): các vòng sửa không chạy phép đo này và không điền bảng ở bước 4; lệnh đo ở bước 3. Nghiệm thu I-L1
+bằng A/B (Phụ lục B) không miễn S20.
+
+1. Cảnh (7.2): S20 = 20 lớp `o = 0,9` của `gpu::layer_plan_tests::s20()` (ô 400 × 300 dp, lưới 5 × 4, đích 1280 × 720
+   dp ở scale 1,5 = 1920 × 1080 px); S20-phẳng = cùng nội dung `o = 1` (D-L L4). API lớp còn `pub(crate)` tới b8, nên
+   bộ đo là test `cfg(test)` tạm, dựng NGOÀI repo theo mẫu của WP-PATH b0: `git archive HEAD` vào một thư mục ngoài
+   worktree, thêm tệp đo và một dòng `#[path = ...] mod` cuối `gpu/layer_plan_tests.rs` của bản sao, chạy
+   `remote-check.sh` trên thư mục đó. Không commit tệp đo.
+2. Tệp đo (một test `#[ignore]`): `OffscreenRenderer` phần mềm, `ProfileLevel::Counters`, một `TextSystem` font thử
+   dùng chung; mỗi cảnh 20 khung khởi động rồi 3 lượt × 200 khung; mỗi khung ghi thời gian tường của `render` (đồng hồ
+   của host trong test) và `last_frame_stats().encode_ns`; in một dòng máy đọc mỗi lượt: cảnh, lượt, trung vị và IQR
+   của `render` và `encode_ns`, `layers`, `layers_flattened`, `targets_created`, `transient_peak_bytes`.
+3. Lệnh (release, một tiến trình GPU): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --release --lib --locked --
+   <tên test đo> --ignored --exact --nocapture --test-threads=1`, chạy theo thứ tự ABBA (A = S20, B = S20-phẳng) 24
+   vòng, cột `tải_ngoài` như 7.3. Chi phí lượt biên (N-5): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --release
+   --lib --locked -- gpu::layer_plan_tests::content_bounds_cost_report --exact --nocapture` (bản debug đã có số ở mục
+   10, b3; bản release chưa đo).
+4. Bảng thu số (điền khi đo; kết luận theo 7.3: KHÔNG ĐẠT / ĐẠT / CHƯA ĐỦ DỮ LIỆU):
+
+| Hạng mục | S20 (trung vị, IQR) | S20-phẳng (trung vị, IQR) | Chênh | Ngân sách | Vòng sạch | Kết luận |
+|---|---|---|---|---|---|---|
+| `render` (ms) | chưa đo | chưa đo | — | báo số (N-2 chốt sau b4) | — | — |
+| `encode_ns` (N-2) | chưa đo | chưa đo | — | đề xuất ≤ +20 % | — | — |
+| `content_bounds` release (µs mỗi lớp, mỗi lá; N-5) | chưa đo | — | — | báo số | — | — |
+| `transient_peak_bytes` (N-4, tất định) | 21.600.000 B (mô hình, A.2) | 0 B | — | = mô hình | — | kiểm ở bộ đếm |
+
 ## Nhật ký sửa layerplan-fix1
 
 Nguồn: review Codex layerplan-r1 trên `b59de4f` (10 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với văn bản kế hoạch và mã ở
@@ -2783,7 +3219,7 @@ không mục nào bị bác bỏ.
 | 5 | Sau sáu lần thất bại: `max` với `None`, `n = 7` | Đúng (A.8) | R-L: K4 giữ `n`, `None` giữ `None`; P2/P3 với khoảng `T_MIN`; bất biến 1; test `retry_schedule_generation_after_stop`, I-L10 thêm 60–120 s sau `set_budget`; PL-46, PL-47 |
 | 6 | Danh tính gồm biên `paint`: cảnh động đặt lại `n` mãi, `seen` không chặn | Đúng (A.8) | R-L: danh tính = `LayerIndex`, `SEEN_MAX = 64`, vòng đời `seen`; bất biến 2, 5; test `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`; PL-44, PL-45 |
 | 7 | Target ↔ lùi cùng `Arc` không vô hiệu bản ghi retained | Đúng: đường C chạy khi damage rỗng (`gpu/retained/policy.rs:508-513`) | 3.14: lùi vì ngân sách và pass hạ mẫu góp `drop_mark` (`layer_budget_fallbacks`); bảng R-D; bảy test b8 (hai chiều cùng `Arc`, đổi ngân sách bằng móc và `set_budget`, so ảnh retained với ảnh D); PL-42 |
-| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_in_layer_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
+| 8 | Test lùi b4 chứa viewport; §3.1 b4 áp hệ số cho ghép lớp con | Đúng: viewport trong lớp và lồng thuộc b6 | 3.1, 3.10, mục 5: lá ở b4; viewport và lớp con trong lớp lùi ở b6 (`fallback_b6_viewport_and_child_scaled`); b4–b5 bỏ và đếm `nested_skipped` (`layer_b4_skips_nested_content`, xoá ở b6) |
 | 9 | Test tích hợp không truy cập `layer_ref.rs` (`cfg(test)`) và mục `pub(crate)` | Đúng: `tests/` là crate riêng | Mục 0, b11, 6.4: mọi test GPU của WP là unit test trong `src/offscreen/layer*_tests.rs` (tiền lệ `msaa_random_tests.rs`); không mở API, không thêm feature |
 | 10 | Golden `layer_shape_*` một lớp hai opacity | Đúng: API một `o` mỗi lớp | 6.2: hai lớp, toạ độ, màu, nền kẻ ô, pixel kỳ vọng (A.9); PL-15 |
 | 11 | `layer_text_matches_direct`: `g.x = 32` không khớp layout (24 dp) | Đúng (`TextPrimitive::origin` là góc trên-trái hộp chữ, `display_list.rs:419-420`) | 6.4: thêm `Clip` [32, 0]–[96, 32] dp, `g` tính độc lập = (32, 0) dp, test đọc `V` thật và khẳng định `g`, `I ⊆ V` trước khi kiểm ảnh và PL-28 |
@@ -2925,3 +3361,801 @@ X21 (a), 6.4 CPU) đủ để viết ở bước tương ứng; không phải m�
 
 **Chưa kiểm:** mọi số và hành vi GPU (không chạy cargo: thay đổi chỉ tài liệu). Bốn khoản nợ ở 8.4 chưa có issue (PM
 tạo). Văn bản ADR 0019 sau sửa nằm ở PR riêng, chưa được chủ dự án xem.
+
+## Nhật ký sửa layerb4-fix1
+
+Nguồn: review Codex layerb4-r1 trên PR #199 (2 chặn, 4 "nên sửa", 2 "nhỏ"). Mỗi mục được kiểm với mã thật (`gpu/draw/layer.rs`
+`layer_target`, `layer_content`, `layer_into_parent`, `counter_mark`/`restore_counters`; `gpu/draw.rs`
+`paint_cap_fallback`, `add_gradient_rect`; `gpu/paint.rs` `MAX_FRAME_PAINT_STOPS`) và tái hiện bằng test đỏ TRƯỚC khi
+sửa: bốn test mới chạy trên `7d58d97` (mã chưa sửa) cộng tệp test mới, home1 llvmpipe, `MACON_REQUIRE_GPU=1`; cả bốn đỏ
+đúng chỗ dự đoán. Không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | Mốc bộ đếm lấy NGAY trước lần phát lại, khi `frame_stops` đã gồm stop của lần dựng đầu: trần stop của lần phát lại tính trùng, gradient lùi `fill` | Đúng. `layer_replay_stop_cap_matches_single_build`: `65.536 − 32` stop vẽ thẳng rồi lớp có gradient 32 stop; L9 đỏ: `FrameStopCap` `left: 1, right: 0` | Mốc lấy TRƯỚC lần dựng đầu; trước mỗi lần phát lại (dựng lại, lùi sau dựng) bộ đếm về mốc đó rồi lần phát lại tự đếm (ghi chú thực thi 5). Test: năm dòng L7, L9, L5, L8, L10 × hai mức (vừa đúng trần; vượt một stop) so với đường không lớp (số lần lùi `FrameStopCap`, `effects_skipped`) và với dòng một lần dựng (ảnh từng byte, `primitives`) |
+| 2 (chặn) | `restore_counters` sau phát lại ghi đè chẩn đoán: lá mà lần phát lại bỏ thì mất; ngược lại lá mà lần dựng bị loại bỏ thì rò vào | Đúng, cả hai chiều. `layer_replay_drops_of_discarded_build_not_counted` (ngân sách CPU = ảnh + 4 quad; lần dựng vào target còn giữ chỗ quad ghép nên bỏ rect cuối, phát lại vào cha thì vừa): L8 đỏ `(rects_dropped, over_budget)` `left: (1, 1), right: (0, 0)` (mã cũ còn làm `render` trả `Error::Budget` dù ảnh đủ). `layer_replay_keeps_its_own_drops` (trần buffer paint 60 B, cha đã có gradient 56 B, lớp chứa path cần 32 B): L8 đỏ `paths_dropped` `left: 0, right: 1` | Như mục 1: không còn phép ghi đè sau phát lại. Mốc gồm thêm các bộ đếm lùi/bỏ cộng dồn góp `drop_mark` (gradient theo lý do, bóng, path bỏ vì chỗ của lớp) để phần của lần dựng bị bỏ không rò vào (`PaintState::fallback_counts`/`set_fallback_counts`, `ShadowState::set_budget_fallbacks`, `pub(super)`) |
+| 3 | L6 bỏ nội dung đã dựng mà giữ stop đã cộng, trái trần "stop mới tải" của `paint.rs` | Đúng. `layer_cull_after_build_refunds_stops` (L6 có rect gradient 32 stop ngoài clip, rồi đúng 65.536 stop vẽ thẳng): đỏ `FrameStopCap` `left: 1, right: 0` | L6 trả `frame_stops` về mốc trước lần dựng (như cull ở giai đoạn A); chẩn đoán của lần dựng giữ (lần dựng đó là kết quả cuối: lá bỏ vì ngân sách vẫn phải báo) |
+| 4 | Cảnh dựng lại chỉ một rect đỏ, thiếu ca sát trần stop và ca phát lại lỗi ngân sách | Đúng | Bốn test trên; đột biến M18–M21 mới, M12 vá theo mã mới (bảng dưới) |
+| 5 | A/B I-L1 mới so ảnh, vế bộ đếm chưa kiểm | Đúng | Ghi chú thực thi 11: tiêu chí CÒN MỞ khi merge, kiểm ở b0, không nới; thăm dò không commit: 82/82 `.stats` bằng nhau (dưới) |
+| 6 | Hiệu năng S20, `encode_ns`, `content_bounds` chưa đo | Đúng | Giữ nhãn **chưa nghiệm thu**; không đo (PM lập lịch khi home1 yên) |
+| 7 (nhỏ) | Đường dẫn tuyệt đối máy dev trong "Kết quả b4" | Đúng | Thay bằng tên tệp tín hiệu `home1-alone` |
+| 8 (nhỏ) | `mut_b4.py` không theo dõi ở gốc worktree | Đúng | Đưa vào `changes/WP-LAYER/mut_b4.py` (gốc cây nhận qua đối số, tuỳ chọn danh sách mã; ghi chú "không commit" bỏ), self-test `changes/WP-LAYER/test_mut_b4.py` |
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`
+trên `97ce0cf`): 28 passed, 0 failed, không `SKIPPED`.
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `5cff52b`, home1): baseline 28/28 xanh,
+`MUT_SUMMARY killed=21/21`. M1–M17 vẫn bị bắt (M2, M10, M12, M14, M17 thêm test mới trong danh sách đỏ). Dòng đổi và mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M12 | PL-25, lùi sau dựng không trả bộ đếm về mốc trước lần dựng đầu (`layer_into_parent`) | `fallback_after_build_denied`, `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_stop_cap_matches_single_build` |
+| M18 | r1-1, dựng lại không về mốc (stop và chẩn đoán tính trùng; `layer_content`) | `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_stop_cap_matches_single_build` |
+| M19 | r1-2, chẩn đoán của lần phát lại bị ghi đè bằng giá trị trước nó | `layer_replay_keeps_its_own_drops`, `layer_replay_stop_cap_matches_single_build` |
+| M20 | r1-3, L6 không hoàn trả stop | `layer_cull_after_build_refunds_stops` |
+| M21 | r1-1, lần lùi gradient của lần dựng bị bỏ rò vào bộ đếm cộng dồn | `layer_replay_stop_cap_matches_single_build` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `343906c`
+(gốc của lần gộp `7d58d97`), B = `97ce0cf`, cả hai cộng cùng bản vá thăm dò không commit (ghi chú thực thi 11). Hai cây
+`2 passed`, mỗi cây 164 tệp (81 `.rgba`, 1 `.err`, 82 `.stats`); **164/164 sha256 bằng nhau**. Bảng 82 dòng ảnh/lỗi
+(đầu ra `sha256sum *` bỏ dòng `.stats`) có sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906`,
+đúng bảng của b4: ảnh không đổi.
+
+**Chưa kiểm:** hiệu năng (mục 6); vế bộ đếm của I-L1 theo baseline b0 và khẳng định riêng các trường mới `layers*`;
+`layout_cache_hits` qua phát lại; ca "lần phát lại bỏ lá mà lần đầu không bỏ" chỉ có ở dạng `paths_dropped` (trần buffer
+paint của build): không tìm được cảnh tự nhiên cho `over_budget` theo chiều đó ở b4 (lần phát lại không giữ chỗ quad
+ghép nên ít ràng buộc hơn lần dựng đầu); phép trả bộ đếm (ghi đè có chủ đích về mốc) phủ mọi trường như nhau.
+
+## Nhật ký sửa layerb4-fix2
+
+Nguồn: review Codex layerb4-r2 trên PR #199 (HEAD `1ccc2d2`; 0 chặn, 3 "nên sửa", 2 "nhỏ"). Mục 1 và 2 là lần thứ HAI
+cùng loại lỗi "hạch toán khi phát lại nội dung lớp" (r1: stop và chẩn đoán; r2: khoá, đỉnh, chỉ số, hoãn của path và
+đếm cache layout), nên theo quy tắc của dự án, việc khôi phục từng trường (`restore_counters`) được THAY bằng một cơ
+chế tổng quát thay vì vá thêm trường.
+
+**Cơ chế** (`gpu/context/replay.rs`; ghi chú thực thi 5). Trước lần dựng đầu của một lớp cần target, `Gpu::replay_mark`
+chụp TOÀN BỘ trạng thái hạch toán của khung; trước mỗi lần phát lại (dựng lại, lùi sau dựng) `Gpu::begin_replay` trả
+mọi trường "khôi phục" về bản chụp và nhớ giá trị "không cộng" hiện tại; sau lần phát lại `Gpu::end_replay` trả các
+trường "không cộng" về giá trị đó. Ba loại, bảng phân loại đầy đủ (từng struct, từng trường, lý do) ở đầu tệp:
+
+| Loại | Trường | Lý do |
+|---|---|---|
+| Khôi phục (mặc định) | `Diagnostics` (nguyên giá trị), `FrameWork::{primitives, shadows, …}`, `nested_skipped`, bộ đếm glyph của `TextRenderer`, `frame_stops` và lần lùi gradient, bóng bỏ vì ngân sách, `room_drops`, path `culled`/`deferred`/`vertices`/`indices`, dấu tập khoá path, `glyphs_missing`/`glyphs_fallback` | số đếm của nội dung: kết quả theo nội dung cuối |
+| Không cộng | path `hits`/`misses`/`screens`, `TextSystem::layout_cache_hits` | 3.6 (iv): lượt tra cache của lần dựng đầu đứng; lần phát lại tra lại cache mà lần dựng đầu đã nạp |
+| Giữ | cache path và bố cục, atlas glyph, đồng hồ công tessellation (`units`), quyền miễn của path trượt đầu, lịch sử hoãn, `shapes`, pin và target, `R`, sự kiện và thời gian của lần thử, quyết định của chính lớp (`rebuilds`, `fallbacks`, `denials`, …) | trạng thái hay công THẬT; trả lại công thì lần phát lại tiêu quá ngân sách khung |
+
+**Phát hiện trường mới.** Chọn destructure ĐẦY ĐỦ (pattern không `..`) trong hàm chụp hay hàm khôi phục của từng struct
+(`Gpu`, `Accounting`, `FrameWork`, `LayerCounters`, `TextRenderer`, `PaintState`, `ShadowState`, `PathState`,
+`PathCache`, `PathCounters`, `TextSystem`, `TextStats`): thêm trường mà không xếp loại là lỗi biên dịch E0027 ngay tại
+chỗ phải quyết, ở mọi cấu hình (kể cả trường `#[cfg(test)]`). Không chọn test phản chiếu đếm số trường: Rust không có
+phản chiếu, test phải giữ danh sách tên song song với struct và chỉ đỏ khi chạy test. `Diagnostics` chỉ gồm số đếm của
+nội dung nên chụp nguyên giá trị: trường thêm sau tự rơi vào loại mặc định (khôi phục). Đột biến M28, M29 thêm trường
+vào `LayerCounters` và `PathCounters` và được bắt lúc biên dịch (E0027).
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 | Phát lại cộng lại `keys`, `vertices`, `indices`, `deferred` của path; van redraw so `keys` | Đúng (`draw_screened` cộng dấu khoá và đỉnh, chỉ số; `defer` cộng `deferred`; `restore_counters` không trả; `RedrawValve::frame` mở lại chuỗi khi dấu đổi). `layer_replay_path_accounting_matches_direct` trên `1ccc2d2` + test mới, home1 llvmpipe: đỏ ở L9 khung 1, `PathCounters` `left: {hits: 1, misses: 5, deferred: 4, vertices: 6, indices: 6, screens: 6}` `right: {0, 3, 2, 3, 3, 3}` (`units` bằng nhau, 9779) | Cơ chế trên: dấu khoá và bộ đếm nội dung khôi phục, lượt tra cache không cộng. Test: ba path, công tessellation 1 đơn vị mỗi khung (hoãn 2, 1, 0), năm dòng L7, L9, L5, L8, L10 ép ở khung 1, ba khung; mỗi khung `PathCounters`, dấu tập khoá và trạng thái `RedrawValve` bằng đường không lớp |
+| 2 | Đặc tả 3.6 (iv): đếm cache layout khi phát lại không cộng lần nữa; mã vẫn đếm | Đúng (`layout_spans` → `build_layout` cộng `layout_cache_hits` mỗi lần gọi). Thấy thêm cùng loại: `glyphs_missing`/`glyphs_fallback` của `TextStats` cũng cộng lại. `layer_replay_text_lookups_not_counted_again`: đỏ ở L9 cache lạnh, `(layout_cache_hits, shapes, glyphs_missing)` `left: (2, 1, 2)` `right: (1, 1, 1)` | Theo đặc tả (không đổi đặc tả): `layout_cache_hits` "không cộng", `glyphs_*` khôi phục, `shapes` giữ (shaping thật). Chú thích đầu `gpu/draw/layer.rs` và ghi chú thực thi 5 sửa. Test: năm dòng × (cache lạnh, cache ấm), phần tăng bằng L7 |
+| 3 | `mut_b4.py` luôn trả 0 | Đúng | Mã thoát 1 khi `killed != số đột biến` (INVALID, COMPILE_ERROR, SURVIVED, TIMEOUT đều không tính là bị bắt) hay baseline đỏ; self-test `ExitCode` (bộ chạy giả trên cây tạm: mọi trạng thái, tệp trả nguyên trạng) |
+| 4 (nhỏ) | `subprocess.run` không timeout | Đúng | Mỗi lần chạy cargo (biên dịch + test) tối đa `MUT_TIMEOUT_S` giây (mặc định 1.800); quá giờ giết cả nhóm tiến trình (`start_new_session`, `killpg`); đột biến quá giờ là TIMEOUT, KHÔNG tính là bị bắt (không phân biệt được treo do đột biến hay máy bận: người chạy xem lại), baseline quá giờ là `baseline_failed`. Self-test `Timeout` (lệnh Python ngủ 60 s, giới hạn 1 s) và `Classify` |
+| 5 (nhỏ) | I-L1: bộ đếm `layers*` bằng 0 ở khung không lớp chưa kiểm | Một phần: `layer_counters_exact` đã khẳng định `FrameStats` `layers*` = 0 ở MỘT khung không lớp (một rect); ghi chú 11 nói về bản thăm dò A/B (không đọc được trường `pub(crate)`) | `layer_counters_zero_without_layers`: lá mọi loại (viền, bóng, gradient, path, chữ), trong `Clip` và trong viewport, ngay sau một khung có lớp: `FrameWork` và `FrameStats` `layers*` = 0, mọi bộ đếm lớp của lần vẽ = 0, `budget_fallbacks` không đổi; ghi chú 11 cập nhật |
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::layer_tests`):
+lượt đỏ trên `1ccc2d2` + ba test mới: 29 passed, 2 failed (hai test của mục 1, 2 như bảng; test của mục 5 xanh: không
+phải lỗi hành vi). Lượt xanh trên `83adf29` (bản sao): 31 passed, 0 failed, không `SKIPPED`.
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `83adf29`, home1): baseline 31/31 xanh,
+`MUT_SUMMARY killed=29/29 survived=0 compile_error=0 invalid=0 timeout=0`, mã thoát 0. M1–M17 vẫn bị bắt. M2, M12,
+M18–M21 vá theo mã mới (cùng ý đồ: điểm vá là `refund_frame_stops`, `begin_replay`, nhóm `fallbacks` của
+`PaintState::begin_replay`); M22–M29 mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M12 | PL-25, lùi sau dựng không trả hạch toán về bản chụp (`layer_into_parent`) | `fallback_after_build_denied`, `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_path_accounting_matches_direct`, `layer_replay_stop_cap_matches_single_build`, `layer_replay_text_lookups_not_counted_again` |
+| M18 | r1-1, dựng lại không về bản chụp (`layer_content`) | `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_path_accounting_matches_direct`, `layer_replay_stop_cap_matches_single_build`, `layer_replay_text_lookups_not_counted_again` |
+| M22 | r2-1, nhóm `PathCache` không khôi phục (dấu khoá, `vertices`, `indices`, `deferred`) | `layer_replay_path_accounting_matches_direct` |
+| M23 | r2-1, lượt tra cache path của lần phát lại cộng lại (không trả `hits`/`misses`/`screens`) | `layer_replay_path_accounting_matches_direct` |
+| M24 | r2-2, `layout_cache_hits` của lần phát lại cộng lại | `layer_replay_text_lookups_not_counted_again` |
+| M25 | r2-2, nhóm `TextStats` (`glyphs_missing`, `glyphs_fallback`) không khôi phục | `layer_replay_text_lookups_not_counted_again` |
+| M26 | nhóm `Accounting` (chẩn đoán) không khôi phục | `layer_replay_drops_of_discarded_build_not_counted`, `layer_replay_stop_cap_matches_single_build` |
+| M27 | nhóm `FrameWork`: `primitives` không khôi phục | `fallback_after_build_denied`, `layer_replay_stop_cap_matches_single_build` |
+| M28 | thêm trường vào `LayerCounters` mà không xếp loại | lỗi biên dịch `E0027` (pattern does not mention field `mutant_extra`) |
+| M29 | thêm trường vào `PathCounters` mà không xếp loại (khôi phục hay không cộng) | lỗi biên dịch `E0027` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `cc196e8`
+(gốc của lần gộp `1ccc2d2`), B = `83adf29`, cả hai cộng cùng bản vá thăm dò không commit của fix1 (ghi chú thực thi 11).
+Hai cây `2 passed`, mỗi cây 164 tệp (81 `.rgba`, 1 `.err`, 82 `.stats`); hai bảng `sha256sum` bằng nhau từng byte
+(`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906`, đúng bảng của b4; 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `83adf29`; các commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.258 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ: `python tools/generate_codemap.py
+--check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest discover -s tools` 307 OK,
+`python -m unittest discover -s changes/WP-LAYER` 14 OK.
+
+**Chưa kiểm:** hiệu năng (như fix1); vế bộ đếm của I-L1 theo baseline b0. Nhóm khôi phục chưa có test phân biệt (đột
+biến bỏ khôi phục sẽ sống): bộ đếm glyph của `TextRenderer`, bóng bỏ vì ngân sách, `PathState::room_drops`,
+`nested_skipped` (cơ chế trả chúng như fix1 đã trả; chưa tìm cảnh tự nhiên mà lần dựng bị bỏ và lần phát lại khác nhau ở
+các bộ đếm này). `units` của path giữ qua phát lại: khi lần phát lại thử lại một path đã hoãn mà phần kiểm trước vẫn
+vừa ngân sách, công tiêu thêm được đếm (công thật) và có thể lớn hơn đường không lớp; cảnh test hoãn ngay ở lần tính
+công đầu nên không đi qua nhánh này. `shapes` giữ: chữ dài hơn `LAYOUT_CACHE_MAX_TEXT` (không vào cache) được shape lại
+ở mỗi lần phát lại và đếm (công thật), chưa có test.
+
+## Nhật ký sửa layerb4-fix3
+
+Nguồn: review Codex layerb4-r3 trên PR #199 (HEAD `80d0581`; 1 chặn, 3 "nên sửa", 1 "nhỏ"). Cơ chế bản chụp hạch toán
+phát lại của fix2 không bị phản đối và không đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | Lượt tính biên của lớp dàn TOÀN BỘ chuỗi chữ (`text_bounds` → `layout_extent` → `build_layout`/`shape_layout`) trước khi kiểm ngân sách, trong khi đường vẽ (`TextRenderer::queue_text`) cắt chuỗi theo chỗ trước khi dàn | Đúng. Trong lượt biên, `text_bounds` là chỗ DUY NHẤT gọi dàn chữ (rect, path, viewport không dàn chữ). `layer_long_text_small_budget_cut_before_layout` trên `dad38d1` (test trước sửa), home1 llvmpipe: đỏ ở lớp `o = 1`, `longest_shaped=1000000` (cap 131072, vẽ thẳng 130816), RAM đỉnh 132 → 365 MiB (+233 MiB, ngân sách CPU 8 MiB), `TEST_EXIT=101` | Hàm cắt chung `text_render::budget_cut(text, (gpu, cpu))` (số ký tự vừa chỗ và byte cắt), dùng cho cả `queue_text` (chỗ của phiên nhận chỗ, hành vi không đổi) và `layer_bounds::text_bounds` (chỗ tối đa = hạn ngân sách `(max_gpu_bytes, max_cpu_bytes)`, do `Gpu::add_layer` truyền qua `content_bounds`). Chỗ của mọi phiên nhận chỗ không vượt hạn này (`Accounting::headroom_split`), nên đường vẽ chỉ dàn một phần đầu của phần lượt biên đã dàn: biên vẫn là cận trên của mực (như trước, biên của chuỗi dài hơn chứa mực của phần đầu ngắn hơn, nới 1 em) |
+| 2 | Thiếu ca hồi quy chữ dài trong lớp dưới ngân sách nhỏ | Đúng | `layer_long_text_small_budget_cut_before_layout` (1.000.000 "W" cỡ 8 dp, GPU 16 MiB / CPU 8 MiB, vẽ thẳng rồi lớp `o = 1` và `o = 0,5`): (i) chuỗi dài nhất được dàn (móc test `text::take_longest_shaped`) ≤ cap; (ii) `Error::Budget`; (iii) A/B với vẽ thẳng; (iv) RAM đỉnh tăng < 64 MiB, đo trong tiến trình con riêng (dưới). `content_bounds_cut_text_to_room` (CPU): biên của 100 "W" với chỗ đủ 5 instance (CPU hay GPU) bằng biên của 5 "W", hẹp hơn biên cả chuỗi |
+| 3 | `mut_b4.py`: Windows chỉ `p.kill()` rồi `communicate()` không hạn | Đúng. Self-test mới chạy với `mut_b4.py` của `80d0581` trên Windows: `run` chờ 90,1 s (tới khi tiến trình cháu tự thoát) | `kill_tree`: POSIX `killpg` (phiên riêng, như cũ), Windows `taskkill /T /F /PID` rồi `p.kill()`; sau khi giết `communicate(timeout=DRAIN_S)` (30 s), pipe còn bị giữ thì bỏ phần còn lại, vẫn TIMEOUT. Self-test `test_run_kills_tree_holding_pipe` (con tạo cháu ngủ giữ pipe; trả trong `timeout + DRAIN_S/2`), `test_run_bounded_when_pipe_stays_held` (giết riêng con, `DRAIN_S` = 2: trả TIMEOUT, không treo) |
+| 4 | `note_ink(quad.and_then(leaf_ink))` tính biên cả khi `tracks_ink == false` (rect, path) | Đúng (cờ chỉ kiểm trong `note_ink`) | Kiểm `build.tracks_ink` trước khi tính, như nhánh bóng. Không đổi hành vi: A/B dưới |
+| 5 (nhỏ) | `layout_extent` còn `cfg_attr(not(test), allow(dead_code))` và chú thích b3 | Đúng | Bỏ cả hai; tài liệu nói người gọi cắt chuỗi trước. Clippy `-D warnings` xanh (gate) |
+
+**Lệch so với yêu cầu ở mục 1, 2.** (a) So sánh ẢNH lớp có chữ bị cắt với đường không lớp không làm được: khung cắt chữ
+luôn trả `Error::Budget` không kèm ảnh (`offscreen_result` khi `over_budget` tăng). Thay bằng A/B bộ đếm: lớp `o = 1`
+bỏ đúng số ký tự/glyph như vẽ thẳng (`over_budget` +869.184 cả hai, tức vẽ cùng phần đầu); lớp `o = 0,5` (L7) +869.185,
+nhiều hơn 1 vì quad ghép của lớp không còn chỗ (chỉ in, không khẳng định); và `content_bounds_cut_text_to_room` cho biên
+theo phần đầu. (b) Phép RAM đỉnh đo trong tiến trình con: lần đầu đo trong tiến trình test (đặt lại đỉnh qua
+`/proc/self/clear_refs`), gate song song đỏ giả (+108 MiB với chuỗi đã cắt đúng 131.072, do test khác cùng tiến trình).
+Nay tiến trình cha chạy (i)–(iii), rồi trên Linux chạy chính binary test (`--exact`, biến `MACON_LAYER_LONG_TEXT_PEAK`)
+và giữ khoá GPU (`lock_gpu`) suốt lúc con chạy, nên không có hai tiến trình vẽ GPU cùng lúc. Ngoài Linux chỉ (i)–(iii).
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`): đỏ trước sửa như bảng. Trên `6a61685` (bản sao):
+`cargo test -p macon-engine --lib --locked -- offscreen::layer_tests gpu::layer_plan_tests::content_bounds_cut_text_to_room
+--nocapture` (song song): 33 passed, 0 failed; tiến trình con: lớp `o = 1` (L4) `longest_shaped=131072` (cap 131072,
+vẽ thẳng 130816), RAM đỉnh 129,7 → 179,7 MiB (+50); lớp `o = 0,5` (L7) 131072, 167,3 → 195,3 MiB (+28).
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `6a61685`, home1): baseline 32/32 xanh,
+`MUT_SUMMARY killed=31/31 survived=0 compile_error=0 invalid=0 timeout=0`, mã thoát 0. M1–M29 vẫn bị bắt (điểm vá
+khớp mã mới, self-test `test_each_patch_matches_once`); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M30 | lượt biên dàn cả chuỗi chữ (`layer_bounds::text_bounds` bỏ cắt) | `layer_long_text_small_budget_cut_before_layout` |
+| M31 | bộ vẽ lớp truyền chỗ không giới hạn cho lượt biên (`Gpu::add_layer`) | `layer_long_text_small_budget_cut_before_layout` |
+
+Lượt đột biến đầu trên `617c9d2` dừng ở baseline (phép RAM trong cùng tiến trình đỏ giả như trên), không tính.
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `cc196e8`,
+B = `617c9d2` (gồm mục 1 và 4; sau đó chỉ tệp test `#[cfg(test)]` đổi), cả hai cộng bản vá thăm dò không commit của
+fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng `sha256sum` bằng nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng
+ảnh/lỗi có sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906`, đúng bảng của b4; 82 `.stats`
+có 82 sha256 khác nhau.
+
+**Gate** (home1, trên `6a61685`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.260 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Lượt gate đầu trên `617c9d2` đỏ (phép RAM
+trong cùng tiến trình, như trên). Cục bộ: `cargo fmt --check`, `python tools/generate_codemap.py --check` khớp,
+`check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest discover -s tools` 307 OK,
+`python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** chi phí CPU của lượt biên với chữ dài khi ngân sách mặc định (không giới hạn: không cắt, như đường vẽ);
+phép RAM trên Windows (chỉ Linux); biên độ của phép RAM (+50 MiB so với ngưỡng 64 MiB, cùng ngưỡng với
+`tests/budget_peak.rs`) chưa đo nhiều lần; job `wasm` không chạy (đổi chỉ nằm trong `gpu/`, `text/` và test).
+
+## Nhật ký sửa layerb4-fix4
+
+Nguồn: review Codex layerb4-r4 trên PR #199 (HEAD `19c65c9`; 0 chặn, 3 "nên sửa", 2 "nhỏ"). Cơ chế bản chụp hạch toán
+phát lại (fix2) và cắt chữ theo ngân sách (fix3) không bị phản đối và không đổi. Loại lỗi của vòng này: hai nơi tính
+cùng một thứ mà lệch nhau (lượt biên và đường vẽ). Gốc chung xử lý một lần: quy tắc "nội dung nào được tính vào biên
+của lớp ở b4" viết ở ghi chú thực thi 14 (trên) và ở đầu `gpu/layer_bounds.rs`, với MỘT định nghĩa dùng chung:
+`layer_bounds::Nesting::draws` + hằng `DRAW_NESTING` (b4: `OneLevel`) quyết lá nào trong nội dung lớp được vẽ ở cấp
+lớp đó; `Gpu::add_list` (nội dung lớp) bỏ và đếm `nested_skipped` đúng những lá đó, `content_bounds(.., DRAW_NESTING)`
+bỏ qua đúng những lá đó. Hai bản quy tắc độc lập trước đây (nhánh `Viewport` của `add_list` và đầu `add_layer` kiểm
+`in_layer`; lượt biên thì luôn cộng) bị thay bằng một kiểm ở đầu vòng của `add_list`.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 | Lượt biên cộng biên viewport (`proven(out, b)`) và duyệt nội dung lớp con trong nội dung lớp, đường vẽ b4 bỏ chúng (`nested_skipped`): `V` phình, kiểm trước dựng thiếu, lùi | Đúng (mã: `layer_bounds.rs` nhánh `Viewport`/`Layer`; `draw.rs` nhánh `Viewport` khi `in_layer`; `add_layer` khi `in_layer`). Chọn theo kế hoạch: 3.1 nói b4–b5 không vẽ viewport/lớp trong nội dung lớp; 3.6 chỉ đòi lượt biên **bảo thủ** (cận trên của mực), nên biên chỉ cần phần được vẽ (căn cứ chi tiết ở ghi chú 14). Tái hiện bằng test mục 2 trên `13c250e` (test trước sửa), home1 llvmpipe: ca viewport đỏ, `(layers, fallbacks, nested_skipped) = (0, 1, 1)` thay `(1, 0, 1)` (lớp lùi L5) | `Nesting`/`DRAW_NESTING` dùng chung (trên). `content_bounds` nhận thêm `nesting`; bộ vẽ truyền `DRAW_NESTING`; cây kế hoạch của b3 (test, mô hình V1) truyền `Nesting::Full` (chỉ có trong test). `add_layer` còn bỏ lớp trong nội dung VIEWPORT (`!allow_viewports`, ghi chú 1), `debug_assert!(!in_layer)` |
+| 2 | `layer_b4_skips_nested_content` chưa kiểm ca nội dung bị bỏ làm target lớn ra và lớp lùi vì thiếu ngân sách | Đúng | `layer_b4_nested_content_not_in_bounds` (đỏ trước sửa như mục 1): lớp `o = 0,5` chứa hai rect chồng nhau và viewport (ca 1) hoặc lớp con (ca 2) phủ cả đích 96 × 64; ngân sách GPU = phần giữ + `bytes(V)` của hai rect + 1.024. Kỳ vọng: L7, `V` = target = hộp bao hai rect [8, 8]–[56, 40], `targets_created == 1`, `transient_peak_bytes == bytes(V)`, không lùi, `nested_skipped == 1`, ảnh bằng lớp chỉ chứa hai rect (ngân sách mặc định) từng byte và KHÁC ảnh lùi (hai rect nhân 0,5 riêng). `content_bounds_contains_ink` chạy mỗi ca với cả `Nesting::Full` và `DRAW_NESTING` (oracle một tầng viết riêng, không gọi `Nesting`): biên chặt ở 975 ca một tầng, 1.126/3.000 ca có biên khác giữa hai quy tắc |
+| 3 | Chuỗi bị cắt mà phần đầu được giữ không sinh glyph: `has_text = false`, lớp chỉ chứa chữ bị cull L3 trước khi đường vẽ ghi `over_budget` phần bị cắt | Đúng, tái hiện được với dòng trống (`\n` không sinh glyph trong cosmic-text; khoảng trắng CÓ glyph nên không tái hiện). Trên `13c250e`: `content_bounds_cut_glyphless_prefix_has_text` (CPU: 6 `\n` + "WWW", chỗ 5 instance) đỏ; `layer_text_cut_glyphless_prefix_not_culled` (64 `\n` + 16 "W", đích 16 × 16, ngân sách CPU = ảnh + 4 quad) đỏ: lớp `o = 1` đi L3, `over_budget` +0 (vẽ thẳng +76), khung `Ok` thay `Error::Budget` | Cờ chữ = glyph trong phần đầu được dàn HOẶC chuỗi bị cắt theo `room` (`text_bounds`; cùng `budget_cut` với đường vẽ, chỗ của đường vẽ không vượt `room` nên đường vẽ chắc chắn cắt và ghi). Sau sửa: `o = 1` L4, +76 (= vẽ thẳng); `o = 0,5` L6 (dựng, mực rỗng, chẩn đoán của lần dựng giữ), +77 (thêm 1 vì quad ghép giữ chỗ), cả hai `Error::Budget` |
+| 4 (nhỏ) | Test RAM gọi tiến trình con bằng `.output()` không hạn; watchdog `abort()` không thu hồi tiến trình con | Đúng. Không tái hiện bằng test đỏ (cần tiến trình con treo thật); thay bằng test bảo vệ và đột biến M35, M36 | `gpu::run_test_child` (`gpu/lock.rs`, chỉ test): stdout/stderr đọc trên luồng riêng, chờ có hạn (`try_wait` mỗi 20 ms), quá hạn thì kill + wait và trả `Err`; tiến trình con nằm trong danh sách `TEST_CHILDREN` suốt lúc chạy, huỷ `ChildGuard` (cả khi test panic) thì kill + wait; watchdog (`test_gpu`, `test_watchdog`) gọi `abort_reaping_children` (kill + wait mọi tiến trình con trong danh sách) trước `abort()`. Test RAM dùng hạn 200 s (dưới hạn chạy 300 s của watchdog). Test: `test_child_killed_after_deadline` (con thoát trong hạn: đầu ra như `output`; con ngủ 60 s, hạn 1 s: `Err` sau < 30 s), `test_child_reaped_when_test_panics` (panic khi giữ `ChildGuard`: pipe đóng < 30 s, gỡ khỏi danh sách) |
+| 5 (nhỏ) | Tài liệu `encode_translated` mô tả khoá dedupe thiếu `alpha` của `PaintKey` | Đúng | Sửa mô tả: khoá là `PaintKey` (bảng stop, cờ, header, hệ số alpha của `place`) |
+
+**Hành vi đổi ở cảnh có lớp lồng.** Chỉ `V` (và target) của lớp có nội dung lồng nhỏ lại về phần được vẽ; ảnh không đổi
+vì phần bị bỏ không có mực. `layer_b4_skips_nested_content`: `V` từ [8, 4]–[64, 20] (hợp rect, viewport và lớp con, 56 ×
+16) còn [8, 4]–[24, 20] (rect, 16 × 16; tính từ toạ độ của cảnh ở scale 1, không đo), `nested_skipped == 2`, `layers ==
+1` và ảnh bằng cảnh chỉ có rect như trước. Lớp có nội dung lồng mà trước đây lùi vì `V` phình nay có target (mục 2).
+Cảnh không có lớp lồng: không đổi (A/B dưới). Chưa có cảnh nào của bộ A/B chứa lớp (lớp là `pub(crate)`).
+
+**Còn lại của mục 3 (đã đóng ở layerb4-fix5 mục 1, PM quyết):** chuỗi vừa hạn ngân sách (lượt biên không cắt) và
+không có glyph nào, mà lúc vẽ chỗ còn lại nhỏ hơn hạn nên đường vẽ vẫn cắt: lớp chỉ chứa chuỗi đó bị cull L3 trong khi
+vẽ thẳng ghi `over_budget`. Nay mọi chuỗi không rỗng là chữ (3.6).
+
+**Test** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `e89ec04`): `cargo test -p macon-engine --lib --locked --
+offscreen::layer_tests gpu::layer_plan_tests gpu::lock::tests --nocapture --test-threads=1`: 52 passed, 0 failed.
+Tiến trình con của test RAM: lớp `o = 1` (L4) RAM đỉnh 130,1 → 179,9 MiB, lớp `o = 0,5` (L7) 167,5 → 195,5 MiB.
+
+**Đột biến** (`python3 -u changes/WP-LAYER/mut_b4.py .` trên bản sao của `e89ec04`, home1; bộ test của kit thêm
+`gpu::lock::tests::test_child`): baseline 37/37 xanh, `MUT_SUMMARY killed=36/36 survived=0 compile_error=0 invalid=0
+timeout=0`, mã thoát 0. M1–M31 vẫn bị bắt (M13 đổi điểm vá sang kiểm ở đầu vòng của `add_list`); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M32 | lượt biên cộng lại biên của nội dung lồng mà đường vẽ bỏ (`layer_bounds.rs`: bỏ kiểm `nesting.draws`) | `layer_b4_nested_content_not_in_bounds` |
+| M33 | hằng `DRAW_NESTING` đổi sang `Full` (b4 vẽ lồng) | `layer_b4_nested_content_not_in_bounds`, `layer_b4_skips_nested_content` |
+| M34 | chuỗi bị cắt mà phần đầu không glyph không đặt cờ chữ (`text_bounds`) | `layer_text_cut_glyphless_prefix_not_culled` |
+| M35 | chờ tiến trình con không hạn (`run_test_child`) | `test_child_killed_after_deadline` |
+| M36 | thu hồi tiến trình con chỉ wait, không kill (`reap`) | `test_child_killed_after_deadline`, `test_child_reaped_when_test_panics` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `1f99b1f`,
+B = `e89ec04`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng bằng
+nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix3); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `e89ec04`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.280 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`,
+`python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK,
+`python -m unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** phần còn lại của mục 3 (trên; đóng ở fix5); đường `abort_reaping_children` của watchdog không có test
+(cần tiến trình test bị abort thật; nó gọi cùng hàm `reap` mà `test_child_reaped_when_test_panics` kiểm); test tiến
+trình con chỉ chạy trên Linux (home1), chưa chạy trên Windows; hiệu năng (như fix1–fix3); vế bộ đếm của I-L1 theo
+baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/` và test).
+
+## Nhật ký sửa layerb4-fix5
+
+Nguồn: review Codex layerb4-r5 trên PR #199 (HEAD `da3e953`; 1 chặn, 4 "nên sửa", 1 nhỏ). Vòng này ưu tiên hội tụ (PM):
+xoá bớt thay vì gia cố. Bản chụp hạch toán phát lại (fix2), cắt chữ theo ngân sách ở lượt biên (fix3) và quy tắc lồng
+chung `Nesting::draws` (fix4) không đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | Cờ chữ `extent.glyphs \|\| cut`: chuỗi không glyph vừa hạn ngân sách nhưng vượt chỗ CÒN LẠI lúc vẽ bị cull L3, vẽ thẳng vẫn ghi `over_budget` và trả `Error::Budget` (vi phạm I-L1); nhật ký fix4 ghi còn mở | Đúng. Thêm một ca cùng gốc: cỡ chữ không hợp lệ (vd. 0) thì `layout_extent` trả `None`, lượt biên không đặt cờ, trong khi `queue_text` cắt và ghi `over_budget` TRƯỚC khi dàn. Trên `697724c` (test trước sửa), home1 llvmpipe: `layer_glyphless_text_past_room_matches_direct` đỏ: lớp `o = 1` đi L3, `(Error::Budget, over_budget+=) = (false, 0)`, vẽ thẳng `(true, 2)`; `content_bounds_cut_glyphless_prefix_has_text` đỏ ở ca cỡ 0 (`REMOTE_EXIT=101`) | Quyết định PM: chuỗi KHÔNG rỗng là chữ cho cull L3, có glyph hay không (3.6 và ghi chú 14 sửa theo; lý do: I-L1 ưu tiên, lượt biên không biết chỗ còn lại lúc vẽ; giá: lớp chỉ chứa chữ không glyph làm phẳng hay dựng rồi cull L6 thay cho cull L3, hiếm). `text_bounds`: cờ = `!text.is_empty()`, cả khi cỡ chữ không hợp lệ (ước lượng `None`); bỏ trường `TextExtent::glyphs` (không còn ai đọc). Test: `layer_glyphless_text_past_room_matches_direct` ("WWWW" trước lớp tiêu thụ chỗ, rồi lớp chỉ chứa 6 `\n`, ngân sách CPU = ảnh + 8 quad; "WWWW" một mình và dòng trống một mình đều `(false, 0)`): sau sửa `o = 1` L4 `(true, 2)` = vẽ thẳng; `o = 0,5` L6 `(true, 3)` (thêm 1 vì quad ghép, như fix4). Test CPU: chỉ dòng trống và cỡ 0 có cờ, chuỗi rỗng không; oracle của `content_bounds_contains_ink` theo cùng quy tắc |
+| 2 (nên sửa ×3) | `gpu/lock.rs`: `spawn` trước khi đăng ký `TEST_CHILDREN`; `swap_remove` trước `reap`; `wait`/`join` không hạn, kết quả `kill` bị bỏ | Đúng theo mã (chưa tái hiện thực nghiệm) | Quyết định PM: không gia cố; XOÁ phép đo RAM đỉnh (iv) của `layer_long_text_small_budget_cut_before_layout` và toàn bộ bộ máy chỉ phục vụ nó: `run_test_child`, `TEST_CHILDREN`, `ChildGuard`, `Readers`, `abort_reaping_children` (watchdog lại gọi thẳng `abort()`), ba test `test_child_*`, `peak_ram_mib`/`reset_peak_ram_mib`, `LONG_TEXT_PEAK_ENV`, `LONG_TEXT_CHILD_LIMIT`, `LONG_TEXT_RAM_LIMIT_MIB`, đột biến M35, M36 và `gpu::lock::tests::test_child` trong bộ test của kit. `gpu/lock.rs` lấy lại nguyên bản `origin/main` (`git diff origin/main -- crates/macon-engine/src/gpu/lock.rs` rỗng). Lý do: phép RAM đỏ giả trên CI (+68 MiB, home1 +50 MiB) và kéo theo hạ tầng test có race; (i) đo đúng nguyên nhân (độ dài chuỗi được dàn ≤ `cap`) nên đủ, cùng (ii) `Error::Budget` và (iii) A/B bộ đếm với vẽ thẳng, không phụ thuộc môi trường. Số đo lịch sử (+233 MiB trước sửa fix3) vẫn là bằng chứng của lần tái hiện lỗi (nhật ký fix3) |
+| 3 (nên sửa) | Số liệu gate/đột biến của fix4 thuộc `e89ec04`, chưa có bằng chứng M30 vẫn bị bắt ở HEAD (sau khi `da3e953` nới ngưỡng RAM) | Đúng | Chạy lại toàn bộ kit, A/B ảnh và gate ở HEAD mới (dưới): M30, M31 bị bắt bởi (i)–(iii), không còn phép RAM |
+| 4 (nhỏ) | Tài liệu `layout_extent` nói lần vẽ sau trúng bộ nhớ đệm, nhưng chuỗi dài hơn `LAYOUT_CACHE_MAX_TEXT` (16 KiB) không vào bộ nhớ đệm | Đúng (`build_layout` gọi thẳng `shape_layout`) | Sửa mô tả điều kiện |
+
+**Test và đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `ec587e7`): `cargo test -p macon-engine --lib
+--locked -- offscreen::layer_tests gpu::layer_plan_tests --nocapture --test-threads=1`: 41 passed, 0 failed; lớp chữ
+dài `o = 1` (L4) và `o = 0,5` (L7) `longest_shaped=131072` (cap 131072, vẽ thẳng 130816), `over_budget` +869.184 (=
+vẽ thẳng) và +869.185. Rồi `python3 -u changes/WP-LAYER/mut_b4.py .`: baseline 35/35 xanh, `MUT_SUMMARY killed=35/35
+survived=0 compile_error=0 invalid=0 timeout=0`, `REMOTE_EXIT=0`. M1–M33 bị bắt như fix4 (M30 đổi điểm vá sang
+`let Some(extent) = .. else`); M30, M31 bởi `layer_long_text_small_budget_cut_before_layout` (không còn RAM); M34 viết
+lại theo mã mới (cờ chỉ theo glyph của phần đầu được dàn); M35, M36 bỏ cùng bộ máy của chúng (mã không dùng lại); mới:
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M34 | cờ chữ chỉ theo glyph của phần đầu được dàn (`text_bounds`) | `layer_glyphless_text_past_room_matches_direct`, `layer_text_cut_glyphless_prefix_not_culled` |
+| M37 | cờ chữ theo glyph HOẶC cắt (quy tắc fix4) | `layer_glyphless_text_past_room_matches_direct` |
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `1f99b1f`,
+B = `ec587e7`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2 passed`, mỗi cây 164 tệp; hai bảng bằng
+nhau (`cmp`): **164/164 bằng nhau**. Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix4); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `ec587e7`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py`: 37 dòng `test result: ok` (crate: 1.278 passed, 13 ignored; fix4 1.280, bỏ 3 test
+`test_child_*`, thêm 1), 0 dòng `FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `REMOTE_EXIT=0`. Cục bộ:
+`cargo fmt --check`, `python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py`
+OK, `python -m unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** RAM đỉnh của lượt biên với chữ dài (bỏ có chủ đích, trên); chi phí của lớp chỉ chứa chữ không glyph
+(làm phẳng hay dựng thay cull L3) chưa đo; hiệu năng (như fix1–fix4); vế bộ đếm của I-L1 theo baseline b0; job `wasm`
+không chạy (đổi chỉ trong `gpu/`, `text/` và test); kiểm thử Windows.
+
+## Nhật ký sửa layerb4-fix6
+
+Nguồn: review Codex layerb4-r6 trên PR #199 (HEAD `d97b59a` = fix5 + gộp `origin/main` `d63d8dd`; 0 chặn, 3 "nên sửa",
+2 nhỏ). Vòng cuối trước khi merge, ưu tiên hội tụ (PM): không thêm cơ chế mới. Bản chụp hạch toán phát lại (fix2), cắt
+chữ theo ngân sách (fix3), `Nesting::draws`/`DRAW_NESTING` (fix4) và quy tắc "chuỗi không rỗng là có chữ" (fix5) không
+đổi.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (nên sửa) | Cache glyph chạm `MAX_CACHE_ENTRIES` (4.096) ở lần dựng đầu thì lần phát lại gặp cổng `slots.len() >= MAX_CACHE_ENTRIES` ở đầu `queue_text` và bỏ cả primitive chữ, kể cả chữ mà lần dựng đầu đã vẽ được; cờ `atlas_full` bị đặt | Đúng. Cổng ở mức primitive chặn cả TRA CỨU glyph đã nạp (trần lẽ ra chỉ chặn chèn mục mới, đã có ở `slot`). Test `layer_replay_glyph_cache_at_cap` (lớp `o = 0,5` chứa rect và 79 đoạn chữ, mỗi đoạn một cỡ, tối đa 52 chữ cái khác nhau: đúng 4.096 hay 4.097 khoá glyph; năm dòng của `REPLAY_MODES`). Trên `d97b59a` + test, home1 llvmpipe: đỏ `L9, 4096 glyph: glyphs_dropped, texts_skipped` `left: (0, 79)` `right: (0, 0)` (L7 qua tiền đề: cache 4.096 mục, 0 bỏ): lần phát lại bỏ cả 79 đoạn chữ | (**Thay ở layerb4-fix7**: cách sửa này đổi cả đường không lớp, vi phạm I-L1; fix7 giữ cổng của `main` ngoài lần phát lại, `docs/SDK.md` về bản `main`.) `queue_text`: cổng chỉ bỏ nguyên khối khi cache đầy VÀ đã từ chối glyph mới trong khung (`atlas_full`); cache vừa chạm trần thì vẫn dàn, glyph đã nạp tra được. `atlas_full` chuyển từ "giữ" sang "khôi phục" trong `TextMark` (bảng `gpu/context/replay.rs`): lần phát lại gặp lại đúng các glyph bị từ chối của nội dung nó nên tự đặt lại cờ; giữ cờ thì ở ca vượt trần (4.097) lần phát lại vẫn bỏ cả chữ. Đường không lớp: chỉ khác ở khung mà cache chạm trần đúng lúc không từ chối glyph nào (trước: primitive chữ kế tiếp bị bỏ nguyên khối dù glyph đã nạp; nay vẽ được); tổng glyph bỏ của `glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported` không đổi (1.904). `docs/SDK.md` mô tả lại trần cache |
+| 2 (nên sửa) | Lớp chỉ chứa viewport hay lớp con có biên rỗng (`!nesting.draws`), D-L cull L3 trước `add_list` nên `nested_skipped = 0`, trong khi 3.1 nói phần tử lồng bị bỏ và đếm | Đúng. Quyết định PM: theo I-L1. Vẽ thẳng các phần tử đó thì chúng ĐƯỢC vẽ, lớp b4 bỏ chúng, nên L3 phải đếm cùng số với khi nội dung lớp được vẽ (L4–L10 qua `add_list`); L6 (cull sau dựng) đã đếm vì có dựng. Test `layer_b4_nested_only_culled_counts_same` (A/B bộ đếm: nội dung chỉ có viewport; lớp con; cả hai trong `Clip`; hai viewport cùng `Clip` ngoài đích; viewport trong `Clip` ngoài đích, so với cùng nội dung thêm một rect, L7). Trên `d97b59a` + test: đỏ `viewport: L3, nested_skipped` `left: 0` `right: 1` | `layer_bounds::nested_skipped`: đếm lá mà `Nesting::draws` trả `false`, duyệt như `Gpu::add_list` (clip giao rỗng không duyệt, segment tại chỗ), trong clip `K ∩ S` như đường vẽ; `add_layer` cộng nó ở nhánh L3. L1 (`o = 0`) và L2 (ngoài vùng vẽ) không duyệt nội dung (vẽ thẳng cũng không thấy gì), không đếm. Sửa 3.1 cho khớp |
+| 3 (nên sửa) | Bằng chứng A/B, đột biến, gate ghi cho `ec587e7`; HEAD đã gộp shader `rect.wgsl`, `shadow.wgsl`, `paint_rect.wgsl` từ main | Đúng | Chạy lại cả ba trên HEAD mã cuối của vòng này (dưới). Cổng GPU Windows mới của CI (job `gpu`, WARP) không chạy được ở đây: CI kiểm |
+| 4 (nhỏ) | Tài liệu gọi bộ đếm `nested_in_layer_skipped`, trường thật là `nested_skipped` | Đúng (`gpu/draw/layer.rs`) | Đổi mọi chỗ trong tài liệu này sang `nested_skipped` |
+| 5 (nhỏ) | `test_mut_b4.py`: test timeout đòi cháu khởi động và ghi PID trong 5 s; máy CI quá tải làm assertion đỏ trước khi kiểm timeout | Đúng. Tái hiện cục bộ: thêm `time.sleep(8)` trước khi con tạo cháu thì bản cũ đỏ (`cháu chưa được tạo trước khi quá giờ`) | `run_tree` đồng bộ theo tín hiệu sẵn sàng: con ghi PID cháu bằng tệp tạm rồi đổi tên; lần `communicate` đầu của `run` thăm dò tệp đó (mỗi 50 ms, tối đa `READY_S` = 120 s) rồi mới bắt đầu đồng hồ `timeout`; thời gian đo tính từ lúc sẵn sàng. Bản mới với cùng độ trễ 8 s: xanh |
+
+Đột biến mới (bộ kit `changes/WP-LAYER/mut_b4.py`):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | cổng cache đầy chỉ theo số mục (như trước sửa) | `layer_replay_glyph_cache_at_cap` |
+| M39 | `atlas_full` không khôi phục khi phát lại | `layer_replay_glyph_cache_at_cap` (ca 4.097) |
+| M40 | L3 không đếm nội dung lồng | `layer_b4_nested_only_culled_counts_same` |
+
+M1–M37 bị bắt như fix5; M32, M33 nay bị bắt thêm bởi `layer_b4_nested_only_culled_counts_same`.
+
+**Test, đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, bản sao của `afa19b2`): trước khi chạy kit, `cargo test -p
+macon-engine --lib --locked -- offscreen::layer_tests gpu::layer_plan_tests --test-threads=1`: 43 passed, 0 failed
+(fix5 41, thêm 2); `cargo test -p macon-engine --locked --test budget -- glyph_cache`: 1 passed. Rồi `python3 -u
+changes/WP-LAYER/mut_b4.py .`: baseline xanh, `MUT_SUMMARY killed=38/38 survived=0 compile_error=0 invalid=0
+timeout=0`, `REMOTE_EXIT=0`.
+
+**A/B I-L1** (home1, llvmpipe; `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab --
+--ignored --nocapture --test-threads=1`, rồi `sha256sum *` trong `target/tmp/rt1-ab`): A = `origin/main` `f619a08`
+(khác `d63d8dd` đã gộp chỉ ở `README.md`), B = `afa19b2`, cả hai cộng bản vá thăm dò không commit của fix1. Hai cây `2
+passed`, mỗi cây 164 tệp; hai bảng bằng nhau (`cmp`): **164/164 bằng nhau**, gồm cả shader gộp từ main (`rect.wgsl`,
+`shadow.wgsl`, `paint_rect.wgsl`). Bảng 82 dòng ảnh/lỗi có sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` (như b4, fix1–fix5); 82 `.stats` có 82 sha256 khác
+nhau.
+
+**Gate** (home1, trên `afa19b2`; commit sau chỉ đổi tài liệu này): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" &&
+python3 tools/check_boundaries.py && echo GATE_ALL_OK`: 37 dòng `test result: ok` (crate: 1.281 passed, 13 ignored), 0
+dòng `FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `GATE_ALL_OK`, `REMOTE_EXIT=0`. Cục bộ: `cargo fmt
+--check`, `python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m
+unittest discover -s tools` 307 OK, `python -m unittest discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) của CI: không chạy được ở đây, CI kiểm; hiệu năng của cổng cache mới
+ở khung chạm trần (primitive chữ sau lúc chạm trần mà chưa từ chối glyph nào nay được dàn: chưa đo, chỉ xảy ra ở khung
+cache đầy); hiệu năng (như fix1–fix5); vế bộ đếm của I-L1 theo baseline b0; job `wasm` không chạy (đổi chỉ trong `gpu/`,
+test và tài liệu); kiểm thử Windows của bộ kit chỉ phần self-test Python (16 OK).
+
+## Nhật ký sửa layerb4-fix7
+
+Nguồn: review Codex layerb4-r7 trên PR #199 (HEAD `d49f137` = fix6 + gộp `origin/main` `f619a08`; 1 chặn, 4 "nên
+sửa"). Nguyên tắc tối thượng (I-L1, chủ dự án duyệt): khung không có lớp cho ảnh từng byte và mọi bộ đếm có sẵn bằng
+`origin/main`; mọi thay đổi hành vi của b4 nằm trong đường lớp (dựng, phát lại, lùi). Mỗi mục kiểm với mã thật; không
+mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | fix6 mục 1 thêm `self.atlas_full &&` vào cổng cache đầy của `queue_text` cho MỌI đường: khung không lớp mà cache vừa đủ 4.096 mục vẽ primitive chữ kế tiếp, `main` bỏ nó (`texts_skipped`) | Đúng (`git diff origin/main -- gpu/text_render.rs`; chính nhật ký fix6 ghi "đường không lớp: chỉ khác ở khung …"). Test tích hợp `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`, chỉ API công khai): khung không lớp có 4.095, 4.096, 4.097 khoá glyph rồi "AB" đã nạp; số mong đợi suy từ mã `main` (4.095: `Ok`, 0/0, ảnh bằng cảnh có "AB" đứng đầu; 4.096: `Error::Device`, `texts_skipped` 1; 4.097: `Error::Device`, 1 glyph bỏ, 1 primitive bỏ; số mục cache 4.095/4.096/4.096). Cách so với `main`: chạy NGUYÊN VĂN tệp `budget.rs` mới trên cây `git archive origin/main` (`f619a08`) và trên HEAD cũ `d49f137`, cùng một lượt home1: `origin/main` xanh (`1 passed`), `d49f137` đỏ `4096 khoá: …` `left: (0, 0, 0, 0, 4096)` `right: (0, 1, 0, 0, 4096)`. Thêm A/B đầy đủ bộ đếm của ba ca (Phụ lục B) | `queue_text` giữ đúng cổng của `main` (`slots.len() >= MAX_CACHE_ENTRIES`) ngoài lần phát lại. Lần phát lại dùng đường tra riêng, chỉ bật giữa `Gpu::begin_replay` và `Gpu::end_replay`: `TextRenderer::replay_entries` = số mục cache mà lần dựng đầu có tại cùng điểm (bắt đầu bằng số mục lúc chụp, `TextMark::entries`; mỗi mục lần phát lại tra hay chèn nâng nó lên ít nhất thứ tự chèn + 1; mục cache mang thứ tự chèn, `Cached::order`). Cổng của lần phát lại so số đó, nên lặp lại đúng quyết định của lần dựng đầu: không bỏ chữ lần dựng đầu đã vẽ (ca r6), bỏ đúng chữ lần dựng đầu đã bỏ (ca mới "4.096 rồi AB" của `layer_replay_glyph_cache_at_cap`). `atlas_full` vẫn "khôi phục" (bảng `gpu/context/replay.rs`) nhưng không còn ở cổng. `docs/SDK.md` về đúng bản `main` (`git diff origin/main -- docs/SDK.md` rỗng). Dòng fix6 mục 1 ghi chú "thay ở fix7" |
+| 2 | `add_layer` gọi `content_bounds` (có thể dàn chữ qua `layout_extent`) TRƯỚC `decide`, kể cả lớp L2 (ngoài vùng vẽ) mà tài liệu ghi "không duyệt nội dung" | Đúng. `layer_outside_draw_area_does_not_shape_text` (lớp `o = 0,5` có hình [40, 4]–[60, 28] trong clip [0, 0]–[32, 32], chứa rect và "Ag"; `TextSystem` mới): trên `d49f137` đỏ `L2: (shapes, layout_cache_hits)` `left: (1, 0)` `right: (0, 0)` | `add_layer` dựng `LayerFacts` với biên rỗng, rồi chỉ chạy lượt biên khi `o > 0` và `SKD = S ∩ K ∩ D ≠ ∅`: L1, L2 không đọc biên (bảng D-L), nên quyết định của mọi dòng không đổi; L3–L10 vẫn tính biên như trước (mọi test D-L, `layer_*` xanh). Doc của `content_bounds` ghi điều kiện này |
+| 3 | Nghiệm thu vế bộ đếm của I-L1 dựa trên 82 `.stats` của bản vá thăm dò không commit; tiêu chí theo baseline b0 vẫn mở | Đúng | Phụ lục B (mới): từng bước, cây A/B, lệnh, cách so; bản vá thăm dò v2 (`probe.py`, bản fix1 cộng test `rt1_ab_glyph_cap` cho 3 ca biên cache glyph) và kịch bản `ab.sh` dán nguyên văn; không thêm mã vào cây, không `pub`. Ghi chú thực thi 11, bảng bất biến (I-L1) và hàng b4: vế bộ đếm theo baseline b0 **CÒN MỞ**, không tuyên bố đóng |
+| 4 | Đo S20 so S20-phẳng (`render`, `encode_ns`, chi phí `content_bounds`) chưa làm | Đúng | Không đo ở lượt này (cần home1 yên, ABBA, PM làm). Phụ lục C (mới): cảnh, cách dựng bộ đo tạm ngoài repo, lệnh, bảng thu số; hàng b4 và "Kết quả b4": "chưa đo, PM đo ở bước nghiệm thu b4", không tuyên bố đạt |
+| 5 | "Không tải lại glyph khi phát lại" chưa có test | Đúng (8.3) | `layer_replay_uploads_no_glyphs`: mỗi dòng của `REPLAY_MODES` một cỡ chữ mới; móc test ghi byte glyph tải lên ở từng lần phát nội dung (`LayerLog::uploads`, `cfg(test)`): lần đầu > 0, dựng lại và lùi sau dựng = 0. 8.3 cập nhật |
+
+Test mới và đổi: `glyph_cache_cap_without_layers_matches_main` (`tests/budget.rs`, mục 1), `layer_outside_draw_area_does_not_shape_text`
+(mục 2), `layer_replay_uploads_no_glyphs` (mục 5), `layer_replay_glyph_cache_at_cap` thêm ca "4.096 khoá rồi AB" (mục
+1, đường lớp: lần dựng đầu và lần phát lại cùng bỏ "AB", `texts_skipped` 1 ở cả năm dòng).
+
+**Đỏ trước sửa** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, một lượt: cây `git archive origin/main` `f619a08` cộng
+`tests/budget.rs` mới, và cây `d49f137` (HEAD cũ) cộng các test mới): `origin/main` `glyph_cache_cap_without_layers_matches_main`
+`1 passed`; `d49f137` đỏ ở test đó (`4096 khoá` `left: (0, 0, 0, 0, 4096)` `right: (0, 1, 0, 0, 4096)`) và ở
+`layer_outside_draw_area_does_not_shape_text` (`L2: (shapes, layout_cache_hits)` `left: (1, 0)` `right: (0, 0)`).
+`layer_replay_uploads_no_glyphs` bản đầu hỏng vì chính cảnh của nó (dòng L10 cỡ 16 dp: ước lượng chữ sau khi thu vẫn phủ
+mép rect nên ra L7), sửa cỡ chữ (12 dp trở xuống); bốn dòng trước đó (L7, L9, L5, L8) đã qua phần byte tải trên
+`d49f137`, đúng như mong đợi (hành vi đã đúng, mục 5 chỉ thiếu test).
+
+Đột biến mới và viết lại (bộ kit `changes/WP-LAYER/mut_b4.py`; lệnh test của kit nay gồm `--test budget` với bộ lọc
+`glyph_cache_cap_without_layers`; M31 chỉ đổi thụt lề theo mã mới):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | (viết lại) cổng cache đầy của lần phát lại theo số mục thật | `layer_replay_glyph_cache_at_cap` |
+| M39 | (viết lại; M39 cũ "`atlas_full` không khôi phục" tương đương sau fix7: cờ không còn ở cổng, lần phát lại gặp lại glyph mà lần dựng đầu từ chối nên tự đặt lại cờ) lần phát lại tra glyph đã nạp mà không nâng số mục của lần dựng đầu | `layer_replay_glyph_cache_at_cap` |
+| M41 | đường không lớp đòi thêm `atlas_full` ở cổng (như fix6) | `glyph_cache_cap_without_layers_matches_main`, `layer_replay_glyph_cache_at_cap` |
+| M42 | tính biên trước khi cull L2 | `layer_outside_draw_area_does_not_shape_text` |
+| M43 | lần phát lại bỏ qua cache glyph (tải lại glyph) | `layer_replay_glyph_cache_at_cap`, `layer_replay_uploads_no_glyphs` |
+
+**Đột biến** (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, `python3 -u changes/WP-LAYER/mut_b4.py . <mã>`; baseline
+mỗi đợt xanh: 39 passed (lib) và 1 passed (`budget`)). Đợt 1 (bản sao `4919a08`, M1–M21): `MUT_SUMMARY killed=21/21
+survived=0 compile_error=0 invalid=0 timeout=0`. Đợt 2 (bản sao `4919a08`, M22–M34, M37–M43): `MUT_SUMMARY
+killed=19/20 survived=0 compile_error=1`. M33 là `COMPILE_ERROR` (`E0599`: `Nesting::Full` chỉ có ở `cfg(test)`), do
+chính bộ kit: lệnh test nay gồm `--test budget` nên cargo dựng cả lib không test. Cũng ở đợt 2, M41 chỉ được ghi đỏ bởi
+`layer_replay_glyph_cache_at_cap`, vì `cargo test` dừng sau binary lib đỏ và không chạy binary `budget`. Sửa bộ kit
+(`2b26116`, mã engine không đổi): M33 vá nhánh `Self::OneLevel => false` của `Nesting::draws` thành `true` (cùng nghĩa
+"bộ vẽ b4 vẽ lồng", biên dịch được ở lib không test); lệnh test thêm `--no-fail-fast`. Đợt 3 (bản sao `2b26116`, M33,
+M41): `MUT_SUMMARY killed=2/2 survived=0 compile_error=0 invalid=0 timeout=0`, `REMOTE_EXIT=0`. M33 bị bắt bởi
+`layer_b4_nested_content_not_in_bounds`, `layer_b4_nested_only_culled_counts_same`, `layer_b4_skips_nested_content`.
+M41 bị bắt bởi `glyph_cache_cap_without_layers_matches_main` và `layer_replay_glyph_cache_at_cap`. Tổng: 41/41 đột
+biến của bộ kit bị bắt (M35, M36 đã bỏ ở fix5).
+
+**A/B I-L1** (Phụ lục B; home1, llvmpipe): A = `origin/main` `f619a08`, B = `4919a08`, cả hai cộng bản vá thăm dò v2.
+Mỗi cây `3 passed`, 170 tệp; hai bảng đầy đủ bằng nhau (`FULL_EQUAL 170/170`, `AB_ALL_EQUAL`). Bảng 82 dòng ảnh/lỗi
+có sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B (như b4, fix1–fix6); 82
+`.stats` bằng nhau. Ba ca biên cache glyph, A = B từng byte (ảnh, lỗi và `.stats`): 4.095 khoá `Presented`, 80
+primitive, `shapes` 80, 0 bỏ, 4.095 mục; 4.096 khoá `GPU device: glyph atlas too small for this scene`, `Failed`
+(lần vẽ lại), `texts_skipped` 1, 4.096 mục; 4.097 khoá cùng lỗi, `glyphs_dropped` 1, `texts_skipped` 1, 4.096 mục.
+
+**Gate** (home1, trên `4919a08`; commit sau chỉ đổi bộ kit Python và tài liệu): `set -o pipefail && cargo fmt --check && cargo clippy
+--workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+&& cargo test --workspace --locked -- --skip offscreen_ 2>&1 | grep -E "^test result|FAILED|panicked|^error" && python3
+tools/check_boundaries.py && echo GATE_ALL_OK`: 37 dòng `test result: ok` (crate: 1.283 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `GATE_ALL_OK`; cùng lượt, `MACON_REQUIRE_GPU=1 cargo test -p
+macon-engine --lib --test budget --locked -- offscreen::layer_tests gpu::layer_plan_tests glyph_cache --test-threads=1`:
+45 passed (lib) và 2 passed (`budget`), không `SKIPPED`, `TARGETED_OK`; `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --all` không đổi tệp nào,
+`python tools/generate_codemap.py --check` khớp, `check_boundaries.py` OK, `check_user_docs.py` OK, `python -m unittest
+discover -s changes/WP-LAYER` 16 OK.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) của CI; job `wasm` (đổi chỉ trong `gpu/`, test và tài liệu); vế bộ
+đếm của I-L1 theo baseline b0 (MỞ, Phụ lục B); hiệu năng (Phụ lục C, PM đo); cổng của lần phát lại giả định lần phát
+lại duyệt cùng nội dung theo cùng thứ tự với lần dựng đầu (đúng với b4: cùng list, cùng `inner`; chỗ ngân sách khác giữa
+hai lần chỉ có thể cho lần phát lại dàn NHIỀU chữ hơn, khi đó mục nó chèn thêm cũng nâng số mục, ghi chú ở
+`TextRenderer::replay_entries`), chưa có test cho ca chỗ khác nhau ở đúng trần. (**Sai, thay ở layerb4-fix8**: chỗ lớn
+hơn ở lần dựng đầu cho nó chèn mục mà lần phát lại không gặp, nên số suy từ thứ tự chèn lệch với số mục thật; fix8 bỏ
+`replay_entries`, lùi cache glyph về bản chụp.)
+
+## Nhật ký sửa layerb4-fix8
+
+Nguồn: review Codex layerb4-r8 trên PR #199 (HEAD `7a40155` = fix7 + gộp `origin/main`; 1 chặn, 3 "nên sửa", 1 nhỏ).
+Lớp lỗi lặp ba vòng (r6: cache glyph chạm trần khi phát lại bỏ cả chữ; r7: cách sửa đổi hành vi khung không lớp; r8:
+`replay_entries` suy từ `max(order + 1)` lệch với số mục thật khi ngân sách lúc phát lại khác): không vá thêm, THIẾT
+KẾ LẠI phần cache glyph khi phát lại. Mỗi mục kiểm với mã thật; không mục nào bị bác bỏ.
+
+### Thiết kế lại (mục 1)
+
+Nguyên tắc (PM): quyết định vẽ hay bỏ một khối chữ khi phát lại là hàm của dữ liệu ghi lại lúc chụp, không tính lại từ
+trạng thái cache mà lần phát bị bỏ để lại. Thiết kế đơn giản nhất thoả điều này: `TextMark` (chụp trước lần dựng đầu)
+ghi số mục cache (`entries`) và bản sao bộ xếp của hai atlas (`packer`, `color_packer`); `TextRenderer::begin_replay`
+LÙI cache glyph về đúng tập mục lúc chụp (mục có thứ tự chèn `>= entries` ra khỏi cache, sang `stale` kèm chỗ đã ghi
+texel) và bộ xếp về bản chụp. Từ đó lần phát lại chạy NGUYÊN đường của `main` (`queue_text`, `slot`, không nhánh
+riêng, không `replay_entries`) từ trạng thái lúc chụp với chỗ ngân sách của chính nó. Vì vậy mọi quyết định của lần
+phát giữ lại bằng quyết định của đường dựng một lần cùng nội dung, cùng trạng thái lúc chụp, cùng chỗ: đó là oracle của
+mọi test bên dưới. `stale` chỉ để khỏi làm lại việc thật: glyph mà lần phát bị bỏ đã nạp không rasterize lại; được cấp
+lại đúng chỗ cũ thì không tải lại (texel còn nguyên: mọi lần phát của một lớp cấp chỗ từ cùng bản chụp, chỗ cấp trong
+một lần phát rời nhau, `stale` chỉ giữ chỗ của lần phát ngay trước); cấp chỗ khác thì rasterize lại và tải. Glyph đã
+ghi mà không còn trong cache (đường lùi): đi lại đường của `main` như glyph mới. Rasterize lại ra cỡ khác (không xảy
+ra: ảnh tất định theo khoá) thì bỏ glyph (`glyphs_dropped`) thay vì tải sai cỡ. `end_replay` xoá `stale`. Đường
+không lớp không đổi so với `main`: `git diff origin/main -- crates/macon-engine/src/gpu/text_render.rs` chỉ thêm
+`stale` (rỗng ngoài lần phát lại: tra `stale` bỏ qua khi rỗng), `TextMark` và các hàm phát lại.
+
+Bảng trạng thái. `E` = số mục cache lúc chụp; `N` = số khoá mới (chưa có lúc chụp) mà lần phát gặp theo thứ tự, tới chỗ
+ngân sách của nó; trần `MAX_CACHE_ENTRIES` = 4.096. Cổng khối: `queue_text` bỏ cả primitive chữ (`texts_skipped`) khi
+số mục `>= 4.096` lúc bắt đầu primitive; cổng glyph: `slot` bỏ glyph mới (`glyphs_dropped`, `atlas_full`) khi số mục
+`>= 4.096`. "Nguồn" là dữ liệu mà quyết định đọc.
+
+| Trạng thái | Dựng một lần (không lớp, L1–L5, L7) | Lần dựng đầu bị bỏ (L8, L9, L10) | Phát lại (L9 dựng lại, L8/L10 lùi sau dựng) | Nguồn của quyết định khi phát lại |
+|---|---|---|---|---|
+| `E + N < 4.096` | vẽ mọi glyph vừa ngân sách; mục cuối `E + N` | như cột trước, với chỗ của nó | như dựng một lần với chỗ của lần phát lại | cache lùi về `E` mục lúc chụp; chỗ của lần phát lại |
+| `E + N = 4.096` (vừa đủ) | vẽ mọi glyph; primitive chữ bắt đầu sau đó bị cổng khối bỏ | như cột trước | như dựng một lần | như trên |
+| `E + N = 4.097` (vượt một) | glyph mới cuối bị cổng glyph bỏ; primitive sau bị cổng khối bỏ | như cột trước | như dựng một lần | như trên |
+| `E >= 4.096` lúc chụp (nội dung trước lớp trong khung đã lấp cache; đầu khung luôn `< 4.096`: `reset_if_overflowed`) | mọi primitive chữ của lớp bị cổng khối bỏ | như cột trước | như dựng một lần | số mục lúc chụp |
+| Ngân sách lúc phát lại LỚN hơn lúc dựng (lần phát lại gặp khoá lần dựng đầu không gặp; ca r8) | — | chèn `N1` mục | chèn `N2 > N1` mục từ `E`; cổng thấy `E + i` như dựng một lần (fix7 thấy `max(order + 1)`, lệch) | cache lùi về `E`; chỗ của lần phát lại |
+| Ngân sách lúc phát lại NHỎ hơn lúc dựng (lần dựng đầu chèn khoá lần phát lại không gặp) | — | chèn `N1` mục | chèn `N2 < N1` mục; mục thừa của lần dựng đầu không còn trong cache (số mục cuối khung như dựng một lần) | như trên |
+| Glyph đã nạp trước lúc chụp (thứ tự `< E`) | tra cache, không tải | tra cache | tra cache (giữ khi lùi), không tải | cache lúc chụp |
+| Glyph chỉ lần phát bị bỏ nạp | — | rasterize, tải | chèn lại theo đường của `main`; chỗ cấp trùng chỗ cũ: không rasterize, không tải; khác chỗ: rasterize lại, tải | quyết định: cache và bộ xếp lúc chụp; texel: `stale` |
+| Glyph rỗng (khoảng trắng) chỉ lần phát bị bỏ gặp | — | nhớ `None` | nhớ lại `None` (từ `stale`, không rasterize) dưới cùng điều kiện trần | cache lúc chụp |
+| Glyph màu định dạng chưa hỗ trợ | đếm `glyphs_unsupported` mỗi lần gặp | đếm, nhớ khoá | đếm (bộ đếm khôi phục; khoá giữ chỉ để khỏi rasterize) | bộ đếm lúc chụp |
+| Ngân sách đổi giữa hai khung | mỗi khung theo ngân sách của nó | — | — | (không có phát lại qua khung; mỗi khung chụp lại) |
+
+### Các mục
+
+| Mục | Phát hiện | Kiểm, tái hiện (đỏ trước sửa) | Sửa |
+|---|---|---|---|
+| 1 (chặn) | `replay_entries` suy từ `max(order + 1)` lệch với số mục thật khi ngân sách lúc phát lại khác lúc dựng; `WP-LAYER.md` (ghi chú fix7) khẳng định ngược lại | Đúng. Trên mã fix7 (`c828fbc`, cây có test mới) home1 llvmpipe đỏ: `layer_replay_glyph_cache_budget_differs` `L9, 0 chữ cái, ngân sách lúc phát lại lớn hơn: số mục cache` `left: 2` `right: 1`; `layer_replay_glyph_cache_random_model` `ca 1: L9, 4092 chữ cái, khởi động 2046 + 3 khoá, …, khung 0: số mục cache` `left: 4096` `right: 4095` | Thiết kế lại ở trên (`b431b50`); test ở mục "Test" |
+| 2 (nên sửa) | Vế bộ đếm của I-L1 theo baseline b0 chưa đóng | Đúng: tài liệu đã ghi **CÒN MỞ** ở bảng bất biến (I-L1), hàng b4 và ghi chú thực thi 11 | Không đổi tiêu chí, không tuyên bố đóng; câu hỏi cho chủ dự án đi qua PM (báo cáo fix8) |
+| 3 (nên sửa) | Bảng S20 (`render`, `encode_ns`, `content_bounds`) chưa đo | Đúng | Không đo ở lượt này (PM đo ABBA khi home1 yên); Phụ lục C giữ "chưa đo" kèm lệnh, ghi thêm r8 |
+| 4 (nên sửa) | `mut_b4.py`: đột biến `compile` được tính `KILLED` khi đầu ra có `E0027` ở bất kỳ đâu | Đúng (`classify` chỉ tìm chuỗi) | `e0027_sites`: vị trí (dòng `-->` của rustc, đường dẫn chuẩn hoá `/`) của từng lỗi E0027; `KILLED` chỉ khi một vị trí nằm ở tệp bị đột biến. Self-test: E0027 ở tệp khác (kể cả khi tệp bị đột biến có lỗi khác) là `COMPILE_ERROR`, đường dẫn kiểu Windows, `main` trả 1 (`a524217`) |
+| 5 (nhỏ) | Comment `LayerLog` ngoài cấu hình test mô tả kiểu rỗng, struct có sáu trường | Đúng | Sửa mô tả cho khớp mã, không đổi mã (`66da829`) |
+
+### Test
+
+- `layer_replay_glyph_cache_budget_differs` (`c828fbc`, thêm ca 0 chữ cái ở `d805de8`): nội dung `combining_tail_content`
+  (chữ cái rồi "e" + U+0301: chỗ một quad cho "e", hai quad cho glyph ghép "é", nên hai lần phát với chỗ khác nhau gặp
+  khoá KHÁC nhau ở đoạn cuối) với 0, 4.094, 4.095, 4.096 chữ cái (đường dựng một lần cần 1, 4.095, 4.096, 4.097 mục);
+  L9, L8, L10, mỗi dòng hai ca: chỗ lúc phát lại LỚN hơn và NHỎ hơn lúc dựng (móc `Squeeze` bớt chỗ theo lượt). Oracle
+  độc lập: dòng một lần dựng (L7 cho L9, L5 cho L8 và L10) trên bộ vẽ mới với đúng chỗ của lần phát giữ lại; so ảnh hoặc
+  lỗi, `(glyphs_dropped, texts_skipped, over_budget)`, số mục cache; sau khung `stale` rỗng.
+- `layer_replay_glyph_cache_random_model` (`0b18c4f`, mô hình tham chiếu ngẫu nhiên, mục (d) của brief): xorshift64 hạt
+  giống cố định; 12 ca = 3 dòng phát lại × tổng mục của đường dựng một lần 4.095, 4.096, 4.097 (kể cả 0–3 khoá của
+  khung khởi động không có trong lớp) cộng 3 ca 0–1 chữ cái; khung khởi động nạp trước không, một nửa hay mọi khoá của
+  lớp (glyph đã nạp hay chưa, số mục lúc chụp); HAI khung có lớp với ngân sách khác nhau giữa hai khung (chạm trần ở
+  khung đầu thì khung sau bắt đầu với cache rỗng) và `Squeeze` ngẫu nhiên 0–2 quad ở lần dựng đầu hay ở các lần phát
+  lại. Oracle: dòng một lần dựng trên bộ vẽ mới cùng lịch sử; mọi khung so dòng, ảnh hoặc lỗi, ba số đếm, số mục cache.
+- `layer_replay_moved_glyphs_uploaded_again` (`c828fbc`): móc lệch bộ xếp, glyph của lần dựng bị bỏ được cấp chỗ khác:
+  lần phát lại đầu tải lại, lần thứ hai của L10 (cấp đúng chỗ của lần trước) không tải; ảnh bằng dòng một lần dựng.
+- `layer_replay_uploads_no_glyphs` thêm khung cache ấm (`d805de8`): mọi lần phát 0 byte.
+- `layer_replay_repeated_glyph_not_uploaded_again` (`6711aa8`, sửa ở `0f09354`): chữ "A" rồi "Ag" cùng gốc x (hai "A"
+  cùng một khoá cache); lần phát lại gặp "A" lần hai khi glyph "g" của lần bị bỏ còn chờ (`stale` khác rỗng), phải trúng
+  cache: mọi lần phát lại 0 byte. Thêm vì M43 SỐNG ở đợt đột biến đầu trên mã mới (M43 chỉ lộ khi lần phát lại gặp lại
+  một khoá trong lúc `stale` khác rỗng; ảnh, số đếm, số mục không đổi, chỉ tải thừa). Bản đầu dùng "AAg" và M43 vẫn
+  sống (lượt home1 trên `6711aa8`): hai "A" trong một chuỗi ở hai ngăn subpixel khác nhau, tức hai khoá khác nhau.
+
+Đỏ trước sửa: mục 1 ở bảng trên (cây `c828fbc` = mã fix7 cộng test mới, trừ hai dòng kiểm `stale_glyphs` không có ở
+fix7; home1 llvmpipe, `MACON_REQUIRE_GPU=1`, `offscreen::layer_tests::layer_replay`: 7 passed, 3 failed). Đỏ thứ ba,
+`layer_replay_moved_glyphs_uploaded_again` (`L9: lần phát lại đầu tải lại glyph đã dời`): mã fix7 không lùi bộ xếp nên
+không cấp lại chỗ; test này kiểm nhánh tải lại của thiết kế mới, không phải lỗi của fix7.
+
+### Đột biến
+
+Bộ kit `changes/WP-LAYER/mut_b4.py` (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, `python3 -u changes/WP-LAYER/mut_b4.py .
+<mã>`; baseline mỗi đợt xanh). Đột biến cache glyph viết lại theo thiết kế mới và thêm (cùng lớp lỗi của r6–r8):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| M38 | lần phát lại không lùi cache glyph (cổng và trần tính từ trạng thái lần dựng bị bỏ để lại; "tính lại cap lúc phát lại") | `layer_replay_glyph_cache_at_cap`, `…_budget_differs`, `…_random_model`, `layer_replay_moved_glyphs_uploaded_again` |
+| M39 | mốc lùi lệch một mục (như `max(order + 1)`) | `…_at_cap`, `…_budget_differs`, `…_random_model`, `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M41 | cổng cache đầy đòi thêm `atlas_full` (đổi đường không lớp) | `glyph_cache_cap_without_layers_matches_main`, `…_at_cap`, `…_budget_differs` |
+| M43 | lần phát lại bỏ qua cache glyph khi `stale` khác rỗng | `layer_replay_repeated_glyph_not_uploaded_again` (đợt đầu SỐNG, xem mục "Test") |
+| M44 | bộ xếp atlas không lùi về bản chụp | `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M45 | `stale` không xoá ở `end_replay` | `…_budget_differs`, `…_random_model` |
+| M46 | ghi sai khối: glyph cũ lấy theo khoá khác | `…_at_cap`, `…_budget_differs`, `…_random_model`, `…_moved_glyphs_uploaded_again`, `layer_replay_uploads_no_glyphs` |
+| M47 | lần phát lại bỏ cả khối chữ khi chạm trần tính cả glyph cũ ("bỏ khối khi chạm trần") | `…_at_cap`, `…_budget_differs`, `…_random_model` |
+
+Điểm vá của M12, M18, M19 đổi theo mã (móc `Squeeze` thêm dòng `cfg(test)` cạnh điểm vá), nghĩa không đổi.
+Đợt (mã engine như nhau ở mọi bản sao; các commit giữa chúng chỉ đổi test và tài liệu): M1–M15 trên `f8d5c4c`
+`MUT_SUMMARY killed=15/15`; M16–M26 trên `abaa23f` `killed=11/11`; M38, M39, M41, M43–M47 trên `abaa23f` `killed=7/8
+survived=1` (M43); M27–M34, M37, M40, M42 trên `6711aa8` `killed=11/11` (M28, M29 bị bắt khi biên dịch, E0027 tại
+`crates/macon-engine/src/gpu/draw/layer.rs:127` và `crates/macon-engine/src/gpu/path.rs:326`, đúng tệp bị đột biến:
+mục 4 trên đầu ra thật của rustc); M43 trên `6711aa8` (test "AAg") vẫn `survived=1`; M43 trên `54dec78` (HEAD cuối, test
+"A" + "Ag", cùng lượt với gate) `killed=1/1` bởi `layer_replay_repeated_glyph_not_uploaded_again`. Tổng: 45/45 đột biến
+của bộ kit bị bắt (M35, M36 đã bỏ ở fix5).
+
+### A/B I-L1
+
+Phụ lục B nguyên văn (home1, llvmpipe): A = `origin/main` `c1f5059`, B = `f8d5c4c` (mã engine bằng HEAD cuối), cả hai
+cộng bản vá thăm dò v2. Mỗi cây `3 passed`, 170 tệp; `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; bảng 82 dòng ảnh/lỗi sha256
+`9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B (như b4, fix1–fix7); `STATS82` 82 dòng
+mỗi cây, bằng nhau; ba ca biên cache glyph A = B từng byte. `REMOTE_EXIT=0`.
+
+### Gate
+
+home1, trên `54dec78` (HEAD cuối của mã; commit sau chỉ đổi tài liệu): `set -o pipefail && cargo fmt --check && cargo
+clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+--locked && cargo test --workspace --locked -- --skip offscreen_ && python3 tools/check_boundaries.py && python3
+tools/generate_codemap.py --check && python3 -m unittest discover -s tools -p "test_*.py" && python3 -m unittest
+discover -s changes/WP-LAYER -p "test_*.py" && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --test budget
+--locked -- offscreen::layer_tests gpu::layer_plan_tests glyph_cache --test-threads=1 && echo GATE_ALL_OK` (đầu ra ghi
+vào tệp, không lọc `| grep`): 39 dòng `test result: ok` (crate: 1.313 passed, 13 ignored), 0 dòng
+`FAILED`/`panicked`/`error`, `Ranh giới kiến trúc: OK`, `CODEMAP: khớp mã`, `tools` 307 OK, kit 17 OK; phần GPU nhắm
+đích 49 passed (lib) và 2 passed (`budget`), không `SKIPPED` (10 dòng `SKIPPED-CAPABILITY` của lượt workspace là rò
+scissor MSAA đã biết của llvmpipe); `GATE_ALL_OK`; `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --all` không đổi tệp nào,
+`python tools/generate_codemap.py --check` khớp.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) và job `wasm` của CI; vế bộ đếm của I-L1 theo baseline b0 (MỞ, Phụ
+lục B); hiệu năng (Phụ lục C, PM đo). Glyph màu: atlas màu do lần phát bị bỏ tạo được GIỮ (như fix1–fix7, chỉ bộ xếp của
+nó lùi), nên lần phát lại không xin lại chỗ cho atlas; đường dựng một lần từ trạng thái lúc chụp thì xin chỗ (và có thể
+bị từ chối, `over_budget`). Hai đường chỉ khác khi atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại; font thử
+không có glyph màu, chưa có test cho ca này. Mô hình ngẫu nhiên chỉ phủ glyph đơn sắc, một lớp mỗi khung, nội dung lớp
+không lồng (b4).
+
+## Nhật ký sửa layerb4-fix9
+
+Nguồn: review Codex layerb4-r9 trên PR #199 (HEAD `1650a7e`, so với `origin/main` `c1f5059`): không còn mục chặn; 4 "nên
+sửa", 1 nhỏ. Thiết kế fix8 (lùi cache glyph về bản chụp theo `TextMark`) đã qua r9 và không đổi. Vòng này chỉ đổi test,
+tài liệu, bộ kit Python và một comment: `git diff 1650a7e HEAD -- crates/macon-engine/src` chỉ có comment đầu
+`gpu/context/replay.rs` và test mới trong `offscreen/layer_tests.rs`; không đổi hành vi sản phẩm. Mỗi mục kiểm với mã
+thật; không mục nào bị bác bỏ.
+
+| Mục | Phát hiện | Kiểm | Sửa |
+|---|---|---|---|
+| 1 (nên sửa) | Vế bộ đếm của I-L1 theo baseline b0 **CÒN MỞ** (`WP-LAYER.md` bảng bất biến) | Đúng. Chủ dự án đã quyết (2026-12-21, bình luận PR #199 id 7916550736): chấp nhận A/B thay baseline b0 riêng cho ảnh và bộ đếm tất định, không giảm tiêu chí | Phụ lục B: "phương pháp A/B được chủ dự án chấp nhận ở I-L1" (không gọi là b0 lịch sử), điều không miễn; B.4 (mới) ghim SHA đầy đủ của A, B, adapter, bản vá, log của mọi lượt; bản vá v3 thêm `diagnostics=` cho 24 khung `short_pool_quota` (đọc được qua `Context::resource_stats` của app headless, nên lưu thêm thay vì ghi N/A); 4919a08 → 7a40155 không đổi đường render b4, fix8 thì có, nên A/B chạy lại trên head cuối (B.4): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; gỡ "CÒN MỞ" ở bảng bất biến (I-L1), hàng b4, ghi chú thực thi 11 và "Kết quả b4" |
+| 2 (nên sửa) | S20 chưa đo (Phụ lục C) | Đúng | Không đo: PM đo ở nghiệm thu, không phải việc của vòng sửa; Phụ lục C ghi chú và giữ lệnh đo (`3eac8b0`) |
+| 3 (nên sửa) | `begin_replay` lùi bộ xếp của cả atlas đơn sắc và atlas màu, test phát lại chỉ có "Ag" | Đúng: không test nào của `layer_tests` dùng glyph màu; fixture `MaconTestEmoji.ttf` đã có (`tests/text_color.rs:14`, cùng cách nạp ở `offscreen/msaa_budget_tests.rs`) | `layer_replay_color_glyphs_match_single_build` (`ec0a85d`, dưới); đột biến M48, M49 (`9d184c4`) |
+| 4 (nên sửa) | `mut_b4.py`: nhánh Windows `taskkill /T /F /PID` bỏ qua thất bại rồi chỉ `p.kill()`; cha thoát trước cháu thì cháu giữ pipe; test luôn giữ cha sống | Đúng (đọc mã; không tái hiện trên Windows: bộ kit không chạy trên máy dev) | Chỉ POSIX: bỏ nhánh Windows, từ chối chạy ngoài POSIX với thông báo rõ (`run` ném `SystemExit`, `main` trả 2); nhóm tiến trình riêng (`start_new_session=True`), quá giờ `os.killpg` cả nhóm, thu hồi cha, kiểm nhóm đã hết (`group_gone`, còn thì ghi chú vào đầu ra), đóng pipe bỏ dở (`50e05b2`, `688a76e`) |
+| 5 (nhỏ) | Mô tả chung loại "giữ" ở đầu `gpu/context/replay.rs` nói cache đã nạp được giữ, khác rollback cache glyph | Đúng | Chỉ comment: tập mục cache glyph và bộ xếp hai atlas thuộc loại "khôi phục"; cache glyph chỉ giữ texture, texel đã ghi và atlas màu đã tạo (`16f1790`) |
+
+### Test glyph màu
+
+`layer_replay_color_glyphs_match_single_build` (`offscreen/layer_tests.rs`): font emoji CBDT, lớp `o = 0,5` chứa rect và
+😀 cỡ 16 dp. Mỗi dòng phát lại (L9, L8, L10, móc như `REPLAY_MODES`) so với oracle độc lập là dòng một lần dựng (L7 cho
+L9, L5 cho L8 và L10) trên bộ vẽ mới cùng lịch sử, như `layer_replay_glyph_cache_budget_differs`: ảnh hoặc lỗi từng byte,
+mọi trường `Diagnostics` (glyph bỏ, `over_budget`, `effects_skipped`, …), số mục cache glyph, byte tải ở lần phát đầu;
+mọi lần phát lại tải 0 byte (glyph màu mà lần dựng bị bỏ đã nạp được cấp lại đúng chỗ cũ); sau khung `stale` rỗng. Tiền
+đề kiểm ở oracle: emoji vẽ được (hơn 20 pixel vàng, 0 glyph bỏ) hay bị bỏ (glyph bỏ và `over_budget` khác 0). Ca:
+
+- atlas màu do chính lần dựng bị bỏ tạo (không có lúc chụp: bộ xếp màu của lần phát lại về rỗng), hai khung (khung sau
+  cache ấm: mọi lần phát 0 byte);
+- atlas màu có sẵn lúc chụp (khung khởi động vẽ thẳng 👍, 😀 mới: bộ xếp màu về bản chụp), hai khung;
+- chẩn đoán ngân sách: atlas màu không vừa ngân sách GPU ở mọi lần phát (phần giữ + 1 MiB): emoji bị bỏ, `Diagnostics`
+  như dòng một lần dựng (phần của lần dựng bị bỏ không cộng), không byte nào tải;
+- L8 thật, không móc ở dòng: ngân sách GPU = phần giữ + atlas màu + `bytes(V)` − 1. Lần dựng đầu tạo atlas màu (vừa:
+  target lớp chưa giữ khi dựng nội dung), lần kiểm sau dựng thiếu chỗ cho target vì atlas đã giữ, lớp lùi và phát lại
+  vào cha với atlas có sẵn; oracle L5 từ cùng trạng thái lúc chụp (chưa có atlas màu: xin chỗ khi vẽ vào cha, vừa).
+
+Ca "atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại" (ghi chú "Chưa kiểm" của fix8) không dựng được trong một
+khung, suy ra từ mã: target lớp chưa được giữ khi dựng nội dung (`Gpu::layer_content` chỉ cộng `pending_instance`), nên
+phần GPU của phép xin chỗ atlas màu thấy cùng phần giữ ở mọi lần phát của lớp; phần instance của nó là nhu cầu của chính
+glyph, đã được nhận ngay trước đó (`TextRenderer::queue_text`). Ca gần nhất dựng được là ca L8 thật ở trên (atlas do lần
+dựng đầu tạo làm chính lớp lùi). Ngân sách đổi giữa hai khung thì mỗi khung chụp lại, không có phát lại qua khung.
+
+Đỏ trước: test xanh ngay trên mã hiện tại (home1, llvmpipe, `MACON_REQUIRE_GPU=1`, `cargo test -p macon-engine --lib
+--locked -- offscreen::layer_tests::layer_replay_color --test-threads=1`: `1 passed`, không `SKIPPED`), tức hành vi hiện
+tại khớp oracle; chứng minh test bắt lỗi bằng đột biến:
+
+| # | Đột biến (`gpu/text_render.rs`, `begin_replay`) | Test đỏ |
+|---|---|---|
+| M48 | bộ xếp atlas màu không lùi về bản chụp (glyph màu được cấp chỗ mới, tải lại) | `layer_replay_color_glyphs_match_single_build` |
+| M49 | atlas màu tạo sau lúc chụp: bộ xếp màu không về rỗng (giữ chỗ của lần dựng bị bỏ) | `layer_replay_color_glyphs_match_single_build` |
+
+Bộ kit (`python3 -u changes/WP-LAYER/mut_b4.py . M48,M49`, home1, bản sao `688a76e`): baseline 44 passed (lib) và 1
+passed (`budget`); `MUT_SUMMARY killed=2/2 survived=0 compile_error=0 invalid=0 timeout=0`, `REMOTE_EXIT=0`. Chỉ chạy
+đột biến của phần test mới (không chạy lại 45 đột biến cũ: mã sản phẩm không đổi). Tổng bộ kit: 47 đột biến (M35, M36
+đã bỏ ở fix5).
+
+### Bộ kit chỉ POSIX
+
+Test (`test_mut_b4.py`, lớp `Timeout` chỉ chạy trên POSIX, lớp `NotPosix` chạy mọi nơi): ca quá hạn khi cha còn sống
+(`test_run_kills_tree_holding_pipe`: cháu chết, nhóm hết, trả về xa dưới `timeout + DRAIN_S`); cha thoát trước cháu, cháu
+giữ pipe (`test_run_reaps_grandchild_after_parent_exits`: cháu bị thu hồi, nhóm hết); hoàn tất bình thường
+(`test_run_within_timeout`: con ở nhóm riêng, mã thoát và test đỏ đọc đúng, nhóm hết); cháu thoát khỏi nhóm giả lập
+(`test_run_bounded_when_pipe_stays_held`: có hạn, TIMEOUT, ghi chú nhóm còn tiến trình); từ chối ngoài POSIX
+(`NotPosix`). home1: 20 test OK. Đột biến thủ công của công cụ (kịch bản tạm, không commit; mỗi đột biến sửa
+`mut_b4.py` rồi chạy `python3 -m unittest test_mut_b4`, rồi trả tệp):
+
+| # | Đột biến | Test đỏ |
+|---|---|---|
+| T1 | bỏ `killpg` (`kill_group` gọi `p.kill()`) | `test_run_kills_tree_holding_pipe` (65 s, cháu giữ pipe), `test_run_reaps_grandchild_after_parent_exits` (cháu còn sống) |
+| T2 | bỏ `start_new_session` (con cùng nhóm với bộ chạy) | `test_run_kills_after_timeout`, `test_run_kills_tree_holding_pipe`, `test_run_reaps_grandchild_after_parent_exits`, `test_run_within_timeout` (con không ở nhóm riêng), `test_run_bounded_when_pipe_stays_held` |
+
+Kết quả: `TOOLMUT T1 KILLED`, `TOOLMUT T2 KILLED`, tệp trả về nguyên trạng (`TOOLMUT restored`), `REMOTE_EXIT=0` (log
+`<pm>/macon-engine/results/layerb4-fix9-run2.log`; lượt `run1` cùng nội dung bị dừng giữa chừng vì hạn 600 s của lệnh
+nền cục bộ, không phải lỗi).
+
+### A/B I-L1
+
+Phụ lục B nguyên văn với bản vá v3 (home1, `llvmpipe (LLVM 15.0.7, 256 bits)`, Mesa 23.2.1): A = `origin/main`
+`c1f50598716864b9f7f8059ede523c1d263c626a`, B = `3eac8b0f37b9495aa0bb27bff4524d1afff3de1d` (mã engine bằng HEAD cuối;
+commit sau chỉ đổi tài liệu này). Mỗi cây `3 passed`, 170 tệp; `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`; bảng 82 dòng ảnh/lỗi
+sha256 `9a148d92a60133a3280c4d510d5e026a1e86a9bcc4f19be436088b4d8a5b2906` ở cả A và B (như b4, fix1–fix8); `STATS82` 82
+dòng mỗi cây, bằng nhau; 24 khung `short_pool_quota` nay có `diagnostics=` (đọc qua `Context::resource_stats`), bằng
+nhau giữa A và B; ba ca biên cache glyph A = B từng byte; bảng 170 dòng của B sha256
+`f4e0a35dade75a1b1ee2ea820619c3fb9808839ef4fa0e03c2518654b9af6704`; `REMOTE_EXIT=0`. Log
+`<pm>/macon-engine/results/layerb4-fix9-ab.log`.
+
+### Gate
+
+Gate đủ (diff có `.rs`) chạy trên commit cuối của vòng này, sau commit tài liệu này; kết quả nguyên văn ở báo cáo cho PM
+(log `<pm>/macon-engine/results/layerb4-fix9-gate.log`), không ghi trước vào đây.
+
+**Chưa kiểm:** cổng GPU Windows (job `gpu`, WARP) và job `wasm` của CI; hiệu năng S20 (Phụ lục C, PM đo ở nghiệm thu);
+nhánh Windows của bộ kit đã bỏ (không còn gì để kiểm); ca "atlas màu vừa ở lần dựng đầu mà không vừa ở lần phát lại"
+chỉ được lập luận là không dựng được (trên), không có test.
+
+## Nhật ký sửa layerb4-n1fix (2026-12-22)
+
+Lý do: N-1 (7.1) KHÔNG ĐẠT ở `46710cb` (`<pm>/macon-engine/results/layerb4-s20b-report.md` mục 1): `encode` +3,16 %
+(`direct`) và +4,31 % (`s0`), khoảng 3,5 µs mỗi khung; `render` đạt. Phán quyết ngoài repo
+(`opus-decisions-2026-12-22.md` 1b): tìm và sửa trước, đo lại, giữ trần +2 %.
+
+### Chẩn đoán: số lệnh máy
+
+home1 chặn `perf_event` (`perf_event_paranoid` = 4) và không có `perf`, `valgrind`. Bộ đếm tạm (không commit,
+`<pm>/tmp/layerb4-n1fix/diag/`) chạy từng lệnh bằng `ptrace` trên luồng gọi `draw_frame`, một khung sau 20 khung khởi
+động, và quy từng lệnh về hàm. Cảnh: 0, 400, 1.600, 6.400 hình, S20-thẳng, 20 dòng chữ; cả bản release không `cfg(test)`
+(example) lẫn bản test release (bản mà N-1 đo). Bảng: lệnh trong mã của crate mỗi hình ở pha dựng, cảnh 6.400 hình
+(gồm `ceilf`, `floorf`; không gồm libc, phần này đổi theo bố trí heap vì `realloc` chép).
+
+| Cây | release | bản test |
+|---|---:|---:|
+| `main` `9eae74a` | 751,3 | 768,3 |
+| nhánh trước khi sửa `5ec2551` | 771,3 | 810,3 |
+| nhánh sau khi sửa (`9b65eac`) | 751,3 | 757,3 |
+
+- **Không có chi phí cố định:** khung 0 hình 348 so 339 lệnh ở pha dựng (`other` như nhau).
+- **+20 lệnh mỗi hình ở cả hai bản.** Tắt từng nghi phạm (bản release): `paint_place()` tính trước khi biết có paint 6;
+  `place_rect`, bản sao quad và `local` 10; kiểm `in_layer` 3; kiểm `tracks_ink` 2.
+- **Thêm ~22 lệnh chỉ ở bản test:** `damage::quad_box` không còn được nhúng vào `add_list`. Bản release vẫn nhúng, nên
+  N-1 đo trên bản test đã phóng to phần chậm của bản phát hành.
+- **Bác bỏ:** "`add_list` phình vì nhánh lớp". Bỏ nhánh `add_layer` làm `add_list` nhiều hơn 8 lệnh mỗi hình.
+- Quy số lệnh ra µs là suy luận, chưa đo; phép đo N-1 dưới đây mới kết luận.
+
+### Sửa (`9b65eac`)
+
+- `Gpu::add_rect_shape::<IN_LAYER>`: gốc, hệ số và scissor của lớp chỉ có trong bản `true`; chỗ đặt gradient chỉ tính khi
+  hình có paint. `add_list` đọc `in_layer` một lần. Bất biến "ngoài nội dung lớp mọi trường lớp ở mặc định"
+  (`LayerBuild::is_plain`) có `debug_assert` ở `add_list`.
+- `#[inline]` cho `damage::quad_box`.
+- Không đổi hành vi, golden hay API công khai. Đã thử, không dùng: tham số hằng cho cả `add_list` (bớt thêm 5–8 lệnh mỗi
+  hình, nhân đôi một hàm lớn).
+- Bộ kit thêm M50, M51 (hình đặc trong nội dung lớp đi đường ngoài lớp; mực của nó không ghi): 49 đột biến.
+
+### Đăng ký bổ sung cho N-1 (ghi TRƯỚC khi có số đo nào của cây đã sửa)
+
+- Cây: A, A' = `origin/main` `4214f362f3b6683671263cac02af2f1eb62b4bcc`; B = `2dc7ebb7d6c6984687be6908cdda62653394b02b`
+  (đã gộp `main` đó). Commit sau B trên nhánh chỉ đổi tài liệu.
+- Bộ đo, cảnh, lịch 24 vòng, `NOISE`, `LOAD`, "đủ phân giải", ba kết luận và **trần +2 % không đổi**: `PLAN.md` của
+  layerb4-s20 nguyên văn. SHA-256: `run.sh` `c109e2df…f5ef`, `parse.py` `4044b6bd…af57`, `s20_measure.rs`
+  `8c1c76be…979c`, `PLAN.md` `c357aee4…c8df`. Chỉ `prepare.sh` đổi hai SHA. Test của parser 9/9.
+- Hai lượt độc quyền mới, `n1-4` và `n1-5`; không gộp với lượt cũ. Lượt có ít hơn 8 vòng `tải_ngoài` < 1,0 được bù bằng
+  đúng một lượt (tiêu chí chỉ dùng tải); lượt parser từ chối hoặc tiến trình lỗi thì chạy lại. Mọi lượt đều báo cáo.
+- Bản đo vẫn là bản test release như lần trước, để so được. Bản release không `cfg(test)` chỉ có bằng chứng số lệnh ở trên.
+- Không đo lại N-2, N-5. KHÔNG ĐẠT hay CHƯA ĐỦ DỮ LIỆU: dừng, báo số; ngoại lệ do chủ dự án quyết.
+
+### Kết quả N-1 (`n1-4`, `n1-5`, home1, độc quyền): KHÔNG ĐẠT
+
+Parser đăng ký, hai lượt hợp lệ (21/24 và 16/24 vòng dưới ngưỡng tải, không cần lượt bù). Chênh = HEAD so `main`, trung
+vị các vòng sạch.
+
+| Số đo | `n1-4` | `n1-5` | Kết luận (+2 %) |
+|---|---:|---:|---|
+| `direct:render` | +0,31 % | +0,23 % | ĐẠT |
+| `direct:encode` | **+6,94 %** | **+7,19 %** | **KHÔNG ĐẠT** |
+| `s0:render` | +0,81 % | +0,67 % | ĐẠT |
+| `s0:encode` | **+5,05 %** | **+5,73 %** | **KHÔNG ĐẠT** |
+
+- Tuyệt đối: khoảng +8 µs (`direct`, 115 → 123) và +4 tới +5 µs (`s0`, 83 → 87) mỗi khung. Phân tích thăm dò sau kết
+  quả: chênh gần như nhau ở p1, p10, p50, nên là chênh có hệ thống, không phải khung lẻ.
+- **Giả thuyết "số lệnh user mỗi hình là nguyên nhân" bị bác bỏ:** mã crate mỗi hình đã bằng hoặc ít hơn `main` mà
+  `encode` vẫn chậm hơn. Bản sửa bỏ được phần lệnh thừa, không sửa được N-1. Chênh lớn hơn lần đo ở `46710cb`; chưa biết
+  do bản sửa, do `main` mới hay do bố trí nhị phân (hai lần đo khác cả hai cây).
+- Bộ đếm không thấy thời gian trong nhân (page fault khi `Vec` lớn dần rồi trả lại) và IPC (bố trí mã, cache). Ở bản
+  test, cảnh S20-thẳng, một khung của HEAD chép thêm ~34 KB trong libc so với `main` (`realloc` chép thay vì nới tại chỗ);
+  cảnh `s0` không có chênh này. Các hướng này chưa kiểm.
+- Dừng sau một vòng sửa. N-1 còn mở; ngoại lệ hay vòng tiếp theo do chủ dự án quyết.
+
+A/B I-L1 (Phụ lục B, bản vá v3): A = `4214f36`, B = `2dc7ebb`: `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng
+`9a148d92…5b2906` ở cả hai. Gate đủ trên `2dc7ebb` đạt. Đột biến M3, M50, M51: 3/3 KILLED (46 đột biến còn lại không chạy
+lại; mọi neo vẫn khớp đúng một chỗ).
+
+## Nhật ký layer-n1 (2026-12-23)
+
+### Gộp `origin/main`
+
+Bốn lần gộp (`d126944e`, `6e3404fb`, `22882454`, `28813fb2`; main tới `1badfca7`). Chỗ cần quyết định, không chỉ ghép chữ:
+
+- `Gpu::add_rect_shape`: giữ tham số `IN_LAYER` của nhánh và phép bỏ hình rỗng của main; hình rỗng trong lớp trả `None` nên
+  không góp mực.
+- `Primitive::Image` (WP-IMG i2) trong nội dung lớp: `Nesting::draws` cho vẽ; `Gpu::add_image` dời quad theo gốc target, nhân
+  hệ số lùi vào opacity, kẹp scissor vào target và ghi mực. `ImageState` thuộc loại "Giữ" ở `gpu/context/replay.rs`.
+  Test `layer_images_match_direct` so cả ba đường (làm phẳng, target, lùi trước và sau dựng); đột biến M52–M55.
+- `layers_not_drawn` và test của nó bỏ hẳn (b4 đã vẽ lớp).
+- Damage theo texture (WP-IMG i3): ảnh trong nội dung lớp báo hộp của **chính ảnh** (`ImageArea::Own`), vì mực ở toạ độ khung
+  và lớp ghép 1:1, không hiệu ứng. Lần phát lại báo lại đúng hộp đó, phép so khử trùng. Khi lớp có blur (WP-BLUR bl5), mực lan
+  ra ngoài hộp ảnh: vùng này **phải** đổi thành `Out(L)`. Test `layer_image_texture_damage_is_the_image_box` (L4, L5, L7,
+  L8, L9, trong và ngoài segment); đột biến M56.
+- `Gpu::earlier` (phục hồi GPU) thuộc loại "Giữ", `FrameWork::resource_damage_rects` thuộc loại "Khôi phục" ở
+  `gpu/context/replay.rs`.
+
+### N-1: chẩn đoán thêm
+
+Cảnh `r400` = `s0`, `direct` = S20-thẳng. Lượt thăm dò `d1` (home1, độc quyền, 3 vòng × 40 khung, **không** phải số nghiệm
+thu), nhị phân release không `cfg(test)`:
+
+| So với main | `direct` encode | `r400` encode |
+|---|---:|---:|
+| nhánh đã gộp, chưa sửa | −7,4 % (−11,0..+1,8) | −3,9 % (−39,0..−1,2) |
+| main + giữ `Vec` | −6,8 % (−11,8..−3,0) | −10,9 % (−33,6..−1,3) |
+| nhánh + giữ `Vec` | −14,3 % (−19,5..−8,0) | −9,7 % (−39,0..−9,5) |
+
+- **Bác bỏ: page fault do glibc trả heap** (hướng để ngỏ ở layerb4-n1fix): trung vị 0 page fault mỗi khung ở mọi biến thể,
+  và tắt việc trả heap (`MALLOC_TRIM_THRESHOLD_`, `MALLOC_TOP_PAD_`) không đổi thứ tự.
+- Ba lượt N-1 trước (`n1-2`…`n1-5`) đo bản **test** release. Lượt thăm dò gợi ý phần chậm không có ở bản phát hành; phép đo
+  đăng ký dưới đây đo cả hai loại nhị phân.
+
+### Sửa (`f15b25db`)
+
+Lớp chính của mỗi khung cấp phát lại `Vec` byte hình, byte glyph và danh sách lượt từ rỗng. `BuildSpare` (`gpu/batch.rs`) giữ
+dung lượng của chúng giữa các khung, tối đa 256 KiB mỗi `Vec`; nội dung luôn rỗng nên không đổi ngân sách hay ảnh. Đây là tối ưu
+**chung** cho mọi khung, không phải bỏ một khoản mà lớp thêm vào: main cũng sẽ nhanh lên nếu có nó. Test:
+`build_spare_keeps_the_largest_empty_buffer_within_the_cap`, `reused_instance_buffers_do_not_change_the_image`.
+
+### Phép đo đăng ký (home1, độc quyền)
+
+Kế hoạch, bộ đo và log thô: `<pm>/macon-engine/results/layer-n1/` (`PLAN.md`, phụ lục 1 và 2 ghi trước số đo của mỗi đợt). Quy tắc và trần
++2 % không đổi: 24 vòng, vòng sạch, đủ phân giải, **hai lượt mỗi loại nhị phân**. A = `main`, B = nhánh, C = nhánh bỏ riêng
+`f15b25db`. Chênh so `main`, trung vị các vòng sạch; "IQR" là của B.
+
+| Lượt | Cây (`main` / nhánh) | Số đo | B | IQR | C |
+|---|---|---|---:|---|---:|
+| `test-1` | `1badfca7` / `28813fb2` | `direct` encode | −9,19 % (118,8 → 108,0 µs) | −9,82..−8,54 | −1,43 % |
+| | | `s0` encode | −9,11 % (88,5 → 80,4 µs) | −10,19..−8,30 | −3,81 % |
+| | | `direct` / `s0` render | +0,53 % / −0,21 % | | −0,11 % / −0,06 % |
+| `exe-2` | như trên | `direct` encode | −13,75 % (121,5 → 105,2 µs) | −14,90..−12,66 | −8,30 % |
+| | | `s0` encode | −9,97 % (87,2 → 78,7 µs) | −10,48..−9,51 | −7,33 % |
+| | | `direct` / `s0` render | −0,97 % / −0,41 % | | −0,36 % / −0,24 % |
+| `exe-1` | `f97f5a7c` / `6e3404fb` | `direct` encode | −16,37 % | −16,84..−15,95 | −7,17 % |
+| | | `s0` encode (6 vòng sạch, không đủ phân giải) | −11,28 % | −15,02..−9,37 | −6,93 % |
+
+`test-1` và `exe-2` đủ phân giải ở cả bốn số đo. `exe-1` là lượt trước khi đổi số khung và đổi cây, báo riêng, không gộp.
+
+**Kết luận: CHƯA ĐỦ LƯỢT.** `test-2` bị kết thúc từ ngoài giữa chừng (SIGTERM, các phép đo trên home1 đang được hoãn), `exe-3` chưa
+chạy. Phần dở của `test-2` không được phân tích. Một lượt `test-1` trước đó cũng dừng khi chưa có số nào. Để kết luận theo đăng
+ký, cần một lượt `test` và một lượt `exe` nữa trên đúng hai cây này.
+
+- Khoản +5..+7 % của `2dc7ebb` không còn thấy ở C, tức **trước** khi tính bản sửa `BuildSpare`. Chưa biết phần nào làm nó mất: hai
+  phía đều đã đổi nhiều qua các lần gộp, và bố trí nhị phân cũng khác. Không quy công này cho bản sửa.
+- `BuildSpare` bớt thêm khoảng 3 tới 8 điểm phần trăm (B so C), và là tối ưu chung (trên).
+- Bản test cho chênh nhỏ hơn bản phát hành ở C (−1,4 % so −8,3 % ở `direct`), khớp với nhận xét ở layerb4-n1fix rằng bản test
+  phóng to phần chậm của nhánh.
+
+Bộ kit thêm M52–M56, tổng 54 đột biến. M11, M15, M52–M55 (trước lần gộp cuối) và M50, M54, M56 (trên cây đã gộp) đều bị bắt; các
+đột biến còn lại không chạy lại.

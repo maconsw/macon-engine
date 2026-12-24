@@ -3,8 +3,8 @@
 //!
 //! - `plan_tree_matches_model`: 10.000 cây lớp ngẫu nhiên (độ sâu lớp ≤ 8, ≤ 24 lớp, xen `Clip` chữ nhật và bo góc, `Segment`,
 //!   `Viewport`, opacity gồm 0 và 1, hình gồm rect lưới, lệch lưới và bo góc). **Bộ dựng** đi list bằng các hàm của
-//!   engine (`content_bounds`, `layer_shape_box`, `decide`, `FramePlan::tree`, `FramePlan::validate`) như bộ vẽ b4 sẽ
-//!   làm; **mô hình** viết riêng, không gọi `FramePlan`, `Lifetimes`, `content_bounds` hay `decide`, tính trực tiếp
+//!   engine (`content_bounds` với `Nesting::Full`, `layer_shape_box`, `decide`, `FramePlan::tree`,
+//!   `FramePlan::validate`) như bộ vẽ V1 sẽ làm khi lồng vẽ được (b6; b4 vẽ một tầng); **mô hình** viết riêng, không gọi `FramePlan`, `Lifetimes`, `content_bounds` hay `decide`, tính trực tiếp
 //!   từ list: dãy target hậu tố (loại, cỡ), số pass, đỉnh byte (đời sống từ pass ghi tới pass đọc của cha) và phân
 //!   hoạch đếm 3.13. Bộ dựng và mô hình chỉ chung **dữ kiện** của list: mực tràn biên được mô phỏng bằng số pixel
 //!   `ext` mã hoá trong kênh lục của màu rect (như chữ có mực ngoài ước lượng, để đi D-L L9/L10), và từ chối ngân sách
@@ -12,7 +12,9 @@
 //!   thật nên không nói gì về `targets_created` (I-L6b).
 //! - `content_bounds_contains_ink`: mực của từng lá (độ phủ của hình, quad bóng ngoài, đỉnh lưới path, quad glyph
 //!   đã rasterize bằng phông của repo, quad viewport), cắt theo clip của lá, nằm trong `E_p` (lá đã chứng minh) hoặc
-//!   `E_t` (chữ); cờ chữ đúng; list chỉ có hình và viewport cho biên bằng đúng hộp bao của mực.
+//!   `E_t` (chữ); cờ chữ đúng; list chỉ có hình và viewport cho biên bằng đúng hộp bao của mực. Mỗi ca chạy hai quy
+//!   tắc lồng: V1 đầy đủ (`Nesting::Full`) và quy tắc của bộ vẽ b4 (`DRAW_NESTING`, một tầng: oracle không vẽ viewport
+//!   hay lớp lồng, nên biên chặt bắt mọi phần biên của nội dung lồng bị bỏ).
 //! - `content_bounds_cost_report` (2.3, N-5): đo lượt biên trên S20 (7.2), in µs mỗi lớp và mỗi lá; khẳng định `E` của
 //!   mỗi lớp là ô 600 × 450 px và đỉnh của 20 target anh em là 21.600.000 B (N-4, A.2).
 
@@ -29,7 +31,7 @@ use crate::text::{Span, TextStyle, TextSystem};
 
 use super::clip::PixelRect;
 use super::clip::rounded::clip_px;
-use super::layer_bounds::{content_bounds, layer_shape_box};
+use super::layer_bounds::{DRAW_NESTING, Nesting, content_bounds, layer_shape_box};
 use super::layer_decide::{Ink, LayerFacts, OpacityClass, Step, decide};
 use super::plan::{FramePlan, LayerIndex, NodeKind, PassGroup, PlanEnv, PlanPath, TreeNode};
 use super::target::viewport_placement;
@@ -438,7 +440,14 @@ impl Driver {
         let bounds = if opacity == OpacityClass::Zero {
             Default::default()
         } else {
-            content_bounds(layer.content(), self.scale, clip, None)
+            content_bounds(
+                layer.content(),
+                self.scale,
+                clip,
+                None,
+                UNLIMITED,
+                Nesting::Full,
+            )
         };
         let mut facts = LayerFacts {
             bounds,
@@ -1111,7 +1120,93 @@ fn test_text_system() -> TextSystem {
     TextSystem::with_font_data(font).expect("phông của repo")
 }
 
-/// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có chữ có glyph không.
+/// Chỗ không giới hạn cho chữ của lượt biên (ngân sách mặc định): không cắt chữ.
+const UNLIMITED: (u64, u64) = (u64::MAX, u64::MAX);
+
+/// Lượt biên cắt chữ theo `room` bằng cùng hàm với đường vẽ (`text_render::budget_cut`, Codex r3): 100 "W" với chỗ
+/// CPU đủ đúng 5 instance cho đúng biên của 5 "W" (biên theo phần đầu được vẽ), hẹp hơn biên của cả chuỗi; chỗ GPU
+/// thiếu cũng cắt (instance phải vừa cả hai); chỗ đủ cả chuỗi không đổi biên.
+#[test]
+fn content_bounds_cut_text_to_room() {
+    let mut system = test_text_system();
+    let d = PixelBox::full((4096, 64)).expect("đích");
+    let list = |n: usize| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 8.0),
+            "W".repeat(n),
+            Color::BLACK,
+            TextStyle::new(16.0),
+        ));
+        list
+    };
+    let quad = crate::resource::BYTES_PER_QUAD as u64;
+    let mut bounds = |n: usize, room: (u64, u64)| {
+        content_bounds(&list(n), 1.0, d, Some(&mut system), room, DRAW_NESTING)
+    };
+    let five = bounds(5, UNLIMITED);
+    let all = bounds(100, UNLIMITED);
+    assert!(five.has_text, "có glyph");
+    assert_ne!(five.text_estimate, all.text_estimate, "100 W rộng hơn 5 W");
+    assert_eq!(
+        bounds(100, (u64::MAX, 5 * quad)),
+        five,
+        "chỗ CPU đủ 5 instance"
+    );
+    assert_eq!(
+        bounds(100, (6 * quad - 1, u64::MAX)),
+        five,
+        "chỗ GPU đủ 5 instance"
+    );
+    assert_eq!(
+        bounds(100, (100 * quad, 100 * quad)),
+        all,
+        "chỗ đủ cả chuỗi"
+    );
+}
+
+/// Cờ chữ (Codex layerb4-r4 mục 3, layerb4-r5 mục 1): mọi chuỗi KHÔNG rỗng là chữ, có glyph hay không, bị cắt hay
+/// không, kể cả khi cỡ chữ không hợp lệ (đường vẽ cắt theo chỗ còn lại và ghi `over_budget` trước khi dàn, nên cull L3
+/// lớp chỉ chứa chuỗi đó làm lệch với vẽ thẳng). 6 ký tự xuống dòng (không glyph) rồi 3 "W": bị cắt ở 5 instance hay
+/// không; chỉ dòng trống; cỡ 0. Chuỗi rỗng: không cờ.
+#[test]
+fn content_bounds_cut_glyphless_prefix_has_text() {
+    let mut system = test_text_system();
+    let d = PixelBox::full((256, 256)).expect("đích");
+    let list = |s: &str, size: f32| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 8.0),
+            s,
+            Color::BLACK,
+            TextStyle::new(size),
+        ));
+        list
+    };
+    let quad = crate::resource::BYTES_PER_QUAD as u64;
+    let mut flag_at = |s: &str, size: f32, room: (u64, u64)| {
+        content_bounds(
+            &list(s, size),
+            1.0,
+            d,
+            Some(&mut system),
+            room,
+            DRAW_NESTING,
+        )
+        .has_text
+    };
+    assert!(flag_at("\n\n\n", 0.0, UNLIMITED), "cỡ 0");
+    assert!(!flag_at("", 16.0, UNLIMITED), "chuỗi rỗng");
+    let mut flag = |s: &str, room: (u64, u64)| flag_at(s, 16.0, room);
+    assert!(
+        flag("\n\n\n\n\n\nWWW", (u64::MAX, 5 * quad)),
+        "phần đầu không glyph, bị cắt"
+    );
+    assert!(flag("\n\n\n\n\n\nWWW", UNLIMITED), "không cắt, có glyph");
+    assert!(flag("\n\n\n\n\n\n", UNLIMITED), "chỉ dòng trống, không cắt");
+}
+
+/// Mực thật của các lá (cắt theo clip của lá): lá đã chứng minh, chữ, và có lá chữ với chuỗi không rỗng không.
 #[derive(Default)]
 struct InkOracle {
     proven: Vec<B>,
@@ -1119,6 +1214,8 @@ struct InkOracle {
     has_text: bool,
     /// List chỉ có hình không bóng và viewport (biên phải bằng đúng hộp bao của mực).
     exact: bool,
+    /// Bộ vẽ một tầng (b4, 3.1): viewport và lớp lồng không được vẽ, không có mực (viết riêng, không gọi `Nesting`).
+    one_level: bool,
 }
 
 fn pixel_box(b: B) -> Option<PixelBox> {
@@ -1129,6 +1226,7 @@ impl InkOracle {
     fn walk(&mut self, list: &DisplayList, s: f32, clip: B, system: &mut TextSystem) {
         for primitive in list.iter() {
             match primitive {
+                Primitive::Viewport(_) | Primitive::Layer(_) if self.one_level => {}
                 Primitive::Rect(r) => {
                     if let Some(b) = m_inter(m_rect(r, s), Some(clip)) {
                         self.proven.push(b);
@@ -1193,7 +1291,8 @@ impl InkOracle {
                     let origin = super::text_render::text_origin(t, s).expect("gốc hữu hạn");
                     let spans = crate::text::spans_for_draw(&t.text, &t.spans);
                     let placed = system.layout_spans(&t.text, &t.style, &spans, s);
-                    let mut any = false;
+                    // Cờ chữ: chuỗi không rỗng, có glyph hay không (`text_bounds`, layerb4-fix5).
+                    self.has_text |= !t.text.is_empty();
                     for glyph in placed.iter() {
                         let bitmap = match system.rasterize(glyph.key) {
                             crate::text::Raster::Mask(b) | crate::text::Raster::Color(b) => b,
@@ -1214,12 +1313,10 @@ impl InkOracle {
                             f64::from(q[0] + q[2]).ceil() as i64,
                             f64::from(q[1] + q[3]).ceil() as i64,
                         );
-                        any = true;
                         if let Some(b) = m_inter(Some(b), Some(clip)) {
                             self.text.push(b);
                         }
                     }
-                    self.has_text |= any;
                 }
                 Primitive::Viewport(v) => {
                     let b = m_placed(&v.rect, s);
@@ -1259,7 +1356,8 @@ fn content_bounds_contains_ink() {
     const CASES: usize = 3_000;
     let mut system = test_text_system();
     let mut rng = Rng(20_261_220_005);
-    let (mut leaves, mut texts, mut exact_cases) = (0usize, 0usize, 0usize);
+    let (mut leaves, mut texts, mut exact_cases) = (0usize, 0usize, [0usize; 2]);
+    let mut nested_differs = 0usize;
     let mut rounded = 0;
     for n in 0..CASES {
         let s = SCALES[rng.below(4) as usize];
@@ -1287,47 +1385,71 @@ fn content_bounds_contains_ink() {
                 y0 + 1 + rng.below(80) as i64,
             )
         };
-        let bounds = content_bounds(&list, s, pixel_box(k).expect("clip"), Some(&mut system));
-        let mut oracle = InkOracle {
-            exact: true,
-            ..InkOracle::default()
-        };
-        oracle.walk(&list, s, k, &mut system);
-        for b in &oracle.proven {
-            assert!(
-                contains(bounds.proven, *b),
-                "ca {n}, scale {s}: mực {b:?} ngoài E_p {:?}\n{list:#?}",
-                bounds.proven
+        let mut per_mode = Vec::new();
+        for (nesting, one_level) in [(Nesting::Full, false), (DRAW_NESTING, true)] {
+            let bounds = content_bounds(
+                &list,
+                s,
+                pixel_box(k).expect("clip"),
+                Some(&mut system),
+                UNLIMITED,
+                nesting,
             );
-        }
-        for b in &oracle.text {
-            assert!(
-                contains(bounds.text_estimate, *b),
-                "ca {n}, scale {s}: mực chữ {b:?} ngoài E_t {:?}\n{list:#?}",
-                bounds.text_estimate
+            let mut oracle = InkOracle {
+                exact: true,
+                one_level,
+                ..InkOracle::default()
+            };
+            oracle.walk(&list, s, k, &mut system);
+            for b in &oracle.proven {
+                assert!(
+                    contains(bounds.proven, *b),
+                    "ca {n}, {nesting:?}, scale {s}: mực {b:?} ngoài E_p {:?}\n{list:#?}",
+                    bounds.proven
+                );
+            }
+            for b in &oracle.text {
+                assert!(
+                    contains(bounds.text_estimate, *b),
+                    "ca {n}, {nesting:?}, scale {s}: mực chữ {b:?} ngoài E_t {:?}\n{list:#?}",
+                    bounds.text_estimate
+                );
+            }
+            assert_eq!(
+                bounds.has_text, oracle.has_text,
+                "ca {n}, {nesting:?}: cờ chữ\n{list:#?}"
             );
+            if oracle.exact {
+                // Chỉ hình không bóng và viewport: biên là đúng hộp bao của mực (không nới thừa). Một tầng: nội dung
+                // lồng không vẽ nên không góp (quy tắc chung với đường vẽ, `gpu/layer_bounds.rs`).
+                let hull = oracle
+                    .proven
+                    .iter()
+                    .fold(None, |acc, b| m_hull(acc, Some(*b)));
+                assert_eq!(
+                    bounds.proven,
+                    hull.and_then(pixel_box),
+                    "ca {n}, {nesting:?}: biên chặt"
+                );
+                assert_eq!(bounds.text_estimate, None);
+                exact_cases[usize::from(one_level)] += 1;
+            }
+            if !one_level {
+                leaves += oracle.proven.len() + oracle.text.len();
+                texts += oracle.text.len();
+            }
+            per_mode.push(bounds);
         }
-        assert_eq!(
-            bounds.has_text, oracle.has_text,
-            "ca {n}: cờ chữ\n{list:#?}"
-        );
-        if oracle.exact {
-            // Chỉ hình không bóng và viewport: biên là đúng hộp bao của mực (không nới thừa).
-            let hull = oracle
-                .proven
-                .iter()
-                .fold(None, |acc, b| m_hull(acc, Some(*b)));
-            assert_eq!(bounds.proven, hull.and_then(pixel_box), "ca {n}: biên chặt");
-            assert_eq!(bounds.text_estimate, None);
-            exact_cases += 1;
+        if per_mode[0] != per_mode[1] {
+            nested_differs += 1;
         }
-        leaves += oracle.proven.len() + oracle.text.len();
-        texts += oracle.text.len();
     }
     println!(
-        "MEASURED content_bounds_contains_ink cases={CASES} ink_boxes={leaves} glyph_boxes={texts} exact_cases={exact_cases}"
+        "MEASURED content_bounds_contains_ink cases={CASES} ink_boxes={leaves} glyph_boxes={texts} \
+         exact_cases(full, one_level)={exact_cases:?} nested_differs={nested_differs}"
     );
-    assert!(texts > 1_000 && exact_cases > 100 && rounded > 100);
+    assert!(texts > 1_000 && exact_cases[0] > 100 && exact_cases[1] > 100 && rounded > 100);
+    assert!(nested_differs > 100, "ca có nội dung lồng làm biên khác");
 }
 
 /// Bố cục S20 (7.2, A.2): 20 lớp 400 × 300 dp ở 1,5x, gốc `(220·i, 140·j)` dp; mỗi lớp `o = 0,9`, 30 hình (nền phủ
@@ -1365,7 +1487,14 @@ fn content_bounds_cost_report() {
     // `E` của mỗi lớp là ô của nó (lề chữ nằm trong ô), nên `V` = ô = 600 × 450 px (7.2).
     let mut cells = Vec::new();
     for layer in &layers {
-        let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system));
+        let bounds = content_bounds(
+            layer.content(),
+            SCALE,
+            d,
+            Some(&mut system),
+            UNLIMITED,
+            DRAW_NESTING,
+        );
         let facts = LayerFacts {
             bounds,
             ink: Ink::NotBuilt,
@@ -1446,7 +1575,14 @@ fn content_bounds_cost_report() {
     for _ in 0..=ROUNDS {
         let started = std::time::Instant::now();
         for layer in &layers {
-            let bounds = content_bounds(layer.content(), SCALE, d, Some(&mut system));
+            let bounds = content_bounds(
+                layer.content(),
+                SCALE,
+                d,
+                Some(&mut system),
+                UNLIMITED,
+                DRAW_NESTING,
+            );
             std::hint::black_box(bounds);
         }
         samples.push(started.elapsed().as_nanos() as f64 / 1000.0);

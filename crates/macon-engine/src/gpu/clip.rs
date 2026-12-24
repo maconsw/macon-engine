@@ -128,6 +128,25 @@ impl PixelRect {
         Self { x0, y0, x1, y1 }
     }
 
+    /// Vùng của biên `b` (WP-LAYER 3.6: scissor trong target lớp); `None` cho vùng rỗng `[0, 0) × [0, 0)`, scissor
+    /// cỡ 0 (lệnh không vẽ pixel nào).
+    pub(crate) fn from_box(b: Option<crate::damage::PixelBox>) -> Self {
+        b.map_or(
+            Self {
+                x0: 0,
+                y0: 0,
+                x1: 0,
+                y1: 0,
+            },
+            |b| Self {
+                x0: b.x0,
+                y0: b.y0,
+                x1: b.x1,
+                y1: b.y1,
+            },
+        )
+    }
+
     /// Cùng vùng dưới dạng biên damage (`damage::PixelBox`); đích cỡ 0 cho hình rỗng, giao với nó là `None`.
     pub(crate) fn pixel_box(self) -> crate::damage::PixelBox {
         crate::damage::PixelBox {
@@ -191,7 +210,7 @@ mod tests {
         use crate::damage::PixelBox;
         use crate::display_list::{ClipGroup, ClipShape, DisplayList, RectPrimitive};
         use crate::geometry::{Color, Point, Size};
-        use crate::gpu::layer_bounds::content_bounds;
+        use crate::gpu::layer_bounds::{Nesting, content_bounds};
         let at = |x, y, w, h| Rect::new(Point::new(x, y), Size::new(w, h));
         let mut content = DisplayList::new();
         content.push_rect(RectPrimitive::new(
@@ -201,7 +220,8 @@ mod tests {
         let shape = ClipShape::rounded_rect(at(10.6, 4.4, 20.2, 8.7), 3.0);
         let mut list = DisplayList::new();
         list.push_clip(ClipGroup::new(shape, content).expect("clip"));
-        let bounds = content_bounds(&list, 1.0, PixelBox::EVERYTHING, None);
+        let room = (u64::MAX, u64::MAX);
+        let bounds = content_bounds(&list, 1.0, PixelBox::EVERYTHING, None, room, Nesting::Full);
         assert_eq!(bounds.proven, PixelBox::new(10, 4, 31, 14));
     }
 

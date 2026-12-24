@@ -28,9 +28,9 @@
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
 //!   attachment lỗi.
-//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp
-//!   (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế
-//!   hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
+//!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
+//!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -119,12 +119,14 @@ pub(crate) use admit::probe as admit_probe;
 pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
-pub(crate) use draw::{PlanFault, set_test_blit_tint};
+pub(crate) use draw::{LayerCheck, LayerDenial, PlanFault, layer_hooks, set_test_blit_tint};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
     presented_attempt_outcome, surface_attempt_outcome, surface_failure_outcome,
 };
+#[cfg(test)]
+pub(crate) use layer_decide::Row as LayerRow;
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -133,7 +135,9 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 pub(crate) use paint::PaintFallback;
 pub(crate) use path::FRAME_TESSELLATION_UNITS;
 #[cfg(test)]
-pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, write_mesh};
+pub(crate) use path::{
+    MAX_CHAIN_RESTARTS, PathCounters, RedrawValve, effective_tolerance, write_mesh,
+};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};

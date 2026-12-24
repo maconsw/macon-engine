@@ -12,7 +12,7 @@ use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
 use crate::text::TextSystem;
-use crate::text::{PlacedGlyph, Raster};
+use crate::text::{GlyphBitmap, PlacedGlyph, Raster};
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
 const ATLAS_SIZE: u32 = 2048;
@@ -24,6 +24,7 @@ const COLOR_ATLAS_SIZE: u32 = 1024;
 /// Byte của atlas màu khi đã được tạo.
 pub(crate) const COLOR_ATLAS_BYTES: u64 = COLOR_ATLAS_SIZE as u64 * COLOR_ATLAS_SIZE as u64 * 4;
 
+#[derive(Debug, Clone)]
 struct Shelf {
     y: u32,
     height: u32,
@@ -31,6 +32,7 @@ struct Shelf {
 }
 
 /// Bộ xếp hình chữ nhật theo kệ ngang.
+#[derive(Debug, Clone)]
 pub(crate) struct ShelfPacker {
     size: u32,
     shelves: Vec<Shelf>,
@@ -125,6 +127,17 @@ pub(super) fn text_origin(text: &TextPrimitive, scale: f32) -> Option<(i32, i32)
     ))
 }
 
+/// Cắt chữ theo chỗ, TRƯỚC khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB): mỗi glyph tối đa một instance, nên không
+/// cần dàn nhiều ký tự hơn số instance còn ghi được trong chỗ `(gpu, cpu)` byte (instance phải vừa CẢ hai). Trả số ký tự
+/// vừa chỗ và byte cắt `text` sau chừng ấy ký tự (ranh giới ký tự; `None` khi cả chuỗi vừa). Dùng chung cho đường vẽ
+/// ([`TextRenderer::queue_text`], chỗ của phiên nhận chỗ) và lượt tính biên của lớp (`gpu/layer_bounds.rs`, chỗ tối đa
+/// của ngân sách), để lượt biên không dàn phần chữ mà đường vẽ không bao giờ dàn.
+pub(super) fn budget_cut(text: &str, (room_gpu, room_cpu): (u64, u64)) -> (usize, Option<usize>) {
+    let fits =
+        usize::try_from(room_gpu.min(room_cpu) / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
+    (fits, text.char_indices().nth(fits).map(|(cut, _)| cut))
+}
+
 /// Quad `[x, y, rộng, cao]` (pixel vật lý) của một glyph: gốc chữ + vị trí bút + lệch của ảnh glyph
 /// (`left`, `top`, cỡ ảnh). Một định nghĩa cho cả instance ghi lên GPU lẫn biên damage.
 pub(super) fn glyph_quad(
@@ -139,6 +152,56 @@ pub(super) fn glyph_quad(
         width as f32,
         height as f32,
     ]
+}
+
+/// Chỗ đặt glyph trong target đang dựng (WP-LAYER 3.6, 3.10): gốc pixel nguyên `origin` của target trong toạ độ khung
+/// (target lớp; `(0, 0)` ở gốc và viewport) và hệ số `alpha` nhân vào alpha của màu glyph (lớp lùi; 1 ở nơi khác).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GlyphPlace {
+    pub(crate) origin: (i32, i32),
+    pub(crate) alpha: f32,
+}
+
+impl GlyphPlace {
+    /// Quad (toạ độ khung) dời về toạ độ target và màu (Linear, alpha thẳng) nhân hệ số. Gốc 0 và hệ số 1 không tính
+    /// gì. Gốc là số nguyên `<= 2^13` và quad glyph nguyên pixel, nên phép trừ chính xác.
+    fn apply(self, quad: [f32; 4], color: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+        let mut quad = quad;
+        let mut color = color;
+        if self.origin != (0, 0) {
+            quad[0] -= self.origin.0 as f32;
+            quad[1] -= self.origin.1 as f32;
+        }
+        if self.alpha != 1.0 {
+            color[3] *= self.alpha;
+        }
+        (quad, color)
+    }
+}
+
+/// Phần của [`TextRenderer`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)): số
+/// đếm, cờ glyph bị từ chối, số mục cache glyph (`entries`) và bộ xếp của hai atlas lúc chụp (`packer`; `color_packer`
+/// là `None` khi atlas màu chưa có).
+#[derive(Debug, Clone)]
+pub(super) struct TextMark {
+    glyphs_dropped: u64,
+    glyphs_unsupported: u64,
+    texts_skipped: u64,
+    over_budget: u64,
+    atlas_full: bool,
+    entries: usize,
+    packer: ShelfPacker,
+    color_packer: Option<ShelfPacker>,
+}
+
+/// Một mục của cache glyph: chỗ trong atlas (`None`: glyph không có ảnh, vd. khoảng trắng) và thứ tự chèn (số mục của
+/// cache ngay trước khi chèn). Cache chỉ lớn lên bằng chèn ở cuối, chỉ bị xoá hết (đầu khung) hoặc cắt phần đuôi (lần
+/// phát lại về bản chụp), nên thứ tự của các mục luôn đúng là `0..số mục` và mục chèn sau một lần chụp có thứ tự `>=` số
+/// mục lúc chụp.
+#[derive(Clone, Copy)]
+struct Cached {
+    slot: Option<Slot>,
+    order: usize,
 }
 
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
@@ -157,9 +220,14 @@ pub(crate) struct TextRenderer {
     over_budget: u64,
     texture: wgpu::Texture,
     packer: ShelfPacker,
-    /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
-    slots: HashMap<CacheKey, Option<Slot>>,
+    /// Slot `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
+    slots: HashMap<CacheKey, Cached>,
     atlas_full: bool,
+    /// Chỉ trong một lần phát lại nội dung lớp (WP-LAYER 3.6 (iv), (v); rỗng ở mọi đường khác): glyph mà lần phát vừa
+    /// bị bỏ đã chèn vào cache, đã đưa ra khỏi cache ở [`TextRenderer::begin_replay`], kèm chỗ đã ghi texel. Lần phát lại
+    /// đi đúng đường của `main` từ trạng thái lúc chụp; gặp lại một glyph ở đây thì không rasterize, và nếu được cấp
+    /// đúng chỗ cũ thì không tải lại (texel còn nguyên, [`TextRenderer::slot`]).
+    stale: HashMap<CacheKey, Option<Slot>>,
     /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
     glyphs_dropped: u64,
     /// Primitive chữ bỏ qua nguyên khối vì cache glyph đã đầy (không dàn chữ).
@@ -218,6 +286,7 @@ impl TextRenderer {
             packer: ShelfPacker::new(ATLAS_SIZE),
             slots: HashMap::new(),
             atlas_full: false,
+            stale: HashMap::new(),
             glyphs_dropped: 0,
             texts_skipped: 0,
             uploaded_bytes: 0,
@@ -295,6 +364,102 @@ impl TextRenderer {
         self.glyphs_unsupported = unsupported;
     }
 
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> TextMark {
+        let Self {
+            // Khôi phục: số đếm của nội dung (glyph bỏ, glyph màu chưa hỗ trợ, chữ bỏ nguyên khối), số đếm tạm của
+            // lần `queue_text` đang chạy, và cờ glyph mới bị từ chối (cuối khung đòi vẽ lại; lần phát lại gặp lại đúng
+            // các glyph bị từ chối của nội dung nó nên tự đặt lại cờ, cờ của lần dựng bị bỏ không đòi vẽ lại thay nó).
+            glyphs_dropped,
+            glyphs_unsupported,
+            texts_skipped,
+            over_budget,
+            atlas_full,
+            // Khôi phục: cache glyph (mục chèn sau lúc chụp ra khỏi cache) và bộ xếp của hai atlas, nên mọi quyết định
+            // vẽ hay bỏ của lần phát lại (cổng cache đầy, trần cache, atlas hết chỗ) là của đường `main` từ trạng thái
+            // lúc chụp, không từ trạng thái mà lần dựng bị bỏ để lại.
+            slots,
+            packer,
+            // Giữ: texture của hai atlas và texel đã ghi (glyph đã nạp được cấp lại đúng chỗ cũ thì không tải lại,
+            // 3.6 (iv)); atlas màu đã tạo (chỉ bộ xếp của nó khôi phục); byte texel đã ghi thật; khoá glyph màu chưa hỗ
+            // trợ (chỉ để khỏi rasterize lại: mỗi lần gặp vẫn đếm); pipeline và tài nguyên.
+            color_atlas,
+            pipelines: _,
+            bind_group: _,
+            color_pipelines: _,
+            layout: _,
+            sampler: _,
+            texture: _,
+            uploaded_bytes: _,
+            unsupported: _,
+            // Trạng thái của lần phát lại đang chạy (đặt ở `begin_replay`, xoá ở `end_replay`); rỗng lúc chụp.
+            stale: _,
+        } = self;
+        TextMark {
+            glyphs_dropped: *glyphs_dropped,
+            glyphs_unsupported: *glyphs_unsupported,
+            texts_skipped: *texts_skipped,
+            over_budget: *over_budget,
+            atlas_full: *atlas_full,
+            entries: slots.len(),
+            packer: packer.clone(),
+            color_packer: color_atlas.as_ref().map(|atlas| atlas.packer.clone()),
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`. Mục cache chèn sau lúc chụp chuyển sang `stale` (chỗ đã ghi
+    /// texel), bộ xếp atlas về bản chụp (atlas màu tạo sau lúc chụp: bộ xếp rỗng); từ đó tới
+    /// [`TextRenderer::end_replay`] lần phát lại đi đúng đường của `main`.
+    pub(super) fn begin_replay(&mut self, mark: &TextMark) {
+        let TextMark {
+            glyphs_dropped,
+            glyphs_unsupported,
+            texts_skipped,
+            over_budget,
+            atlas_full,
+            entries,
+            packer,
+            color_packer,
+        } = mark;
+        self.glyphs_dropped = *glyphs_dropped;
+        self.glyphs_unsupported = *glyphs_unsupported;
+        self.texts_skipped = *texts_skipped;
+        self.over_budget = *over_budget;
+        self.atlas_full = *atlas_full;
+        let stale = &mut self.stale;
+        stale.clear();
+        self.slots.retain(|key, cached| {
+            let kept = cached.order < *entries;
+            if !kept {
+                stale.insert(*key, cached.slot);
+            }
+            kept
+        });
+        self.packer = packer.clone();
+        if let Some(atlas) = &mut self.color_atlas {
+            atlas.packer = color_packer
+                .clone()
+                .unwrap_or_else(|| ShelfPacker::new(COLOR_ATLAS_SIZE));
+        }
+        #[cfg(test)]
+        if super::draw::layer_hooks::replay_skew() {
+            let skewed = self.packer.allocate(1, 1);
+            debug_assert!(skewed.is_some(), "móc lệch: atlas còn chỗ cho ô 1 × 1");
+        }
+    }
+
+    /// Sau một lần phát lại: bỏ `stale` (texel của chúng có thể đã bị ghi đè; atlas cấp lại vùng đó như vùng trống).
+    pub(super) fn end_replay(&mut self) {
+        self.stale.clear();
+    }
+
+    /// Số mục của `stale` (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn stale_glyphs(&self) -> usize {
+        self.stale.len()
+    }
+
     pub(crate) fn cache_entries(&self) -> usize {
         self.slots.len()
     }
@@ -346,8 +511,9 @@ impl TextRenderer {
     /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `admit`: phép nhận chỗ của lớp
     /// (`gpu/admit.rs`) mở lúc primitive bắt đầu: mỗi glyph và atlas màu (nếu cần tạo) xin chỗ ở đó, nên
     /// `R` bị thả TRƯỚC khi tạo atlas hay bỏ glyph mà thả giúp được. Chữ dài hơn chỗ tối đa (không tính
-    /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph cho damage
-    /// không (chỉ khi bộ vẽ đang ghi damage).
+    /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph không (khi bộ vẽ đang ghi
+    /// damage, hay đang dựng nội dung một lớp, WP-LAYER 3.6). `place`: gốc và hệ số alpha của target (biên glyph vẫn
+    /// tính ở toạ độ khung, trước khi trừ gốc).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text<S: SceneHolder>(
         &mut self,
@@ -361,6 +527,7 @@ impl TextRenderer {
         color_out: &mut Vec<u8>,
         admit: &mut Admit<'_, S>,
         record_ink: bool,
+        place: GlyphPlace,
     ) -> Queued {
         let none = Queued {
             glyphs: 0,
@@ -384,27 +551,20 @@ impl TextRenderer {
         let mut count = 0;
         let mut color_count = 0;
         let mut ink = None;
-        // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
-        // được ghi (kể cả khi thả `R`). Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn
-        // hàng trăm MB). Instance phải vừa CẢ hai ngân sách GPU và CPU.
-        let allowed = |(room_gpu, room_cpu): (u64, u64)| {
-            usize::try_from(room_gpu.min(room_cpu) / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX)
-        };
+        // Ngân sách: cắt chuỗi theo chỗ còn ghi được (kể cả khi thả `R`) trước khi dàn (`budget_cut`).
         // Nhu cầu của ký tự đầu tiên vượt chỗ.
         let past = |allowed: usize| {
             let quads = (allowed as u64).saturating_add(1);
             Demand::instance(quads.saturating_mul(BYTES_PER_QUAD as u64))
         };
-        let mut fits = allowed(admit.room());
-        let mut cut = text.text.char_indices().nth(fits);
+        let (mut fits, mut cut) = budget_cut(&text.text, admit.room());
         if cut.is_some() && admit.reclaim(past(fits)) {
             // Attachment rảnh của khung trước chiếm chỗ: đã thả, tính lại TRƯỚC khi cắt (WP-MSAA 3.5).
-            fits = allowed(admit.room());
-            cut = text.text.char_indices().nth(fits);
+            (fits, cut) = budget_cut(&text.text, admit.room());
         }
         let mut over_budget = 0_u64;
         let source = match cut {
-            Some((cut, _)) => {
+            Some(cut) => {
                 // Ký tự bị cắt cũng là bị bỏ: ký tự đầu tiên bị cắt xin chỗ qua phép nhận chỗ như mọi glyph.
                 // Nó không vừa kể cả khi thả `R` (vượt `room`), nên bị từ chối; nếu `R` góp vào phần thiếu
                 // GPU thì `R` được thả TRƯỚC khi cắt (bất biến của `gpu/admit.rs`).
@@ -444,6 +604,7 @@ impl TextRenderer {
             if record_ink {
                 add_glyph_ink(&mut ink, dst);
             }
+            let (dst, color) = place.apply(dst, color);
             let quad: [f32; FLOATS_PER_QUAD] = [
                 dst[0],
                 dst[1],
@@ -489,21 +650,46 @@ impl TextRenderer {
         admit: &mut Admit<'_, S>,
         queued_bytes: u64,
     ) -> Option<Slot> {
-        if let Some(cached) = self.slots.get(&key) {
-            return *cached;
+        if let Some(&cached) = self.slots.get(&key) {
+            return cached.slot;
         }
         if self.unsupported.contains(&key) {
             self.glyphs_unsupported += 1;
             return None;
         }
-        let (bitmap, color) = match system.rasterize(key) {
+        // Lần phát lại nội dung lớp: glyph mà lần phát bị bỏ đã chèn (`stale`) đi cùng đường dưới đây với ảnh đã biết
+        // (cỡ, lệch, loại; không rasterize, texel lấy lại chỉ khi phải tải ở chỗ khác). Ngoài lần phát lại `stale` rỗng.
+        let known = if self.stale.is_empty() {
+            None
+        } else {
+            self.stale.remove(&key)
+        };
+        let raster = match known {
+            None => system.rasterize(key),
+            Some(None) => Raster::Empty,
+            Some(Some(old)) => {
+                let bitmap = GlyphBitmap {
+                    width: old.width,
+                    height: old.height,
+                    left: old.left,
+                    top: old.top,
+                    data: Vec::new(),
+                };
+                if old.color {
+                    Raster::Color(bitmap)
+                } else {
+                    Raster::Mask(bitmap)
+                }
+            }
+        };
+        let (bitmap, color) = match raster {
             Raster::Mask(bitmap) => (bitmap, false),
             Raster::Color(bitmap) => (bitmap, true),
             Raster::Empty => {
                 // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy
                 // (không mất gì vì không có gì để vẽ).
                 if self.slots.len() < MAX_CACHE_ENTRIES {
-                    self.slots.insert(key, None);
+                    self.insert_slot(key, None);
                 }
                 return None;
             }
@@ -556,26 +742,48 @@ impl TextRenderer {
             self.glyphs_dropped += 1;
             return None;
         };
-        self.uploaded_bytes = self.uploaded_bytes.saturating_add(bitmap.data.len() as u64);
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x, y, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &bitmap.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(bitmap.height),
-            },
-            wgpu::Extent3d {
-                width: bitmap.width,
-                height: bitmap.height,
-                depth_or_array_layers: 1,
-            },
-        );
+        // Glyph mà lần phát bị bỏ đã ghi texel đúng ở chỗ vừa cấp: texel còn nguyên, không tải lại (3.6 (iv)). Mọi lần
+        // phát của một lớp cấp chỗ từ cùng bản chụp của bộ xếp, chỗ cấp trong một lần phát rời nhau, và `stale` chỉ giữ
+        // chỗ của lần phát ngay trước, nên không lần ghi nào sau lần ghi glyph đó chạm vào chỗ này.
+        let reused = matches!(known, Some(Some(old)) if (old.x, old.y) == (x, y));
+        if !reused {
+            let data = match known {
+                // Chỗ khác chỗ cũ: rasterize lại để tải. Ảnh tất định theo khoá nên cùng cỡ; khác cỡ (không xảy ra)
+                // thì bỏ glyph thay vì tải sai cỡ.
+                Some(Some(_)) => match system.rasterize(key) {
+                    Raster::Mask(fresh) | Raster::Color(fresh)
+                        if (fresh.width, fresh.height) == (bitmap.width, bitmap.height) =>
+                    {
+                        fresh.data
+                    }
+                    _ => {
+                        self.glyphs_dropped += 1;
+                        return None;
+                    }
+                },
+                _ => bitmap.data,
+            };
+            self.uploaded_bytes = self.uploaded_bytes.saturating_add(data.len() as u64);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(bitmap.height),
+                },
+                wgpu::Extent3d {
+                    width: bitmap.width,
+                    height: bitmap.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
         let slot = Slot {
             x,
             y,
@@ -585,8 +793,14 @@ impl TextRenderer {
             top: bitmap.top,
             color,
         };
-        self.slots.insert(key, Some(slot));
+        self.insert_slot(key, Some(slot));
         Some(slot)
+    }
+
+    /// Chèn mục mới vào cache glyph với thứ tự chèn = số mục hiện có (người gọi đã kiểm trần).
+    fn insert_slot(&mut self, key: CacheKey, slot: Option<Slot>) {
+        let order = self.slots.len();
+        self.slots.insert(key, Cached { slot, order });
     }
 }
 

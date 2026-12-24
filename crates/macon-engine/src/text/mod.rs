@@ -25,9 +25,11 @@ pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
 use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
+#[cfg(test)]
+pub(crate) use layout::take_longest_shaped;
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
-pub(crate) use raster::{PlacedGlyph, Raster};
+pub(crate) use raster::{GlyphBitmap, PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextStyle};
 
@@ -181,6 +183,80 @@ impl TextSystem {
     pub(crate) fn reconcile_memory(&mut self) {
         self.cache.reconcile();
     }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target ở bộ vẽ (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ (cả [`TextStats`]): thêm trường mà không xếp loại (khôi phục, không
+    /// cộng hay giữ) là lỗi biên dịch.
+    pub(crate) fn replay_mark(&self) -> TextReplayMark {
+        let Self {
+            stats:
+                TextStats {
+                    // Khôi phục: glyph thiếu, dự phòng của chữ đã dàn để vẽ (lần phát lại dàn lại đúng nội dung cuối).
+                    glyphs_missing,
+                    glyphs_fallback,
+                    // Giữ: lần shaping thật (công thật; lần phát lại thường trúng cache nên không shape) và byte font.
+                    shapes: _,
+                    font_bytes: _,
+                    system_font_bytes: _,
+                },
+            // Không cộng (3.6 (iv)): lượt trúng cache bố cục của lần dựng đầu đứng; lần phát lại tra lại mà không đếm.
+            layout_cache_hits,
+            // Giữ: font, cache bố cục (bố cục của lần dựng đầu được dùng lại), cấu hình, thế hệ chữ.
+            fonts: _,
+            swash: _,
+            loaded: _,
+            app_faces: _,
+            owner: _,
+            config: _,
+            generics: _,
+            cache: _,
+            font_bytes: _,
+            max_font_bytes: _,
+            has_system_fonts: _,
+            generation: _,
+        } = self;
+        TextReplayMark {
+            glyphs_missing: *glyphs_missing,
+            glyphs_fallback: *glyphs_fallback,
+            layout_cache_hits: *layout_cache_hits,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`; trả giá trị "không cộng" ngay trước lần phát lại cho
+    /// [`Self::end_replay`].
+    pub(crate) fn begin_replay(&mut self, mark: &TextReplayMark) -> TextReplayMark {
+        let before = TextReplayMark {
+            layout_cache_hits: self.layout_cache_hits,
+            ..*mark
+        };
+        let TextReplayMark {
+            glyphs_missing,
+            glyphs_fallback,
+            layout_cache_hits: _,
+        } = *mark;
+        self.stats.glyphs_missing = glyphs_missing;
+        self.stats.glyphs_fallback = glyphs_fallback;
+        before
+    }
+
+    /// Sau lần phát lại: phần "không cộng" về `before` (của [`Self::begin_replay`]).
+    pub(crate) fn end_replay(&mut self, before: &TextReplayMark) {
+        let TextReplayMark {
+            layout_cache_hits,
+            glyphs_missing: _,
+            glyphs_fallback: _,
+        } = *before;
+        self.layout_cache_hits = layout_cache_hits;
+    }
+}
+
+/// Phần của `TextSystem` mà lần phát lại nội dung lớp ở bộ vẽ trả về mốc trước lần dựng đầu (`glyphs_missing`,
+/// `glyphs_fallback`) hoặc về giá trị ngay trước lần phát lại (`layout_cache_hits`: không cộng, WP-LAYER 3.6 (iv)).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TextReplayMark {
+    glyphs_missing: u64,
+    glyphs_fallback: u64,
+    layout_cache_hits: u64,
 }
 
 #[cfg(test)]
