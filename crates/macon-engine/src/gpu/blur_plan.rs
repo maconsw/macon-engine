@@ -8,8 +8,8 @@
 //! nguồn có trọng số khác 0, một trục) là `K` ở `d = 1` và `d·K + 3d/2 − 1` ở `d > 1` (phụ lục A.1 (1), kiểm vét cạn
 //! ở test `blur_reach_covers_every_level`).
 //!
-//! Người gọi: biên của chuỗi hiệu ứng (`effect_bounds`) và kế hoạch lớp (`effect_plan`); bộ vẽ chưa gọi (`Blur` vẽ từ
-//! bl5). Mục mới chỉ có test dùng mang `allow(dead_code)` riêng (ngoài `cfg(test)`), kèm bước sẽ dùng nó.
+//! Người gọi: biên của chuỗi hiệu ứng (`effect_bounds`) và kế hoạch lớp (`effect_plan`); uniform
+//! của pass hiệu ứng (`effect_draw`).
 
 use super::shadow::PARAM_CLAMP_PX;
 use crate::graphics::effect::SIGMA_IDENTITY_PX;
@@ -37,8 +37,6 @@ pub(crate) const MAX_SIGMA_PER_LEVEL_PX: f32 = 8.0;
 
 /// Bán kính nhân lớn nhất ở mọi bậc dùng được (`d >= d_σ`): σ' `<= 8` ở `d < 8`, σ' `<= 256 / 8 = 32` ở `d = 8`, nên
 /// `K <= ⌈4 × 32⌉ = 128` (129 trọng số một phía).
-// Mới chỉ test dùng; bố trí uniform `EffectParams` (số trọng số tối đa) dùng từ bl5 (3.7).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_KERNEL_RADIUS: u32 = 128;
 
 /// σ ở pixel vật lý của σ `sigma_dp` (dp, đã kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` ở hàm dựng) ở `scale` (hữu hạn,
@@ -111,8 +109,6 @@ pub(crate) fn kernel_radius(sigma_px: f32, d: u32) -> u32 {
 /// Trọng số một phía `w_0..=w_K` của nhân ở bậc `d`: `w_j ∝ exp(−j² / (2σ'²))`, chuẩn hoá trong `f64` để
 /// `w_0 + 2 Σ_{j>=1} w_j = 1` (nhân đối xứng `−K..=K`), rồi đổi `f32`. `K = 0` (σ' = 0, không tới được từ bước
 /// không đồng nhất) cho `[1]`. Đối số ngoài miền được đưa về miền ([`level_args`]): tối đa 1.025 phần tử.
-// Mới chỉ test gọi; uniform trọng số của `fs_blur` dùng từ bl5 (3.7).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn kernel_weights(sigma_px: f32, d: u32) -> Vec<f32> {
     let (sigma_px, d) = level_args(sigma_px, d);
     let radius = kernel_radius(sigma_px, d);

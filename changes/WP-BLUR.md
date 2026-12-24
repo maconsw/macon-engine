@@ -18,7 +18,8 @@ ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow
 **Trạng thái (2026-12-22): đang triển khai; mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
 Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
 Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
-vẽ), bl3 và bl4 (PR #324, 11.3): `Effect` còn `pub(crate)`, chưa vẽ blur. bl5 trở đi chờ `L-b4` merge (11.4).** Điều kiện bắt đầu implementation:
+vẽ), bl3 và bl4 (PR #324, 11.3): `Effect` còn `pub(crate)`, chưa khung thật nào vẽ blur. Phần encode của
+bl5, bl6 không cần lớp đã có (11.6); phần còn lại chờ `L-b4` merge (11.4).** Điều kiện bắt đầu implementation:
 5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
 ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
@@ -1598,10 +1599,10 @@ bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đ�
 | Mục | Trạng thái |
 |---|---|
 | `with_effects` cắt danh sách bằng `take(5)` | Xong. `collect_chain` (`graphics/effect.rs`) đọc tối đa 7 phần tử; danh sách hợp lệ dài nhất là 6 (bốn bộ lọc, `Backdrop`, `Refraction`), dài hơn luôn trái luật đếm. Test `collect_chain_never_drops_entries_silently` |
-| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Phần còn lại chờ bộ vẽ gọi (bl5) hoặc công khai (bl9) |
-| Nhánh `PassWork::Effect` trong `draw.rs` | Chờ bl5. Hiện chưa nơi nào ngoài test lập pass hiệu ứng, nên bản phát hành chưa bỏ pass nào |
+| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Bỏ thêm ở `kernel_weights`, `MAX_KERNEL_RADIUS` (11.6). Phần còn lại chờ bộ dựng lớp gọi (bl5) hoặc công khai (bl9) |
+| Nhánh `PassWork::Effect` trong `draw.rs` | Xong (11.6): `Gpu::encode_effect` vẽ mọi loại pass; thiếu target hay tham số thì đếm `effects_skipped`, không im lặng |
 | Chi phí `effect_anchor` | Chờ bl5: chưa có khung nào gọi. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
-| Chạy lại A/B | Chờ bl5 (6.3) |
+| Chạy lại A/B | Đã chạy cho phần encode (11.6). Cảnh lớp: chờ bl5 (6.3) |
 
 **#181:** `Effect`, `with_effects` có ở mức `pub(crate)` (bl3). Ca X2 "5 bộ lọc nội dung" chạy qua `with_effects`
 (`with_effects_errors`); 2 `Backdrop`, 2 `Refraction`, `Refraction` không `Backdrop`, `Backdrop` không hình chạy qua
@@ -1614,10 +1615,41 @@ X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần ch�
 |---|---|---|
 | bl0 | Chưa đo đủ | Gốc A/B cảnh lớp cần `L-b4` |
 | bl1, bl2, bl3, bl4 | **Xong** (11.1–11.3) | |
-| bl5, bl6 | Mã GPU đã viết trên nhánh `feat/wp-blur-bl5-next` (11.4), dựng trên bản `L-b4` cũ | `L-b4`; bl6 thêm `L-b5`. Cần đặt lại trên bản `L-b4` được merge |
+| bl5, bl6 | Shader, uniform, pipeline, encode đã có (11.6). Phần nối vào lớp viết trên nhánh `feat/wp-blur-bl5-next` (11.4), dựng trên bản `L-b4` cũ | `L-b4`; bl6 thêm `L-b5`. Cần đặt lại trên bản `L-b4` được merge |
 | bl7..bl14 | Chưa làm | Bước trước và các bước `L-b*` ở bảng mục 5 |
 
-WP-BLUR không còn phần thuần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
+Sau 11.6, WP-BLUR không còn phần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
+
+### 11.6 Encode pass hiệu ứng, không cần bộ vẽ lớp (#325)
+
+**Phạm vi.** `gpu/effect.wgsl` (`fs_blur`, `fs_down`, `fs_up`, `fs_merge`), `gpu/effect_draw.rs` (ô uniform U-B, pipeline tạo
+lười, `encode_effect`), nhánh `PassWork::Effect` của `Gpu::encode_plan`. Lấy từ `50adc29f`, `600f0c3a`, bỏ mọi phần sửa
+đường lớp. Không API công khai mới.
+
+**Khác bản cũ.** `EffectPass` mang thẳng bước `StepPx` (trường `effect`, thay chỉ số `step`), nên kế hoạch khung đủ dữ liệu
+để vẽ: không cần `NodeEffects` hay chỉ số lớp lúc encode. Khi nối vào lớp, bl5 chỉ còn: chọn bậc theo ngân sách, cấp target,
+gọi `push_effect_passes`, ghép ảnh cuối.
+
+**Chưa có:** mặt nạ hình `M` ở bước đầu (`mask_*`, `origin`, `flags` có chỗ trong bố trí nhưng shader chưa đọc; cần `L-b5`); bộ
+đếm `effect_passes` (pass đã vào `FrameStats::passes`); cổng 8 bit G-B2, ĐO-B3 và G-B4 (cảnh của chúng vẽ qua lớp).
+
+**Test.** `effect_passes_match_reference`: 15 chuỗi (mọi `d`, bậc hạ, σ 256 px, bóng sắc và mờ có offset lẻ, chuỗi bốn bước) qua
+`encode_plan` lên đích `Rgba16Float`, so `blur_ref` ở `Store::Exact`; trần `(số pass + 1) / 2048`. Trước khi có mã: đỏ với
+"pass hiệu ứng chưa có bộ vẽ". `effect_nodes_share_a_frame_without_mixing`: bốn nút một khung bằng từng bit ảnh vẽ riêng, cả
+khi khối uniform chỉ có 3 ô. Bố trí ô: `effect_draw/tests.rs`.
+
+**Kết quả** (laptop, llvmpipe, 2026-12-24, mã ở `6ce1e54e`): lệch lớn nhất so với `blur_ref` là 0,00188 (chuỗi 9 pass; một bước `f16`
+ở gần 1 là 0,00049). A/B `rt1_ab` với `main` `e6b12e4d`, vá bằng `probe.py`: 164/164 tệp (ảnh và bộ đếm) cùng sha256; `main` chưa
+vẽ lớp nên không có cảnh lớp. Bốn đột biến đều đỏ: bỏ số 0 ngoài biên, `fs_up` lệch nửa texel, đổi dấu offset, ô uniform chồng nhau.
+Gate: fmt, clippy, doc, `cargo test --workspace -- --skip offscreen_` (bỏ thêm hai test hết bộ nhớ), `check_boundaries.py` đạt.
+Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
+
+**Khi ghép với PR #379 (`L-b4`):** `gpu/context/replay.rs` ở đó liệt kê đủ trường của `Gpu`, nên cần thêm một dòng cho trường
+mới `effects` (giữ nguyên khi phát lại: pipeline tạo lười lúc encode).
+
+**Câu hỏi cho PM (chờ trước bl5):** mô hình 8 bit của G-B2 (6.1) coi phép đọc `*Srgb` là chính xác. Nhánh cũ ghi llvmpipe đọc lệch
+tới 0,342 mã và ghi lệch tới 0,158 mã, nên cổng theo đúng chữ kế hoạch sẽ đỏ dù shader đúng. Khuyến nghị: nhận
+`Store::Adapter { eps: 0,2; load: 0,35 }` của nhánh đó, kèm test canh hai hằng `adapter_srgb_error_within_model`. Chưa đưa vào ở đây.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
