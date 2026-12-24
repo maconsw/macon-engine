@@ -4214,3 +4214,43 @@ Trần cũ ≤ +20 % của S20 so S20-phẳng chỉ là đề xuất, và S20 đ
 Phụ lục B, bản vá v3 nguyên văn; `ab.sh` chỉ thêm bước dựng hai cây song song trước khi chạy. A = `main` `4d8ff350`, B = `b9705187`, home1,
 llvmpipe: mỗi cây 170 tệp, `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai cây, `REMOTE_EXIT=0`. Log ngoài
 repo: `<pm>/macon-engine/results/layer-b4r/ab-1.log`.
+
+### Kết quả từng pha (điều kiện (a))
+
+Lượt `b4r-measure-phases`, home1, một lượt, 2026-12-24, `REMOTE_EXIT=0`, tải ngoài 0,115 lõi, công cụ ở `b9705187`. Trung vị của 10 tiến
+trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa các tiến trình của nhánh.
+
+| hình | pha | main | nhánh | nhánh, không giữ `Vec` | nhánh − main | biên độ |
+|---:|---|---:|---:|---:|---:|---:|
+| 0 | encode | 8,62 | 8,54 | 8,48 | −0,08 | 2,65 |
+| 0 | upload | 0,08 | 0,09 | 0,08 | +0,00 | 0,02 |
+| 0 | build | 0,46 | 0,51 | 0,52 | +0,05 | 0,12 |
+| 0 | damage | 0,88 | 0,85 | 0,87 | −0,03 | 0,21 |
+| 0 | plan | 2,20 | 2,08 | 2,04 | −0,12 | 0,67 |
+| 0 | passes | 4,54 | 4,52 | 4,46 | −0,02 | 1,38 |
+| 400 | encode | 85,04 | 81,53 | 85,64 | −3,51 | 11,44 |
+| 400 | upload | 10,26 | 10,27 | 10,18 | +0,01 | 1,72 |
+| 400 | build | 70,60 | 66,63 | 71,05 | −3,97 | 7,61 |
+| 400 | damage | 5,79 | 6,35 | 5,88 | +0,57 | 0,71 |
+| 400 | plan | 2,19 | 2,17 | 2,04 | −0,03 | 0,23 |
+| 400 | passes | 15,91 | 16,00 | 15,78 | +0,09 | 2,52 |
+| 1.600 | encode | 290,45 | 276,35 | 281,85 | −14,10 | 14,79 |
+| 1.600 | upload | 19,36 | 19,45 | 19,27 | +0,09 | 1,22 |
+| 1.600 | build | 257,84 | 246,05 | 252,43 | −11,80 | 14,23 |
+| 1.600 | damage | 20,97 | 20,68 | 20,71 | −0,29 | 1,01 |
+| 1.600 | plan | 2,31 | 2,19 | 2,13 | −0,12 | 0,09 |
+| 1.600 | passes | 25,23 | 25,22 | 25,09 | −0,01 | 1,44 |
+| 6.400 | encode | 1109,98 | 1113,30 | 1094,62 | +3,32 | 48,97 |
+| 6.400 | upload | 53,40 | 53,59 | 53,59 | +0,19 | 0,67 |
+| 6.400 | build | 1018,26 | 1021,31 | 1007,03 | +3,05 | 46,68 |
+| 6.400 | damage | 76,82 | 76,41 | 76,34 | −0,41 | 5,53 |
+| 6.400 | plan | 2,42 | 2,22 | 2,16 | −0,20 | 0,10 |
+| 6.400 | passes | 59,82 | 60,11 | 59,82 | +0,28 | 0,93 |
+
+- `build`, `damage`, `plan`, `passes` là phần của `encode`; hai pha `begin` và `end` dưới 0,6 µs mỗi pha, không đổi, có trong log.
+- **Không pha nào của nhánh chậm hơn main vượt biên độ**, ở cả bốn mức hình. Chênh của `build` không tăng đều theo số hình (+0,05, −3,97,
+  −11,80, +3,05 µs), nên không thấy chi phí thêm trên mỗi hình.
+- Cây không giữ `Vec` cũng không chậm hơn main vượt biên độ. Vậy ở cây này không thấy mức chậm +5 đến +7 % của `fd5ae5a`, kể cả khi bỏ
+  `BuildSpare`. **Nguyên nhân gốc của mức chậm cũ chưa được xác định**; phép đo này chỉ cho thấy nó không còn hiện ra ở bản release.
+- Giới hạn: 10 tiến trình mỗi cây, biên độ của `encode` tới 13 % ở 400 hình. Bảng này để tìm chỗ chậm, không đủ để kết luận mức 2 %;
+  kết luận N-1 thuộc hai lượt `n1-exe` và `n1-test`.
