@@ -13264,59 +13264,59 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 170,
+          "line": 227,
           "methods": [
             {
               "class": "production",
-              "line": 180,
+              "line": 237,
               "name": "load_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 248,
+              "line": 305,
               "name": "system_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 305,
+              "line": 389,
               "name": "is_monospace",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 317,
+              "line": 401,
               "name": "font_by_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 351,
+              "line": 435,
               "name": "set_generic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 387,
+              "line": 471,
               "name": "set_font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 421,
+              "line": 505,
               "name": "font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 427,
+              "line": 511,
               "name": "set_font_byte_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 439,
+              "line": 523,
               "name": "font_byte_budget",
               "vis": "pub"
             }
@@ -13422,19 +13422,19 @@
           "methods": [
             {
               "class": "production",
-              "line": 97,
+              "line": 99,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 114,
+              "line": 122,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 130,
+              "line": 138,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -13814,7 +13814,7 @@
             "tests": 4
           }
         ],
-        "unit": 126
+        "unit": 128
       },
       "used_by": [
         "display_list",
@@ -14695,7 +14695,7 @@
       ]
     }
   ],
-  "src_tests": 1950,
+  "src_tests": 1952,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
