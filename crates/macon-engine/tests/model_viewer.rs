@@ -1,0 +1,25 @@
+//! Phần thuần của ứng dụng mẫu xem mô hình (`examples/model_viewer/`): camera xoay quanh vật, bấm chọn, luật xin khung.
+//! Không cần GPU. Nằm ở `tests/` để chạy trong `cargo test --workspace` khi ứng dụng chưa có `main.rs`.
+
+#[path = "../examples/model_viewer/mod.rs"]
+mod viewer;
+
+#[path = "model_viewer/pick.rs"]
+mod pick;
+
+/// Bộ sinh số giả ngẫu nhiên có hạt cố định (xorshift64*).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Số trong `[lo, hi)`.
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * ((self.next() >> 40) as f32 / (1u64 << 24) as f32)
+    }
+}
