@@ -11,7 +11,9 @@ use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::memory::MemoryLedger;
-use crate::offscreen::{Fault, FaultPoint, Image, OffscreenConfig, OffscreenRenderer, arm_fault};
+use crate::offscreen::{
+    Fault, FaultPoint, Image, OffscreenConfig, OffscreenRenderer, REFUSE_DROP, arm_fault,
+};
 use crate::resource::ResourceBudget;
 use crate::runtime::conformance;
 use crate::runtime::context::Context;
@@ -1285,6 +1287,41 @@ fn a_panic_while_releasing_the_lost_gpu_ends_the_run_with_an_error() {
     });
     CLOSE_PANICS.with(|p| p.set(false));
     assert!(matches!(ran, Err(Error::Device(_))), "{ran:?}");
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Unavailable"]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
+}
+
+/// Issue #390: GPU không trả lời thì `OffscreenRenderer::release` để rò device chứ không huỷ nó, và báo lỗi.
+#[test]
+fn a_renderer_device_that_may_not_be_dropped_is_leaked() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    let Some(renderer) = standalone() else {
+        return;
+    };
+    let canary = renderer.device_canary();
+    REFUSE_DROP.set(true);
+    assert_eq!(renderer.release(), Err("refused by a test".into()));
+    assert!(canary.upgrade().is_some(), "device đã bị huỷ");
+}
+
+/// Issue #390: việc thả trả `Err` (không panic) cũng là lỗi của lần chạy, và không device nào được tạo nữa.
+#[test]
+fn a_refused_release_of_the_lost_gpu_ends_the_run_with_an_error() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_events(100, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            lose(ctx);
+            REFUSE_DROP.set(true);
+        }
+    });
+    assert!(
+        matches!(&ran, Err(Error::Device(why)) if why.contains("refused by a test")),
+        "{ran:?}"
+    );
     assert_eq!(kinds(&events), ["Resized", "Lost", "Unavailable"]);
     assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
 }

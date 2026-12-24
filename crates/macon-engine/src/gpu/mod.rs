@@ -151,6 +151,8 @@ pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, wri
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use release::REFUSE_DROP;
 pub(crate) use release::{Released, panic_text, safe_to_drop};
 #[cfg(test)]
 pub(crate) use retained::policy::{

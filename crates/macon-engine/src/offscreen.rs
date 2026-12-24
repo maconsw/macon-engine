@@ -12,7 +12,7 @@ use crate::geometry::{Color, Size};
 use crate::gpu::frame_fault;
 pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không import `gpu`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use crate::gpu::{Fault, FaultPoint, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
+pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
     Gpu, Released, check_card, checked_target_size, lock_gpu, require_msaa, safe_to_drop,
     wgpu_instance,
