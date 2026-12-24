@@ -1383,7 +1383,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
 | PL-22 | `B_eff` bỏ sàn `P_sạch` | X18 (2) |
 | PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
-| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi) |
+| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi). **Sửa ở b5:** ở đường vẽ không thấy được; `layer_decision_table_exhaustive` bắt (nhật ký eng-layer-b5) |
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 | PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
 | PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
@@ -4539,3 +4539,58 @@ N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng 
 - **Bổ sung luật 6.1:** hệ số 2 không phủ hết sai số mà WGSL cho phép ở `length` (5,5 ULP: `inverseSqrt` 2, phép chia 2,5,
   `dot` và phép nhân 1). Vì vậy `ε_M` là số lớn hơn trong hai cột, làm tròn lên một chữ số có nghĩa.
 - Đây là quét ngẫu nhiên, không phải cận chứng minh. `python changes/WP-LAYER-b5/eps_mask.py --check` lặp lại bảng.
+
+### Thiết kế đã làm
+
+- **Một hàm mặt nạ.** `gpu/layer.wgsl` nối sau `gpu/filter.wgsl` (`LAYER_WGSL`) và gọi `shape_mask` có sẵn ở đó, cùng hàm mà
+  `compose.wgsl` và `effect.wgsl` dùng. Không có bản chép thứ ba; `bl6` và WP-GLASS dùng cùng hàm này.
+- **Lượt ghép.** `BatchKind::MaskedLayer` dùng lại instance 64 byte và buffer `blit_bytes` của lượt ghép viewport: đích, hộp
+  hình, `[bán kính, o·a, 0, 0]`, cỡ viewport. Không thêm buffer hay bind group layout. Hai lượt liền nhau không gộp.
+- **Pipeline lười.** Pipeline mặt nạ theo số mẫu chỉ được tạo ở khung đầu tiên có lớp có hình. Dưới clip bo góc của tổ tiên,
+  bảng `ClipPipelines` có thêm một ô cho loại này.
+- **Không mặt nạ khi không cần.** Rect bán kính 0 trùng lưới (`GridRect`) đã được scissor cắt đúng nên vẫn ghép bằng blit.
+  Hình ngoài miền số (32.768 px) chỉ bị cắt theo hộp bao, như clip bo góc.
+- **Lùi có hình** (L8, L9) cắt theo hộp bao của hình; hành vi này có từ b3, b4, b5 chỉ khoá bằng test.
+- **Đường nhanh.** Không thêm việc theo từng hình: `add_rect_leaf` và `add_list` không đổi. Khung không có lượt ghép không
+  quét danh sách lượt vẽ. Đây là suy ra từ mã; **chưa đo số lệnh máy** (home1 đang đo độc quyền).
+
+### Test
+
+Test viết trước mã. Lượt đỏ (`b5-shape-red`, laptop): 15 qua, 4 đỏ (`layer_shape_golden`, `layer_shape_matches_model`,
+`layer_shapes_mix_with_other_composites`, `only_shaped_layers_create_the_mask_pipeline`). Ba test
+`layer_shape_grid_rect_is_a_clip`, `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` đã xanh từ trước khi có
+mã b5, nên chúng chỉ khoá hành vi cũ. M73 làm đỏ test thứ nhất và thứ ba. Chưa có đột biến nào trong kit làm đỏ
+`layer_content_larger_than_shape` (xem PL-24 dưới đây).
+
+Golden: b5 không thêm và không đổi ảnh nào trong repo. GPU so với golden CPU đã có (`layer_shape_*`):
+
+| Tỉ lệ | Lệch lớn nhất ngoài dải mép | Lệch lớn nhất trong dải | Pixel ở dải |
+|---|---|---|---|
+| 1× | 0 mã | 1 mã | 152 |
+| 2× | 0 mã | 1 mã | 320 |
+
+Ngưỡng G-L1 là 3 mã. `ε_M` chốt trước khi có các số này và không đổi sau đó. Ảnh cho người duyệt nằm ngoài repo:
+`pm/macon-engine/results/layer-shape-golden/`.
+
+### Đột biến
+
+`changes/WP-LAYER/mut_b4.py`, mã M60 và M65–M78, trên laptop: 15/15 bị bắt sau hai lượt.
+
+- Lượt 1 (`b5-shape-mut`): 13/15. M72 và M74 sống.
+- M72 (gộp hai lượt ghép có mặt nạ): test bắt nó nằm ở `gpu/batch.rs`, ngoài bộ lọc của kit. Đã thêm vào bộ lọc.
+- M74 (PL-24, bỏ `∩ S` trong `I`): **bảng PL ghi sai test bắt.** Nội dung lớp dựng với scissor đã giao hộp hình, nên mực
+  luôn nằm trong `S`; ở đường vẽ, đột biến này không đổi gì. `layer_decision_table_exhaustive` mới bắt được nó.
+- Lượt 2 (`b5-shape-mut2`, bộ lọc rộng hơn, chỉ M72 và M74): 2/2.
+
+### Cổng (laptop, cổng đầy đủ vì diff có `.rs`)
+
+- `b5-shape-full`: `cargo test --workspace --locked`, `MACON_REQUIRE_GPU=1`: 2.537 qua, 0 đỏ, 46 bỏ qua (`ignored`). Loại
+  bằng `--skip`: `offscreen_`, `gpu_out_of_memory_is_an_error_not_a_panic`, `texture_out_of_memory_fails_the_texture`.
+- `b5-shape-lint2`: fmt, clippy, rustdoc, `check_boundaries.py`, CODEMAP, test Python của `tools` và của kit: xanh.
+- Sau đó chỉ đổi một chú thích trong `shape_tests.rs` và bộ lọc của kit: `b5-shape-lint3` xanh; không chạy lại toàn bộ test.
+
+### Giới hạn đã biết
+
+- Hình có cạnh dưới 1 px: `shape_mask` không có nhánh riêng cho hình mảnh như `rect.wgsl` (#263), nên độ phủ sai ở đó.
+- Gốc đích khác 0 chỉ có test đơn vị (`shape_mask_of_a_layer_shape`); test pixel cần lớp lồng của b6.
+- Mọi pixel đo trên adapter phần mềm của laptop; chưa chạy trên GPU thật.
