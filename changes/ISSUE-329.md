@@ -4,7 +4,7 @@
 
 ## Hiện trạng
 
-Phần mã đã vào `main` ở PR #338 (`fbcc3e91`), nên nhánh này không đổi mã. Issue còn mở vì chưa chạy trên bề mặt thật.
+Phần mã đã vào `main` ở PR #338 (`fbcc3e91`); giãn nhịp khung bị từ chối hẳn ở PR #398. Issue còn mở vì chưa chạy trên bề mặt thật.
 
 | Ý trong issue | Trong mã | Test giữ |
 |---|---|---|
@@ -47,12 +47,8 @@ nếu không vá. Bản vá dưới chỉ để kiểm, KHÔNG commit.
 Ghi lại: máy, card, driver, danh sách `modes`, số lần thử, CPU. Để đo 8 ms có hợp lý không: ở bước 6 đặt ngân sách sát mức đang
 giữ, huỷ texture lớn rồi vẽ, và ghi thời gian từ lần từ chối đầu tới khung vẽ được.
 
-## Đề xuất, chưa duyệt
+## Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)
 
-1. **Ứng dụng xin khung ở mỗi `RedrawRequested` khi khung bị từ chối hẳn (`Refusal::ForGood`).** Ở `OnDemand`, nhịp giữ ở 8 ms (tối đa
-   khoảng 125 lần mỗi giây) và lần nào cũng báo. PR #338 cố ý làm vậy, có test: ứng dụng có thể thả dần texture sau mỗi lần
-   báo. Khuyến nghị: giữ sự kiện, nhưng giãn nhịp như lúc chờ GPU và về 8 ms khi ứng dụng huỷ texture hoặc đổi ngân sách.
-   Giá phải trả là thêm trạng thái cho vòng lặp.
-2. **Bề mặt không cấp ảnh (`Lost`, `Outdated`).** Theo mã, engine thôi tự thử lại sau `MAX_FRAME_RETRIES` lần, nhưng ở `OnDemand`
-   lời xin khung của chính ứng dụng được phục vụ ngay, không có khoảng nghỉ. Chưa tái hiện, chưa đo. Khuyến nghị: mở issue riêng,
-   vì đây không phải khung bị từ chối vì ngân sách.
+1. **Ứng dụng xin khung ở mỗi `RedrawRequested` khi khung bị từ chối hẳn (`Refusal::ForGood`):** đã làm. Nhịp giãn 8→128 ms như
+   lúc chờ GPU, vẫn báo ở mỗi lần thử; về 8 ms và bỏ hạn đang giữ khi ứng dụng huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ.
+2. **Bề mặt không cấp ảnh (`Lost`, `Outdated`) ở `OnDemand`:** theo dõi ở issue #395, không thuộc thay đổi này.
