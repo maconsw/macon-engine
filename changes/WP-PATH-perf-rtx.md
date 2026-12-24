@@ -57,8 +57,8 @@ Dòng `RTX_ROW` của mỗi hàng ghi `data=ĐỦ_3_VÒNG` khi mọi khoá có �
 `data=THIẾU_VÒNG`. Đây là tình trạng số liệu, không phải ĐẠT hay KHÔNG ĐẠT.
 
 `--verdict` in số của hai lượt cạnh nhau, rồi `VERDICT=<kết luận của gpu_chart_10k> concluded=gpu_chart_10k
-data_only=<ba hàng còn lại>`. Ô D ở `Off:H3` (số tất định lệch giữa các vòng) ⇒ lượt đó `CHƯA_ĐỦ_DỮ_LIỆU`: parser chọn
-cách chặt hơn vì 7.1 không nói. Dòng VERDICT ghi thêm `wgpu_backend=` là giá trị `WGPU_BACKEND` của lượt đo (`-` khi không
+data_only=<ba hàng còn lại>`. Ô D ở `Off:H3` (số tất định lệch giữa các vòng) ⇒ lượt đó `CHƯA_ĐỦ_DỮ_LIỆU`: theo quy tắc
+số tất định của 7.1 ("lệch ⇒ ... hàng dựa trên số đó là CHƯA ĐỦ DỮ LIỆU"). Dòng VERDICT ghi thêm `wgpu_backend=` là giá trị `WGPU_BACKEND` của lượt đo (`-` khi không
 đặt; hai lượt phải giống nhau). Đó là backend được XIN, `backend=unverified` giữ nguyên. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
 
 **Δ so `blank` không phải cận.** `blank` (một hình chữ nhật 1 × 1 dp) và `H3` đo ở các khung riêng. Chưa có cơ sở đo
