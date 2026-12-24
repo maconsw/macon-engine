@@ -74,6 +74,20 @@ fn context_without_renderer_refuses_every_texture_call() {
     });
 }
 
+/// Issue #329: vòng lặp cần biết app đã huỷ được texture; lời huỷ bị từ chối không tính.
+#[test]
+fn only_a_destroyed_texture_is_reported_to_the_loop() {
+    let mut store = CpuTextures::new();
+    let commands = with_context(Some(&mut store), |ctx| {
+        assert!(ctx.destroy_texture(foreign_handle()).is_err());
+        let after_refusal = ctx.commands.freed;
+        let texture = ctx.create_texture(&pixel()).expect("created");
+        ctx.destroy_texture(texture).expect("destroyed");
+        (after_refusal, ctx.commands.freed)
+    });
+    assert_eq!(commands, (false, true));
+}
+
 /// T29 (A1): trường `dyn` không làm `Context` mất auto trait hay tính hiệp biến nào nó có trước t3e. Là phép kiểm lúc
 /// biên dịch; `Context` chưa bao giờ `UnwindSafe`. Trên `wasm32` dịch vụ texture không `Send`, vì kiểu của wgpu không `Send`.
 #[cfg(not(target_arch = "wasm32"))]
