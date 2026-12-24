@@ -766,16 +766,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phương thức (`impl Type`):
-  - `ResourceKind` (`src/resource/ledger.rs:181`): `index` L196, `ladder_step` L212
-  - `EngineCache` (`src/resource/ledger.rs:229`): `new` L231, `same` L236, `quota` L241
-  - `ResourceId` (`src/resource/ledger.rs:282`): `placeholder` L286
-  - `Refusal` (`src/resource/ledger.rs:345`): `to_error` L347
-  - `ReserveRequest` (`src/resource/ledger.rs:376`): `new` L378, `with_cpu_scratch` L389
-  - `ReleaseTicket` (`src/resource/ledger.rs:406`): `id` L408
-  - `Eviction` (`src/resource/ledger.rs:429`): `id` L431
-  - `ResourceLedger` (`src/resource/ledger.rs:1014`): `new` L1017, `id` L1050, `budget` L1055, `set_budget` L1061, `apply_budget` L1067, `try_reserve` L1078, `epoch` L1103, `touch` L1108, `begin_release` L1122, `confirm_released` L1136, `accepts` L1144, `note_completed` L1150, `complete_up_to` L1155, `maintain` L1162, `trim_cache` L1172, `held_cache` L1193, `device_lost` L1202, `set_max_entries` L1213 (test-only), `take_evictions` L1219, `held` L1224, `reserved` L1229, `pending_release` L1234, `used` L1239, `snapshot` L1244
-  - `ResourceGrant` (`src/resource/ledger.rs:1312`): `gpu_bytes` L1328, `cpu_scratch_bytes` L1333, `soft_quota_bytes` L1338, `release_scratch` L1343, `object_created` L1355, `abort_before_object` L1363
-  - `HeldGrant` (`src/resource/ledger.rs:1394`): `gpu_bytes` L1396, `cpu_scratch_bytes` L1401, `soft_quota_bytes` L1406, `release_scratch` L1411, `commit` L1418, `begin_release` L1425
+  - `ResourceKind` (`src/resource/ledger.rs:185`): `index` L200, `ladder_step` L216
+  - `EngineCache` (`src/resource/ledger.rs:233`): `new` L235, `same` L240, `quota` L245
+  - `ResourceId` (`src/resource/ledger.rs:286`): `placeholder` L290
+  - `Refusal` (`src/resource/ledger.rs:349`): `to_error` L351
+  - `ReserveRequest` (`src/resource/ledger.rs:380`): `new` L382, `with_cpu_scratch` L393
+  - `ReleaseTicket` (`src/resource/ledger.rs:410`): `id` L412
+  - `Eviction` (`src/resource/ledger.rs:433`): `id` L435
+  - `ResourceLedger` (`src/resource/ledger.rs:1018`): `new` L1021, `id` L1054, `budget` L1059, `set_budget` L1065, `apply_budget` L1071, `try_reserve` L1082, `epoch` L1107, `touch` L1112, `retain` L1127, `unretain` L1146, `begin_release` L1166, `confirm_released` L1180, `accepts` L1188, `note_completed` L1194, `complete_up_to` L1199, `maintain` L1206, `trim_cache` L1216, `held_cache` L1237, `device_lost` L1246, `set_max_entries` L1257 (test-only), `take_evictions` L1263, `held` L1268, `reserved` L1273, `pending_release` L1278, `used` L1283, `snapshot` L1288
+  - `ResourceGrant` (`src/resource/ledger.rs:1356`): `gpu_bytes` L1372, `cpu_scratch_bytes` L1377, `soft_quota_bytes` L1382, `release_scratch` L1387, `object_created` L1399, `abort_before_object` L1407
+  - `HeldGrant` (`src/resource/ledger.rs:1438`): `gpu_bytes` L1440, `cpu_scratch_bytes` L1445, `soft_quota_bytes` L1450, `release_scratch` L1455, `commit` L1462, `begin_release` L1469
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
   - `ResourceStats` (`src/resource/mod.rs:217`): `continuing` L220
   - `GpuHealth` (`src/resource/mod.rs:331`): `record_lost` L339, `on_lost` L354, `is_lost` L365, `lost_message` L370, `record_uncaptured` L378, `uncaptured_count` L385
@@ -784,18 +784,18 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:
-  - `fmt::Debug for EngineCache` (`src/resource/ledger.rs:246`): `fmt`
-  - `Evictable for NoPins` (`src/resource/ledger.rs:306`): `can_evict`
-  - `Evictable for F` (`src/resource/ledger.rs:312`): `can_evict`
-  - `fmt::Debug for ResourceLedger` (`src/resource/ledger.rs:1002`): `fmt`
-  - `fmt::Debug for ResourceGrant` (`src/resource/ledger.rs:1306`): `fmt`
-  - `Drop for ResourceGrant` (`src/resource/ledger.rs:1370`): `drop`
-  - `fmt::Debug for HeldGrant` (`src/resource/ledger.rs:1388`): `fmt`
+  - `fmt::Debug for EngineCache` (`src/resource/ledger.rs:250`): `fmt`
+  - `Evictable for NoPins` (`src/resource/ledger.rs:310`): `can_evict`
+  - `Evictable for F` (`src/resource/ledger.rs:316`): `can_evict`
+  - `fmt::Debug for ResourceLedger` (`src/resource/ledger.rs:1006`): `fmt`
+  - `fmt::Debug for ResourceGrant` (`src/resource/ledger.rs:1350`): `fmt`
+  - `Drop for ResourceGrant` (`src/resource/ledger.rs:1414`): `drop`
+  - `fmt::Debug for HeldGrant` (`src/resource/ledger.rs:1432`): `fmt`
   - `Default for ResourceBudget` (`src/resource/mod.rs:97`): `default`
   - `Drop for ReservedSlot` (`src/resource/table.rs:416`): `drop`
 - Phụ thuộc: `error`, `memory`
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 59
+- Test đơn vị trong module (`#[test]`): 63
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 4 test)
   - `api_hygiene.rs` (theo import; 18 test)

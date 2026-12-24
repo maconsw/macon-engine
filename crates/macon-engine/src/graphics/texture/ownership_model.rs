@@ -23,7 +23,9 @@
 //!   (đuổi `E`, bảo trì chỉ khoản chủ đã nộp phiếu và GPU đã xong, `set_budget` hoãn) cộng việc của
 //!   bộ lọc tái nhập (commit, thả grant) và grant của chính lời gọi;
 //! - cắt (QĐ-14): sau `trim_cache`, nợ báo về = `held` L2c − hạn mức, và còn nợ thì không còn mục
-//!   nào của cache mà bộ lọc cho đuổi.
+//!   nào của cache mà bộ lọc cho đuổi;
+//! - đổi nhóm (`retain`, `unretain`): chỉ `held` L2c của đúng một cache đổi, đúng byte của đối tượng;
+//!   không đuổi gì; `retain` bị từ chối khi và chỉ khi hạn mức mềm thiếu, khi đó không gì đổi.
 //!
 //! Thao tác `set_budget` (giảm, kể cả dưới `used`, hoặc tăng), `apply_budget` và hạ hạn mức rồi cắt
 //! chạy xen giữa lúc có grant mở và khoản chờ giải phóng; độ phủ của các tình huống đó được đếm và
@@ -208,6 +210,10 @@ struct Coverage {
     destroyed_with_report: u64,
     /// Báo cáo bị bỏ vì texture lại `Pending`.
     report_superseded: u64,
+    /// Mục nhóm Khung đổi sang Giữ lại (`retain`), bị từ chối (tầng 3), và đổi ngược lại.
+    retained: u64,
+    retain_refused: u64,
+    unretained: u64,
 }
 
 impl Coverage {
@@ -218,7 +224,7 @@ impl Coverage {
         }
     }
 
-    fn all(&self) -> [u64; 22] {
+    fn all(&self) -> [u64; 25] {
         [
             self.budget_lowered,
             self.budget_raised,
@@ -242,10 +248,13 @@ impl Coverage {
             self.reported_with_pending_damage,
             self.destroyed_with_report,
             self.report_superseded,
+            self.retained,
+            self.retain_refused,
+            self.unretained,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut u64; 22] {
+    fn all_mut(&mut self) -> [&mut u64; 25] {
         [
             &mut self.budget_lowered,
             &mut self.budget_raised,
@@ -269,6 +278,9 @@ impl Coverage {
             &mut self.reported_with_pending_damage,
             &mut self.destroyed_with_report,
             &mut self.report_superseded,
+            &mut self.retained,
+            &mut self.retain_refused,
+            &mut self.unretained,
         ]
     }
 }
@@ -838,7 +850,7 @@ impl Run {
     }
 
     fn step(&mut self, step: usize) {
-        let op = self.below(125);
+        let op = self.below(135);
         let context = format!("seed {} step {step} op {op}", self.seed);
         match op {
             // Tạo texture: `make` thành công, lỗi, hoặc panic (bắt unwind).
@@ -1178,6 +1190,8 @@ impl Run {
                 self.trim(c, &context);
             }
             110..=124 if !self.textures.is_empty() => self.update(&context),
+            125..=130 => self.retain(&context),
+            131..=134 => self.unretain(&context),
             _ => {}
         }
         if step.is_multiple_of(29) {
@@ -1576,6 +1590,82 @@ impl Run {
         );
         assert!(refused, "{context}: the wrong ledger is refused");
         assert_eq!(self.everything(), before, "{context}: wrong-ledger destroy");
+    }
+
+    /// Chỉ số trong `Owner::live` của một mục bất kỳ có (`retained`) hoặc không có cache.
+    fn pick_live(&self, retained: bool) -> Option<usize> {
+        let of_group: Vec<usize> = self
+            .shared
+            .owner
+            .borrow()
+            .live
+            .iter()
+            .enumerate()
+            .filter(|(_, (.., cache))| cache.is_some() == retained)
+            .map(|(i, _)| i)
+            .collect();
+        (!of_group.is_empty()).then(|| of_group[self.below(of_group.len() as u64) as usize])
+    }
+
+    /// Khung → Giữ lại: chỉ `held` L2c của đúng cache đó tăng, đúng byte của đối tượng; bị từ chối
+    /// (chỉ khi vượt hạn mức) thì không gì đổi. Không bao giờ đuổi.
+    fn retain(&mut self, context: &str) {
+        let Some(i) = self.pick_live(false) else {
+            return;
+        };
+        let c = self.below(2) as usize;
+        let (id, bytes) = {
+            let owner = self.shared.owner.borrow();
+            let (id, gpu, _) = &owner.live[i];
+            (*id, self.shared.world.objects.borrow()[gpu.key].bytes)
+        };
+        let mut expected = self.observe();
+        // (I1) của `MemoryLedger`: hạn mức của cache và trần chung của loại (tổng các hạn mức).
+        let held: u64 = expected.caches.iter().map(|&(held, _)| held).sum();
+        let limit: u64 = self.caches.iter().map(EngineCache::quota).sum();
+        let fits = expected.caches[c].0 + bytes <= self.caches[c].quota() && held + bytes <= limit;
+        let kept = self.ledger.retain(id, &self.caches[c]);
+        assert_eq!(kept, fits || bytes == 0, "{context}: retain asks the quota");
+        if kept {
+            self.shared.owner.borrow_mut().live[i].2 = Some(c);
+            expected.caches[c].0 += bytes;
+            expected.caches[c].1 += bytes;
+            self.coverage.retained += 1;
+        } else {
+            self.coverage.retain_refused += 1;
+        }
+        assert_eq!(
+            self.observe(),
+            expected,
+            "{context}: retain moves tier 3 only"
+        );
+        assert!(
+            self.ledger.take_evictions().is_empty(),
+            "{context}: retain never evicts"
+        );
+    }
+
+    /// Giữ lại → Khung: chỉ `held` L2c của cache của mục giảm, đúng byte của đối tượng.
+    fn unretain(&mut self, context: &str) {
+        let Some(i) = self.pick_live(true) else {
+            return;
+        };
+        let (id, bytes, c) = {
+            let mut owner = self.shared.owner.borrow_mut();
+            let (id, gpu, cache) = &mut owner.live[i];
+            let bytes = self.shared.world.objects.borrow()[gpu.key].bytes;
+            (*id, bytes, cache.take().expect("a retained entry"))
+        };
+        let mut expected = self.observe();
+        assert!(self.ledger.unretain(id), "{context}: unretain");
+        expected.caches[c].0 -= bytes;
+        expected.caches[c].1 -= bytes;
+        assert_eq!(
+            self.observe(),
+            expected,
+            "{context}: unretain moves tier 3 only"
+        );
+        self.coverage.unretained += 1;
     }
 
     /// Cắt cache `c` với bộ lọc tái nhập, rồi kiểm L2d, L2e và QĐ-14.
