@@ -2,7 +2,7 @@
 
 Nhánh `feat/wp-mobile` (từ `feat/target-check`). Chủ dự án cho viết trước, merge sau. Đường dẫn tính từ `crates/macon-engine/src/`.
 
-**Trạng thái: chưa chạy trên thiết bị hay giả lập nào.** Mọi điều nói về Android và iOS
+**Trạng thái (2026-12-24): Android đã chạy thử trên một điện thoại (arm64, Android 13) với bản vá font cục bộ của issue #410; bản vá trong repo chưa chạy lại trên máy thật. iOS chưa chạy.** Mọi điều nói về Android và iOS
 dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1; phần logic tách ra được thì có test trên host.
 
 `cargo check -p macon-engine --locked --target <target>` trên home1 (2026-12-23; target Rust đã có sẵn ở đó):
@@ -96,3 +96,10 @@ Chạy trên iPhone thật cần Apple ID để ký; phát hành cần tài kho�
 3. Xoay màn hình, đổi cỡ hiển thị khi ứng dụng đang nền: `Resized` sau khi quay lại mang cỡ và hệ số tỉ lệ mới.
 4. iOS: chạm đúng vị trí trên máy có tai thỏ; hình không bị kéo giãn.
 5. Chuyển ứng dụng khi đang giữ ngón: không nút nào bị bấm hay kẹt ở trạng thái nhấn.
+6. Android, font (issue #410): ứng dụng khởi động; ba họ generic vẽ đúng tiếng Việt và `0xFF`.
+7. Android, chi phí font, bản release:
+   - Bộ nhớ: sau khung đầu chạy `adb shell dumpsys meminfo <tên gói>`, ghi `TOTAL PSS` và dòng `.ttf mmap`. Rồi hiện một ký tự không font nào có (U+10FFFD) để buộc thử mọi font, đo lại.
+   - Thời gian: ghi giờ trước và sau `TextSystem::new()`.
+   - Tổng kích thước tệp: `TextSystem::stats().system_font_bytes` (byte trên đĩa, không phải RAM).
+   - Nếu lần đo sau tăng nhiều: đề xuất danh sách dự phòng theo hệ chữ cho Android (cosmic-text để trống trên Android nên phải thử lần lượt từng font), làm ở PR riêng.
+8. iOS, font: `fontdb` 0.23 không đọc `/System/Library/Fonts` trên iOS (nhánh Unix chung: fontconfig, `/usr/share/fonts`), nên dự kiến lỗi như #410. Kiểm trên simulator trước khi chọn cách vá.
