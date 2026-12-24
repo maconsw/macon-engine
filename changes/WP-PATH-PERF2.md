@@ -2,7 +2,7 @@
 
 Nguồn: issue #175 ("[Theo dõi] WP-PATH: giới hạn hiệu năng còn lại sau b9"); `changes/WP-PATH.md` (3.4–3.6, 3.13–3.15, mục 4,
 mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `changes/WP-PATH-perf.md` và mục 10 b9 của `WP-PATH.md`
-**trên nhánh `feat/wp-path-b9`** (PR #171, chưa merge); `changes/WP-MSAA.md` 7.3 (quy tắc ABBA); `changes/WP-LAYER.md` C-L8,
+**trên nhánh `feat/wp-path-b9`** (PR #171, merge 2026-12-23); `changes/WP-MSAA.md` 7.3 (quy tắc ABBA); `changes/WP-LAYER.md` C-L8,
 3.6 (`:338-368`, `:391`). Nhánh `docs/wp-path-perf2-plan` từ `origin/main` `2518887`; gộp `origin/main` `1f99b1f`
 ngày 2026-12-21.
 
@@ -76,7 +76,7 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
 | C-F3 | WP-PATH mục 7 hàng "Số draw call" (`changes/WP-PATH.md:948`) | Bản đầu của H-1b vẽ mỗi path một `draw_indexed`, nên lượt nhiều path (H1: 100 path, 1 lượt) cần 100 lời gọi, trái hàng đã đăng ký | Q-F6, PM quyết 2026-12-20: giữ nghĩa gốc, không nới ⇒ bố cục mới và kho chỉ cho path đứng riêng trong lượt; lượt nhiều path mã hoá như `main` (3.1); I-F11, D9 |
 | C-F4 | `docs/SDK.md:336` | Bố cục đỉnh mới 8 B ⇒ byte khung của path đứng riêng `8·V + 4·I + 36`; path đứng riêng thường trú chỉ tốn 36 B mỗi khung (bản ghi 32 B, chỉ số bản ghi 4 B); path trong lượt nhiều path giữ `12·V + 4·I + 32` | Đổi số trong `SDK.md`, `RELEASE_NOTES.md` ("Thay đổi hành vi"); giá trị `FrameStats::instance_bytes`/`bytes_uploaded` đổi. Q-F4, chủ dự án duyệt 2026-12-21: ghi rõ thay đổi số công khai; không tăng số draw call, không đổi nghĩa `batches` |
 | C-F5 | `headless.rs:1317` ("Headless chạy như cửa sổ"), `headless.rs:1912-1924`, `gpu/frame.rs:121-136`, `docs/SDK.md:424-437` | Câu "chạy như cửa sổ" chỉ đúng với ngân sách công; với `over_budget` headless dừng (`Err(Budget)`), cửa sổ bỏ, đếm, vẫn present. `SDK.md` mục 5 không nói | H-5. Q-F2, chủ dự án 2026-12-21: (a), giữ `Err(Budget)`, ghi rõ ở `SDK.md`/rustdoc, không đổi mặc định |
-| C-F6 | PR #171 chưa merge | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) chỉ có trên `feat/wp-path-b9` | f0 bắt đầu ngay sau khi #171 merge (Q-F7, PM quyết 2026-12-20; bảng phụ thuộc ở mục 5) |
+| C-F6 | PR #171 (kit b9) | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) đã vào `main` (PR #171 merge 2026-12-23) | f0 không còn bị #171 chặn; còn chờ home1 yên (Q-F7, PM quyết 2026-12-20; bảng phụ thuộc ở mục 5) |
 | C-F7 | `changes/WP-LAYER.md:391` | WP-LAYER (kế hoạch đã duyệt) sửa đúng chỗ ghi đỉnh path (`place_path`, `write_mesh`) | f2..f5 chỉ bắt đầu sau khi WP-LAYER b4 merge (Q-F7, PM quyết 2026-12-20). Khoá thường trú có trường "khung toạ độ" để WP-LAYER cắm gốc lớp vào mà không đổi thiết kế |
 | C-F8 | issue #175 "ghi vào R-10" | R-10 của WP-PATH là rủi ro "path hoãn"; số 85–91 ms/47–49 ms của B3 là số lịch sử b9 | Ghi ở 2.2 làm định hướng; ngân sách mới ở mục 7 không dựa vào nó |
 
@@ -1156,10 +1156,10 @@ cột thứ tư đối chiếu lại một lượt ở fix11 (review r11 mục n
 | `use` | 2 | `admit` (`use__admit`) | bảng `admit` | phép nhận chỗ thường 36 B instance (CPU và GPU) qua thang |
 | `use` | 3 | `settle` (`use__settle`) | f4 | từ chối ⇒ bỏ ghim vừa thêm (thu hồi đã làm không hoàn tác); kết cục |
 | `promote` | 1 | `cap` (`promote__cap`) | f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1)) | byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối |
-| `promote` | 2 | `budget` (`promote__budget`) | `resource/mod.rs:386-389` (`Accounting::fits`; `totals` `:394-406`); I-F4 (b2) | `Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối |
+| `promote` | 2 | `budget` (`promote__budget`) | `resource/mod.rs:503-506` (`Accounting::fits`; `totals` `:511-525`); I-F4 (b2) | `Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối |
 | `promote` | 3 | `create` (`promote__create`) | f4 (`create_buffer_init`) | tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên |
 | `admit` | 1 | `fits` (`admit__fits`) | `gpu/draw.rs:1736-1738`; `gpu/admit.rs:221`, `:226` | vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n |
-| `admit` | 2 | `gpu_short` (`admit__gpu_short`) | `gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:379-382` | phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì |
+| `admit` | 2 | `gpu_short` (`admit__gpu_short`) | `gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:496-499` | phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì |
 | `admit` | 3 | `pool` (`admit__pool`) | `gpu/draw.rs:1741-1744` (`release_next_idle`, `gpu/targets.rs:384-389`); `gpu/admit.rs:139-146` | thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu |
 | `admit` | 4 | `store` (`admit__store`) | f4 (3.1 mục 2, «Sổ và ngân sách», thang (2)) | thu hồi tự nguyện mục kho rảnh trả ngay được kế (LRU, không ghim); có ⇒ xét lại từ bước đầu |
 | `admit` | 5 | `scene` (`admit__scene`) | `gpu/admit.rs:227-228`, `:237-242` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`) | `R` sống ⇒ thả `R` (cả khi rồi vẫn từ chối); xét lại từ bước đầu |
@@ -1201,7 +1201,8 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 
 **Thứ tự và phụ thuộc (Q-F7, PM quyết 2026-12-20; chủ dự án 2026-12-21: f0 sau #171 và khi home1 yên, f2..f5 sau WP-LAYER
 b4).** WP-LAYER b4 sửa cùng vùng ghi đỉnh path (`gpu/path.rs`, `gpu/draw.rs`, C-F7), nên mọi bước đụng mã path chờ nó
-merge, và cây B của A/B được ghim lại sau đó (6.2). Quyết định của chủ dự án mà mỗi bước cần (sửa review r2b) ghi ở cột giữa:
+merge, và cây B của A/B được ghim lại sau đó (6.2). Trạng thái 2026-12-24: b4 chưa merge (PR #199 đóng, không merge; điều
+kiện mở lại theo dõi ở #241), nên f2..f5 đang chờ. Quyết định của chủ dự án mà mỗi bước cần (sửa review r2b) ghi ở cột giữa:
 
 | Bước | Bắt đầu khi | Lý do |
 |---|---|---|
@@ -1266,7 +1267,7 @@ khỏi phần riêng của cây.
 - **Kit** `changes/WP-PATH-PERF2-ab/` (ngoài `crates/`, như probe b9; commit ở f0, trước mọi lượt A/B):
   - `path_ab.rs`: module `#[cfg(test)]` `offscreen::path_ab`, test `#[ignore]` `path_ab`. Chỉ dùng mục có ở **cả hai** cây:
     `OffscreenRenderer::{new, render, last_frame_stats, set_budget}` (công khai), `OffscreenRenderer::{attach_memory,
-    fit_memory}` (`pub(crate)`, `offscreen.rs:339`, `:353`; module test nằm trong crate nên gọi được),
+    fit_memory}` (`pub(crate)`, `offscreen.rs:357`, `:371`; module test nằm trong crate nên gọi được),
     `MemoryLedger::set_memory_pressure` (công khai, `memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
     cộng bốn hàm của module `hooks` dưới đây. Ghi ảnh (PNG) và một dòng JSON mỗi (cảnh, chế độ, scale, ngân sách,
     khung), các trường (sửa review r4: bản trước thiếu hai trường mà H5 so):
@@ -1667,6 +1668,7 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 | `create_buffer_init` của wgpu 31.0.1 đưa lệnh tải lên vào "pending writes" đi cùng submit kế (lý do `last_submit` của mục mới = `submitted + 1`, 3.1 mục 2); drop buffer có lệnh tải lên chưa submit hay còn bay thì wgpu tự hoãn giải phóng | đầu f4 (đọc mã wgpu 31.0.1 khi có trong registry); cách bảo thủ đúng cả khi sai (byte chỉ tính lâu hơn) |
 | Runner `windows-latest` của job `check` có adapter WARP mà test GPU của crate dùng (job không đặt `MACON_REQUIRE_GPU`, nên thiếu adapter thì test in `SKIPPED`) | PR f3 (cổng riêng); thiếu ⇒ f3 không merge, báo PM |
 | Dòng trích từ `offscreen.rs`, `gpu/draw.rs`, `gpu/context.rs`, `docs/SDK.md` sau khi gộp `main` `1f99b1f` (kế hoạch trích theo `2518887`) | đầu mỗi bước chạm các tệp đó |
+| Số dòng `tệp:dòng` còn lại của kế hoạch và mô hình sau khi gộp `main` 2026-12-24 (issue #205 chỉ đối chiếu lại dòng của `attach_memory`, `fit_memory` ở 6.2 và của `Accounting` trong docstring mô hình: `totals` `resource/mod.rs:511`, `fits` `:503`, `gpu_short` `:496`) | đầu mỗi bước chạm các tệp đó |
 | `size_of::<ResidentKey>()` = 72 B (ước: `PathKey` 40 B với đệm, `offset_bits` 16 B, `FrameCoords` 16 B) | f4 (test `size_of`) |
 | Lượt b1 fix1 (R3 của 3.4: 183 lưới, mọi mẫu X4 và tâm, `τ_o` = 0,002) tái dựng được từ mô tả trong `WP-PATH.md:1563-1569` (test gốc không commit) | f5; lệch ⇒ báo PM, R1/R2 vẫn là cổng |
 | Móc `fill_atlas` (`gpu/text_render.rs:326`) gọi được từ test offscreen để ép lần vẽ bị bỏ (I-F12 (c)) | f4 |
@@ -1974,6 +1976,9 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   cây B: B1 sau WP-LAYER b4, trước mã PERF2 (6.2, mục 5). (3) Một đặc tả S-Q10 (8.2), cảnh và mức ngân sách ghim ở đây;
   A.7 thêm dự báo của hai ca "sát ngân sách", dẫn tới câu hỏi Q-F12. (4) ADR 0015: đã quyết cần ADR, và ADR đã merge
   (PR #206) sau khi issue được viết, nên ghi trạng thái mới. (5) `attach_memory`, `fit_memory` là `pub(crate)`.
+- 2026-12-24: issue #205, gộp `main` và đối chiếu lại năm mục: `Accounting::totals` không đổi công thức,
+  `attach_memory`/`fit_memory` vẫn `pub(crate)`, ADR 0015 vẫn có hàng kho; `model.py --check` qua. Sửa chỗ lỗi thời:
+  #171 đã merge; b4 (PR #199) đóng chưa merge (#241); số dòng nêu ở bảng "chưa kiểm chứng". f2..f5 không làm.
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 

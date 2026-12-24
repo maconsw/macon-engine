@@ -571,14 +571,14 @@ STEPS = {
     "promote": (
         ("cap", "f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1))",
          "byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối"),
-        ("budget", "`resource/mod.rs:386-389` (`Accounting::fits`; `totals` `:394-406`); I-F4 (b2)",
+        ("budget", "`resource/mod.rs:503-506` (`Accounting::fits`; `totals` `:511-525`); I-F4 (b2)",
          "`Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối"),
         ("create", "f4 (`create_buffer_init`)",
          "tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên")),
     "admit": (
         ("fits", "`gpu/draw.rs:1736-1738`; `gpu/admit.rs:221`, `:226`",
          "vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n"),
-        ("gpu_short", "`gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:379-382`",
+        ("gpu_short", "`gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:496-499`",
          "phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì"),
         ("pool", "`gpu/draw.rs:1741-1744` (`release_next_idle`, `gpu/targets.rs:384-389`); `gpu/admit.rs:139-146`",
          "thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu"),
@@ -704,7 +704,7 @@ class StoreModel:
     def __init__(self, cap, budget, mutation=None, history=True, cand_cap=MAX_PROMOTION_CANDIDATES, converts=False):
         self.cap, self.budget, self.other, self.mutation, self.history = cap, budget, 0, mutation, history
         # Fix10 (review r10 mục 2), fix11 (review r11 mục 2): phía CPU của ngân sách (`max_cpu_bytes`) và hai thành phần
-        # ngoài lớp của `Accounting::totals` (`resource/mod.rs:394-406`): `reserved_cpu` (chỉ phía CPU) và
+        # ngoài lớp của `Accounting::totals` (`resource/mod.rs:511-525`): `reserved_cpu` (chỉ phía CPU) và
         # `pending_instance` (byte instance của lớp ngoài khi viewport lồng dựng lớp trong: vào cả hai phía); ô rảnh của
         # pool (byte mỗi bậc) và `R`: mặc định không chạm (chỉ ca bước A.9 đặt).
         self.cpu_budget, self.reserved_cpu, self.pending_instance = HUGE, 0, 0
@@ -955,7 +955,7 @@ class StoreModel:
         return self.budget, self.cpu_budget
 
     def totals(self, held, gpu=0, inst=0, drop=()):
-        """`Accounting::totals` (`resource/mod.rs:394-406`), phép cộng DUY NHẤT của mô hình (issue #205 mục 1): `live =
+        """`Accounting::totals` (`resource/mod.rs:511-525`), phép cộng DUY NHẤT của mô hình (issue #205 mục 1): `live =
         pending_instance + used_here + demand.instance`; tổng GPU = `reserved_gpu + held + live + demand.gpu` (không gồm
         `R` trừ khi `held` gồm nó; `reserved_gpu` nằm trong `other`); phía CPU: `reserved_cpu + live ≤ max_cpu_bytes`
         (lưới của kho là buffer GPU, không tốn CPU). `used_here` = `frame`. Trả (tổng GPU, CPU vừa). `drop`: đột biến bỏ
@@ -978,18 +978,18 @@ class StoreModel:
         return total <= self.budget, cpu_ok
 
     def gpu_over_budget(self):
-        """`Accounting::gpu_over_budget` (`resource/mod.rs:430-432`): chỉ phần giữ, không gồm `live`."""
+        """`Accounting::gpu_over_budget` (`resource/mod.rs:547-549`): chỉ phần giữ, không gồm `live`."""
         return self.held() > self.budget
 
     def fits(self, gpu=0, inst=0):
-        """`Accounting::fits` (`resource/mod.rs:386-389`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
+        """`Accounting::fits` (`resource/mod.rs:503-506`): `cpu_ok && gpu ≤ max_gpu_bytes` (fix10, review r10 mục 2:
         bản trước chỉ kiểm GPU). `gpu` = byte GPU cố định (`Demand::gpu`: lưới của mục kho mới), `inst` = byte instance
         (`Demand::instance`). Đột biến `no_cpu_limit`, `no_gpu_limit`: bỏ một phía; đột biến số hạng: `totals`."""
         gpu_ok, cpu_ok = self.within(self.held(), gpu, inst, self.mutations)
         return (cpu_ok or "no_cpu_limit" in self.mutations) and (gpu_ok or "no_gpu_limit" in self.mutations)
 
     def gpu_short(self, n):
-        """`Accounting::gpu_short` (`resource/mod.rs:379-382`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
+        """`Accounting::gpu_short` (`resource/mod.rs:496-499`): phía GPU (gồm `R`) thiếu chỗ cho `n` byte instance."""
         return not self.within(self.held(), 0, n)[0]
 
     # --- thao tác của lần thử ------------------------------------------------------------------------------------
