@@ -362,6 +362,7 @@ trình × 40 khung (sau khi sửa phần ghi):
 - **Chưa thấy lợi về thời gian trong cảnh P4:** 8 cặp xen kẽ, trung vị `upload_ns` bo góc 101,9 µs trước và 101,5 µs sau (cảnh `Rect`
   41,0 và 41,9 µs), nằm trong nhiễu. Đo rời, không có khung vẽ xen giữa, thì phần thêm giảm từ 45,4 xuống 34,3 µs (p50).
 
-**Đề xuất, CHƯA duyệt:** muốn giảm phần còn lại phải giữ uniform buffer và bind group qua khung khi các bản ghi không đổi. Khung như
-vậy bỏ được cả bốn bước trên. Việc này trái WP-CLIP 3.4 ("không giữ buffer qua khung") và T17 (thêm đúng 2 buffer mỗi khung), và cần
-luật thu hồi cùng cách tính vào `ResourceBudget`. Nếu không làm thì chấp nhận con số ở mục 2: thêm khoảng 20 µs mỗi khung trên home1.
+**Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án): chấp nhận, không giữ buffer và bind group qua khung.** Giá là
++19,6 µs mỗi khung ở cảnh 200 thẻ (44,2 so với 24,6 µs, bộ vẽ phần mềm, đo trước bản sửa trên): khoảng 0,1 µs mỗi thẻ, 0,12 % của khung
+16,67 ms. P4 vẫn đạt. Giữ qua khung chỉ có lợi khi bản ghi không đổi, mà phải thêm luật thu hồi, cách tính vào `ResourceBudget`, và bỏ
+WP-CLIP 3.4 cùng T17. Xét lại nếu một cảnh thật có `upload_ns` thêm quá 100 µs mỗi khung.
