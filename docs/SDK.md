@@ -896,7 +896,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Đổi cỡ từ tám hướng, ở tỉ lệ 100 % và 150 %; con trỏ trở lại đúng hình khi rời mép; đổi cỡ xong nhấn lại ngay tại chỗ.
   - Kéo thanh cuộn giả ở mép phải khi chưa phóng to.
   - Nhấp đúp; phóng to, thu nhỏ rồi mở lại: biểu tượng đúng, console không có `MaximizedChanged` thừa.
-  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở. Với menu do ứng dụng mở (issue #297): hẹn giờ và hoạt ảnh của ứng dụng vẫn chạy trong lúc menu hiện; chọn từng mục vẫn có tác dụng. Hẹn giờ gọi `exit` (issue #330) lúc đang mở menu do ứng dụng mở, lúc đang mở menu Alt+Space và lúc đang kéo cửa sổ: menu đóng, ứng dụng thoát ngay. Hẹn giờ gọi `show_menu` lúc đang mở menu Alt+Space hoặc đang kéo: không có menu nào bật ra sau đó.
+  - Nhấp phải và Alt+Space: mỗi cách mở đúng MỘT menu, đúng chỗ; đóng menu xong phím và nút không kẹt; mức CPU khi menu đang mở. Với menu do ứng dụng mở (issue #297): hẹn giờ và hoạt ảnh của ứng dụng vẫn chạy trong lúc menu hiện; chọn từng mục vẫn có tác dụng. Issue #330, bằng phím E và M của ví dụ (sau 5 giây hẹn giờ gọi `exit` hoặc `show_menu`; console phải đếm đều từng giây cả khi menu đang mở hoặc đang giữ chuột kéo): nhấn E rồi mở menu bằng nhấp phải, chạy lại rồi mở bằng Alt+Space, chạy lại rồi giữ chuột kéo cửa sổ, cả ba lần menu đóng hoặc kéo dừng và ứng dụng thoát ngay ở giây thứ năm; nhấn M rồi mở menu Alt+Space, làm lại với giữ chuột kéo, cả hai lần đợi quá năm giây rồi đóng menu hoặc thả chuột: không có menu nào bật ra giữa cửa sổ. Đối chứng: nhấn M rồi không làm gì thì menu mở giữa cửa sổ.
   - Hai màn hình khác tỉ lệ; thanh tác vụ tự ẩn khi phóng to.
 
 ## 10. Ví dụ chạy được
