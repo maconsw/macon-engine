@@ -357,7 +357,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/layer_decide/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/layer_plan_tests.rs` (test-only): Test CPU của WP-LAYER b3 (6.4 CPU, 3.5, 3.6, 2.3): cây target hậu tố của kế hoạch khung so với một mô hình độc lập, lượt biên so với mực của từng lá, và số đo lượt biên trên S20.
   - Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp):
-    - `src/gpu/backdrop_pass.rs`: Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của `backdrop.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với `graphics/backdrop_ref.rs`.
+    - `src/gpu/backdrop_pass.rs`: Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của `compose.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với `graphics/backdrop_ref.rs`.
     - `src/gpu/backdrop_pass/tests.rs` (test-only): (test đơn vị)
     - `src/gpu/backdrop_plan.rs`: Kế hoạch tầng nền của một lớp có `Backdrop` (WP-BACKDROP 3.3, 3.5, 3.7, 3.8; bk3), thuần CPU: hộp ghép `Ŝ` ([`composite_box`]), vùng thu `A` ([`capture_region`]), hàm đọc gốc ([`ReadRule`]), byte và số pass theo bảng P-K ([`backdrop_level`]), hạng ([`BackdropRank`]), bảng D-K ([`decide_backdrop`]) và thang hạ H-K ([`plan_backdrop_layer`]).
     - `src/gpu/backdrop_plan/tests.rs` (test-only): (test đơn vị)
@@ -1013,15 +1013,15 @@ Không thiếu `//!` trong các tệp được kiểm.
 
 Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đầu tệp. Điểm vào: hàm ngay sau `@vertex`, `@fragment` hoặc `@compute`. Dùng bởi: mỗi `include_str!` trỏ tới tệp (đường dẫn tính từ tệp `.rs` chứa nó), kèm `fn`/`const` bao quanh; một module shader có thể ghép nhiều tệp (`concat!`).
 
-- [`src/gpu/backdrop.wgsl`](../crates/macon-engine/src/gpu/backdrop.wgsl): Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4). Mọi toạ độ là pixel vật lý trong target của gốc backdrop; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.
-  - Điểm vào: `vs_backdrop` (vertex, L28), `fs_backdrop` (fragment, L97), `fs_backdrop_solid` (fragment, L109)
-  - Dùng bởi (`include_str!`): `src/gpu/backdrop_pass.rs:16` `WGSL`
 - [`src/gpu/blit.wgsl`](../crates/macon-engine/src/gpu/blit.wgsl): Ghép texture viewport lên khung: quad 1:1, lấy mẫu RGBA. Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L37)
   - Dùng bởi (`include_str!`): `src/gpu/clip/pipelines.rs:112` `ClipPipelines::ensure`; `src/gpu/targets.rs:145` `TargetPool::ensure_pipeline`; `src/gpu/clip/pipelines/tests.rs:31` `clipped_sources_replace_exactly_one_entry` (test-only); `src/gpu/pipeline_tests.rs:291` `pipelines_in_pass` (test-only)
 - [`src/gpu/clip.wgsl`](../crates/macon-engine/src/gpu/clip.wgsl): (không có chú thích đầu tệp)
   - Điểm vào: `fs_clipped` (fragment, L35)
   - Dùng bởi (`include_str!`): `src/gpu/clip/pipelines.rs:34` `clipped_source`; `src/gpu/clip/pipelines/tests.rs:7` `CLIP` (test-only)
+- [`src/gpu/compose.wgsl`](../crates/macon-engine/src/gpu/compose.wgsl): Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4). Mọi toạ độ là pixel vật lý trong target của gốc backdrop; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.
+  - Điểm vào: `vs_backdrop` (vertex, L28), `fs_backdrop` (fragment, L97), `fs_backdrop_solid` (fragment, L109)
+  - Dùng bởi (`include_str!`): `src/gpu/backdrop_pass.rs:16` `WGSL`
 - [`src/gpu/effect.wgsl`](../crates/macon-engine/src/gpu/effect.wgsl): Pass hiệu ứng của lớp (WP-BLUR 3.5, 3.7): tam giác phủ cả đích, đọc nguồn bằng `textureLoad` (texel nguyên, không sampler). Mọi giá trị là premultiplied tuyến tính; texel ngoài nguồn là 0.
   - Điểm vào: `vs_main` (vertex, L24), `fs_blur` (fragment, L40), `fs_down` (fragment, L52), `fs_up` (fragment, L66), `fs_merge` (fragment, L86)
   - Dùng bởi (`include_str!`): `src/gpu/effect_draw.rs:24` `WGSL`

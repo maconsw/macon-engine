@@ -1,5 +1,5 @@
 //! Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của
-//! `backdrop.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với
+//! `compose.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với
 //! `graphics/backdrop_ref.rs`.
 
 #![cfg_attr(not(test), allow(dead_code))]
@@ -12,8 +12,8 @@ use super::pipeline::{BLEND, multisample};
 #[cfg(test)]
 mod tests;
 
-/// Nguồn của `backdrop.wgsl`.
-const WGSL: &str = include_str!("backdrop.wgsl");
+/// Nguồn của `compose.wgsl`.
+const WGSL: &str = include_str!("compose.wgsl");
 
 /// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (A.2).
 pub(super) const BACKDROP_PARAMS_SIZE: u64 = 160;

@@ -2411,7 +2411,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của `backdrop.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với `graphics/backdrop_ref.rs`.",
+          "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của `compose.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với `graphics/backdrop_ref.rs`.",
           "doc_items": [],
           "path": "src/gpu/backdrop_pass.rs"
         },
@@ -14396,36 +14396,6 @@
   "schema_version": 1,
   "shaders": [
     {
-      "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4). Mọi toạ độ là pixel vật lý trong target của gốc backdrop; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.",
-      "entry_points": [
-        {
-          "line": 28,
-          "name": "vs_backdrop",
-          "stage": "vertex"
-        },
-        {
-          "line": 97,
-          "name": "fs_backdrop",
-          "stage": "fragment"
-        },
-        {
-          "line": 109,
-          "name": "fs_backdrop_solid",
-          "stage": "fragment"
-        }
-      ],
-      "path": "src/gpu/backdrop.wgsl",
-      "used_by": [
-        {
-          "class": "production",
-          "item": "WGSL",
-          "line": 16,
-          "module": "gpu",
-          "path": "src/gpu/backdrop_pass.rs"
-        }
-      ]
-    },
-    {
       "doc": "Ghép texture viewport lên khung: quad 1:1, lấy mẫu RGBA. Mọi giá trị ở pixel vật lý.",
       "entry_points": [
         {
@@ -14495,6 +14465,36 @@
           "line": 7,
           "module": "gpu",
           "path": "src/gpu/clip/pipelines/tests.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4). Mọi toạ độ là pixel vật lý trong target của gốc backdrop; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.",
+      "entry_points": [
+        {
+          "line": 28,
+          "name": "vs_backdrop",
+          "stage": "vertex"
+        },
+        {
+          "line": 97,
+          "name": "fs_backdrop",
+          "stage": "fragment"
+        },
+        {
+          "line": 109,
+          "name": "fs_backdrop_solid",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/compose.wgsl",
+      "used_by": [
+        {
+          "class": "production",
+          "item": "WGSL",
+          "line": 16,
+          "module": "gpu",
+          "path": "src/gpu/backdrop_pass.rs"
         }
       ]
     },
