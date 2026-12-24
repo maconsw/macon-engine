@@ -45,6 +45,11 @@ TEXT_SYSTEM = SRC + "text/mod.rs"
 RESOURCE = SRC + "resource/mod.rs"
 BATCH = SRC + "gpu/batch.rs"
 PROFILE = SRC + "profile.rs"
+COMPOSE = SRC + "gpu/compose.rs"
+DECIDE = SRC + "gpu/layer_decide.rs"
+CLIP_PIPELINES = SRC + "gpu/clip/pipelines.rs"
+LAYER_WGSL = SRC + "gpu/layer.wgsl"
+FILTER_WGSL = SRC + "gpu/filter.wgsl"
 
 # (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
 MUTATIONS = [
@@ -314,8 +319,8 @@ MUTATIONS = [
      "        ClipState { scissor, ..clip }",
      "        ClipState::scissor_only(scissor)"),
     ("M60", "layer-b4r: lượt ghép của lớp bỏ clip bo góc tổ tiên", LAYER,
-     "        build.plan.push(BatchKind::Viewport, 1, scissor);",
-     "        build.plan.push(BatchKind::Viewport, 1, ClipState::scissor_only(scissor.scissor));"),
+     "        build.plan.push(kind, 1, scissor);",
+     "        build.plan.push(kind, 1, ClipState::scissor_only(scissor.scissor));"),
     ("M59", "layer-b4r: nội dung làm phẳng hay lùi bỏ clip bo góc tổ tiên", LAYER,
      "self.add_list(build, layer.content(), inner);",
      "self.add_list(build, layer.content(), ClipState::scissor_only(inner.scissor));"),
@@ -325,13 +330,58 @@ MUTATIONS = [
     ("M62", "layer-n2: lớp không dùng buffer chung, mỗi lớp tạo buffer riêng", DRAW,
      "let drawn = |i: usize| children[i].kind == NodeKind::Layer && !skipped[i];",
      "let drawn = |i: usize| children[i].kind == NodeKind::Viewport && !skipped[i];"),
+    # b5: lớp có hình (`offscreen::layer_tests::shape_tests`).
+    ("M65", "b5: shader ghép bỏ mặt nạ", LAYER_WGSL,
+     "let mask = shape_mask(in.position.xy, in.shape, in.params.x);",
+     "let mask = 1.0;"),
+    ("M66", "b5: mặt nạ nới nửa pixel", FILTER_WGSL,
+     "return clamp(0.5 - shape_distance(",
+     "return clamp(1.0 - shape_distance("),
+    ("M67", "b5: mặt nạ bỏ bán kính góc", COMPOSE,
+     "            radius: px.r,",
+     "            radius: 0.0 * px.r,"),
+    ("M68", "b5: mặt nạ theo target `T_L` thay hình", LAYER,
+     "(BatchKind::MaskedLayer, rect, [radius, tint, 0.0, 0.0])",
+     "{ let _ = rect; (BatchKind::MaskedLayer, quad, [radius, tint, 0.0, 0.0]) }"),
+    ("M69", "b5: mặt nạ chỉ nhân alpha, màu giữ nguyên", LAYER_WGSL,
+     "return in.params.y * mask * texel;",
+     "return in.params.y * vec4(texel.rgb, mask * texel.a);"),
+    ("M70", "b5: mặt nạ nhân hai lần", LAYER_WGSL,
+     "return in.params.y * mask * texel;",
+     "return in.params.y * mask * mask * texel;"),
+    ("M71", "b5: opacity không vào lượt ghép có mặt nạ", LAYER,
+     "[radius, tint, 0.0, 0.0]",
+     "[radius, 1.0, 0.0, 0.0]"),
+    ("M72", "b5: hai lượt ghép có mặt nạ liền nhau gộp làm một", BATCH,
+     "!matches!(kind, BatchKind::Viewport | BatchKind::MaskedLayer)",
+     "kind != BatchKind::Viewport"),
+    ("M73", "b5: lùi và làm phẳng không cắt theo hộp bao của hình", LAYER,
+     "            .and_then(|s| k.intersect(s))",
+     "            .map(|_| k)"),
+    ("M74", "PL-24: mực có hiệu lực bỏ hộp hình", DECIDE,
+     "ink.and_then(|i| self.geometry().skd.and_then(|skd| i.intersect(skd)))",
+     "ink"),
+    ("M75", "b5: dưới clip bo góc, lớp có hình ghép bằng blit trần", CLIP_PIPELINES,
+     'Some(quad(shared.viewport, "layer mask", LAYER_WGSL))',
+     'Some(quad(shared.viewport, "layer mask", include_str!("../blit.wgsl")))'),
+    ("M76", "b5: texel nội dung lệch một pixel", LAYER_WGSL,
+     "vec2<i32>(in.position.xy - in.origin)",
+     "vec2<i32>(in.position.xy - in.origin) + vec2(1, 0)"),
+    ("M77", "b5: gốc của đích không trừ ở hình", COMPOSE,
+     "rect: [px.x - origin.0 as f32, px.y - origin.1 as f32, px.w, px.h],",
+     "rect: { let _ = origin; [px.x, px.y, px.w, px.h] },"),
+    ("M78", "b5: rect trùng lưới cũng dùng pipeline mặt nạ", LAYER,
+     "            (LayerShapeBox::Other(_), Some(shape)) => {",
+     "            (LayerShapeBox::Other(_) | LayerShapeBox::GridRect(_), Some(shape)) => {"),
 ]
 
-# Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
-# `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache glyph, fix7; tên lọc không khớp test nào của `--lib`).
+# Test lớp b4 và b5 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), hai test đơn vị của b5
+# (tham số mặt nạ, tạo pipeline lười), và test tích hợp `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache
+# glyph, fix7; tên lọc không khớp test nào của `--lib`).
 # `--no-fail-fast`: binary lib đỏ không chặn binary `budget` (mọi test đỏ đều được ghi).
 TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--test", "budget", "--locked", "--no-fail-fast", "--",
-        "offscreen::layer_tests", "glyph_cache_cap_without_layers"]
+        "offscreen::layer_tests", "glyph_cache_cap_without_layers", "shape_mask_of_a_layer_shape",
+        "only_shaped_layers_create_the_mask_pipeline"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))
