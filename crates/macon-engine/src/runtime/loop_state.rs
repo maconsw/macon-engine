@@ -69,7 +69,7 @@ pub(crate) struct LoopState {
     redraw_in_flight: bool,
     /// Khung cuối bị từ chối: giữ mọi lời xin khung tới hạn (xem `frame_refused`).
     held: Option<Held>,
-    /// Chuỗi khung bị từ chối đang diễn ra: số lần `WaitsForGpu` liên tiếp tới giờ. `None` khi khung cuối không bị từ chối.
+    /// Chuỗi khung bị từ chối đang diễn ra: số lần liên tiếp tới giờ, cả hai loại. `None` khi khung cuối không bị từ chối.
     refused_waits: Option<u32>,
     /// Lần từ chối gần nhất là `ForGood`: thay đổi của ứng dụng kết thúc khoảng nghỉ.
     refused_for_good: bool,

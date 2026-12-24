@@ -4,7 +4,7 @@
 
 ## Hiện trạng
 
-Phần mã đã vào `main` ở PR #338 (`fbcc3e91`), nên nhánh này không đổi mã. Issue còn mở vì chưa chạy trên bề mặt thật.
+Phần mã đã vào `main` ở PR #338 (`fbcc3e91`); giãn nhịp khung bị từ chối hẳn ở PR #398. Issue còn mở vì chưa chạy trên bề mặt thật.
 
 | Ý trong issue | Trong mã | Test giữ |
 |---|---|---|
