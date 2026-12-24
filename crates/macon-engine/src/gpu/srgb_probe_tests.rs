@@ -342,7 +342,6 @@ fn measure_store(gpu: (&wgpu::Device, &wgpu::Queue), format: wgpu::TextureFormat
 
 /// `δ` của đủ 256 mã và `ε_q` lúc ghi, hai định dạng; in từng mã. Đỏ khi adapter vượt số mà mô hình khoảng dùng.
 #[test]
-#[ignore = "đo, chạy tay"]
 fn srgb_errors_of_the_software_adapter() {
     let _gpu = lock_gpu();
     let Some((device, queue)) = software_device() else {
