@@ -141,7 +141,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
   - `image.rs` (theo import; 6 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -218,7 +218,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 9 test)
   - `image.rs` (theo import; 6 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -544,6 +544,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 13 test)
   - `image.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `resource_snapshot.rs` (theo import; 4 test)
   - `texture_context.rs` (theo import; 5 test)
 
@@ -655,7 +656,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:108`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 287
+- Test đơn vị trong module (`#[test]`): 288
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -666,7 +667,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
   - `image.rs` (theo import; 6 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 4 test)
@@ -744,7 +745,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
 
 ## resource
@@ -804,7 +805,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_slots.rs` (theo import; 6 test)
   - `budget_total.rs` (theo import; 3 test)
   - `image.rs` (theo import; 6 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
   - `texture_context.rs` (theo import; 5 test)
@@ -931,7 +932,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `lifecycle.rs` (theo import; 5 test)
+  - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)

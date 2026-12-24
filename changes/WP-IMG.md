@@ -465,6 +465,34 @@ commit). Ngưỡng giữ nguyên, chờ chủ dự án quyết. **Chưa quy đư
 I27 (`random_images_match_the_cpu_reference`), I28 (`image_frame_timing`) và đột biến của i4 chưa làm; `image_window` có từ
 nay nhưng chưa ai xem trên cửa sổ thật (I32).
 
+**Phần còn nợ của i4 (issue #355)**, ngày 2026-12-24.
+
+| Mục | Kết luận |
+|---|---|
+| P1, số lượt vẽ | **ĐẠT**: `image_batch_count_follows_texture_runs` (I18), 1.000 ảnh, 8 texture, đúng 8 lượt |
+| P1, thời gian GPU ≤ 0,3 ms | **Chưa đo.** Cần RTX 5060 và người ngồi máy: `MACON_IMAGE_TIMING_HARDWARE=1` với lệnh của I28 |
+| P2 | **Chưa đăng ký**, chưa có kết luận đạt hay trượt. `image_frame_timing` đã viết; chưa chạy theo quy trình đo (cổng độc quyền) |
+| I27 | **ĐẠT**: `random_images_match_the_cpu_reference`, 600 ca. Đột biến bỏ kẹp nửa texel làm nó đỏ; đột biến bỏ độ dời `Nearest` thì không, `nearest_bias_is_one_part_in_256` bắt |
+| Cảnh atlas 1.000 và 10.000 chỗ | Có trong `image_frame_timing`; **không có ngưỡng đăng ký** (câu hỏi dưới) |
+
+Một lượt chạy thử `image_frame_timing` (release, home1, llvmpipe, cổng không độc quyền), **số chưa đăng ký**, chỉ cho biết cỡ
+số (p50 / p95, µs, `encode_ns + upload_ns`):
+
+| Cảnh | p50 / p95 |
+|---|---|
+| 1.000 hình 64² | 590,3 / 634,3 |
+| 1.000 ảnh 64², 8 lượt | 475,2 / 511,2 |
+| 1.000 ảnh 64², 1.000 lượt | 915,7 / 995,9 |
+| atlas 1.000 chỗ 16², cập nhật mỗi khung | 975,4 / 1.161,6 |
+| atlas 10.000 chỗ 16², cập nhật mỗi khung | 12.761,1 / 13.354,8 |
+
+Đột biến Rust của i4 (mục 7) vẫn chưa chạy đủ; #355 không gồm chúng (theo dõi ở #377). Tham chiếu CPU của I27 vẫn vay `upload_pixels` và hàm sRGB của
+sản phẩm; chấp nhận vì phép nhân alpha có test `f64` riêng.
+
+**Cảnh atlas, quyết định** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): KHÔNG đặt ngưỡng, giữ làm số theo dõi trong
+`image_frame_timing`. Lý do: cảnh (nêu ở #286) không có trong bảng ngân sách; P3 đã là cổng cho khung không ảnh. Số tham khảo:
+10.000 chỗ, p50 khoảng 12,8 ms trên llvmpipe.
+
 **P3, quy nguyên nhân (issue #318)**, đo ngày 2026-12-23 và 2026-12-24. Cùng kit, cùng cách đo, ngưỡng giữ nguyên; bốn cặp
 commit liền kề, mỗi cặp một cổng độc quyền, 24 vòng ABBA, không vòng nào bị tiến trình ngoài làm nhiễu. p95 là trung vị 48 lượt
 (µs).
