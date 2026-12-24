@@ -7631,7 +7631,7 @@
             "tests": 5
           }
         ],
-        "unit": 336
+        "unit": 340
       },
       "used_by": [
         "damage",
@@ -14039,7 +14039,7 @@
       ]
     }
   ],
-  "src_tests": 1810,
+  "src_tests": 1814,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

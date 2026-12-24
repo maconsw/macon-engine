@@ -1,20 +1,32 @@
 //! Bộ vẽ 3D chuẩn ở CPU (chỉ cho test, ADR 0020 QĐ-9): ảnh mà pass 3D trên GPU phải khớp.
 //!
-//! - Đỉnh đi qua ma trận `f32` như GPU nhận, phần còn lại tính bằng `f64`.
+//! - Ma trận vật và ma trận camera nhân bằng `f64`, tích đổi sang `f32` như GPU nhận (vật xa gốc không rung); phần còn lại
+//!   tính bằng `f64`.
 //! - Cắt theo mặt gần, mặt xa và một dải bảo vệ quanh đích, rồi dùng raster của `path_ref` (snap 1/256 px, luật
 //!   top-left, một mẫu hay bốn mẫu chuẩn).
 //! - Depth đảo, so từng mẫu: lớn hơn thì thay. Hai mặt trùng nhau tuyệt đối thì vật vẽ trước thắng.
 //! - Màu tính một lần cho mỗi tam giác ở mỗi pixel, tại tâm pixel; tâm không bị phủ thì tại trọng tâm các mẫu bị phủ.
 //! - Ảnh là trung bình các mẫu trong màu tuyến tính.
+//!
+//! # So với GPU
+//! [`compare`] là luật chấp nhận ảnh GPU, ghi trước khi pass 3D chạy lần đầu.
+//!
+//! Pixel **không chắc**, không so: pixel mà bộ vẽ chuẩn tự đổi màu quá [`COLOR_TOLERANCE`] khi dời ảnh [`SHIFT`] px theo tám
+//! hướng (cách snap đỉnh, mép tam giác, giao tuyến) hoặc khi đưa một vật lại gần [`DEPTH_SLACK`] (depth `f32`, hai mặt gần
+//! nhau). Số pixel này có trần [`MAX_UNCERTAIN_RATIO`].
+//!
+//! Mọi pixel khác phải nằm trong khoảng [tối nhất, sáng nhất] nới [`COLOR_TOLERANCE`] mỗi kênh. Khoảng này chỉ rộng hơn một
+//! điểm ở pixel mà tam giác phủ một phần: ở đó phần cứng tự chọn điểm tính màu (`centroid`) trong phần bị phủ, nên hai đầu là
+//! màu ở mẫu tối nhất và sáng nhất. Màu là màu vật nhân một hệ số, nên hai đầu đúng cho cả ba kênh.
 
 use std::collections::BTreeSet;
 
 use glam::{DMat3, DMat4, DVec3, DVec4, Mat4, Vec3};
 
-use super::path_ref::{Mode, NODES, Raster, Target, edge_function};
-use super::scene3d::{Camera, MeshData};
+use super::path_ref::{Mode, NODES, Raster, Round, Target, blend, edge_function, resolve};
+use super::scene3d::{Camera, Light, MeshData, usable_model};
 
-mod tests;
+pub(crate) mod tests;
 
 /// Một vật: lưới, ma trận đặt vào cảnh, màu tuyến tính đặc.
 pub(crate) struct Object<'a> {
@@ -23,13 +35,14 @@ pub(crate) struct Object<'a> {
     pub(crate) color: [f64; 3],
 }
 
-/// Một đèn hướng và ánh sáng nền.
-pub(crate) struct Light {
-    /// Hướng từ vật tới đèn, không cần dài 1.
-    pub(crate) to_light: Vec3,
-    pub(crate) diffuse: f64,
-    pub(crate) ambient: f64,
-}
+/// Lệch tối đa mỗi kênh 8 bit ở pixel chắc chắn (ADR 0020 QĐ-9).
+const COLOR_TOLERANCE: u8 = 1;
+/// Dời ảnh khi tìm pixel không chắc: hai nút snap.
+const SHIFT: f64 = 2.0 / NODES as f64;
+/// Sai số depth cho phép: 2⁻²⁰, tức 16 ulp của `f32` ở gần 1.
+const DEPTH_SLACK: f64 = 1.0 / (1 << 20) as f64;
+/// Trần tỉ lệ pixel không chắc trên pixel có vật.
+const MAX_UNCERTAIN_RATIO: f64 = 0.05;
 
 /// Kết quả: màu tuyến tính đã nhân alpha và depth của từng mẫu.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +79,58 @@ impl Image {
         }
         sum
     }
+
+    /// Ảnh 8 bit như đích sRGB của GPU lưu: từng mẫu làm tròn, rồi resolve.
+    fn codes(&self) -> Vec<[u8; 4]> {
+        let store = |c: &[f64; 4]| blend(*c, [0; 4], Round::Mid);
+        let pixels = self.color.chunks_exact(self.samples);
+        pixels
+            .map(|pixel| match pixel {
+                [one] => store(one),
+                many => resolve(&many.iter().map(store).collect::<Vec<_>>()),
+            })
+            .collect()
+    }
+}
+
+/// Điểm tính màu của một tam giác ở pixel mà nó chỉ phủ một phần.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum ShadeAt {
+    /// Tâm pixel; tâm không bị phủ thì trọng tâm các mẫu bị phủ.
+    #[default]
+    Standard,
+    /// Điểm tối nhất trong các mẫu bị phủ và điểm chuẩn.
+    Dimmest,
+    /// Điểm sáng nhất.
+    Brightest,
+}
+
+/// Một cách vẽ khác mà GPU được phép chọn.
+#[derive(Clone, Copy, Default)]
+struct Variant {
+    /// Dời ảnh (px).
+    shift: [f64; 2],
+    /// Vật được đưa lại gần [`DEPTH_SLACK`].
+    nearer: Option<usize>,
+    shade: ShadeAt,
+}
+
+impl Variant {
+    /// Mọi biến thể dùng để tìm pixel không chắc của cảnh có `objects` vật.
+    fn risky(objects: usize) -> Vec<Self> {
+        let standard = Self::default();
+        let steps = [-SHIFT, 0.0, SHIFT];
+        let shifts = steps.iter().flat_map(|&x| steps.map(|y| [x, y]));
+        let mut out: Vec<Self> = shifts
+            .filter(|&shift| shift != [0.0, 0.0])
+            .map(|shift| Self { shift, ..standard })
+            .collect();
+        out.extend((0..objects).map(|i| Self {
+            nearer: Some(i),
+            ..standard
+        }));
+        out
+    }
 }
 
 /// Vẽ `objects` theo thứ tự lên nền `clear` (tuyến tính, đã nhân alpha).
@@ -77,6 +142,19 @@ pub(crate) fn render(
     clear: [f64; 4],
     objects: &[Object<'_>],
 ) -> Image {
+    let standard = Variant::default();
+    render_variant(target, mode, camera, light, clear, objects, &standard)
+}
+
+fn render_variant(
+    target: Target,
+    mode: Mode,
+    camera: &Camera,
+    light: &Light,
+    clear: [f64; 4],
+    objects: &[Object<'_>],
+    variant: &Variant,
+) -> Image {
     let samples = mode.count();
     let mut image = Image {
         target,
@@ -87,12 +165,23 @@ pub(crate) fn render(
     let Some(view_proj) = camera.view_proj((target.width, target.height)) else {
         return image;
     };
-    // GPU nhận hai ma trận `f32`.
-    let view_proj = view_proj.as_mat4().as_dmat4();
-    for object in objects.iter().filter(|o| o.model.is_finite()) {
+    for (i, object) in objects.iter().enumerate() {
+        if !usable_model(&object.model) {
+            continue;
+        }
         let model = object.model.as_dmat4();
-        let faces = Faces::new(object, &model, &view_proj, camera.eye(), target);
-        faces.draw(&mut image, mode, object.color, light);
+        let mut faces = Faces::new(
+            object,
+            &model,
+            &view_proj,
+            camera.eye(),
+            target,
+            variant.shift,
+        );
+        if variant.nearer == Some(i) {
+            faces.nearer = DEPTH_SLACK;
+        }
+        faces.draw(&mut image, mode, object.color, light, variant.shade);
     }
     image
 }
@@ -144,6 +233,8 @@ fn clip(polygon: Vec<Vertex>) -> Vec<Vertex> {
 struct Faces {
     vertices: Vec<Vertex>,
     raster: Raster,
+    /// Cộng vào depth của mọi mẫu.
+    nearer: f64,
 }
 
 impl Faces {
@@ -153,7 +244,10 @@ impl Faces {
         view_proj: &DMat4,
         eye: DVec3,
         target: Target,
+        shift: [f64; 2],
     ) -> Self {
+        // GPU nhận tích hai ma trận ở `f32`.
+        let to_clip = (*view_proj * *model).as_mat4().as_dmat4();
         let linear = DMat3::from_mat4(*model);
         // Ma trận phụ hợp = định thức × nghịch đảo chuyển vị, không cần ma trận khả nghịch. Ma trận soi gương đảo dấu cả nó
         // lẫn `front` ở dưới, nên hai lần đảo bù nhau trong `side`.
@@ -164,10 +258,9 @@ impl Faces {
         );
         let mut vertices = Vec::new();
         for triangle in object.mesh.triangles() {
-            let world = triangle.map(|i| {
-                let p = Vec3::from(object.mesh.positions()[i as usize]);
-                model.transform_point3(p.as_dvec3())
-            });
+            let local =
+                triangle.map(|i| Vec3::from(object.mesh.positions()[i as usize]).as_dvec3());
+            let world = local.map(|p| model.transform_point3(p));
             let front = (world[1] - world[0]).cross(world[2] - world[0]);
             let side = if front.dot(eye - world[0]) < 0.0 {
                 -1.0
@@ -177,7 +270,7 @@ impl Faces {
             let corner = |k: usize| {
                 let n = Vec3::from(object.mesh.normals()[triangle[k] as usize]);
                 Vertex {
-                    clip: *view_proj * world[k].extend(1.0),
+                    clip: to_clip * local[k].extend(1.0),
                     normal: (normals * n.as_dvec3()).normalize_or_zero() * side,
                 }
             };
@@ -191,17 +284,21 @@ impl Faces {
             .iter()
             .map(|v| {
                 let ndc = v.clip / v.clip.w;
-                [(ndc.x + 1.0) * 0.5 * w, (1.0 - ndc.y) * 0.5 * h]
+                [
+                    (ndc.x + 1.0) * 0.5 * w + shift[0],
+                    (1.0 - ndc.y) * 0.5 * h + shift[1],
+                ]
             })
             .collect();
         let indices: Vec<u32> = (0..vertices.len() as u32).collect();
         Self {
             raster: Raster::from_pixels(&pixels, &indices, target),
             vertices,
+            nearer: 0.0,
         }
     }
 
-    fn draw(&self, image: &mut Image, mode: Mode, color: [f64; 3], light: &Light) {
+    fn draw(&self, image: &mut Image, mode: Mode, color: [f64; 3], light: &Light, shade: ShadeAt) {
         let mut centres = BTreeSet::new();
         self.raster.for_each_cover(Mode::Aliased, |t, x, y, _| {
             centres.insert((t, x, y));
@@ -225,9 +322,19 @@ impl Faces {
                 let n = group.len() as i64;
                 [0, 1].map(|axis| group.iter().map(|g| at(g.3)[axis]).sum::<i64>() / n)
             };
-            let color = self.shade(t, shade_at, color, light);
+            let mut k = self.shade(t, shade_at, light);
+            if shade != ShadeAt::Standard && group.len() < mode.count() {
+                for g in group {
+                    let other = self.shade(t, at(g.3), light);
+                    k = match shade {
+                        ShadeAt::Dimmest => k.min(other),
+                        _ => k.max(other),
+                    };
+                }
+            }
+            let color = [color[0] * k, color[1] * k, color[2] * k, 1.0];
             for &(_, _, _, s) in group {
-                let depth = self.depth(t, at(s));
+                let depth = self.depth(t, at(s)) + self.nearer;
                 let i = image.at(x, y, s);
                 if depth > image.depth[i] {
                     image.depth[i] = depth;
@@ -251,7 +358,8 @@ impl Faces {
         self.weights(t, p).dot(DVec3::new(z(0), z(1), z(2)))
     }
 
-    fn shade(&self, t: usize, p: [i64; 2], color: [f64; 3], light: &Light) -> [f64; 4] {
+    /// Hệ số ánh sáng của tam giác `t` ở điểm `p`.
+    fn shade(&self, t: usize, p: [i64; 2], light: &Light) -> f64 {
         let v = &self.vertices[3 * t..3 * t + 3];
         // Chia w trước, rồi chuẩn hoá: thừa số 1/w chung không đổi hướng.
         let w = self.weights(t, p);
@@ -260,7 +368,74 @@ impl Faces {
             + v[2].normal * (w.z / v[2].clip.w);
         let to_light = light.to_light.as_dvec3().normalize_or_zero();
         let facing = normal.normalize_or_zero().dot(to_light).max(0.0);
-        let k = (light.ambient + light.diffuse * facing).min(1.0);
-        [color[0] * k, color[1] * k, color[2] * k, 1.0]
+        (light.ambient + light.diffuse * facing).min(1.0)
+    }
+}
+
+/// Kết quả của [`compare`].
+#[derive(Debug)]
+pub(crate) struct Comparison {
+    /// Pixel có màu khác nền trong ảnh chuẩn.
+    pub(crate) covered: usize,
+    /// Pixel không chắc, không so.
+    pub(crate) uncertain: usize,
+    /// Pixel chắc chắn mà lệch quá dung sai: vị trí, màu GPU, màu chuẩn.
+    pub(crate) failures: Vec<(u32, u32, [u8; 4], [u8; 4])>,
+}
+
+impl Comparison {
+    /// Số pixel không chắc có trong trần không.
+    pub(crate) fn within_gate(&self) -> bool {
+        self.uncertain as f64 <= MAX_UNCERTAIN_RATIO * self.covered as f64
+    }
+}
+
+/// So ảnh 8 bit `gpu` (theo hàng) với ảnh chuẩn của cảnh.
+pub(crate) fn compare(
+    gpu: &[[u8; 4]],
+    target: Target,
+    mode: Mode,
+    camera: &Camera,
+    light: &Light,
+    clear: [f64; 4],
+    objects: &[Object<'_>],
+) -> Comparison {
+    assert_eq!(gpu.len(), target.pixels(), "ảnh GPU sai cỡ");
+    let draw = |v: &Variant| render_variant(target, mode, camera, light, clear, objects, v).codes();
+    let far = |a: [u8; 4], b: [u8; 4]| {
+        let mut channels = a.iter().zip(b);
+        channels.any(|(a, b)| a.abs_diff(b) > COLOR_TOLERANCE)
+    };
+    let standard = draw(&Variant::default());
+    let mut uncertain = vec![false; standard.len()];
+    for variant in Variant::risky(objects.len()) {
+        for (i, code) in draw(&variant).into_iter().enumerate() {
+            uncertain[i] |= far(code, standard[i]);
+        }
+    }
+    let [dim, bright] = [ShadeAt::Dimmest, ShadeAt::Brightest].map(|shade| {
+        draw(&Variant {
+            shade,
+            ..Variant::default()
+        })
+    });
+    let outside = |i: usize| {
+        (0..4).any(|c| {
+            let low = dim[i][c].saturating_sub(COLOR_TOLERANCE);
+            let high = bright[i][c].saturating_add(COLOR_TOLERANCE);
+            !(low..=high).contains(&gpu[i][c])
+        })
+    };
+    let background = blend(clear, [0; 4], Round::Mid);
+    let failures = (0..standard.len()).filter(|&i| !uncertain[i] && outside(i));
+    Comparison {
+        covered: standard.iter().filter(|&&c| c != background).count(),
+        uncertain: uncertain.iter().filter(|&&u| u).count(),
+        failures: failures
+            .map(|i| {
+                let at = i as u32;
+                (at % target.width, at / target.width, gpu[i], standard[i])
+            })
+            .collect(),
     }
 }
