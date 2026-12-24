@@ -213,8 +213,14 @@ mod tests {
         host.next = device_error();
         serve_gpu(&mut host);
         assert_eq!(host.take(), ["create"], "hỏng nhưng chưa thôi");
-        assert!(host.slot.next_attempt().is_some(), "còn lần thử kế tiếp");
+        let second = host.clock.now() + Duration::from_millis(250);
+        assert_eq!(
+            host.slot.next_attempt(),
+            Some(second),
+            "còn lần thử kế tiếp"
+        );
 
+        host.clock.advance(Duration::from_millis(250));
         host.next = Next::Real;
         serve_gpu(&mut host);
         assert_eq!(host.take(), ["create", "GpuRestored", "frame"]);

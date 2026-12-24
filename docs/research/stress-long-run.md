@@ -87,7 +87,7 @@ Từng dòng "Done when" của #284:
 |---|---|
 | Lượt 8 giờ có cửa sổ trên Windows với GPU thật, cửa sổ hiện suốt, có đổi cỡ | Đạt, có giới hạn: đủ 8 giờ, có đổi cỡ. "Hiện suốt" dựa vào cửa sổ luôn trên cùng và máy được giữ thức; trên Windows chương trình **không phát hiện được** cửa sổ bị che mà vẫn present |
 | Khung tiếp tục được present, không panic hay treo, không lỗi GPU, bộ nhớ trong ngưỡng soak | Đạt: bảng trên; tệp stderr rỗng |
-| Lượt chạy tự kiểm và trượt khi cửa sổ bị thu nhỏ hoặc ngừng present | Đạt theo mã (`minimized_fault`, `stall_fault` và luồng canh trong `examples/soak_window.rs`, có unit test); lượt này không kích hoạt đường nào. Thu nhỏ trên desktop thật làm chương trình in `FAIL` thì **chưa kiểm** |
+| Lượt chạy tự kiểm và trượt khi cửa sổ bị thu nhỏ hoặc ngừng present | Đạt theo mã (`minimized_fault`, `stall_fault` và luồng canh trong `examples/soak_window.rs`, có unit test); lượt này không kích hoạt đường nào. Thu nhỏ trên Windows: đã kiểm bằng script ngày 2026-12-24 (in `FAIL`, mã 1, Vulkan và DX12); Linux **chưa kiểm** |
 | Kết quả ghi ở `docs/research/stress-long-run.md` | Đạt: mục này |
 
 Về #283: mức tăng RSS ở đây thấp hơn lượt offscreen 8 giờ (86 MiB). Hai lượt khác đường vẽ, số khung và mã, nên **không kết luận #283 đã hết**.
@@ -171,7 +171,7 @@ print(f"drive: resize={resizes} unmap_map={hides}", flush=True)
 Còn phải nghiệm thu (tiêu chí production 2):
 
 - Lượt 8 giờ trên commit phát hành đóng băng chưa chạy (lượt đã đạt dùng `f6b504e1`, mục trên).
-- Trên desktop thật (Windows, Linux): kiểm rằng thu nhỏ làm `soak_window` in `FAIL` ngay.
+- Trên desktop Linux thật: kiểm rằng thu nhỏ làm `soak_window` in `FAIL` ngay (Windows đã kiểm ngày 2026-12-24).
 - Thu nhỏ rồi khôi phục, kể cả ẩn quá 30 s (mức `MemoryPressure::Hidden`): phải kiểm riêng, không dùng `soak_window` (nó trượt khi thu nhỏ).
 - Sleep/resume, đổi màn hình/DPI, mất surface hay device.
 

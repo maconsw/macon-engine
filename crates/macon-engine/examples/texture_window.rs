@@ -1,18 +1,18 @@
-//! Texture của ứng dụng ở cửa sổ thật: mỗi phím một thao tác, console in sự kiện và `gpu_bytes_held`.
+//! Texture của ứng dụng ở cửa sổ thật: mỗi phím một thao tác, console in sự kiện, `gpu_bytes_held` và ba số liệu texture của `ResourceStats`.
 //!
 //! `cargo run -p macon-engine --example texture_window`. Cửa sổ thật không chạy được trên CI (chỉ biên dịch ở đó); người
 //! xem đối chiếu với bảng dưới. Ví dụ không vẽ texture nào, nên cửa sổ chỉ có màu nền.
 //!
-//! | Phím | Việc | Sự kiện sau phím đó | `gpu_bytes_held` |
-//! |---|---|---|---|
-//! | `C` | tạo một texture | một `Ready` | tăng cỡ texture |
-//! | `U` | cập nhật một lần | một `Ready` | không đổi |
-//! | `3` | cập nhật ba lần | một `Ready` | không đổi |
-//! | `D` | huỷ texture mới nhất | không | giảm sau vài khung |
-//! | `X` | tạo rồi huỷ ngay | không | tăng, rồi về như cũ sau vài khung |
-//! | `B` | tạo ảnh vượt `max_texture_dimension` | không; in `InvalidSize` | không đổi |
-//! | `K` | tạo rồi cập nhật bằng bản `*_blocking` | một `Ready` | tăng cỡ texture |
-//! | `L` | luồng nền dựng ảnh rồi `Proxy::wake` | một `Ready` | tăng cỡ texture |
+//! | Phím | Việc | Sự kiện sau phím đó | `gpu_bytes_held` | `textures` | `texture_bytes` | `pending_release_bytes` |
+//! |---|---|---|---|---|---|---|
+//! | `C` | tạo một texture | một `Ready` | tăng cỡ texture | +1 | tăng cỡ texture | không đổi |
+//! | `U` | cập nhật một lần | một `Ready` | không đổi | không đổi | không đổi | không đổi |
+//! | `3` | cập nhật ba lần | một `Ready` | không đổi | không đổi | không đổi | không đổi |
+//! | `D` | huỷ texture mới nhất | không | giảm sau vài khung | -1 | giảm cỡ texture | có thể tăng cỡ texture, rồi về như cũ |
+//! | `X` | tạo rồi huỷ ngay | không | tăng, rồi về như cũ sau vài khung | không đổi | không đổi | có thể tăng cỡ texture, rồi về như cũ |
+//! | `B` | tạo ảnh vượt `max_texture_dimension` | không; in `InvalidSize` | không đổi | không đổi | không đổi | không đổi |
+//! | `K` | tạo rồi cập nhật bằng bản `*_blocking` | một `Ready` | tăng cỡ texture | +1 | tăng cỡ texture | không đổi |
+//! | `L` | luồng nền dựng ảnh rồi `Proxy::wake` | một `Ready` | tăng cỡ texture | +1 | tăng cỡ texture | không đổi |
 //!
 //! Sau mỗi phím, ví dụ tự xin vài khung để byte của texture đã huỷ có dịp về. Thu nhỏ rồi mở lại không được làm mất sự kiện.
 
@@ -147,8 +147,14 @@ impl App for TextureWindow {
                 }
             }
             PlatformEvent::RedrawRequested => {
-                let held = ctx.resource_stats().gpu_bytes_held;
-                println!("  khung: gpu_bytes_held = {held}");
+                let stats = ctx.resource_stats();
+                println!(
+                    "  khung: gpu_bytes_held = {}, textures = {}, texture_bytes = {}, pending_release_bytes = {}",
+                    stats.gpu_bytes_held,
+                    stats.textures,
+                    stats.texture_bytes,
+                    stats.pending_release_bytes
+                );
                 ctx.clear(Color::rgb(0.10, 0.20, 0.30));
                 self.frames = self.frames.saturating_sub(1);
                 if self.frames > 0 {
