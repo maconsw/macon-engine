@@ -9,7 +9,7 @@
   - Lưới bền trên GPU do ứng dụng tạo và huỷ.
   - **Ngoài phạm vi:** đọc tệp mô hình (để ngoài engine), texture trên lưới, trong suốt, PBR, nhiều đèn, bóng đổ, hoạt hình xương, instancing, shader của ứng dụng, cho ứng dụng chạm `wgpu`.
 - **Đã được chủ dự án duyệt 2026-12-23 (không hỏi lại):** 3D trước hết để xem mô hình, chưa làm game; dùng `glam` trong engine và `gltf` ngoài engine; phần vẽ 3D nằm trong `macon-engine`; viết trên nhánh.
-- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án):** Phần CPU và ADR merge trước Beta nhưng chỉ biên dịch trong test, nên bản Beta không có mã 3D và không phụ thuộc `glam`. Phần GPU và API merge sau Beta, vì 3D nằm ngoài phạm vi bản này.
+- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án; đổi 2026-12-24):** Không chờ tag Beta. Kho lưới và pass GPU (bước 6, 7) merge ngay khi golden và kế hoạch khung 2D không đổi byte, và chỉ khi còn sau `cfg(test)` như phần CPU. Mở API (bước 8) merge khi chủ dự án duyệt chữ ký **và** Beta đã có tag hoặc có nhánh phát hành riêng, nên bản Beta không có mã 3D và không phụ thuộc `glam`.
 - **Liên quan:** ADR 0013 (texture: mẫu cho tay cầm, lỗi, trạng thái), ADR 0015 (sổ ngân sách, vòng đời, kế hoạch khung), ADR 0018 (web), ADR 0019 (phương án lùi, bộ đếm hiệu ứng).
 - **Mốc mã đã đọc:** `main` `4e0bd392`. Người viết chưa chạy pass 3D nào trên GPU: mọi điều về GPU ở đây là thiết kế, không phải số đo.
 
@@ -179,3 +179,4 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 
 - 2026-12-23: Đề xuất, soạn trên `main` `4e0bd392`.
 - 2026-12-23: Chấp nhận hướng thiết kế sau review PR #301; Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền.
+- 2026-12-24: Phạm vi "chưa làm game" (dòng "Đã được chủ dự án duyệt 2026-12-23") đã đổi: 3D và game vào phạm vi, theo `changes/WP-GAME3D.md` mục 9. Review Opus duyệt theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Đổi cả thời điểm merge. Chữ ký API vẫn chưa duyệt.

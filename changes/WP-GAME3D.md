@@ -1,7 +1,15 @@
 # WP-GAME3D: đề xuất phạm vi "Game Engine 3D"
 
-**Trạng thái: ĐỀ XUẤT, chờ chủ dự án duyệt (soạn 2026-12-24, trên `main` `4d8ff350`).** Chỉ có tài liệu, chưa có mã, chưa đo gì.
-Duyệt tệp này là duyệt phạm vi và thứ tự. Mỗi API công khai mới vẫn phải xin duyệt riêng bằng ADR.
+**Trạng thái: PHẠM VI ĐÃ DUYỆT 2026-12-24 (soạn cùng ngày, trên `main` `4d8ff350`).** Chỉ có tài liệu, chưa đo gì; chưa viết thêm mã cho kế hoạch này.
+Review Opus quyết, do chủ dự án giao duyệt thay; đây không phải lời của chủ dự án:
+
+1. **Có** đưa 3D và game vào phạm vi, **không chờ tag Beta**. Mốc 1.1 và 1.2 merge ngay khi đạt cổng (golden và kế hoạch khung 2D không đổi byte,
+   vẫn sau `cfg(test)`). Mốc 1.3 merge khi chữ ký API được duyệt **và** Beta đã có tag hoặc có nhánh phát hành riêng.
+2. **Duyệt** mức 1 và mốc 3.1–3.3, ưu tiên mức 1. Đây chưa phải duyệt chữ ký API của mốc 1.3.
+3. **Duyệt** lập repo riêng tư `macon-game` trước mốc 3.1. PM còn hỏi chủ dự án ngay trước khi tạo.
+4. Tạm lấy **không** bán game 3D sớm; **chủ dự án cần xác nhận**.
+
+Duyệt phạm vi là duyệt phạm vi và thứ tự. Mỗi API công khai mới vẫn phải xin duyệt riêng bằng ADR.
 Cỡ gồm test: S dưới 300 dòng, M 300–700, L trên 700.
 
 ## 1. Tóm tắt
@@ -43,7 +51,7 @@ Theo đúng ADR 0020, không mở rộng thêm. Làm tuần tự.
 | 1.4 | Ứng dụng mẫu xem `.glb` (bước 9), đặt ở `examples/` | Tệp hỏng hoặc quá lớn báo lỗi, không panic; bấm chọn đúng vật; đứng yên thì không vẽ thêm khung | M |
 | 1.5 | Đo trên RTX 5060, bản phát hành | Có số cho 100, 1.000, 10.000 vật và cho lưới ở trần 2²²; khung 2D so với trước theo ADR 0020 QĐ-8 | M |
 
-- **Phụ thuộc:** `glam` chuyển từ `[dev-dependencies]` sang `[dependencies]` ở mốc 1.2. `gltf` ở lại `[dev-dependencies]`.
+- **Phụ thuộc:** `glam` chuyển từ `[dev-dependencies]` sang `[dependencies]` ở mốc 1.3 (mốc 1.2 còn sau `cfg(test)`). `gltf` ở lại `[dev-dependencies]`.
 - **Chuyển mã:** `graphics/scene3d/gltf_load.rs` dời sang ứng dụng mẫu ở mốc 1.4. Như vậy ADR 0020 (đọc tệp ở ngoài engine) đúng trở lại
   và bản phát hành không kéo `gltf`. `OrbitCamera` cũng dời nếu engine không dùng (ADR 0020 Q5).
 
@@ -90,7 +98,7 @@ Phần vẽ 3D thì phải ở trong engine: một device, một ngân sách, gh
 
 ## 7. Thứ tự đề nghị
 
-1. Chủ dự án trả lời mục 9.
+1. Chủ dự án xác nhận câu 4 của mục 9; PM hỏi lại ngay trước khi tạo `macon-game`.
 2. Song song: 1.1 → 1.2 (một người, vì cùng sửa `gpu/`) và 3.1 (người khác, không cần GPU).
 3. 1.3: dừng, xin duyệt chữ ký API.
 4. 1.4, 1.5; đồng thời 3.2 → 3.3.
@@ -100,7 +108,7 @@ Phần vẽ 3D thì phải ở trong engine: một device, một ngân sách, gh
 
 | Rủi ro | Cách giữ |
 |---|---|
-| `SCOPE.md` mục 6 đang để 3D và game ngoài giai đoạn này | Chủ dự án duyệt đổi phạm vi bằng văn bản (câu 1). ADR 0020 cũng ghi phần GPU và API merge **sau Beta** |
+| `SCOPE.md` mục 6 đang để 3D và game ngoài giai đoạn này; merge không chờ tag Beta có thể đưa 3D vào bản Beta | Đổi phạm vi đã duyệt (mục 9, câu 1); `SCOPE.md` cần ghi theo. Mốc 1.1, 1.2 ở sau `cfg(test)`; mốc 1.3 chờ tag Beta hoặc nhánh phát hành riêng |
 | Engine dần biết luật chơi hoặc widget | Engine chỉ nhận lưới, ma trận, camera, đèn. Không có `Entity`, `Player`, va chạm hay nút điều khiển camera trong engine. Đặt ô 3D vào giao diện là việc của `macon-ui` |
 | Kiểu `glam`, `wgpu`, `winit` lộ ra API | Ma trận là `[[f32; 4]; 4]`; khoá con trỏ dùng kiểu của Macon. Cổng ranh giới bắt `wgpu`, `winit`; **`glam` chưa có cổng**, nên thêm luật ở mốc 1.2 |
 | Đụng việc đang chạy ở `gpu/draw.rs`, `gpu/plan.rs` (lớp, blur, clip) | 1.2 không chạy cùng lúc với WP khác sửa hai tệp đó |
@@ -111,18 +119,20 @@ Phần vẽ 3D thì phải ở trong engine: một device, một ngân sách, gh
 | Tệp mô hình lạ gây tràn bộ nhớ | Trần byte, đỉnh, tam giác kiểm trước khi cấp phát, đã có trong bộ đọc |
 | Chỉ có một GPU thật để đo (RTX 5060) | Ghi rõ giới hạn; so ảnh thêm trên lavapipe và WARP |
 
-## 9. Chủ dự án cần quyết
+## 9. Quyết định (2026-12-24)
 
-| # | Câu hỏi | Khuyến nghị |
+Câu 1–3 do review Opus quyết theo ủy quyền của chủ dự án. Câu 4 mới là tạm lấy.
+
+| # | Câu hỏi | Quyết |
 |---|---|---|
-| 1 | Đưa 3D và game vào phạm vi, merge phần GPU sau tag Beta? | **Có.** Viết trên nhánh ngay, merge sau Beta như ADR 0020 |
-| 2 | Duyệt tới đâu? | **Mức 1 và mốc 3.1–3.3.** Phần còn lại quyết ở điểm dừng (mục 7) |
-| 3 | Lập repo `macon-game`, để riêng tư? | **Có**, lập trước mốc 3.1 để có PR và CI. Kiểm tên và nhãn hiệu trước khi công khai |
-| 4 | Có định bán một game 3D sớm không? | Nếu **có**, dùng Bevy cho game đó và chỉ giữ mức 1 ở đây |
+| 1 | Đưa 3D và game vào phạm vi? Merge phần GPU lúc nào? | **Có, không chờ tag Beta.** Mốc 1.1, 1.2 merge ngay khi golden và kế hoạch khung 2D không đổi byte, vẫn sau `cfg(test)`. Mốc 1.3 merge khi chữ ký API được duyệt và Beta đã có tag hoặc nhánh phát hành riêng |
+| 2 | Duyệt tới đâu? | **Mức 1 và mốc 3.1–3.3, ưu tiên mức 1.** Chưa duyệt chữ ký API 1.3. Phần còn lại quyết ở điểm dừng (mục 7) |
+| 3 | Lập repo `macon-game`, để riêng tư? | **Có**, lập trước mốc 3.1 để có PR và CI; PM hỏi chủ dự án ngay trước khi tạo. Kiểm tên và nhãn hiệu trước khi công khai |
+| 4 | Có định bán một game 3D sớm không? | Tạm lấy **không**, **chờ chủ dự án xác nhận**. Nếu **có**, dùng Bevy cho game đó và chỉ giữ mức 1 ở đây |
 
 ## 10. Chưa kiểm
 
 - Chưa chạy pass 3D nào trên GPU, nên mọi cỡ và thứ tự là ước lượng, không phải lời hứa ngày.
 - Giấy phép và phiên bản của `cpal`, `kira`, `gilrs`, `triple_buffer` tra ở crates.io ngày 2026-12-24. Việc `kira` kéo `triple_buffer` lấy từ hồ sơ PM
   (2026-12-23), chưa kiểm lại cây phụ thuộc.
-- Chưa xác nhận tag Beta đã có hay chưa.
+- Theo `docs/RELEASE_ALPHA_BETA.md`, Beta chưa có tag và còn mục CHƯA ĐẠT.
