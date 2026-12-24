@@ -167,7 +167,8 @@ impl TextLayout {
         self.report
     }
 
-    /// Kích thước (dp) của hộp chữ.
+    /// Kích thước (dp) của hộp chữ: rộng bằng dòng dài nhất. Khi có `max_width`, dòng RTL canh sát mép
+    /// phải của `max_width` nên có thể nằm ngoài bề rộng này; không có thì mọi dòng nằm trong hộp.
     pub fn size(&self) -> Size {
         self.size
     }
@@ -252,8 +253,11 @@ impl TextLayout {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct TextExtent {
-    /// Kích thước hộp chữ (dp).
-    pub(crate) size: Size,
+    /// Mép trái và phải (dp) của các glyph theo bề rộng bút. Có `max_width` thì dòng RTL nằm sát mép phải của
+    /// `max_width`, tức là ngoài [`TextLayout::size`].
+    pub(crate) x: (f32, f32),
+    /// Chiều cao hộp chữ (dp).
+    pub(crate) height: f32,
     /// Cỡ chữ hiệu lực lớn nhất của kiểu và các span (dp, đã kẹp `MAX_FONT_DP`).
     pub(crate) em: f32,
     /// Bố cục có ít nhất một glyph.
@@ -317,7 +321,7 @@ impl TextSystem {
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
     }
 
-    /// Hộp bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
+    /// Biên bố cục (dp), cỡ em lớn nhất (dp) và có glyph không của đoạn chữ khi đường vẽ dàn nó ở `scale`: cùng chuỗi,
     /// kiểu, span đã lọc (`spans_for_draw`) và khoá bộ nhớ đệm với đường vẽ, nên lần vẽ sau trúng bộ nhớ đệm. Dùng cho
     /// ước lượng biên chữ của lớp (WP-LAYER 3.6, `gpu/layer_bounds.rs`). `None` nếu cỡ chữ của kiểu không hợp lệ (chữ
     /// không được vẽ).
@@ -336,8 +340,16 @@ impl TextSystem {
             .iter()
             .filter_map(|span| span.size.and_then(effective_size))
             .fold(effective_size(style.size)?, f32::max);
+        let x = layout
+            .buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs)
+            .fold((0.0_f32, 0.0_f32), |(left, right), g| {
+                (left.min(g.x), right.max(g.x + g.w))
+            });
         Some(TextExtent {
-            size: layout.size(),
+            x: (x.0 / scale, x.1 / scale),
+            height: layout.size().height,
             em,
             glyphs: layout.report.glyphs > 0,
         })

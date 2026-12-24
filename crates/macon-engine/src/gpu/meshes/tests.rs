@@ -155,6 +155,17 @@ fn replacing_a_mesh_in_a_full_budget_waits_for_the_old_bytes() {
     assert_eq!(rig.store.status(new).unwrap(), MeshStatus::Ready);
 }
 
+#[test]
+fn a_mesh_waiting_for_the_gpu_result_is_still_drawable() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut rig) = Rig::new() else { return };
+    let mesh = rig.create(1 << 20, &cube(1.0)).unwrap();
+    // Native không tự tới trạng thái này; web sẽ tới (WP-3D mục 9, S3).
+    rig.store.table.get_mut(mesh.raw()).unwrap().status = MeshStatus::Pending;
+    assert_eq!(rig.store.status(mesh).unwrap(), MeshStatus::Pending);
+    assert!(rig.store.drawable(mesh).is_some());
+}
+
 /// Lưới có buffer đỉnh lớn hơn `limit` byte.
 fn larger_than(limit: u64) -> MeshData {
     let count = usize::try_from(limit / VERTEX_BYTES).unwrap() + 1;

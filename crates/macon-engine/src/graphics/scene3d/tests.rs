@@ -202,7 +202,7 @@ fn unproject_inverts_project() {
 #[test]
 fn camera_rejects_parameters_without_a_projection() {
     let make = |eye: Vec3, up: Vec3, fov, near, far| {
-        Camera::look_at(eye, Vec3::ZERO, up, fov, near, far).is_some()
+        Camera::look_at(eye, Vec3::ZERO, up, fov, near, far).is_ok()
     };
     let eye = Vec3::Z;
     assert!(make(eye, Vec3::Y, 1.0, 0.1, 10.0));
@@ -434,4 +434,200 @@ fn fit_accepts_a_single_point() {
     let o = OrbitCamera::fit(Aabb { min: p, max: p }, FOV, 1.0);
     let px = o.camera().unwrap().project(p.as_dvec3(), SIZE).unwrap();
     assert!((px.x - 160.0).abs() < 1.0e-3 && (px.y - 100.0).abs() < 1.0e-3);
+}
+
+// ---- kiểu đề xuất cho API (WP-3D mục 9) ----
+
+fn camera3d(
+    eye: [f32; 3],
+    up: [f32; 3],
+    fov: f32,
+    near: f32,
+    far: f32,
+) -> Result<Camera3d, CameraError> {
+    Camera3d::new(eye, [0.0; 3], up, fov, near, far)
+}
+
+const EYE: [f32; 3] = [0.0, 0.0, 5.0];
+const UP: [f32; 3] = [0.0, 1.0, 0.0];
+
+#[test]
+fn camera3d_projects_like_the_camera_it_wraps() {
+    let c = camera3d(EYE, UP, 0.8, 0.1, 100.0).unwrap();
+    let want = Camera::look_at(Vec3::Z * 5.0, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0).unwrap();
+    assert_eq!(*c.camera(), want);
+}
+
+#[test]
+fn camera3d_names_the_parameter_it_refuses() {
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    for bad in [nan, inf, -inf, MAX_COORD * 1.01] {
+        let refused = Err(CameraError::BadPosition);
+        assert_eq!(camera3d([0.0, bad, 5.0], UP, 1.0, 0.1, 10.0), refused);
+        let target = Camera3d::new(EYE, [bad, 0.0, 0.0], UP, 1.0, 0.1, 10.0);
+        assert_eq!(target, refused);
+    }
+    assert_eq!(
+        camera3d([0.0; 3], UP, 1.0, 0.1, 10.0),
+        Err(CameraError::NoDirection)
+    );
+    // Hướng nhìn là −Z: `up` cùng chiều, ngược chiều, gần song song, bằng 0, không hữu hạn.
+    for up in [
+        [0.0, 0.0, -2.0],
+        [0.0, 0.0, 3.0],
+        [1.0e-8, 0.0, 1.0],
+        [0.0; 3],
+        [nan, 1.0, 0.0],
+        [0.0, inf, 0.0],
+    ] {
+        let got = camera3d(EYE, up, 1.0, 0.1, 10.0);
+        assert_eq!(got, Err(CameraError::BadUp), "up {up:?}");
+    }
+    for fov in [0.0, -1.0, 3.2, nan, inf] {
+        let got = camera3d(EYE, UP, fov, 0.1, 10.0);
+        assert_eq!(got, Err(CameraError::BadFov), "fov {fov}");
+    }
+    for (near, far) in [
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (1.0, 1.0),
+        (2.0, 1.0),
+        (nan, 1.0),
+        (0.1, nan),
+        (0.1, inf),
+        (inf, inf),
+    ] {
+        let got = camera3d(EYE, UP, 1.0, near, far);
+        assert_eq!(got, Err(CameraError::BadDepthRange), "{near}..{far}");
+    }
+}
+
+/// Chuỗi này sẽ đi vào `Error::InvalidScene`, nơi lỗi lưới và lỗi camera dùng chung một biến thể (ADR 0020 QĐ-7).
+#[test]
+fn camera_errors_say_that_the_camera_is_wrong_and_differ() {
+    let all = [
+        CameraError::BadPosition,
+        CameraError::NoDirection,
+        CameraError::BadUp,
+        CameraError::BadFov,
+        CameraError::BadDepthRange,
+    ]
+    .map(|e| e.to_string());
+    for (i, text) in all.iter().enumerate() {
+        assert!(text.starts_with("camera "), "{text}");
+        assert!(!all[..i].contains(text), "{text}");
+    }
+}
+
+#[test]
+fn light3d_keeps_usable_strengths() {
+    let light = Light3d::new([0.0, 3.0, 0.0], 0.75, 0.25).light();
+    let want = Light {
+        to_light: Vec3::Y * 3.0,
+        diffuse: 0.75,
+        ambient: 0.25,
+    };
+    assert_eq!(light, want);
+    // Quá 1 không bị kẹp ở đây: công thức màu kẹp tổng.
+    assert_eq!(Light3d::new([0.0, 1.0, 0.0], 5.0, 0.0).light().diffuse, 5.0);
+}
+
+#[test]
+fn light3d_counts_negative_or_non_finite_strengths_as_zero() {
+    for bad in [-0.5, f32::MIN, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let diffuse = Light3d::new([0.0, 1.0, 0.0], bad, 0.25).light();
+        assert_eq!((diffuse.diffuse, diffuse.ambient), (0.0, 0.25), "{bad}");
+        let ambient = Light3d::new([0.0, 1.0, 0.0], 0.75, bad).light();
+        assert_eq!((ambient.diffuse, ambient.ambient), (0.75, 0.0), "{bad}");
+    }
+}
+
+#[test]
+fn light3d_without_a_finite_direction_has_none() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let light = Light3d::new([1.0, bad, 0.0], 1.0, 0.25).light();
+        assert_eq!(light.to_light, Vec3::ZERO, "{bad}");
+        assert_eq!(light.ambient, 0.25);
+    }
+}
+
+fn handle(index: u32) -> MeshHandle {
+    MeshHandle::from_raw(RawHandle {
+        context: 1,
+        index,
+        generation: 0,
+    })
+}
+
+const RED: Color = Color::rgb(1.0, 0.0, 0.0);
+
+#[test]
+fn object3d_starts_at_identity_and_takes_a_column_major_transform() {
+    let object = Object3d::new(handle(3), RED);
+    assert_eq!((object.mesh, object.color), (handle(3), RED));
+    assert_eq!(object.model(), Some(Mat4::IDENTITY));
+
+    let mut columns = Mat4::IDENTITY.to_cols_array_2d();
+    columns[3] = [1.0, 2.0, 3.0, 1.0];
+    let moved = object.with_transform(columns);
+    assert_eq!(moved.transform, columns);
+    let model = moved.model().unwrap();
+    assert_eq!(model.transform_point3(Vec3::ZERO), Vec3::new(1.0, 2.0, 3.0));
+}
+
+#[test]
+fn object3d_refuses_a_matrix_that_is_not_finite_or_not_affine() {
+    let with = |column: usize, row: usize, value: f32| {
+        let mut m = Mat4::IDENTITY.to_cols_array_2d();
+        m[column][row] = value;
+        Object3d::new(handle(0), RED).with_transform(m).model()
+    };
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(with(1, 2, bad), None, "{bad}");
+        assert_eq!(with(3, 0, bad), None, "{bad}");
+    }
+    // Hàng cuối khác (0, 0, 0, 1).
+    assert_eq!(with(0, 3, 0.5), None);
+    assert_eq!(with(3, 3, 2.0), None);
+    assert_eq!(with(3, 3, 0.0), None);
+}
+
+/// Ma trận suy biến hợp lệ (ADR 0020 QĐ-2): vật dẹt vẫn là vật.
+#[test]
+fn object3d_accepts_flattening_and_mirroring_matrices() {
+    for scale in [
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::ZERO,
+        Vec3::new(-1.0, 1.0, 1.0),
+    ] {
+        let m = Mat4::from_scale(scale);
+        let object = Object3d::new(handle(0), RED).with_transform(m.to_cols_array_2d());
+        assert_eq!(object.model(), Some(m), "{scale}");
+    }
+}
+
+#[test]
+fn scene3d_primitive_is_transparent_until_given_a_background() {
+    use crate::geometry::{Point, Size};
+    let rect = Rect::new(Point::new(10.0, 20.0), Size::new(300.0, 200.0));
+    let camera = camera3d(EYE, UP, 0.8, 0.1, 100.0).unwrap();
+    let light = Light3d::new([0.0, 1.0, 0.0], 0.8, 0.2);
+    let objects = vec![Object3d::new(handle(0), RED), Object3d::new(handle(1), RED)];
+    let scene = Scene3dPrimitive::new(rect, camera, light, objects.clone());
+    assert_eq!(
+        (scene.rect, scene.camera, scene.light),
+        (rect, camera, light)
+    );
+    assert_eq!(*scene.objects, objects[..]);
+    assert_eq!(scene.background.a, 0.0);
+
+    let painted = scene.clone().with_background(RED);
+    assert_eq!(painted.background, RED);
+    // Bản sao dùng chung danh sách vật; cảnh không có vật nào vẫn hợp lệ.
+    assert!(Arc::ptr_eq(&painted.objects, &scene.objects));
+    assert!(
+        Scene3dPrimitive::new(rect, camera, light, [])
+            .objects
+            .is_empty()
+    );
 }

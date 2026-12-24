@@ -186,6 +186,8 @@ impl TextSystem {
 #[cfg(test)]
 mod bench_draw;
 #[cfg(test)]
+mod bench_first_use;
+#[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
 mod generation_tests;

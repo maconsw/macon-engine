@@ -1,6 +1,7 @@
 // Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại
 // `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi
-// `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.
+// `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Hình có cạnh dưới 1 px dùng lại
+// `is_thin`, `thin_cover` và `thin_inner_share` (issue #263).
 //
 // Buffer paint (`gpu/paint.rs`): mảng u32, số thực là bit của f32. Header 4 từ (tuyến tính: Ax, Ay, t0, k
 // với t = (dot(p, A) + t0) * k; xuyên tâm: Cx, Cy, s, k với t = length(p * s - C) * k; `s`, `k` chia đều
@@ -111,13 +112,20 @@ fn fs_paint(in: PaintOut) -> @location(0) vec4<f32> {
     // là tâm pixel). Thêm viewport/offset, MSAA hay sample shading thì phải xem lại.
     let local = in.position.xy - (in.rect.xy + half_size);
     let outer = rounded_box_distance(local, half_size, in.params.x);
-    let outer_cover = clamp(0.5 - outer, 0.0, 1.0);
+    let thin = is_thin(half_size);
+    var outer_cover = clamp(0.5 - outer, 0.0, 1.0);
+    if thin {
+        outer_cover = thin_cover(local, half_size);
+    }
     var color = gradient_color(in.position.xy, in.paint);
     if (in.paint.z & 8u) != 0u {
         // Có viền: trộn viền với gradient ở dải viền theo độ phủ trong, ở premultiplied (gradient đã
         // premultiplied, không chia alpha được khi a = 0). Đường màu đặc trộn ở alpha thẳng: hai đường chỉ
         // khác ở dải viền/nền khi alpha hai bên khác nhau.
-        let inner_cover = clamp(0.5 - (outer + in.params.y), 0.0, 1.0);
+        var inner_cover = clamp(0.5 - (outer + in.params.y), 0.0, 1.0);
+        if thin {
+            inner_cover = thin_inner_share(local, half_size, in.params.y, outer_cover);
+        }
         let border = vec4(in.border.rgb * in.border.a, in.border.a);
         color = mix(border, color, inner_cover);
     }
