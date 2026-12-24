@@ -974,14 +974,15 @@ def relative_link_prefix(root, out_dir):
 
 
 def main(argv=None):
+    # Trước argparse: `--help` và lỗi tham số in tiếng Việt ngay trong `parse_args`.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
     ap.add_argument("--out", default=None, help=f"tệp Markdown (mặc định {DEFAULT_OUT.as_posix()} dưới --root); JSON cùng tên đuôi .json")
     ap.add_argument("--check", action="store_true", help="không ghi; so hai tệp TRÊN ĐĨA với bản sinh lại, lệch thì thoát 1 (xác nhận tệp trong commit: dùng checkout sạch)")
     args = ap.parse_args(argv)
-    for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
     root = Path(args.root)
     out_md = Path(args.out) if args.out else root / DEFAULT_OUT
     out_json = out_md.with_suffix(".json")
