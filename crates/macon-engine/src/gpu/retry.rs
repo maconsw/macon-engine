@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::time::Instant;
 
+mod book;
 #[cfg(test)]
 mod tests;
 
