@@ -38,7 +38,12 @@ pub(crate) enum Refusal {
     ForGood,
 }
 
-/// Lời xin khung bị giữ sau một khung bị từ chối.
+/// Khoảng nghỉ sau `earlier` khoảng nghỉ liên tiếp trước nó.
+fn refused_pause(earlier: u32) -> Duration {
+    REFUSED_PAUSE * (1 << earlier.min(REFUSED_DOUBLINGS))
+}
+
+/// Lời xin khung bị giữ sau một khung bị từ chối, hoặc sau khi bề mặt không cấp ảnh hay khung hỏng nhiều lần liên tiếp.
 #[derive(Debug, Clone, Copy)]
 struct Held {
     until: Instant,
@@ -67,12 +72,14 @@ pub(crate) struct LoopState {
     /// Đã xin winit một khung mà chưa lần thử khung nào phục vụ (issue #271). Cửa sổ ẩn lúc này thì lời xin thành
     /// `redraw_deferred`: winit có thể không giao nó, hoặc giao lúc khung không present được.
     redraw_in_flight: bool,
-    /// Khung cuối bị từ chối: giữ mọi lời xin khung tới hạn (xem `frame_refused`).
+    /// Khung cuối bị từ chối, hoặc bề mặt cứ không cấp ảnh hay khung cứ hỏng: giữ mọi lời xin khung tới hạn (xem `frame_refused`).
     held: Option<Held>,
     /// Chuỗi khung bị từ chối đang diễn ra: số lần liên tiếp tới giờ, cả hai loại. `None` khi khung cuối không bị từ chối.
     refused_waits: Option<u32>,
     /// Lần từ chối gần nhất là `ForGood`: thay đổi của ứng dụng kết thúc khoảng nghỉ.
     refused_for_good: bool,
+    /// Số lần liên tiếp bề mặt không cấp ảnh (`Lost`, `Outdated`) hay khung `Failed` tới giờ. Khác 0 thì `held`, nếu có, là của chuỗi này.
+    surface_failures: u32,
     /// Ngân sách ứng dụng đặt gần nhất và cỡ vật lý gần nhất của cửa sổ, để nhận ra thay đổi.
     budget: ResourceBudget,
     window_size: (u32, u32),
@@ -141,6 +148,10 @@ impl LoopState {
     /// Trả `false` nếu không báo kết quả khung cho ứng dụng: engine đang tự thử lại một khung đã báo (issue #329). `ForGood`
     /// thì luôn báo: khung kế tiếp chỉ có khi ứng dụng xin, và nó có thể thả dần tài nguyên sau mỗi lần báo. Thay đổi của
     /// ứng dụng kết thúc khoảng nghỉ của nó (`app_released`, `set_window_size`).
+    ///
+    /// Bề mặt không cấp ảnh (`Lost`, `Outdated`) hay khung `Failed` cũng không chặn nhịp (issue #395). Lần thử lại đầu tiên
+    /// vẫn ngay, vì bề mặt vừa được tạo hoặc cấu hình lại; từ lần hỏng thứ hai liên tiếp thì nghỉ theo cùng nhịp trên, và
+    /// vẫn báo như thường.
     #[must_use]
     pub(crate) fn frame_refused(
         &mut self,
@@ -153,6 +164,7 @@ impl LoopState {
                 self.held = None;
                 self.refused_waits = None;
                 self.refused_for_good = false;
+                self.note_surface(attempt, now);
             }
             return true;
         };
@@ -161,11 +173,29 @@ impl LoopState {
         let waits = self.refused_waits.unwrap_or(0);
         self.refused_waits = Some(waits.saturating_add(1));
         self.refused_for_good = !wanted;
+        self.surface_failures = 0;
         self.held = Some(Held {
-            until: now + REFUSED_PAUSE * (1 << waits.min(REFUSED_DOUBLINGS)),
+            until: now + refused_pause(waits),
             wanted,
         });
         told
+    }
+
+    /// Lần thử không bị từ chối vì ngân sách: đếm chuỗi bề mặt không cấp ảnh hay khung `Failed` (cấu hình lại bề mặt lỗi
+    /// cũng là `Failed`), và giữ lời xin khung từ lần thứ hai.
+    fn note_surface(&mut self, attempt: FrameAttemptOutcome, now: Instant) {
+        use FrameAttemptOutcome::{Failed, SurfaceLost, SurfaceOutdated};
+        if !matches!(attempt, SurfaceLost | SurfaceOutdated | Failed) {
+            self.surface_failures = 0;
+            return;
+        }
+        if let Some(earlier) = self.surface_failures.checked_sub(1) {
+            self.held = Some(Held {
+                until: now + refused_pause(earlier),
+                wanted: false,
+            });
+        }
+        self.surface_failures = self.surface_failures.saturating_add(1);
     }
 
     /// Lệnh của một sự kiện: huỷ được texture hoặc đổi ngân sách thì khung bị từ chối hẳn có thể đã vừa. Gọi TRƯỚC lần
@@ -178,23 +208,38 @@ impl LoopState {
         self.budget = budget;
     }
 
-    /// Cỡ vật lý mới của cửa sổ; khác cỡ cũ thì khung bị từ chối hẳn có thể đã vừa.
+    /// Cỡ vật lý mới của cửa sổ; khác cỡ cũ thì khung bị từ chối hẳn có thể đã vừa, và bề mặt sắp được cấu hình lại.
     pub(crate) fn set_window_size(&mut self, size: (u32, u32)) {
         if size != self.window_size {
             self.window_size = size;
             self.end_for_good_pause();
+            self.surface_renewed();
         }
     }
 
-    /// Bỏ hạn đang giữ của khung bị từ chối hẳn và đưa khoảng nghỉ về ngắn nhất. Lời xin đang chờ được `admit_redraw` kế tiếp
-    /// phục vụ. Khung đó đã báo, nên lần chờ GPU theo sau vẫn không báo thêm.
+    /// Bỏ hạn đang giữ của khung bị từ chối hẳn và đưa khoảng nghỉ về ngắn nhất. Khung đó đã báo, nên lần chờ GPU theo
+    /// sau vẫn không báo thêm.
     fn end_for_good_pause(&mut self) {
         if !std::mem::take(&mut self.refused_for_good) {
             return;
         }
         self.refused_waits = Some(0);
+        self.release_held();
+    }
+
+    /// Bỏ hạn đang giữ; lời xin đang chờ được `admit_redraw` kế tiếp phục vụ.
+    fn release_held(&mut self) {
         if let Some(held) = self.held.take() {
             self.redraw_deferred |= held.wanted;
+        }
+    }
+
+    /// Bề mặt vừa được làm mới từ bên ngoài một lần thử khung: bộ vẽ được thay, ứng dụng chạy lại sau khi bị treo, hoặc cửa sổ
+    /// đổi cỡ. Chuỗi bề mặt không cấp ảnh bắt đầu lại từ đầu. Việc tạo lại NGAY TRONG một lần thử hỏng không tính: `Lost` kéo dài
+    /// thì lần nào cũng tạo lại được, tính nó là mất khoảng nghỉ.
+    pub(crate) fn surface_renewed(&mut self) {
+        if std::mem::take(&mut self.surface_failures) > 0 {
+            self.release_held();
         }
     }
 
@@ -262,6 +307,9 @@ impl LoopState {
         let changed = self.suspended != suspended;
         self.suspended = suspended;
         self.track_hidden(now);
+        if changed && !suspended {
+            self.surface_renewed();
+        }
         changed
     }
 
@@ -706,6 +754,125 @@ mod tests {
         assert!(state.frame_refused(None, FrameAttemptOutcome::Presented, now));
         assert_eq!(state.held_until(), None);
         assert!(state.admit_redraw(true, true));
+    }
+
+    /// Bề mặt không cấp ảnh ở lần thử `attempt` lúc `now`, và ứng dụng `OnDemand` xin ngay khung nữa. Trả thời gian tới lúc
+    /// lời xin đó được phục vụ; 0 là phục vụ ngay.
+    fn fail_surface(state: &mut LoopState, attempt: FrameAttemptOutcome, now: Instant) -> Duration {
+        let ask = Commands {
+            redraw: true,
+            ..Commands::default()
+        };
+        assert!(state.frame_refused(None, attempt, now), "always told");
+        state.frame_attempted(attempt);
+        if state.apply(&ask, true, false).request_redraw {
+            return Duration::ZERO;
+        }
+        state.held_until().expect("the request is kept") - now
+    }
+
+    /// Tám lần hỏng liên tiếp, lấy vòng theo `attempts`; trả khoảng nghỉ (ms) trước mỗi lời xin được phục vụ.
+    fn pauses_of(attempts: &[FrameAttemptOutcome]) -> Vec<u128> {
+        let mut now = Instant::now();
+        let mut state = LoopState::default();
+        let mut pauses = Vec::new();
+        for &attempt in attempts.iter().cycle().take(8) {
+            let pause = fail_surface(&mut state, attempt, now);
+            pauses.push(pause.as_millis());
+            now += pause;
+            if !pause.is_zero() {
+                assert!(state.take_held_redraw(now), "request lost");
+                assert!(state.admit_redraw(true, true));
+            }
+        }
+        pauses
+    }
+
+    /// Issue #395: bề mặt `Lost`, `Outdated` hay khung `Failed` kéo dài thì không gì chặn nhịp ứng dụng xin khung sau mỗi lần
+    /// hỏng. Lần thử lại đầu tiên vẫn ngay (bề mặt vừa được tạo hay cấu hình lại); các lần sau nghỉ như khung bị từ chối.
+    #[test]
+    fn a_surface_that_stays_unusable_backs_off_after_one_immediate_retry() {
+        for attempt in [
+            FrameAttemptOutcome::SurfaceLost,
+            FrameAttemptOutcome::SurfaceOutdated,
+            FrameAttemptOutcome::Failed,
+        ] {
+            let pauses = pauses_of(&[attempt]);
+            assert_eq!(pauses, [0, 8, 16, 32, 64, 128, 128, 128], "{attempt:?}");
+        }
+    }
+
+    /// Cấu hình lại bề mặt lỗi thì lần thử sau là `Failed`: xen kẽ với `Outdated` vẫn là một chuỗi.
+    #[test]
+    fn a_failed_frame_does_not_restart_the_back_off_of_an_unusable_surface() {
+        let pauses = pauses_of(&[
+            FrameAttemptOutcome::SurfaceOutdated,
+            FrameAttemptOutcome::Failed,
+        ]);
+        assert_eq!(pauses, [0, 8, 16, 32, 64, 128, 128, 128]);
+    }
+
+    /// Bề mặt hỏng đủ lâu để khoảng nghỉ chạm trần; một lời xin khung đang bị giữ.
+    fn unusable_surface(now: Instant) -> LoopState {
+        let mut state = LoopState::default();
+        state.set_window_size((800, 600));
+        for _ in 0..7 {
+            fail_surface(&mut state, FrameAttemptOutcome::SurfaceOutdated, now);
+        }
+        assert_eq!(state.held_until(), Some(now + REFUSED_PAUSE * 16));
+        state
+    }
+
+    /// Issue #395: đổi cỡ cửa sổ (người dùng đang kéo), bề mặt mới, hay chạy lại sau khi treo thì phục vụ ngay lời xin đang
+    /// giữ, và lần hỏng kế tiếp lại được thử lại ngay.
+    #[test]
+    fn a_new_size_or_surface_ends_the_pause_of_an_unusable_surface() {
+        let changes: [(&str, Change); 3] = [
+            ("resize", |state| state.set_window_size((801, 600))),
+            ("new surface", LoopState::surface_renewed),
+            ("resume", |state| {
+                state.set_suspended(true, Instant::now());
+                state.set_suspended(false, Instant::now());
+            }),
+        ];
+        for (name, change) in changes {
+            let now = Instant::now();
+            let mut state = unusable_surface(now);
+            change(&mut state);
+            assert_eq!(state.held_until(), None, "{name}: still held");
+            assert!(state.admit_redraw(false, true), "{name}: request lost");
+            let pause = fail_surface(&mut state, FrameAttemptOutcome::SurfaceLost, now);
+            assert_eq!(pause, Duration::ZERO, "{name}");
+        }
+    }
+
+    /// Khung vẽ được kết thúc chuỗi hỏng; đặt lại đúng cỡ đang có, hay thay đổi chỉ liên quan tới ngân sách, thì không.
+    #[test]
+    fn only_a_drawn_frame_or_a_new_surface_makes_retries_fast_again() {
+        let now = Instant::now();
+        let mut state = unusable_surface(now);
+        let due = state.held_until();
+        state.set_window_size((800, 600));
+        state.app_released(&destroyed());
+        state.app_released(&budget(1));
+        assert_eq!(state.held_until(), due);
+        assert!(state.frame_refused(None, FrameAttemptOutcome::Presented, now));
+        assert_eq!(state.held_until(), None);
+        let pause = fail_surface(&mut state, FrameAttemptOutcome::SurfaceLost, now);
+        assert_eq!(pause, Duration::ZERO);
+    }
+
+    /// Hai loại khoảng nghỉ không lẫn nhau: chờ GPU sau một chuỗi bề mặt hỏng vẫn được báo và bắt đầu từ 8 ms, và bề mặt mới
+    /// không cắt ngắn nó.
+    #[test]
+    fn a_wait_for_the_gpu_after_an_unusable_surface_starts_afresh() {
+        let now = Instant::now();
+        let mut state = unusable_surface(now);
+        let first = refuse(&mut state, Refusal::WaitsForGpu, now);
+        assert_eq!(first, (REFUSED_PAUSE, true));
+        state.surface_renewed();
+        state.set_window_size((801, 600));
+        assert_eq!(state.held_until(), Some(now + REFUSED_PAUSE));
     }
 
     /// Cửa sổ ẩn trong lúc chờ: tới hạn thì lời xin được giữ tới lúc hiện lại, không quay bận.

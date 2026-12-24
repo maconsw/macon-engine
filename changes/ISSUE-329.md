@@ -51,4 +51,6 @@ giữ, huỷ texture lớn rồi vẽ, và ghi thời gian từ lần từ chố
 
 1. **Ứng dụng xin khung ở mỗi `RedrawRequested` khi khung bị từ chối hẳn (`Refusal::ForGood`):** đã làm. Nhịp giãn 8→128 ms như
    lúc chờ GPU, vẫn báo ở mỗi lần thử; về 8 ms và bỏ hạn đang giữ khi ứng dụng huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ.
-2. **Bề mặt không cấp ảnh (`Lost`, `Outdated`) ở `OnDemand`:** theo dõi ở issue #395, không thuộc thay đổi này.
+2. **Bề mặt không cấp ảnh (`Lost`, `Outdated`) ở `OnDemand`:** theo dõi ở issue #395, không thuộc thay đổi này. #395 dùng lại
+   nhịp ở đây, từ lần hỏng thứ hai liên tiếp (`LoopState::note_surface`), tính cả khung `Failed` (cấu hình lại bề mặt lỗi). `PresentedWithError` lặp liên tục vẫn
+   chưa có khoảng nghỉ (chấp nhận).
