@@ -1,9 +1,10 @@
-"""Dựng cây đo NGOÀI repo cho N-1 của WP-LAYER (đăng ký: `changes/WP-LAYER.md`, nhật ký layer-b4r).
+"""Dựng cây đo NGOÀI repo cho N-1 và N-2 của WP-LAYER (đăng ký: `changes/WP-LAYER.md`, nhật ký layer-b4r).
 
 Dùng: python changes/WP-LAYER-perf/prepare.py <n1|phases> <thư mục ra, chưa tồn tại> <nhánh> <main>
+      python changes/WP-LAYER-perf/prepare.py n2 <thư mục ra, chưa tồn tại> <nhánh>   (chỉ A và A2)
 Cây ra: `A` = nhánh, `B` = main, `A2` = nhánh lần nữa (đối chứng A/A); `phases` thêm `C` = nhánh không giữ `Vec` giữa các
 khung (`SPARE_MAX_BYTES = 0`) và chèn mốc thời gian vào `draw_frame` của mọi cây.
-Chạy: bash <remote-check.sh> <thư mục ra> <tên có "measure"> "python3 kit/run.py <n1-exe|n1-test|phases>"
+Chạy: bash <remote-check.sh> <thư mục ra> <tên có "measure"> "python3 kit/run.py <n1-exe|n1-test|n2|phases>"
 """
 import importlib.util
 import pathlib
@@ -38,11 +39,12 @@ def add_marks(text):
 
 def main():
     mode, out = sys.argv[1], pathlib.Path(sys.argv[2])
-    if mode not in ("n1", "phases") or out.exists():
+    if mode not in ("n1", "n2", "phases") or out.exists() or len(sys.argv) != (4 if mode == "n2" else 5):
         raise SystemExit(__doc__)
-    head, base = (subprocess.run(["git", "rev-parse", "--verify", c + "^{commit}"], check=True, capture_output=True,
-                                 text=True).stdout.strip() for c in sys.argv[3:5])
-    trees = {"A": head, "B": base, "A2": head} | ({"C": head} if mode == "phases" else {})
+    commits = [subprocess.run(["git", "rev-parse", "--verify", c + "^{commit}"], check=True, capture_output=True,
+                                 text=True).stdout.strip() for c in sys.argv[3:]]
+    head = commits[0]
+    trees = {"A": head} | ({} if mode == "n2" else {"B": commits[1]}) | {"A2": head} | ({"C": head} if mode == "phases" else {})
     probe = (HERE / "probe.rs").read_text(encoding="utf-8")
     if mode == "phases":
         probe = probe.replace("//PHASES ", "")
@@ -50,7 +52,7 @@ def main():
         tree = out / name
         bb.archive(commit, tree)
         (tree / CRATE / "examples/layer_probe.rs").write_text(probe, encoding="utf-8", newline="\n")
-        if mode == "n1":
+        if mode != "phases":
             shutil.copy(HERE / "s20_measure.rs", tree / CRATE / "src/gpu/s20_measure.rs")
             bb.patch(tree / CRATE / "src/gpu/layer_plan_tests.rs",
                      lambda s: s + '#[path = "s20_measure.rs"]\nmod s20_measure;\n')

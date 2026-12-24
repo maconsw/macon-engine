@@ -1,6 +1,6 @@
-"""Đo N-1 (`n1-exe`, `n1-test`) và thời gian từng pha (`phases`) theo đăng ký ở `changes/WP-LAYER.md`, nhật ký layer-b4r.
+"""Đo N-1 (`n1-exe`, `n1-test`), N-2 (`n2`) và thời gian từng pha (`phases`) theo đăng ký ở `changes/WP-LAYER.md`, nhật ký layer-b4r.
 
-Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <n1-exe|n1-test|phases> [--smoke]
+Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <n1-exe|n1-test|n2|phases> [--smoke]
      python3 changes/WP-LAYER-perf/run.py --self-test
 `--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo. Lịch, khoảng tin cậy và kết luận dùng nguyên hàm của
 `changes/BETA-BUDGETS-perf/run.py` (ở đây là `bb`) và `changes/WP-MSAA-perf/parse.py`; quy tắc là của `clip-p2-36`.
@@ -30,6 +30,8 @@ KEYS = [(s, k) for s in SCENES for k in ("encode", "render")]
 LIMIT = 2.0
 ROUNDS, PROCESSES, NEED = (1, 2, 1) if SMOKE else (36, 15, 30)
 TEST = "gpu::layer_plan_tests::s20_measure::measure"
+N2_SCENES = ("s20", "s20flat", "s40", "s40flat", "direct")
+N2_LIMIT_US, N2_CONTROL_US, N2_RATIO, N2_CONTROL_RATIO = 10.0, 0.5, 1.25, 0.05
 PHASE_SCENES = ("r0", "r400", "r1600", "r6400")
 
 
@@ -79,13 +81,21 @@ def one(exe, kind):
             rf"PROBE scene={s} encode=(\d+) upload=\d+ render=(\d+) n=50 adapter=llvmpipe" for s in SCENES))
         return dict(zip(KEYS, map(int, found)))
     for s in SCENES:
-        bb.ENV.update(S20_SCENE=s, S20_FRAMES="17")
-        raw = bb.run([exe, "--exact", TEST, "--ignored", "--nocapture", "--test-threads=1"], r"(?s)(S20RAW.*)")[0]
-        for k in ("encode", "render"):
-            rows = re.findall(rf"S20RAW scene={s} luot=\d kind={k} ns=([\d,]+)", raw)
-            if len(rows) != 3 or "adapter=llvmpipe" not in raw:
-                raise SystemExit(f"RUN_FAILED {s} {k}: {len(rows)} dòng")
-            out[(s, k)] = statistics.median(int(x) for row in rows for x in row.split(","))
+        for k, v in scene(exe, s, ("encode", "render"), frames=17, warmup=20).items():
+            out[(s, k)] = v
+    return out
+
+
+def scene(exe, s, kinds, frames, warmup):
+    """Một tiến trình của bản test đo cảnh `s` -> `{số đo: trung vị ns của 3 × frames khung}`."""
+    bb.ENV.update(S20_SCENE=s, S20_FRAMES=str(frames), S20_WARMUP=str(warmup))
+    raw = bb.run([exe, "--exact", TEST, "--ignored", "--nocapture", "--test-threads=1"], r"(?s)(S20RAW.*)")[0]
+    out = {}
+    for k in kinds:
+        rows = re.findall(rf"S20RAW scene={s} luot=\d kind={k} ns=([\d,]+)", raw)
+        if len(rows) != 3 or "adapter=llvmpipe" not in raw:
+            raise SystemExit(f"RUN_FAILED {s} {k}: {len(rows)} dòng")
+        out[k] = statistics.median(int(x) for row in rows for x in row.split(","))
     return out
 
 
@@ -133,6 +143,66 @@ def conclude(kind, runs, loads):
         say(f"| {' '.join(key)} | {len(ab)} | {m:+.2f} | {low:+.2f}..{high:+.2f} | {cm:+.2f} | {cl:+.2f}..{ch:+.2f} | "
             f"{mid['B']:.1f} → {mid['A']:.1f} | {verdicts[-1]} |")
     say(f"\nVERDICT_N1_{kind.upper()}={worst(verdicts)}")
+    return worst(verdicts)
+
+
+def n2():
+    exe = build_all(("A", "A2"), "test")
+    lock = bb.smoke_lock()  # noqa: F841 (giữ tới hết hàm)
+    bb.wait_idle()
+    runs, loads = {}, {}
+    for r in range(ROUNDS):
+        seen = dict.fromkeys(exe, 0)
+        with bb.Load() as load:
+            for t in (("A", "A2", "A2", "A"), ("A2", "A", "A", "A2"))[r % 2]:
+                seen[t] += 1
+                got = {s: [] for s in N2_SCENES}
+                for p in range(PROCESSES):
+                    at = p % len(N2_SCENES)
+                    for s in N2_SCENES[at:] + N2_SCENES[:at]:
+                        got[s].append(scene(exe[t], s, ("cpu", "encode", "upload"), frames=7, warmup=8))
+                runs[(r, t, seen[t])] = {(s, k): bb.trimmed_mean([g[k] for g in v]) / 1e3
+                                         for s, v in got.items() for k in v[0]}
+        loads[r] = load
+        say(f"vòng {r} xong, {load.seconds:.0f} s, tải_ngoài {load.external:.3f}")
+    if not SMOKE:
+        report_n2(runs, loads)
+
+
+def per_layer(v):
+    """(c20, c40 / c20, (S20 − S20-thẳng) / 20, encode S20 so S20-phẳng %) từ số µs của một cây trong một vòng."""
+    c20 = (v["s20", "cpu"] - v["s20flat", "cpu"]) / 20
+    c40 = (v["s40", "cpu"] - v["s40flat", "cpu"]) / 40
+    return (c20, c40 / c20, (v["s20", "cpu"] - v["direct", "cpu"]) / 20,
+            (v["s20", "encode"] / v["s20flat", "encode"] - 1) * 100)
+
+
+def report_n2(runs, loads):
+    keys = [(s, k) for s in N2_SCENES for k in ("cpu", "encode", "upload")]
+    say("\n### Số của từng lần chạy (µs)\n\n| vòng | lần | tải_ngoài | " + " | ".join(f"{s} {k}" for s, k in keys)
+        + " |\n|---:|---|---:|" + "---:|" * len(keys))
+    for (r, t, n), v in runs.items():
+        say(f"| {r} | {t}.{n} | {loads[r].external:.3f} | " + " | ".join(f"{v[k]:.2f}" for k in keys) + " |")
+    used = [r for r in range(ROUNDS) if not parse.loaded(loads[r])]
+    if len(used) < NEED:
+        say(f"\nchỉ {len(used)} vòng dùng được\nVERDICT_N2={bb.OPEN}")
+        return bb.OPEN
+    mean = {(r, t): {k: statistics.mean(runs[(r, t, n)][k] for n in (1, 2)) for k in keys} for r in used for t in ("A", "A2")}
+    a, a2 = ([per_layer(mean[(r, t)]) for r in used] for t in ("A", "A2"))
+    say("\n| số đo | vòng dùng | trung vị | KTC 95 % | KTC A − A' | trần | kết luận |\n|---|---:|---:|---:|---:|---:|---|")
+    verdicts = []
+    for i, name, limit, control in ((0, "N-2a µs mỗi lớp, 20 lớp", N2_LIMIT_US, N2_CONTROL_US),
+                                    (1, "N-2b mỗi lớp 40 / 20", N2_RATIO, N2_CONTROL_RATIO),
+                                    (2, "S20 − S20-thẳng, µs mỗi lớp", None, None),
+                                    (3, "encode S20 so S20-phẳng % (trần cũ +20)", None, None)):
+        m, low, high = bb.median_ci([x[i] for x in a])
+        _, cl, ch = bb.median_ci([x[i] - y[i] for x, y in zip(a, a2)])
+        verdict = "chỉ báo số"
+        if limit is not None:
+            verdict = bb.judge_ci(low, high, limit, -control <= cl and ch <= control)
+            verdicts.append(verdict)
+        say(f"| {name} | {len(used)} | {m:.3f} | {low:.3f}..{high:.3f} | {cl:+.3f}..{ch:+.3f} | {limit or '—'} | {verdict} |")
+    say(f"\nVERDICT_N2={worst(verdicts)}")
     return worst(verdicts)
 
 
@@ -187,6 +257,28 @@ def self_test():
     assert verdict(lambda r: 1.0, aa=lambda r: 2.5 * (-1) ** r) == bb.OPEN
     assert verdict(lambda r: 9.0 if r < 6 else 1.0, busy=range(6)) == bb.OK
     assert verdict(lambda r: 1.0, busy=range(7)) == bb.OPEN
+    def verdict_n2(c20, c40, a2=lambda r: (0.0, 0.0), busy=()):
+        """`c20`, `c40`: µs mỗi lớp theo vòng; `a2`: phần A' lệch thêm của hai số đó; `busy`: vòng có tải ngoài."""
+        runs, loads = {}, {}
+        for r in range(ROUNDS):
+            loads[r] = type("L", (), {"external": 1.0 if r in busy else 0.99})()
+            for t in ("A", "A2"):
+                d20, d40 = a2(r) if t == "A2" else (0.0, 0.0)
+                cpu = {"direct": 100.0, "s20flat": 150.0, "s40flat": 300.0,
+                       "s20": 150.0 + 20 * (c20(r) + d20), "s40": 300.0 + 40 * (c40(r) + d40)}
+                for n, wobble in ((1, 1.0), (2, -1.0)):  # hai lần lệch nhau, trung bình giữ nguyên
+                    runs[(r, t, n)] = {(s, k): x + wobble for s, x in cpu.items() for k in ("cpu", "encode", "upload")}
+        return report_n2(runs, loads)
+
+    assert verdict_n2(lambda r: 9.9, lambda r: 9.9) == bb.OK
+    assert verdict_n2(lambda r: 10.1, lambda r: 10.1) == bb.FAIL
+    assert verdict_n2(lambda r: 8.0, lambda r: 9.9) == bb.OK
+    assert verdict_n2(lambda r: 8.0, lambda r: 10.2) == bb.FAIL
+    assert verdict_n2(lambda r: 9.0 if r % 2 else 11.0, lambda r: 9.0) == bb.OPEN
+    assert verdict_n2(lambda r: 8.0, lambda r: 8.0, a2=lambda r: (0.6 * (-1) ** r,) * 2) == bb.OPEN
+    assert verdict_n2(lambda r: 8.0, lambda r: 8.0, a2=lambda r: (0.0, 0.5 * (-1) ** r)) == bb.OPEN
+    assert verdict_n2(lambda r: 99.0 if r < 6 else 8.0, lambda r: 8.0, busy=range(6)) == bb.OK
+    assert verdict_n2(lambda r: 8.0, lambda r: 8.0, busy=range(7)) == bb.OPEN
     say("SELF_TEST_OK")
 
 
@@ -196,7 +288,7 @@ def main():
         return self_test()
     say((HERE / "commits").read_text())
     say(f"ghim lõi {bb.CORES}, vòng {ROUNDS}, tiến trình {PROCESSES}, smoke {SMOKE}")
-    {"n1-exe": lambda: n1("exe"), "n1-test": lambda: n1("test"), "phases": phases}[sys.argv[1]]()
+    {"n1-exe": lambda: n1("exe"), "n1-test": lambda: n1("test"), "n2": n2, "phases": phases}[sys.argv[1]]()
     say("loadavg cuối", os.getloadavg())
     say("RUN_DONE")
 
