@@ -390,6 +390,39 @@ fn blur_large_sigma_scale5_clamped() {
     assert!(draw(30.0).rgba != clamped.rgba, "dưới trần");
 }
 
+/// X13, σ 128 px (64 dp ở scale 2): chạy ở `d = 8`, không hạ bậc, không bỏ bước, cùng số pass với σ 64 px. Ảnh trong khoảng
+/// do ba test `blur_gpu_in_interval_*_on_*` kiểm; ảnh và số pass không phân biệt được `d = 4` với `d = 8`, đỉnh byte thì có:
+/// target nội dung cộng cặp cỡ `T / d`.
+#[test]
+fn blur_d8_large_sigma() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    for sigma in [32.0, 64.0] {
+        let list = scene([blurred_rect(
+            rect(8.0, 8.0, 40.0, 40.0),
+            WHITE_BLACK.0,
+            &[sigma],
+        )]);
+        let (_, work) = rig.draw(&list, (48.0, 48.0), 2.0, color(WHITE_BLACK.1));
+        let what = format!("σ {sigma} dp ở scale 2");
+        let t = bytes(only_record(&what).target.expect("T"));
+        assert_eq!(rig.r.gpu.layer_counts.effect_passes, 4, "{what}");
+        assert_eq!(
+            (work.effects_degraded, work.effects_skipped),
+            (0, 0),
+            "{what}"
+        );
+        assert_eq!(
+            work.transient_peak_bytes,
+            t + 2 * (t / 64),
+            "{what}: đỉnh byte ở d = 8"
+        );
+    }
+}
+
 /// Bốn ô, mỗi ô một lớp σ khác nhau trong clip riêng.
 fn cells(only: Option<usize>) -> DisplayList {
     let mut list = DisplayList::new();

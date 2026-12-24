@@ -42,6 +42,10 @@ MUTANTS = [
     ("nhân một phía", WGSL, "(texel(p + at) + texel(p - at))", "(2.0 * texel(p + at))"),
     ("mọi pass đọc ô uniform 0", DRAW, "u64::from(slot % self.per_chunk) * self.stride,",
      "u64::from(slot % self.per_chunk) * 0 * self.stride,"),
+    ("khối uniform luôn là khối 0", DRAW, "(slot / self.per_chunk) as usize,", "0 * (slot / self.per_chunk) as usize,"),
+    ("X13 σ trên 64 px dừng ở d = 4", PLAN, "blur_plan::level_divisor(blur_plan::base_divisor(sigma), level)",
+     "blur_plan::level_divisor(blur_plan::base_divisor(sigma), level).min(if sigma > 64.0 { 4 } else { 8 })"),
+    ("X13 σ px kẹp ở 100", KERNEL, "MAX_BLUR_SIGMA_PX: f32 = 256.0", "MAX_BLUR_SIGMA_PX: f32 = 100.0"),
 ]
 
 
@@ -52,6 +56,9 @@ def test(*filters):
         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     ran = re.search(r"^test result: .* (\d+) passed; (\d+) failed", run.stdout, re.M)
     failed = re.findall(r"^test \S*::(\w+) \.\.\. FAILED", run.stdout, re.M)
+    # Nguyên văn dòng đỏ và thông báo panic, để chép vào tài liệu.
+    for line in re.findall(r"^test .* FAILED$|^thread .* panicked at .*\n.*", run.stdout, re.M):
+        print(f"    | {line[:400]}".replace("\n", "\n    | "), flush=True)
     return run.returncode, bool(ran) and int(ran[1]) + int(ran[2]) > 0, failed, run.stdout[-1500:]
 
 
