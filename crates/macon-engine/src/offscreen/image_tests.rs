@@ -3,8 +3,8 @@
 //! `R` khi đó.
 
 use super::*;
-use crate::damage::PixelBox;
 use crate::damage::model::Rng;
+use crate::damage::{FullReason, PixelBox};
 use crate::display_list::{
     ClipGroup, ClipShape, ImagePrimitive, ImageSampling, SegmentKey, SegmentPrimitive,
     TextPrimitive, ViewportPrimitive,
@@ -859,6 +859,70 @@ fn image_over_budget_is_counted_and_reported() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// S4, D1: ảnh bị bỏ vì ngân sách làm khung đó và khung sau hỏng toàn khung. Khung bị bỏ không ghi hộp của ảnh, nên nếu
+/// không thì khung sau (cùng danh sách, đủ ngân sách) vẽ lại ảnh mà damage rỗng.
+#[test]
+fn image_dropped_for_budget_is_followed_by_a_full_redraw() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        let case = format!("R={retained}");
+        let texture = r.create_texture(&solid(TEXEL)).expect("create");
+        let list = list_of(&[ImagePrimitive::new(texture, DEST)]);
+        check_solid(&draw(&mut r, &list, &case), true, &case);
+
+        r.set_budget(ResourceBudget::new(
+            1 << 30,
+            u64::from(SIDE * SIDE * 4) + 63,
+        ));
+        let result = r.render(&list, AREA, 1.0, Color::BLACK, None);
+        assert!(matches!(result, Err(Error::Budget(_))), "{case}");
+        assert_eq!(r.last_damage().full, Some(FullReason::Dropped), "{case}");
+
+        r.set_budget(ResourceBudget::new(1 << 30, u64::MAX));
+        check_solid(&draw(&mut r, &list, &case), true, &case);
+        assert_eq!(
+            r.last_damage().full,
+            Some(FullReason::PreviousDropped),
+            "{case}"
+        );
+    }
+}
+
+/// D1, D2: texture đổi chỉ làm hỏng chỗ của chính ảnh dùng nó. Ảnh ở gốc đổi thì hộp của viewport đứng cạnh không
+/// hỏng, và ngược lại.
+#[test]
+fn texture_change_damages_only_the_places_that_use_it() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        let Some(mut r) = renderer_with(retained, Msaa::Off) else {
+            return;
+        };
+        let outer = r.create_texture(&solid(OLD)).expect("create");
+        let inner = r.create_texture(&solid(OLD)).expect("create");
+        let mut list = list_of(&[ImagePrimitive::new(outer, rect(0.0, 0.0, 2.0, 2.0))]);
+        list.push_viewport(ViewportPrimitive::new(
+            rect(4.0, 4.0, 8.0, 8.0),
+            Color::BLACK,
+            list_of(&[ImagePrimitive::new(inner, rect(0.0, 0.0, 8.0, 8.0))]),
+        ));
+        draw(&mut r, &list, "khung đầu");
+
+        for (texture, want, name) in [
+            (outer, PixelBox::new(0, 0, 2, 2), "ảnh ở gốc"),
+            (inner, PixelBox::new(3, 3, 13, 13), "ảnh trong viewport"),
+        ] {
+            let case = format!("{name} R={retained}");
+            r.update_texture(texture, (0, 0), &solid(TEXEL))
+                .expect("update");
+            draw(&mut r, &list, &case);
+            assert_damage(&r, &[want.expect("box")], &case);
         }
     }
 }

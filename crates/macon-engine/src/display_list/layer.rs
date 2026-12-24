@@ -205,7 +205,7 @@ impl LayerPrimitive {
     pub(crate) fn backdrop(&self) -> Option<&BackdropFilter> {
         self.effect_entries().iter().find_map(|entry| match entry {
             EffectEntry::Backdrop(filter) => Some(filter),
-            EffectEntry::Effect(_) | EffectEntry::Noise(_) => None,
+            EffectEntry::Effect(_) | EffectEntry::ColorMatrix(_) | EffectEntry::Noise(_) => None,
         })
     }
 

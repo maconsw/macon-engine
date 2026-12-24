@@ -533,6 +533,7 @@ mod color_glyphs {
     const COLR_V0: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV0.ttf");
     const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1.ttf");
     const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
+    const HYBRID: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrHybrid.ttf");
     const SVG: &[u8] = include_bytes!("../../tests/fonts/MaconTestSvg.ttf");
     const MULTI: &[u8] = include_bytes!("../../tests/fonts/MaconTestMulti.ttf");
     const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
@@ -645,6 +646,56 @@ mod color_glyphs {
     fn colr_v1_and_svg_glyphs_are_unsupported_not_a_silent_mono_box() {
         assert!(matches!(raster(COLR_V1, BOX), Raster::Unsupported));
         assert!(matches!(raster(SVG, BOX), Raster::Unsupported));
+    }
+
+    /// Bảng COLR phiên bản 1 mà glyph có cả bản ghi v0 (cấu trúc của Segoe UI Emoji trên Windows 11):
+    /// vẽ bằng lớp v0 (đỏ, xanh dương), không dùng paint v1 (xanh lá). Glyph chỉ có v1 trong cùng font
+    /// vẫn là "không hỗ trợ".
+    #[test]
+    fn a_colr_v1_table_with_v0_records_is_drawn_from_the_v0_layers() {
+        let Raster::Color(bitmap) = raster(HYBRID, BOX) else {
+            panic!("glyph có bản ghi v0 phải ra ảnh màu");
+        };
+        let px = pixels(&bitmap);
+        assert!(px.iter().any(|p| p[0] > 200 && p[3] > 200), "lớp đỏ");
+        assert!(px.iter().any(|p| p[2] > 200 && p[3] > 200), "lớp xanh");
+        assert!(px.iter().all(|p| p[1] == 0), "không dùng paint v1");
+        assert!(matches!(raster(HYBRID, "\u{E001}"), Raster::Unsupported));
+    }
+
+    /// Không font nào có emoji: luôn đếm là thiếu, và vẽ glyph `.notdef` của font: ô vuông ở font Hebrew
+    /// thử nghiệm, khoảng trống ở Be Vietnam Pro (`.notdef` của nó không có nét).
+    #[test]
+    fn an_emoji_no_font_has_is_counted_and_drawn_as_the_notdef_of_the_font() {
+        const HEBREW: &[u8] = include_bytes!("../../tests/fonts/MaconTestHebrew.ttf");
+        for font in [HEBREW, BEVIETNAM] {
+            let mut system = TextSystem::with_font_data(font.to_vec()).unwrap();
+            let layout = system
+                .layout_text("😀", &TextStyle::new(32.0), &[])
+                .unwrap();
+            assert_eq!(layout.glyph_report().missing, 1);
+        }
+        assert!(matches!(raster(HEBREW, "😀"), Raster::Mask(_)));
+        assert!(matches!(raster(BEVIETNAM, "😀"), Raster::Empty));
+    }
+
+    /// Font emoji thật của Windows ra ảnh màu. Chỉ biên dịch trên Windows: `SKIPPED:` ở máy khác là lỗi theo bộ canh của CI.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_emoji_font_is_drawn_in_colour() {
+        let mut system = TextSystem::new().unwrap();
+        let Some(font) = system.system_font("Segoe UI Emoji") else {
+            eprintln!("SKIPPED: không có Segoe UI Emoji");
+            return;
+        };
+        let style = TextStyle::new(32.0).with_family(FontFamily::Font(font));
+        for text in ["😀", "❤\u{FE0F}", "👍🏽"] {
+            let placed = system.layout(text, &style, 1.0);
+            let colour = placed
+                .iter()
+                .any(|g| matches!(system.rasterize(g.key), Raster::Color(_)));
+            assert!(colour, "{text:?}");
+        }
     }
 
     #[test]
@@ -837,6 +888,71 @@ mod system_fonts {
             names(FontFamily::Monospace),
             Some(&["Cascadia Mono", "Consolas"][..])
         );
+    }
+
+    fn face(family: &str, weight: u16, monospaced: bool) -> fontdb::FaceInfo {
+        fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::Binary(std::sync::Arc::new(Vec::new())),
+            index: 0,
+            families: vec![(family.into(), fontdb::Language::English_UnitedStates)],
+            post_script_name: family.into(),
+            style: fontdb::Style::Normal,
+            weight: fontdb::Weight(weight),
+            stretch: fontdb::Stretch::Normal,
+            monospaced,
+        }
+    }
+
+    /// Issue #410: máy Android thiếu mọi họ ứng viên vẫn được font chữ thường, không phải font trang
+    /// trí, font của hệ chữ khác hay font đậm.
+    #[test]
+    fn fallback_face_picks_a_plain_text_face() {
+        use super::super::font::fallback_face;
+        let faces = [
+            face("Dancing Script", 400, false),
+            face("Noto Sans Armenian", 400, false),
+            face("Vendor Sans", 700, false),
+            face("Vendor Sans", 400, false),
+            face("Vendor Code", 400, true),
+        ];
+        let covers = |f: &fontdb::FaceInfo, _: &str| f.families[0].0 != "Noto Sans Armenian";
+        let pick = |faces: &[fontdb::FaceInfo], generic| {
+            fallback_face(faces.iter(), generic, covers)
+                .map(|f| (f.families[0].0.clone(), f.weight.0))
+        };
+        let found = |name: &str| Some((name.to_owned(), 400));
+        assert_eq!(pick(&faces, FontFamily::SansSerif), found("Vendor Sans"));
+        assert_eq!(pick(&faces, FontFamily::Monospace), found("Vendor Code"));
+        assert_eq!(pick(&faces, FontFamily::Serif), None, "không có họ Serif");
+        // Không có họ "Sans" nào thì vẫn lấy font chữ được.
+        assert_eq!(
+            pick(&faces[..2], FontFamily::SansSerif),
+            found("Dancing Script")
+        );
+        assert_eq!(pick(&faces[1..2], FontFamily::SansSerif), None);
+    }
+
+    #[test]
+    fn android_generics_fall_back_to_fonts_that_exist() {
+        let mut system = fake_system(&[MONO, BEVIETNAM]);
+        system.apply_android_generics();
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        let mono = system.font_by_name("MaconTestMono");
+        assert!(sans.is_some() && mono.is_some());
+        assert_eq!(system.generics, [sans, sans, mono]);
+
+        // Không có font đơn cách: dùng font sans.
+        let mut system = fake_system(&[BEVIETNAM]);
+        system.apply_android_generics();
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        assert!(sans.is_some());
+        assert_eq!(system.generics, [sans; 3]);
+
+        // Không có font nào: không panic, không gán gì.
+        let mut system = fake_system(&[]);
+        system.apply_android_generics();
+        assert!(generics_unset(&system));
     }
 
     /// Bản sao của `font` với `usWeightClass` (bảng OS/2) đặt thành `weight`: cùng họ, khác weight.

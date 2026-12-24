@@ -20,6 +20,7 @@ use self::resources::{HeadlessResources, Restore, scripted_loss};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::graphics::msaa::Msaa;
+use crate::graphics::texture::TextureFailure;
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
@@ -374,16 +375,35 @@ pub struct InputScript {
     events: Vec<Scripted>,
 }
 
-/// Một sự kiện của kịch bản.
+/// Việc của một mục trong kịch bản.
+#[derive(Debug, Clone, PartialEq)]
+enum ScriptStep {
+    /// Phát sự kiện cho app, nguyên văn.
+    Event(PlatformEvent),
+    /// Làm hỏng thao tác texture được nhận kế tiếp; app không nhận gì ([`InputScript::with_texture_failure`]).
+    FailTexture(TextureFailure),
+}
+
+/// Một mục của kịch bản.
 #[derive(Debug, Clone, PartialEq)]
 struct Scripted {
     /// Mốc, tính từ lúc bắt đầu chạy.
     at: Duration,
-    /// Sự kiện app nhận, nguyên văn.
-    event: PlatformEvent,
+    /// Việc làm ở mốc đó.
+    step: ScriptStep,
     /// `true` nếu thêm bằng [`InputScript::with_ime_commit`]: `TextInput` là commit IME, không bao
     /// giờ là chữ của phím. Chỉ dùng để kiểm kịch bản; app nhận `TextInput` như mọi `TextInput`.
     ime_commit: bool,
+}
+
+impl Scripted {
+    /// Sự kiện app nhận ở mục này; `None` nếu app không nhận gì.
+    fn event(&self) -> Option<&PlatformEvent> {
+        match &self.step {
+            ScriptStep::Event(event) => Some(event),
+            ScriptStep::FailTexture(_) => None,
+        }
+    }
 }
 
 /// Tên biến thể nếu sự kiện do engine sở hữu (không được đưa vào kịch bản), `None` nếu được. Cố ý không
@@ -479,7 +499,7 @@ impl InputScript {
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
     /// `Timer`, `Frame`, `ClipboardText`, `TextureStatus`, `GpuRestored` và `GpuUnavailable` (giả lập mất GPU:
-    /// [`with_gpu_loss`](Self::with_gpu_loss)); các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// [`with_gpu_loss`](Self::with_gpu_loss); giả lập lỗi texture: [`with_texture_failure`](Self::with_texture_failure)); các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
@@ -528,20 +548,15 @@ impl InputScript {
                 text.len()
             )));
         }
-        self.insert(at, event, false)
+        self.insert(at, ScriptStep::Event(event), false)
     }
 
-    /// Thêm một sự kiện đã kiểm (xem [`push`](Self::push)) tại mốc `at`, sau các sự kiện cùng mốc.
-    fn insert(
-        &mut self,
-        at: Duration,
-        event: PlatformEvent,
-        ime_commit: bool,
-    ) -> Result<(), Error> {
+    /// Thêm một mục đã kiểm (xem [`push`](Self::push)) tại mốc `at`, sau các sự kiện cùng mốc.
+    fn insert(&mut self, at: Duration, step: ScriptStep, ime_commit: bool) -> Result<(), Error> {
         self.check_room(1)?;
         let entry = Scripted {
             at,
-            event,
+            step,
             ime_commit,
         };
         // Đuôi trước: thường thêm theo thứ tự thời gian nên không cần tìm kiếm hay dịch chuyển.
@@ -608,7 +623,7 @@ impl InputScript {
             let mut add = |event| {
                 added.push(Scripted {
                     at: when,
-                    event,
+                    step: ScriptStep::Event(event),
                     ime_commit: false,
                 });
             };
@@ -706,7 +721,8 @@ impl InputScript {
     /// ```
     pub fn with_ime_commit(mut self, at: Duration, text: impl Into<String>) -> Result<Self, Error> {
         // `TextInput` không do engine sở hữu và không có điều kiện riêng ở `push`: chỉ còn trần.
-        self.insert(at, PlatformEvent::TextInput(text.into()), true)?;
+        let commit = PlatformEvent::TextInput(text.into());
+        self.insert(at, ScriptStep::Event(commit), true)?;
         Ok(self)
     }
 
@@ -754,7 +770,54 @@ impl InputScript {
     pub fn with_gpu_loss(mut self, at: Duration) -> Result<Self, Error> {
         // `push` từ chối mọi `Frame`, nên `Frame` trong kịch bản chỉ có thể là lần mất này (`Driver::step`).
         let lost = PlatformEvent::Frame(FrameOutcome::GpuError(scripted_loss()));
-        self.insert(at, lost, false)?;
+        self.insert(at, ScriptStep::Event(lost), false)?;
+        Ok(self)
+    }
+
+    /// **Experimental.** Từ mốc `at`, thao tác tạo hay cập nhật texture kế tiếp mà engine nhận sẽ hỏng với `failure`: để kiểm
+    /// ứng dụng xử lý [`TextureStatus::Failed`](crate::graphics::texture::TextureStatus::Failed). API này có thể đổi hoặc bị bỏ.
+    ///
+    /// Mỗi lần gọi làm hỏng đúng một thao tác; nhiều lần gọi được dùng theo thứ tự trong kịch bản. Ứng dụng không nhận sự kiện
+    /// riêng cho bước này, chỉ thấy kết quả như của lỗi GPU thật: texture là `Pending` rồi `Failed(failure)`, kèm
+    /// [`PlatformEvent::TextureStatus`]; các hàm `*_blocking` trả `Err`. GPU không bị động tới.
+    ///
+    /// Không dùng tới lỗi này: lời gọi bị từ chối ngay (kích thước, ngân sách, tay cầm sai, GPU đang mất) và thao tác tự hỏng vì
+    /// lỗi GPU thật. Lỗi chưa dùng còn nguyên qua lần GPU mất rồi có lại; hết lượt chạy mà chưa dùng thì bị bỏ, không báo.
+    ///
+    /// Các bước mốc 0 đứng ĐẦU kịch bản (trước mọi sự kiện) có hiệu lực trước `Resized` đầu tiên, nên trúng cả texture tạo ở đó.
+    /// Bước khác có hiệu lực theo thứ tự kịch bản. Bước này tính là một sự kiện ở [`len`](Self::len) và [`MAX_SCRIPT_EVENTS`],
+    /// không tính vào [`HeadlessConfig::max_events`], và không được chen giữa `Key` có `text` và `TextInput` của nó
+    /// (mục "Văn bản", quy tắc a).
+    ///
+    /// Trả [`Error::InvalidEvent`] nếu `failure` là [`TextureFailure::DeviceLost`]: mất GPU ảnh hưởng mọi texture, dùng
+    /// [`with_gpu_loss`](Self::with_gpu_loss). Trả [`Error::Budget`] nếu kịch bản đã đủ [`MAX_SCRIPT_EVENTS`] sự kiện.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::graphics::texture::TextureFailure;
+    /// use macon_engine::headless::InputScript;
+    ///
+    /// // Texture đầu tiên của ứng dụng hỏng, kể cả khi tạo ngay ở `Resized` đầu.
+    /// let script = InputScript::new()
+    ///     .with_texture_failure(Duration::ZERO, TextureFailure::OutOfMemory)
+    ///     .unwrap();
+    /// assert_eq!(script.len(), 1);
+    ///
+    /// let lost = InputScript::new().with_texture_failure(Duration::ZERO, TextureFailure::DeviceLost);
+    /// assert!(lost.is_err());
+    /// ```
+    pub fn with_texture_failure(
+        mut self,
+        at: Duration,
+        failure: TextureFailure,
+    ) -> Result<Self, Error> {
+        if failure == TextureFailure::DeviceLost {
+            return Err(Error::InvalidEvent(
+                "TextureFailure::DeviceLost affects every texture; script it with with_gpu_loss"
+                    .into(),
+            ));
+        }
+        self.insert(at, ScriptStep::FailTexture(failure), false)?;
         Ok(self)
     }
 
@@ -778,22 +841,22 @@ impl InputScript {
         let mut possible = vec![TextDedup::default()];
         let mut index = 0;
         while let Some(entry) = self.events.get(index) {
-            match &entry.event {
-                PlatformEvent::Key {
+            match entry.event() {
+                Some(PlatformEvent::Key {
                     state: ButtonState::Pressed,
                     text: Some(text),
                     ..
-                } => {
+                }) => {
                     let paired = self.events.get(index + 1);
                     match paired {
                         Some(next)
                             if !next.ime_commit
                                 && next.at == entry.at
-                                && matches!(&next.event, PlatformEvent::TextInput(t) if t == text) =>
+                                && matches!(next.event(), Some(PlatformEvent::TextInput(t)) if t == text) =>
                             {}
                         Some(next)
                             if next.ime_commit
-                                && matches!(&next.event, PlatformEvent::TextInput(t) if t == text) =>
+                                && matches!(next.event(), Some(PlatformEvent::TextInput(t)) if t == text) =>
                         {
                             return invalid(
                                 index + 1,
@@ -825,13 +888,13 @@ impl InputScript {
                     index += 2;
                     continue;
                 }
-                PlatformEvent::Key {
+                Some(PlatformEvent::Key {
                     state: ButtonState::Pressed,
                     key,
                     modifiers,
                     text: None,
                     ..
-                } => {
+                }) => {
                     // Phím không chữ (hay chữ bị bộ lọc chữ loại): trạng thái giữ nguyên, vì đường
                     // cửa sổ chỉ gọi `accept_key` SAU bộ lọc chữ. Chỉ khi lần nhấn này CÓ THỂ là phím
                     // có chữ mà `TextDedup` bỏ (chữ cuối là commit IME) thì trạng thái về rỗng.
@@ -843,11 +906,11 @@ impl InputScript {
                         possible.push(reset);
                     }
                 }
-                PlatformEvent::Key {
+                Some(PlatformEvent::Key {
                     state: ButtonState::Released,
                     ..
-                } => possible = vec![TextDedup::default()],
-                PlatformEvent::TextInput(text) => {
+                }) => possible = vec![TextDedup::default()],
+                Some(PlatformEvent::TextInput(text)) => {
                     // Không ngay sau `Key` báo nó (cặp đã bị nhảy qua ở trên): văn bản độc lập, mà trên
                     // đường cửa sổ chỉ có thể là commit IME.
                     possible.retain_mut(|dedup| dedup.accept_ime(text.clone()).is_some());
@@ -1016,6 +1079,8 @@ impl HeadlessRunner {
     /// việc nào có mốc (hẹn, khung xin vẽ, sự kiện kịch bản), runner chờ `wake` từ luồng khác. Trên `wasm32` chỗ
     /// đó có thể panic hoặc chặn luồng; trên web hãy đặt `duration` hoặc bảo đảm app gọi `exit`. Bỏ chỗ chờ này
     /// là việc của E-W2 (scheduler hợp tác, ADR 0018 QĐ-4).
+    ///
+    /// Khung có primitive bị bỏ vì ngân sách kết thúc lần chạy bằng [`Error::Budget`], khác cửa sổ: xem [`run`].
     pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
         let Self { config, script } = self;
         match config.time {
@@ -1037,6 +1102,12 @@ impl HeadlessRunner {
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
 /// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên hoặc ở lần tạo texture đầu tiên) và đưa cho
 /// `on_frame`. App không bao giờ vẽ và không tạo texture thì không cần adapter GPU.
+///
+/// Khung có primitive bị bỏ vì ngân sách ([`Diagnostics::over_budget`](crate::Diagnostics::over_budget) tăng) làm
+/// `run` trả [`Error::Budget`] ở chính khung đó, và khung đó không tới `on_frame`. Áp cho mọi loại primitive không vừa
+/// [`ResourceBudget`](crate::ResourceBudget), và cho path quá phức tạp (vượt trần công, đỉnh hay chỉ số của một path)
+/// dù ngân sách còn chỗ. Cửa sổ thì khác: nó bỏ primitive đó, đếm và vẫn hiển thị khung. Path chỉ bị hoãn vì hết công
+/// của khung (`Diagnostics::paths_deferred`) không phải lỗi: runner tự xin khung sau, như cửa sổ.
 ///
 /// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(
@@ -1111,16 +1182,28 @@ fn drive_with_clipboard(
         })
         .collect::<Result<Vec<_>, _>>()?;
     script.check_text()?;
-    let script = marks
+    let mut script = marks
         .into_iter()
         .zip(script.events)
-        .map(|(when, entry)| (when, entry.event))
+        .map(|(when, entry)| (when, entry.step))
         .collect::<VecDeque<_>>();
     let mut text = text()?;
     // Sổ cái bộ nhớ của runner (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
     let memory = MemoryLedger::new();
     text.attach_memory(&memory)
         .map_err(|e| Error::Budget(e.to_string()))?;
+    let mut resources = HeadlessResources::new(
+        OffscreenConfig::new()
+            .with_prefer_software(config.prefer_software)
+            .with_msaa(config.msaa),
+    );
+    // Lỗi texture mốc 0 đứng đầu kịch bản phải trúng cả texture tạo ở `Resized` đầu, vốn phát trước mọi mục kịch bản.
+    while let Some((when, ScriptStep::FailTexture(failure))) = script.front()
+        && *when == start
+    {
+        resources.fail_texture(*failure);
+        script.pop_front();
+    }
     let mut driver = Driver {
         config,
         size: config.size,
@@ -1133,11 +1216,7 @@ fn drive_with_clipboard(
         text,
         memory,
         clipboard,
-        resources: HeadlessResources::new(
-            OffscreenConfig::new()
-                .with_prefer_software(config.prefer_software)
-                .with_msaa(config.msaa),
-        ),
+        resources,
         profiler: FrameProfiler::default(),
         state: LoopState::default(),
         timers: Timers::default(),
@@ -1205,8 +1284,8 @@ struct Driver<'p, A, F, P, C> {
     /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
     size: Size,
     scale_factor: f32,
-    /// Sự kiện kịch bản chưa phát, đã đổi sang mốc `Instant`, tăng dần.
-    script: VecDeque<(Instant, PlatformEvent)>,
+    /// Mục kịch bản chưa tới lượt, đã đổi sang mốc `Instant`, tăng dần.
+    script: VecDeque<(Instant, ScriptStep)>,
     app: A,
     on_frame: F,
     pacer: &'p P,
@@ -1496,8 +1575,13 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
     fn step(&mut self, mark: Instant, source: Source) -> Result<bool, Error> {
         match source {
             Source::Script => {
-                let Some((_, event)) = self.script.pop_front() else {
-                    return Ok(false);
+                let event = match self.script.pop_front() {
+                    Some((_, ScriptStep::Event(event))) => event,
+                    Some((_, ScriptStep::FailTexture(failure))) => {
+                        self.resources.fail_texture(failure);
+                        return Ok(false);
+                    }
+                    None => return Ok(false),
                 };
                 if let PlatformEvent::Resized { size, scale_factor } = &event {
                     self.size = *size;
@@ -1522,11 +1606,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                     return Ok(true);
                 }
                 if paired
-                    && self
-                        .script
-                        .front()
-                        .is_some_and(|(_, next)| matches!(next, PlatformEvent::TextInput(_)))
-                    && let Some((_, text)) = self.script.pop_front()
+                    && self.script.front().is_some_and(|(_, next)| {
+                        matches!(next, ScriptStep::Event(PlatformEvent::TextInput(_)))
+                    })
+                    && let Some((_, ScriptStep::Event(text))) = self.script.pop_front()
                 {
                     return self.deliver(text);
                 }
@@ -2112,6 +2195,88 @@ mod tests {
                 panic!("ngân sách 1 byte phải làm khung thất bại bằng Error::Budget: {other:?}")
             }
         }
+    }
+
+    /// Vẽ một path ở ba khung liên tiếp rồi thoát; ghi số khung đã vẽ. Tự thoát vì ở thời gian ảo, xin khung ngay không
+    /// làm đồng hồ tiến: `duration` không dừng được app này.
+    struct DrawsPath {
+        path: crate::graphics::path::Path,
+        asked: Arc<Mutex<u32>>,
+    }
+    impl App for DrawsPath {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::RedrawRequested => {
+                    let mut asked = self.asked.lock().unwrap();
+                    if *asked == 3 {
+                        ctx.exit();
+                        return;
+                    }
+                    *asked += 1;
+                    let mut list = crate::display_list::DisplayList::new();
+                    list.push_path(crate::display_list::PathPrimitive::fill(
+                        self.path.clone(),
+                        crate::graphics::path::FillRule::NonZero,
+                        Color::BLACK,
+                    ));
+                    ctx.draw(list);
+                    ctx.request_redraw();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// WP-PATH-PERF2 f1 (Q-F2 = (a)): path mà trần công của một path từ chối làm `run` trả `Error::Budget` ngay ở
+    /// khung đầu, không ảnh nào tới `on_frame`. Sao `{363/181}` có khoảng 65.000 cặp cạnh cắt nhau, vượt trần cặp xa ở
+    /// mọi hướng quét. Đối chứng: cùng app với tam giác vẽ đủ ba khung và `run` trả `Ok`.
+    #[test]
+    fn headless_stops_at_a_path_over_the_work_cap() {
+        let polygon = |n: usize, k: usize| {
+            let mut b = crate::graphics::path::PathBuilder::new();
+            for i in 0..n {
+                let a = (i * k % n) as f32 / n as f32 * std::f32::consts::TAU;
+                let p = crate::geometry::Point::new(20.0 + 15.0 * a.cos(), 20.0 + 15.0 * a.sin());
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close();
+            b.finish().unwrap()
+        };
+        let attempt = |path| {
+            let asked = Arc::new(Mutex::new(0));
+            let mut images = 0;
+            let app = DrawsPath {
+                path,
+                asked: asked.clone(),
+            };
+            let config = HeadlessConfig {
+                prefer_software: true,
+                ..virtual_config(Duration::from_millis(100))
+            };
+            let result = run(config, app, |_| images += 1);
+            let asked = *asked.lock().unwrap();
+            (result, asked, images)
+        };
+
+        let (result, asked, images) = attempt(polygon(3, 1));
+        if matches!(result, Err(Error::Font(_)) | Err(Error::NoAdapter(_)))
+            && std::env::var_os("MACON_REQUIRE_GPU").is_none()
+        {
+            eprintln!("SKIPPED: headless_stops_at_a_path_over_the_work_cap: {result:?}");
+            return;
+        }
+        result.unwrap();
+        assert_eq!((asked, images), (3, 3), "đối chứng phải vẽ đủ ba khung");
+
+        let (result, asked, images) = attempt(polygon(363, 181));
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+        assert_eq!(asked, 1, "phải dừng ở khung đầu");
+        assert_eq!(images, 0, "khung lỗi không được tới on_frame");
     }
 
     /// Ghi lại `gpu_bytes_held` mà app thấy ở mỗi sự kiện.
@@ -2962,7 +3127,7 @@ mod tests {
         script
             .events
             .iter()
-            .map(|e| (e.at, e.event.clone()))
+            .filter_map(|e| Some((e.at, e.event()?.clone())))
             .collect()
     }
 
@@ -3556,9 +3721,9 @@ mod tests {
         let mut pressed = Vec::new();
         let mut released = Vec::new();
         for entry in &script.events {
-            if let PlatformEvent::Key {
+            if let Some(PlatformEvent::Key {
                 physical, state, ..
-            } = &entry.event
+            }) = entry.event()
             {
                 match state {
                     ButtonState::Pressed => pressed.push(*physical),
@@ -3856,7 +4021,7 @@ mod tests {
             .push(ms(9), PlatformEvent::TextInput("last".into()))
             .unwrap();
         assert!(
-            format!("{:?}", script.events.last().unwrap().event).contains("last"),
+            format!("{:?}", script.events.last().unwrap().event()).contains("last"),
             "{:?}",
             script.events
         );

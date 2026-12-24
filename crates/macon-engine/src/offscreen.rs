@@ -1,5 +1,6 @@
 //! Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -19,7 +20,7 @@ use crate::gpu::{
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
+use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
@@ -747,6 +748,11 @@ impl OffscreenRenderer {
     /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
     pub(crate) fn simulate_device_lost(&self) {
         self.gpu.textures.simulate_device_lost();
+    }
+
+    /// Đổi `failures` với hàng đợi lỗi giả lập của kho texture (`TextureStore::swap_failures`); chỉ headless dùng.
+    pub(crate) fn swap_texture_failures(&mut self, failures: &mut VecDeque<TextureFailure>) {
+        self.gpu.textures.swap_failures(failures);
     }
 
     /// Vật canh của device (chỉ test): chết khi device của wgpu-core đã bị huỷ. Callback mất device không dùng được cho việc

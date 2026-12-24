@@ -377,10 +377,10 @@ fn text_bounds(
     let s = f64::from(scale);
     let em = f64::from(extent.em) * s;
     let (ox, oy) = (f64::from(ox), f64::from(oy));
-    let w = f64::from(extent.size.width) * s;
-    let h = f64::from(extent.size.height) * s;
-    let estimate = if [em, w, h].iter().all(|v| v.is_finite()) {
-        pixel_span(ox - em, oy - em, ox + w + em, oy + h + em)
+    let (left, right) = (f64::from(extent.x.0) * s, f64::from(extent.x.1) * s);
+    let h = f64::from(extent.height) * s;
+    let estimate = if [em, left, right, h].iter().all(|v| v.is_finite()) {
+        pixel_span(ox + left - em, oy - em, ox + right + em, oy + h + em)
     } else {
         Some(PixelBox::EVERYTHING)
     };

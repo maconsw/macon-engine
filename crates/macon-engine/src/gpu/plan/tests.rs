@@ -1002,10 +1002,9 @@ fn validate_rejects_dead_targets() {
 }
 
 /// Ca Codex r1: cùng một ô `InUse` đã pin khai thành A và B; `Draw(A)`, `Draw(B, reads=[A])`,
-/// `Draw(Surface, reads=[B])`. `declare` từ chối B (K12); nếu khai báo trùng vẫn lọt vào kế hoạch (dựng thẳng
-/// mảng, như cài đặt sai), K3 so theo ô vật lý nên pass 1 vẫn bị từ chối.
+/// `Draw(Surface, reads=[B])`. `declare` nhận B (WP-LAYER-POOL 3.2.2), và K3 so theo ô vật lý nên pass 1 bị từ chối.
 #[test]
-fn two_ids_on_one_slot_are_rejected() {
+fn declare_allows_shared_slot() {
     let mut fx = Fx::new();
     let slot = fx.lend(VP);
     let mut plan = FramePlan::new();
@@ -1013,22 +1012,9 @@ fn two_ids_on_one_slot_are_rejected() {
         plan.declare(VP, TargetKind::Viewport, slot)
             .expect("khai A"),
     );
-    assert_eq!(
-        plan.declare(VP, TargetKind::Viewport, slot),
-        Err(DeclareError::SlotShared)
-    );
-    assert_eq!(
-        plan.viewport(VP, slot, LayerIndex(1), BG),
-        Err(DeclareError::SlotShared)
-    );
-    assert_eq!(plan.transients().len(), 1, "lỗi khai không đổi kế hoạch");
-    assert!(plan.passes().is_empty(), "lỗi khai không đổi kế hoạch");
-    // Phòng thủ lớp hai: khai báo trùng dựng thẳng.
-    plan.transients.push(TransientDecl {
-        desc: VP,
-        kind: TargetKind::Viewport,
-        slot,
-    });
+    let b = plan.declare(VP, TargetKind::Viewport, slot);
+    assert_eq!(b, Ok(TargetId(1)), "ô đã khai vẫn nhận id mới");
+    assert_eq!(plan.transients()[1].slot, slot);
     let b = TargetRef::Transient(TargetId(1));
     plan.push(draw(a, Load::Clear(BG), Vec::new()));
     plan.push(draw(b, Load::Clear(BG), vec![a]));
@@ -1042,6 +1028,95 @@ fn two_ids_on_one_slot_are_rejected() {
     plan.push(draw(b, Load::Clear(BG), vec![a]));
     plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![b]));
     assert!(fx.check(&plan).is_ok());
+}
+
+/// Hai target cùng ô `slot`, mỗi target một pass vẽ; `order` là chuỗi pass: `(target được vẽ hoặc None là đích, các
+/// target được đọc)`.
+fn shared_slot_plan(
+    fx: &mut Fx,
+    order: &[(Option<usize>, &[usize])],
+) -> Result<Lifetimes, PlanError> {
+    let slot = fx.lend(VP);
+    let mut plan = FramePlan::new();
+    let ids: Vec<TargetRef> = (0..2)
+        .map(|_| {
+            TargetRef::Transient(
+                plan.declare(VP, TargetKind::Viewport, slot)
+                    .expect("khai chung ô"),
+            )
+        })
+        .collect();
+    let mut cleared = false;
+    for (target, reads) in order {
+        let load = if target.is_none() && std::mem::replace(&mut cleared, true) {
+            Load::Load
+        } else {
+            Load::Clear(BG)
+        };
+        let target = target.map_or(TargetRef::Surface, |t| ids[t]);
+        plan.push(draw(target, load, reads.iter().map(|&r| ids[r]).collect()));
+    }
+    fx.check(&plan)
+}
+
+/// K15: B ghi đè ô của A khi A còn được đọc sau đó. Mọi luật theo id đều qua; chỉ K15 thấy.
+#[test]
+fn k15_rejects_overlap() {
+    let overlap = Err(PlanError {
+        kind: PlanErrorKind::AliasOverlap,
+        pass: None,
+    });
+    // Cả hai được lớp chính đọc trong một pass.
+    let both: &[(Option<usize>, &[usize])] = &[(Some(0), &[]), (Some(1), &[]), (None, &[0, 1])];
+    assert_eq!(shared_slot_plan(&mut Fx::new(), both), overlap);
+    // Xen kẽ: A 0–2, B 1–3.
+    let crossed: &[(Option<usize>, &[usize])] =
+        &[(Some(0), &[]), (Some(1), &[]), (None, &[0]), (None, &[1])];
+    assert_eq!(shared_slot_plan(&mut Fx::new(), crossed), overlap);
+    // Lồng: B 1–2 nằm trong A 0–3; và cùng ca với thứ tự khai ngược.
+    let nested: &[(Option<usize>, &[usize])] =
+        &[(Some(0), &[]), (Some(1), &[]), (None, &[1]), (None, &[0])];
+    assert_eq!(shared_slot_plan(&mut Fx::new(), nested), overlap);
+    let reversed: &[(Option<usize>, &[usize])] =
+        &[(Some(1), &[]), (Some(0), &[]), (None, &[0]), (None, &[1])];
+    assert_eq!(shared_slot_plan(&mut Fx::new(), reversed), overlap);
+}
+
+/// K15: khoảng sống rời nhau (kề nhau cũng là rời) thì chung ô được, ở cả hai thứ tự khai; đỉnh chỉ tính một ô.
+#[test]
+fn k15_accepts_disjoint() {
+    for (x, y) in [(0, 1), (1, 0)] {
+        let order: &[(Option<usize>, &[usize])] =
+            &[(Some(x), &[]), (None, &[x]), (Some(y), &[]), (None, &[y])];
+        let lifetimes = shared_slot_plan(&mut Fx::new(), order).expect("hợp lệ");
+        assert_eq!(lifetimes.span(TargetId(x as u16)), Some((0, 1)));
+        assert_eq!(lifetimes.span(TargetId(y as u16)), Some((2, 3)));
+        assert_eq!(lifetimes.peak_bytes(), VP.bytes());
+    }
+}
+
+/// `spans` chỉ đọc cấu trúc: không cần sổ, bỏ qua id chưa khai, target không pass nào dùng có đầu > cuối.
+#[test]
+fn spans_follow_structure_only() {
+    let mut plan = FramePlan::new();
+    for slot in 0..3 {
+        plan.declare(VP, TargetKind::Viewport, PoolSlot(slot))
+            .expect("khai");
+    }
+    let id = |i| TargetRef::Transient(TargetId(i));
+    plan.push(draw(id(0), Load::Clear(BG), Vec::new()));
+    plan.push(draw(id(1), Load::Clear(BG), vec![id(0), id(9)]));
+    let mut last = draw(TargetRef::Surface, Load::Clear(BG), vec![id(0)]);
+    last.depth = Some(id(1));
+    plan.push(last);
+    let spans = plan.spans();
+    assert_eq!(spans.len(), 3);
+    assert_eq!(spans[..2], [(0, 2), (1, 2)]);
+    assert!(
+        spans[2].0 > spans[2].1,
+        "không pass nào dùng: {:?}",
+        spans[2]
+    );
 }
 
 /// Ca Codex r1: chép vùng con từ `R` hợp lệ vào target tạm mới rồi lấy mẫu target đó. Đích chỉ có nội dung khi
@@ -1411,7 +1486,7 @@ impl Rng {
 }
 
 /// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11, K13 (WP-MSAA 3.4) và K14 (WP-3D mục 6): mỗi pass, từng luật theo
-/// thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2, K4, K6, K7, K13 (thao tác), K14, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
+/// thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2, K4, K6, K7, K13 (thao tác), K14, K8, K9; sau pass cuối K10 rồi K15; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
 /// chạy như cài đặt: pass gần nhất ghi target quyết định, trừ `Copy` vùng con (không phủ cả đích theo `pixel_box`)
 /// không quyết định gì, nên quét tiếp. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính
 /// bằng cách duyệt từng chỉ số pass.
@@ -1639,6 +1714,18 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
             .collect();
         spans.push((used[0], used[used.len() - 1]));
     }
+    // K15: hai id cùng ô không cùng sống ở pass nào.
+    let alive = |id: usize, i: usize| spans[id].0 <= i && i <= spans[id].1;
+    if (0..n).any(|a| {
+        (0..a).any(|b| {
+            decls[a].slot == decls[b].slot && (0..passes.len()).any(|i| alive(a, i) && alive(b, i))
+        })
+    }) {
+        return Err(PlanError {
+            kind: PlanErrorKind::AliasOverlap,
+            pass: None,
+        });
+    }
     let peak = (0..passes.len())
         .map(|i| {
             spans
@@ -1676,8 +1763,7 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
 
 /// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
 /// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`). Mỗi khai báo sau khai báo đầu có
-/// 10 % khai lại ô của một khai báo trước (`declare` phải từ chối; khai báo trùng vẫn được dựng thẳng vào kế
-/// hoạch để kiểm K3 theo ô vật lý). Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng
+/// 10 % khai lại ô của một khai báo trước (`declare` nhận; `validate` kiểm K3 theo ô vật lý và K15). Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng
 /// con, `random_rect`) rồi được lớp chính lấy mẫu.
 ///
 /// WP-MSAA b1: 15 % kịch bản có đích 8 B/px (mọi mô tả dựng theo nó; mô tả ngẫu nhiên đôi khi lệch định dạng);
@@ -1747,29 +1833,15 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             2 => fx.lend(TargetDesc { samples: 2, ..d }),
             _ => fx.lend(d),
         };
-        // Hai id một ô (K12): khai lại ô và mô tả của một khai báo trước.
+        // Hai id một ô (K15): khai lại ô và mô tả của một khai báo trước.
         let (d, slot) = if k > 0 && rng.chance(10) {
             let prev = plan.transients[rng.below(k as u64) as usize];
             (prev.desc, prev.slot)
         } else {
             (d, slot)
         };
-        // Mô hình của `declare`: ô đã khai thì từ chối, không thì id kế tiếp.
-        let want = if plan.transients.iter().any(|t| t.slot == slot) {
-            Err(DeclareError::SlotShared)
-        } else {
-            Ok(TargetId(k as u16))
-        };
         let got = plan.declare(d, TargetKind::Viewport, slot);
-        assert_eq!(got, want, "declare {k}");
-        if got.is_err() {
-            // Khai báo trùng vẫn vào kế hoạch (dựng thẳng mảng): `validate` chặn bằng K3 theo ô vật lý.
-            plan.transients.push(TransientDecl {
-                desc: d,
-                kind: TargetKind::Viewport,
-                slot,
-            });
-        }
+        assert_eq!(got, Ok(TargetId(k as u16)), "declare {k}");
     }
     if constructive {
         let mut unread: Vec<TargetRef> = Vec::new();
@@ -1972,7 +2044,7 @@ fn attach_random_depth(rng: &mut Rng, fx: &mut Fx, plan: &mut FramePlan) {
     }
 }
 
-const ALL_KINDS: [PlanErrorKind; 13] = [
+const ALL_KINDS: [PlanErrorKind; 14] = [
     PlanErrorKind::UnknownTarget,
     PlanErrorKind::ReadBeforeWrite,
     PlanErrorKind::ReadWriteSame,
@@ -1986,15 +2058,18 @@ const ALL_KINDS: [PlanErrorKind; 13] = [
     PlanErrorKind::DeadTarget,
     PlanErrorKind::MultisampleMisuse,
     PlanErrorKind::DepthMismatch,
+    PlanErrorKind::AliasOverlap,
 ];
 
 #[test]
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
-    let mut kinds = [0u32; 13];
+    let mut kinds = [0u32; 14];
     // Kế hoạch hợp lệ có pass gắn depth 1 mẫu và 4 mẫu (WP-3D mục 6).
     let mut depth_valid = [0u32; 2];
     let (mut shared, mut partial) = (0u32, 0u32);
+    // Kế hoạch hợp lệ có hai id chung một ô (khoảng sống rời, K15).
+    let mut shared_valid = 0u32;
     // Kế hoạch hợp lệ có pass vẽ vào attachment 4 mẫu (WP-MSAA b1), và kế hoạch hợp lệ với đích 8 B/px.
     let (mut msaa_valid, mut wide_valid) = (0u32, 0u32);
     // Ca mà K7/K13/K6 từ chối (WP-MSAA b1): số mẫu ngoài {1, 4}, pass nhiều mẫu không resolve, nạp `R` 4 mẫu còn nội
@@ -2008,7 +2083,8 @@ fn arbitrary_plans_match_the_reference_checker() {
         let mut rng = Rng::new(seed);
         let (fx, plan) = arbitrary_case(&mut rng);
         let slots: Vec<PoolSlot> = plan.transients.iter().map(|t| t.slot).collect();
-        shared += u32::from((1..slots.len()).any(|i| slots[..i].contains(&slots[i])));
+        let is_shared = (1..slots.len()).any(|i| slots[..i].contains(&slots[i]));
+        shared += u32::from(is_shared);
         partial += u32::from(plan.passes.iter().any(|p| {
             matches!(p.work, PassWork::Copy { rect, .. } if matches!(p.target, TargetRef::Transient(_))
                 && rect != PixelRect::full(SURFACE))
@@ -2082,8 +2158,10 @@ fn arbitrary_plans_match_the_reference_checker() {
                     .any(|p| samples(p.target) > 1 && p.resolve_to.is_some()),
         );
         match got {
-            Ok(_) => {
+            Ok(lifetimes) => {
                 valid += 1;
+                shared_valid += u32::from(is_shared);
+                assert_eq!(plan.spans(), lifetimes.spans, "seed {seed}: spans");
                 for p in plan.passes.iter().filter(|p| p.depth.is_some()) {
                     depth_valid[usize::from(samples(p.target) > 1)] += 1;
                 }
@@ -2095,6 +2173,7 @@ fn arbitrary_plans_match_the_reference_checker() {
     }
     println!(
         "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
+         shared_valid={shared_valid} \
          partial_copy={partial} msaa_valid={msaa_valid} wide_valid={wide_valid} odd_samples={odd_samples} \
          unresolved={unresolved} scene_load={scene_load} scene_resolved={scene_resolved} \
          transient_resolve={transient_resolve} depth_valid={depth_valid:?}"
@@ -2104,8 +2183,8 @@ fn arbitrary_plans_match_the_reference_checker() {
         "thiếu kế hoạch hợp lệ có depth 1 mẫu hay 4 mẫu"
     );
     assert!(
-        shared > 0 && partial > 0,
-        "thiếu ca hai id một ô hay chép vùng con"
+        shared > 0 && shared_valid > 0 && partial > 0,
+        "thiếu ca hai id một ô (bị từ chối hay hợp lệ) hay chép vùng con"
     );
     assert!(
         msaa_valid > 0 && wide_valid > 0,
@@ -2411,8 +2490,7 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
     );
 }
 
-/// Mười phép phá của 4.4 (3), và phép 11 (review r1): khai lại ô của viewport đầu (`declare` từ chối, K12), dựng
-/// thẳng khai báo trùng và thêm pass ghi nó, đọc viewport đầu (K3 theo ô vật lý).
+/// Mười phép phá của 4.4 (3), và phép 11 (review r1): khai lại ô của viewport đầu (`declare` nhận) và thêm pass ghi nó, đọc viewport đầu (K3 theo ô vật lý).
 const BREAKS: [&str; 11] = [
     "đảo thứ tự con/cha",
     "Clear thành Load",
@@ -2513,13 +2591,8 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
         }
         10 if case.drawn > 0 => {
             let first = plan.transients[0];
-            assert_eq!(
-                plan.declare(first.desc, first.kind, first.slot),
-                Err(DeclareError::SlotShared),
-                "K12"
-            );
-            let alias = TargetRef::Transient(TargetId(plan.transients.len() as u16));
-            plan.transients.push(first);
+            let alias = plan.declare(first.desc, first.kind, first.slot);
+            let alias = TargetRef::Transient(alias.expect("khai chung ô"));
             let mut pass = plan.passes[0].clone();
             pass.target = alias;
             pass.store = Store::Store;

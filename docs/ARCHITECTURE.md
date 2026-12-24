@@ -95,7 +95,8 @@ flowchart TD
    tiến độ rồi kiểm ngân sách lần cuối: byte vừa về đủ chỗ thì vẫn vẽ; chỉ còn thiếu byte đang chờ GPU thì lần từ chối
    không tính vào giới hạn lỗi liên tiếp của `Continuous`, và vòng lặp tự hẹn khung sau, kể cả ở `OnDemand`,
    giãn nhịp từ 8 tới 128 ms và chỉ báo ứng dụng lần đầu: `LoopState::frame_refused`; khung bị từ chối hẳn cũng giãn nhịp
-   như vậy nhưng lần nào cũng báo, và về 8 ms khi app huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ), rồi
+   như vậy nhưng lần nào cũng báo, và về 8 ms khi app huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ; bề mặt `Lost`/`Outdated` hay khung `Failed` liên tiếp thì từ lần hỏng thứ hai
+   dùng cùng nhịp đó: `LoopState::note_surface`), rồi
    `TextureStore::note_submit` (cấp mốc submit; còn byte texture chờ thì đăng ký callback ghi mốc khi GPU xong),
    `TargetPool::end_frame` (nhả pin). Đường cửa sổ không huỷ khung khi atlas glyph đầy: khung vẫn được submit
    (`gpu/surface.rs`, `prepare_and_draw`) và present (`queue.present`), rồi `should_retry` (`gpu/recovery.rs`) cho
@@ -181,6 +182,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Tự phục hồi ở headless: `Driver::serve_gpu` (`headless.rs`), gọi ở đầu mỗi bước, cùng thứ tự và cùng `GpuRecovery`;
   `HeadlessResources` (`headless/resources.rs`) thả, tạo lại `OffscreenRenderer` và trả lời các lời gọi texture lúc chưa có nó. Thôi
   thử, hoặc hết `duration` lúc còn chờ, thì lần chạy kết thúc bằng lỗi. Giả lập: `InputScript::with_gpu_loss` → `Driver::lose_gpu`.
+- Lỗi texture giả lập ở headless: `InputScript::with_texture_failure` → `HeadlessResources::failures` → `TextureStore::outcome`. Hàng
+  đợi chỉ nằm trong kho texture lúc gọi tạo hay cập nhật; lỗi thật được xét trước.
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
   của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.

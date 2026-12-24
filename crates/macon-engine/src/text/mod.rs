@@ -93,11 +93,17 @@ impl TextSystem {
 
     /// Nạp font hệ thống. Lỗi nếu hệ thống không có font nào. Trên Windows, họ generic được đặt theo
     /// font có thật: `SansSerif` = Segoe UI, `Serif` = Times New Roman, `Monospace` = Cascadia Mono
-    /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Nền tảng khác
-    /// giữ mặc định của cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng
-    /// [`TextSystem::deterministic`] cho golden/headless.
+    /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Trên Android,
+    /// font lấy từ `/system/fonts`: `SansSerif` = Roboto, `Serif` = Noto Serif, `Monospace` = Droid
+    /// Sans Mono, thiếu thì chọn font gần nhất có trên máy. Nền tảng khác giữ mặc định của
+    /// cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng [`TextSystem::deterministic`] cho
+    /// golden/headless.
     pub fn new() -> Result<Self, Error> {
-        let fonts = FontSystem::new();
+        let mut fonts = FontSystem::new();
+        if cfg!(target_os = "android") {
+            // `fontdb` không có đường dẫn font cho Android (issue #410).
+            fonts.db_mut().load_fonts_dir("/system/fonts");
+        }
         if fonts.db().faces().next().is_none() {
             return Err(Error::Font("no system fonts found".into()));
         }
@@ -106,6 +112,8 @@ impl TextSystem {
         system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
         if cfg!(windows) {
             system.apply_default_generics(WINDOWS_DEFAULT_GENERICS);
+        } else if cfg!(target_os = "android") {
+            system.apply_android_generics();
         }
         Ok(system)
     }
@@ -261,6 +269,8 @@ pub(crate) struct TextReplayMark {
 
 #[cfg(test)]
 mod bench_draw;
+#[cfg(test)]
+mod bench_first_use;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]

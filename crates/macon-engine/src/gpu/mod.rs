@@ -37,10 +37,13 @@
 //! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
 //!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
 //!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
+//!   (`B_eff`, ADR 0019 8.2).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
 //!   mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.
+//! - `srgb_probe_tests` (chỉ test, issue #384): đo sai số giải mã và làm tròn sRGB của adapter phần mềm.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //! - `format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo
 //!   định dạng thật.
@@ -63,6 +66,8 @@ mod backdrop_pass;
 mod backdrop_plan;
 mod backend;
 mod batch;
+#[cfg(test)]
+pub(crate) use batch::MAPPED_BYTES;
 mod blur_plan;
 mod clip;
 mod context;
@@ -70,6 +75,7 @@ mod context;
 pub(crate) mod damage_tests;
 mod draw;
 mod effect_bounds;
+mod effect_budget;
 mod effect_draw;
 mod effect_passes;
 mod effect_plan;
@@ -109,6 +115,8 @@ mod service;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod service_tests;
 mod shadow;
+#[cfg(test)]
+mod srgb_probe_tests;
 mod surface;
 mod target;
 mod targets;

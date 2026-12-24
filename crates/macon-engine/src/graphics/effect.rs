@@ -138,8 +138,12 @@ impl BoxShadow {
     }
 }
 
+mod color_matrix;
 mod entry;
 
+#[cfg(test)]
+pub(crate) use color_matrix::ColorMatrix;
+pub(crate) use color_matrix::LUMA;
 #[cfg(test)]
 pub(crate) use entry::Noise;
 pub(crate) use entry::{BackdropFilter, EffectEntry, EffectList};
@@ -305,8 +309,7 @@ pub(crate) enum EffectKind {
     DropShadow,
     /// [`BackdropFilter`], chưa ở [`Effect`].
     Backdrop,
-    /// Ma trận màu (WP-GLASS).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`color_matrix::ColorMatrix`], chưa ở [`Effect`].
     ColorMatrix,
     /// [`entry::Noise`], chưa ở [`Effect`].
     Noise,

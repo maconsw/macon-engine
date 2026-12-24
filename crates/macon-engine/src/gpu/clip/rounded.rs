@@ -127,8 +127,9 @@ impl ClipSet {
         )
     }
 
-    /// Ghi tập vào `record` (đủ [`RECORD_BYTES`]) theo bố cục `ClipShapes` của `clip.wgsl`. Ô không dùng để 0.
-    fn write(&self, origin: (i64, i64), record: &mut [u8]) {
+    /// Bản ghi của tập theo bố cục `ClipShapes` của `clip.wgsl`, toạ độ hình trừ `origin`. Ô không dùng để 0.
+    fn record(&self, origin: (i64, i64)) -> [u8; RECORD_BYTES as usize] {
+        let mut record = [0; RECORD_BYTES as usize];
         let mut words = [0_u32; RECORD_BYTES as usize / 4];
         let (gx, gy) = (origin.0 as f32, origin.1 as f32);
         for (i, s) in self.shapes().iter().enumerate() {
@@ -140,6 +141,7 @@ impl ClipSet {
         for (bytes, word) in record.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             *bytes = word.to_ne_bytes();
         }
+        record
     }
 
     /// Vào nhóm clip bo góc `shape` từ `scissor` (WP-CLIP 3.3 bước 1 đến 3); `None` nếu giao rỗng. Hình trên lưới và hình
@@ -231,18 +233,11 @@ impl ClipRecords {
         self.sets.len() * RECORD_STRIDE as usize
     }
 
-    /// Nội dung uniform buffer: mỗi bản ghi một bước [`RECORD_STRIDE`].
-    pub(crate) fn contents(&self) -> Vec<u8> {
-        let mut out = vec![0; self.bytes()];
-        for (record, set) in out
-            .as_chunks_mut::<{ RECORD_STRIDE as usize }>()
-            .0
-            .iter_mut()
-            .zip(&self.sets)
-        {
-            set.write(self.origin, record);
-        }
-        out
+    /// Các bản ghi kèm offset trong uniform buffer, mỗi bản ghi một bước [`RECORD_STRIDE`]. Phần đệm giữa hai bản ghi
+    /// shader không đọc nên không có ở đây (#367).
+    pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, [u8; RECORD_BYTES as usize])> + '_ {
+        let offsets = (0..).step_by(RECORD_STRIDE as usize);
+        offsets.zip(self.sets.iter().map(|set| set.record(self.origin)))
     }
 }
 

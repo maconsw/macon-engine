@@ -376,13 +376,22 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 |---|---|---|
 | `gl0` | Chưa làm | `bk6` (WP-BACKDROP 11.1) |
 | `gl1` | **Xong phần CPU:** `graphics/glass_ref.rs` và khoảng của hạt, viền (`glass_interval` trong `graphics/backdrop_ref.rs`) | Xác nhận băm trên GPU (D-G1) cần `gl0`. Nối khoảng vào `composite` để tới khi shader có hai số hạng này (`gl4`) |
-| `gl2` | **Xong phần `Noise` và preset** (`0cf7238a`): `Noise`, `glass`, `with_noise`, `with_highlight` | `ColorMatrix` chờ PR ADR của Q-G12 (trần hệ số trong QĐ-6): câu đã duyệt nhưng ADR chưa ghi |
-| `gl3` | Chưa làm | `bk7`; phần `ColorMatrix` và `compose_tail_encode_order` chờ thêm `gl2` |
-| `gl4` | Chưa làm | `gl3`, `bk9` |
+| `gl2` | **Xong.** `Noise`, `glass`, `with_noise`, `with_highlight` (`0cf7238a`); `ColorMatrix` ở `graphics/effect/color_matrix.rs`, theo ADR 0019 sửa 16 | Ca visibility ở `gl5` như kế hoạch |
+| `gl3` | Chưa làm; phần thuần làm được ngay (dưới) | `bk7` |
+| `gl4` | Chưa làm; số hạng shader làm được ngay sau phần thuần của `gl3` (dưới) | `gl3`, `bk9` |
 | `gl5`, `gl7`, `gl6` | Chưa làm | Bước trước; `gl7` cần chủ dự án xem ảnh |
 | `rf0`..`rf6` | Chưa làm | `gl6` |
 
-Cần làm sớm: mở PR ADR ghi Q-G12 vào QĐ-6. Đây là chặn duy nhất của phần còn lại trong `gl2`, không phụ thuộc bộ vẽ.
+**Làm được trước `L-b4` (#379), theo thứ tự nên làm:**
+
+1. `gl3`, phần CPU: `gpu/compose.rs` với `encode_tail` và test `compose_tail_encode_order`.
+2. `gl3`, phần shader với texture dựng sẵn, như lệnh ghép của WP-BACKDROP 11.2: `apply_tail` trong `content_term`, `fs_compose`,
+   `fs_color_matrix`, `fs_noise`; test `noise_hash_cpu_equals_gpu` trả lời luôn D-G1 của `gl0`.
+3. `gl4`, phần shader: hạt và viền trong `fs_backdrop`, so với `glass_interval`.
+4. WP-BACKDROP, trước `bk6`: `δ` và cảnh (f) trong `backdrop_ref` (CPU), rồi đo `δ`, `ε_q` trên llvmpipe (WP-BACKDROP 11.3).
+
+**Khác đặc tả ở `gl2`:** `grayscale(g)` kẹp `g` vào `[0, 1]`, NaN ⇒ 0, vì ADR 0019 4.4 ghi miền `[0, 1]`; A.3.4 không nêu.
+`saturate`, `brightness`, `contrast` không kẹp tham số, chỉ chuẩn hoá hệ số.
 
 # Phần B. WP-REFRACT (Liquid Glass, WP riêng)
 
@@ -612,8 +621,6 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 - Băm `lowbias32` cùng bit trên llvmpipe/WARP/RTX/WebGPU: suy ra (phép số nguyên `u32` của WGSL có quy tắc tràn xác định),
   chưa chạy (`gl0`).
 - Ảnh hưởng của viền (a)/(b) và preset tới cảm nhận: cần người xem (M-V3).
-- `size_of` của `EffectEntry`, `Effect`, `EffectList`, `LayerPrimitive` với `ColorMatrix` 80 B và byte cấp phát mỗi lớp: cận
-  trên ước (`table:effect_ram`, WP-BACKDROP 3.1), chưa đo.
 - Vị trí tệp `MANUAL-CHECKS.md` (C-G8).
 - Chi phí ba mẫu khúc xạ; `Δmax` ở `f32` (C-R1); đường nối góc (C-R5).
 - Đường thu mở rộng σ 0 (B.2): `+1` vết song tuyến suy ra từ văn bản, chưa chạy; X17 (b) kiểm.
@@ -643,6 +650,7 @@ WP-LAYER (`L-b4`..`L-b13`) → WP-BLUR (`bl*`) → WP-BACKDROP (`bk0`..`bk14`) �
 | 2026-12-23 | glass-ref | Phần của `gl1` không chờ quyết định: `graphics/glass_ref.rs` (chỉ test) tính một pixel kính từ nền **đã mờ**: băm và hạt, `ColorMatrix` năm bước, chuẩn hoá hệ số, đuôi bộ lọc, viền, ghép, lùi. Viền theo khuyến nghị Q-G1 (a), seed theo Q-G2, lùi theo Q-G5: đổi quyết định thì sửa tham chiếu. **Còn lại của `gl1`:** nối vào `backdrop_ref` và mô hình khoảng 8 bit (chờ `bk1`), xác nhận băm trên GPU (D-G1 của `gl0`). Ghi nhận cho Q-G2: `lowbias32(0) = 0` nên với seed 0 pixel đúng gốc neo luôn có hạt −0,5 (thấp nhất); mọi pixel khác bình thường. Ghi nhận cho Q-G1: `w` lấy tại tâm pixel nên ở scale 1, mép trùng lưới, viền chỉ đạt 0,5 × `highlight` trên một hàng pixel; ở scale 2 là 0,75 rồi 0,25 |
 | 2026-12-23 | glass-decisions | Opus quyết Q-G1..Q-G11 theo ủy quyền của chủ dự án (A.8, B.4). Tạm, chờ chủ dự án xem ảnh: Q-G1, Q-G2 (mẫu hạt chung), Q-G4, Q-G9, Q-G10, Q-G11. Quyết định tạm **không** thay cho duyệt M-V3 và M-V4: `gl6` và `rf6` vẫn cần chủ dự án duyệt ảnh. Không đổi thiết kế, không đổi mã |
 | 2026-12-24 | glass-pure | Phần của `gl1`, `gl2` không chờ bộ vẽ hay ADR; thêm A.9 (bảng bước làm được và bị chặn). Không đổi thiết kế |
+| 2026-12-24 | gl2-color-matrix | `ColorMatrix` nội bộ, xong `gl2`; A.9 liệt kê việc còn làm được trước `L-b4`. Không đổi thiết kế |
 
 ## Phụ lục C. Tính toán (mô hình `changes/WP-BACKDROP-model/model.py`)
 
@@ -729,7 +737,8 @@ nhất; `--check` so toàn văn (WP-BACKDROP phụ lục A việc 3). `BackdropP
 ### C.2 `ColorMatrix`
 
 Khoá `color_matrix_bytes`: `[f32; 20]` = 80 B; `EffectEntry` (từ `gl2`) và `Effect` (từ `gl6`) là enum nên cỡ ≥ 80 B +
-thẻ; cận trên theo mốc và byte cấp phát mỗi lớp ở bảng `table:effect_ram` (WP-BACKDROP 3.1; chưa đo, `gl0`, `gl2`, `gl6`).
+thẻ; cận trên theo mốc và byte cấp phát mỗi lớp ở bảng `table:effect_ram` (WP-BACKDROP 3.1). Test
+`effect_list_stays_within_the_registered_memory` chặn mốc `gl2`; `gl6` chưa đo.
 
 ### C.3 Vùng thu khi có khúc xạ (B.2, C-R2)
 

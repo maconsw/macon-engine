@@ -62,7 +62,9 @@ use crate::text::TextSystem;
 use crate::time::Instant;
 
 use super::admit::{Admit, Item, SceneHolder};
-use super::batch::{BatchKind, BatchPlan, ImageSource, InstanceBuffers, filled_buffer};
+use super::batch::{
+    BatchKind, BatchPlan, ImageSource, InstanceBuffers, filled_buffer, filled_buffer_parts,
+};
 use super::clip::pipelines::{CLIP_GROUP, SharedLayouts};
 use super::clip::rounded::{ClipRecords, RECORD_STRIDE, clip_px};
 use super::clip::{ClipSetId, ClipState, PixelRect};
@@ -1662,7 +1664,7 @@ impl Gpu {
         } else {
             self.timed(
                 |work| &mut work.upload_ns,
-                |gpu| gpu.clip_bind_group(&clips.contents()),
+                |gpu| gpu.clip_bind_group(&clips),
             )
         };
         let timed_pass = self.next_timed_pass(group);
@@ -2734,9 +2736,9 @@ impl Gpu {
         }
     }
 
-    /// Uniform buffer của các bản ghi clip `bytes` và bind group của nó. Buffer sống tới khi GPU xong khung, như buffer paint,
+    /// Uniform buffer của các bản ghi clip `clips` và bind group của nó. Buffer sống tới khi GPU xong khung, như buffer paint,
     /// và tính vào `buffers_created`. `None` nếu không lượt nào của lớp dùng clip bo góc.
-    fn clip_bind_group(&self, bytes: &[u8]) -> Option<wgpu::BindGroup> {
+    fn clip_bind_group(&self, clips: &ClipRecords) -> Option<wgpu::BindGroup> {
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2747,7 +2749,13 @@ impl Gpu {
             &self.core.device,
             usage,
         );
-        let buffer = filled_buffer(&self.core.device, "clip records", &[bytes], usage);
+        let buffer = filled_buffer_parts(
+            &self.core.device,
+            "clip records",
+            clips.bytes(),
+            clips.parts(),
+            usage,
+        );
         self.clip.bind_group(&self.core.device, &buffer)
     }
 
