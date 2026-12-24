@@ -19,11 +19,20 @@ fn shape_distance(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-// Mặt nạ tại tâm pixel `p` của hình `rect` (x, y, w, h).
-fn shape_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
+// Khoảng cách có dấu (px, âm bên trong) từ tâm pixel `p` tới mép hình `rect` (x, y, w, h).
+fn rect_distance(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     let half_size = rect.zw * 0.5;
-    let local = p - (rect.xy + half_size);
-    return clamp(0.5 - shape_distance(local, half_size, radius), 0.0, 1.0);
+    return shape_distance(p - (rect.xy + half_size), half_size, radius);
+}
+
+// Mặt nạ của pixel có tâm cách mép `distance`.
+fn coverage(distance: f32) -> f32 {
+    return clamp(0.5 - distance, 0.0, 1.0);
+}
+
+// Mặt nạ tại tâm pixel `p` của hình `rect`.
+fn shape_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
+    return coverage(rect_distance(p, rect, radius));
 }
 
 fn lowbias32(value: u32) -> u32 {

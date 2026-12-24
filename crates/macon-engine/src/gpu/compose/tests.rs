@@ -449,6 +449,7 @@ fn compose_mixed_tail_order_gpu() {
             opacity: 1.0,
             tail: encode_tail(&tail),
             anchor: [0; 2],
+            scale: 1.0,
         };
         for input in [FLOAT, FORMAT] {
             let draws = [

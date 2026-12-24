@@ -16,6 +16,9 @@ mod tests;
 /// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (WP-GLASS C.1, `BackdropParamsGlass`).
 pub(super) const BACKDROP_PARAMS_SIZE: u64 = 544;
 
+/// Bề rộng viền sáng, dp (WP-GLASS Q-G1; tạm, chốt ở M-V3).
+const RIM_WIDTH_DP: f32 = 1.0;
+
 /// Ảnh nội dung của lớp trong lệnh ghép.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ContentImage {
@@ -46,6 +49,8 @@ pub(super) struct BackdropParams {
     pub(super) tail: FilterTail,
     /// Gốc neo hạt: góc trên-trái của hình chưa cắt, làm tròn xuống.
     pub(super) anchor: [i32; 2],
+    /// Pixel vật lý mỗi dp, dương: bề rộng viền sáng theo dp.
+    pub(super) scale: f32,
 }
 
 impl BackdropParams {
@@ -91,8 +96,9 @@ impl BackdropParams {
             d.to_le_bytes(),
             flags.to_le_bytes(),
         ])
-        // Đệm tới 160 và số hạng `glass` (hạt, viền) để dành cho WP-GLASS gl4.
-        .chain([[0; 4]; 7])
+        // Đệm tới 160.
+        .chain([[0; 4]; 3])
+        .chain([f.noise, f.highlight, RIM_WIDTH_DP * self.scale, 0.0].map(f32::to_le_bytes))
         .chain(self.tail.words())
         .chain(self.anchor.map(i32::to_le_bytes))
         .chain([self.tail.count().to_le_bytes()]);
@@ -122,9 +128,20 @@ impl BackdropPipelines {
         samples: u32,
         binding_size: u64,
     ) -> Self {
+        Self::from_source(device, WGSL, format, samples, binding_size)
+    }
+
+    /// [`Self::with_binding_size`] với nguồn WGSL cho trước (test thay một dòng của [`WGSL`]).
+    fn from_source(
+        device: &wgpu::Device,
+        source: &str,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        binding_size: u64,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("backdrop"),
-            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let layouts = [
             params_layout(device, "backdrop params", binding_size),
