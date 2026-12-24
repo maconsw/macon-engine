@@ -63,7 +63,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
 - `tools/check_boundaries.py` giữ các ranh giới:
   - engine không phụ thuộc crate Macon nào;
   - API riêng của OS chỉ nằm trong module `platform`;
-  - kiểu `wgpu`/`winit` không lộ ở API công khai; ngoại lệ duy nhất là câu `pub use` `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`, vì vòng lặp sự kiện trên Android bắt buộc có nó);
+  - kiểu `wgpu`/`winit`/`glam` không lộ ở API công khai; ngoại lệ duy nhất là câu `pub use` `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`, vì vòng lặp sự kiện trên Android bắt buộc có nó);
   - `runtime/` không import `platform`, `headless`, `gpu` hay `offscreen`, và không dùng `winit`/`wgpu`;
   - `headless` được dùng `offscreen` (ngoại lệ có chủ đích, để dựng ảnh) nhưng không import trực tiếp `platform` hay `gpu`, và không dùng `winit`/`wgpu`;
   - không thêm vòng phụ thuộc giữa các module;

@@ -2,14 +2,14 @@
 
 Nguồn: issue #175 ("[Theo dõi] WP-PATH: giới hạn hiệu năng còn lại sau b9"); `changes/WP-PATH.md` (3.4–3.6, 3.13–3.15, mục 4,
 mục 7, 8.1–8.5, mục 10: b1 fix1 "(B2)", b1 quyết định PM, b2, b3); `changes/WP-PATH-perf.md` và mục 10 b9 của `WP-PATH.md`
-**trên nhánh `feat/wp-path-b9`** (PR #171, chưa merge); `changes/WP-MSAA.md` 7.3 (quy tắc ABBA); `changes/WP-LAYER.md` C-L8,
+**trên nhánh `feat/wp-path-b9`** (PR #171, merge 2026-12-23); `changes/WP-MSAA.md` 7.3 (quy tắc ABBA); `changes/WP-LAYER.md` C-L8,
 3.6 (`:338-368`, `:391`). Nhánh `docs/wp-path-perf2-plan` từ `origin/main` `2518887`; gộp `origin/main` `1f99b1f`
 ngày 2026-12-21.
 
 **Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM quyết Q-F6..Q-F9 ngày 2026-12-20; chủ dự án quyết Q-F1..Q-F5 ngày
-2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Có cần ADR cho kho GPU
-thường trú hay không: chủ dự án chưa quyết, **chờ ADR** (C-F1; f4 chưa triển khai trước đó; 2026-12-21: "f4 VẪN CHỜ
-duyệt ADR 0015 về bộ nhớ mesh GPU"). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
+2026-12-21 (nguyên văn ở 8.2) và cho phép merge kế hoạch sau khi CI xanh và đã đồng bộ `main`. Kho GPU thường trú cần
+ADR: chủ dự án đã quyết 2026-12-21, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng riêng ở bảng QĐ-3
+(C-F1). f4 vẫn chưa triển khai: còn chờ f3 và các test resident/MSAA/byte chủ dự án đã duyệt (mục 5, 8.2). Q-F10 (hệ quả gradient và bóng của giá đứng riêng, fix4): chủ dự án chọn **A** ngày
 2026-12-21 (8.2), gỡ chặn f0 và f3. Cổng cargo của repo chạy
 trên home1 cho nhánh kế hoạch (mục 9); không cargo nào đo số của kế hoạch. Mọi số cần GPU hay cần chạy Rust ghi "chưa
 đo: cần home1" và nằm ở bước f0 hoặc f7. Số byte của mô hình (vd. H3 517.904 → 36 B/khung) là số học trên V, I, P,
@@ -43,7 +43,8 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
   `rust-toolchain.toml`, `.github`, ADR. Test GPU ở module con / unit test của crate (C-P12), không thêm dòng `GPU_TESTS`.
 - **Mọi mục mới là `pub(crate)`.** Chỗ nào cần API công khai hay đổi hợp đồng công khai (giá trị bộ đếm công khai, nghĩa
   của `ResourceBudget`, hành vi của `headless::run`) đều nêu thành câu hỏi cho chủ dự án ở 8.2, không tự quyết. Chủ dự án
-  đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); điều chưa quyết (ADR cho kho GPU) ghi "chờ ADR", không tự quyết.
+  đã quyết Q-F1..Q-F5 và Q-F10 (2026-12-21, 8.2); ADR cho kho GPU: đã quyết và đã merge (C-F1); điều còn chờ
+  chủ dự án là Q-F11 (8.2), không tự quyết. Q-F12 đã quyết 2026-12-24 (Opus theo ủy quyền, 8.2).
 - **Ngoài phạm vi** (issue #175 có nêu, nhưng không thuộc năm hướng của đề bài): hai hàng CPU `render` `Off`/`Auto` "chưa
   đủ dữ liệu" (đang đo lại theo b9; số GPU thật là #116); `ns/u` của lần lặp chậm nhất 1,01–1,08 (đã báo ở b9, quy tắc D-4
   dùng trung vị); mọi số RTX (#116); chạy trên trình duyệt.
@@ -70,12 +71,12 @@ khác; fix5 đối chiếu lại mọi tham chiếu `tệp:dòng` (79 chỗ) v�
 
 | # | Nguồn | Vấn đề | Cách xử lý |
 |---|---|---|---|
-| C-F1 | ADR 0015 QĐ-3; `resource/mod.rs:189` (`gpu_bytes_held`); `memory/mod.rs:61-73` | Buffer lưới **thường trú trên GPU qua khung** (H-1b) là loại tài nguyên mới: không thuộc nhóm Khung, không phải texture của `GpuLayer`. Không tính vào ngân sách thì `max_gpu_bytes` hở | **Q-F1, chủ dự án duyệt 2026-12-21**: byte kho (đang giữ và chờ trả) tính vào trần cứng `max_gpu_bytes`/`gpu_bytes_held`; cache thả được trước `R` và trước khi bỏ primitive; sổ `macon.path_gpu` loại `CacheKind::Other` + trần nội bộ (8 MiB ban đầu). Bảng QĐ-3 của ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:121-141`) chưa có hàng cho loại này (nhóm "Giữ lại" đòi `try_reserve` loại `GpuLayer`; kho dùng `CacheKind::Other`). Có cần ADR (mới hay sửa ADR 0015) hay không: chủ dự án chưa quyết ⇒ **chờ ADR**; f4 chưa triển khai trước quyết định đó (mục 5) |
+| C-F1 | ADR 0015 QĐ-3; `resource/mod.rs:189` (`gpu_bytes_held`); `memory/mod.rs:61-73` | Buffer lưới **thường trú trên GPU qua khung** (H-1b) là loại tài nguyên mới: không thuộc nhóm Khung, không phải texture của `GpuLayer`. Không tính vào ngân sách thì `max_gpu_bytes` hở | **Q-F1, chủ dự án duyệt 2026-12-21**: byte kho (đang giữ và chờ trả) tính vào trần cứng `max_gpu_bytes`/`gpu_bytes_held`; cache thả được trước `R` và trước khi bỏ primitive; sổ `macon.path_gpu` loại `CacheKind::Other` + trần nội bộ (8 MiB ban đầu). Bảng QĐ-3 từng không có hàng cho loại này; chủ dự án quyết 2026-12-21 cần PR ADR riêng, và ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`) đã thêm hàng "Lưới path thường trú trên GPU" (`docs/adr/0015-gpu-resource-contract.md:139`), chỗ trong thang từ chối (`:190`) và ca mất device, áp lực, đổi sổ (`:227`). f4 theo ADR đó (mục 5) |
 | C-F2 | WP-PATH 3.6, 3.14 | Hướng 1a (NDC trong vertex shader) phá tiền đề "tham chiếu dùng đúng bit NDC bộ vẽ ghi" | 1a bị bác (3.1); 1b giữ nguyên bit NDC. Q-F5, chủ dự án 2026-12-21: không trong WP này; NDC giống từng bit, shader không đổi; transform trên GPU chỉ mở ở WP khác nếu đo cuộn (T2) còn không đạt; không nới `δ` ngầm |
 | C-F3 | WP-PATH mục 7 hàng "Số draw call" (`changes/WP-PATH.md:948`) | Bản đầu của H-1b vẽ mỗi path một `draw_indexed`, nên lượt nhiều path (H1: 100 path, 1 lượt) cần 100 lời gọi, trái hàng đã đăng ký | Q-F6, PM quyết 2026-12-20: giữ nghĩa gốc, không nới ⇒ bố cục mới và kho chỉ cho path đứng riêng trong lượt; lượt nhiều path mã hoá như `main` (3.1); I-F11, D9 |
 | C-F4 | `docs/SDK.md:336` | Bố cục đỉnh mới 8 B ⇒ byte khung của path đứng riêng `8·V + 4·I + 36`; path đứng riêng thường trú chỉ tốn 36 B mỗi khung (bản ghi 32 B, chỉ số bản ghi 4 B); path trong lượt nhiều path giữ `12·V + 4·I + 32` | Đổi số trong `SDK.md`, `RELEASE_NOTES.md` ("Thay đổi hành vi"); giá trị `FrameStats::instance_bytes`/`bytes_uploaded` đổi. Q-F4, chủ dự án duyệt 2026-12-21: ghi rõ thay đổi số công khai; không tăng số draw call, không đổi nghĩa `batches` |
 | C-F5 | `headless.rs:1317` ("Headless chạy như cửa sổ"), `headless.rs:1912-1924`, `gpu/frame.rs:121-136`, `docs/SDK.md:424-437` | Câu "chạy như cửa sổ" chỉ đúng với ngân sách công; với `over_budget` headless dừng (`Err(Budget)`), cửa sổ bỏ, đếm, vẫn present. `SDK.md` mục 5 không nói | H-5. Q-F2, chủ dự án 2026-12-21: (a), giữ `Err(Budget)`, ghi rõ ở `SDK.md`/rustdoc, không đổi mặc định |
-| C-F6 | PR #171 chưa merge | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) chỉ có trên `feat/wp-path-b9` | f0 bắt đầu ngay sau khi #171 merge (Q-F7, PM quyết 2026-12-20; bảng phụ thuộc ở mục 5) |
+| C-F6 | PR #171 (kit b9) | Kit đo (`frame_report` chế độ `path`, `changes/WP-PATH-perf/{run.sh,parse.py,probe_*.rs}`) đã vào `main` (PR #171 merge 2026-12-23) | f0 không còn bị #171 chặn; còn chờ home1 yên (Q-F7, PM quyết 2026-12-20; bảng phụ thuộc ở mục 5) |
 | C-F7 | `changes/WP-LAYER.md:391` | WP-LAYER (kế hoạch đã duyệt) sửa đúng chỗ ghi đỉnh path (`place_path`, `write_mesh`) | f2..f5 chỉ bắt đầu sau khi WP-LAYER b4 merge (Q-F7, PM quyết 2026-12-20). Khoá thường trú có trường "khung toạ độ" để WP-LAYER cắm gốc lớp vào mà không đổi thiết kế |
 | C-F8 | issue #175 "ghi vào R-10" | R-10 của WP-PATH là rủi ro "path hoãn"; số 85–91 ms/47–49 ms của B3 là số lịch sử b9 | Ghi ở 2.2 làm định hướng; ngân sách mới ở mục 7 không dựa vào nó |
 
@@ -555,7 +556,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
      còn `PathDraw` giữ handle là vi phạm, đột biến `release_before_cut`, `loss_releases_before_abandon` đỏ (bảng (C)).
      Vậy **bất biến sổ**: sau mọi
      thao tác, kể cả giữa lần thử, byte sổ = Σ cỡ buffer kho đang giữ + Σ byte các đợt chờ trả ≤ `PATH_GPU_BYTES` (I-F2,
-     I-F4 (a)), và không byte đã trả nào còn handle sống. Trần và ngân sách tính `sống + chờ trả` (Q-F1). Khớp ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:167`):
+     I-F4 (a)), và không byte đã trả nào còn handle sống. Trần và ngân sách tính `sống + chờ trả` (Q-F1). Khớp ADR 0015 (`docs/adr/0015-gpu-resource-contract.md:168`):
      việc đuổi đã làm hợp lệ trong thang từ chối không được hoàn tác.
    - **Lần thử** (lần vẽ):
      - **submit**: mọi mục mà lệnh của lần thử tham chiếu nhận `last_submit = s`, `last_used = s`; xoá tập ghim; đổi thế hệ
@@ -861,7 +862,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
     mục 2: bản trước không nêu, nên giao với I-F10 (c)): ảnh và bộ đếm của khung (`instance_bytes`, `buffers_created`,
     `batches`, Δ`Diagnostics`) giống hệt cùng chuỗi khi kho tắt (móc của `resident_images_equal_non_resident_images`) khi,
     ở mỗi phép nhận chỗ của khung, một trong hai điều sau đúng: (b-i) **ngân sách đủ chứa kho**: phần giữ ngoài kho + byte
-    khung đã nhận + yêu cầu + byte kho (sống và chờ trả) ≤ `max_gpu_bytes`, tức chuỗi kho tắt chạy với ngân sách
+    khung đã nhận (gồm `pending_instance` của lớp ngoài) + yêu cầu + byte kho (sống và chờ trả) ≤ `max_gpu_bytes`, tức chuỗi kho tắt chạy với ngân sách
     `max_gpu_bytes − byte kho` cũng nhận; hay (b-ii) **mọi byte kho trả ngay được**: không đợt chờ trả, mọi mục
     `last_submit ≤ completed` (offscreen sau một `render` thành công: luôn đúng, vì `read_back` đã chờ GPU), nên bước (2)
     của thang thả đủ chỗ mà chuỗi kho tắt vốn có. Ngoài phạm vi đó (cửa sổ, mục còn bay hay byte chờ trả, ngân sách sát
@@ -891,7 +892,7 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
     đi đường không thường trú qua phép nhận chỗ thường (có thể bị bỏ, khi đó không vào `cur`, I-F12 (a)). Thiếu chỗ
     cho primitive thì thu hồi tự nguyện mục rảnh **trả ngay được** của kho (`last_submit ≤ completed`, 3.1 mục 2: drop
     buffer và trả byte ngay) trước `R` và trước khi bỏ primitive; mục chưa trả được không bị thu hồi (không cho chỗ trong
-    khung); không chờ GPU trên đường cửa sổ; thu hồi đã làm không bao giờ hoàn tác (ADR 0015 `:167`). Quy tắc này áp
+    khung); không chờ GPU trên đường cửa sổ; thu hồi đã làm không bao giờ hoàn tác (ADR 0015 `:168`). Quy tắc này áp
     cho **mọi** primitive, kể cả lần **dùng mục có sẵn** (36 B; fix10, review r10 mục 1, chặn): mục đang dùng được ghim
     trước, rồi thang chạy, chỉ khi thang không đủ mới bỏ path. Thang chỉ thả khi **phía GPU** thiếu (`Accounting::gpu_short`,
     `resource/mod.rs:379-382`; `gpu/draw.rs:1740`): chỉ thiếu CPU thì từ chối mà không thả gì. Trình tự: bảng 4.1;
@@ -1138,7 +1139,9 @@ chối) và đòi **mọi** đột biến bước (bỏ một bước; đổi ch
 các đột biến có tên `no_cpu_limit`, `no_gpu_limit` (bỏ một phía của `Accounting::fits`), `wait_clears_deferred` (lần
 chờ xoá hết khoản chờ), `release_only_if_enough` (`Room` bản trước), và (fix11, review r11) `budget_after_begin` (ca gán
 ngân sách sau `begin`, bỏ qua thu hồi đầu khung của I-F4 (c)), `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`,
-`cpu_no_demand` (bỏ một số hạng ở phía CPU của `Accounting::totals`). Mọi ca mở lần thử qua một hàm chung
+`cpu_no_demand` (bỏ một số hạng ở phía CPU của `Accounting::totals`), và (issue #205) `gpu_no_pending` (bỏ
+`pending_instance` ở phía GPU). Mọi phép so ngân sách của mô hình đi qua **một** hàm `totals()` chép `Accounting::totals`,
+có phép kiểm tĩnh (phụ lục A, A.9). Mọi ca mở lần thử qua một hàm chung
 (`a9_begin_frame`: ngân sách đặt trước `begin`), có phép kiểm tĩnh (AST) và cờ vòng đời (phụ lục A, A.9). Số dòng của
 cột thứ tư đối chiếu lại một lượt ở fix11 (review r11 mục nhỏ: bản fix10 lệch ở `gpu/textures.rs`, `gpu/draw.rs`,
 `gpu/admit.rs`, `offscreen.rs`, `gpu/targets.rs`, `resource/mod.rs`) bằng Strix 0.2.12 (`body`, `refs`, `outline`) ở
@@ -1153,10 +1156,10 @@ cột thứ tư đối chiếu lại một lượt ở fix11 (review r11 mục n
 | `use` | 2 | `admit` (`use__admit`) | bảng `admit` | phép nhận chỗ thường 36 B instance (CPU và GPU) qua thang |
 | `use` | 3 | `settle` (`use__settle`) | f4 | từ chối ⇒ bỏ ghim vừa thêm (thu hồi đã làm không hoàn tác); kết cục |
 | `promote` | 1 | `cap` (`promote__cap`) | f4 (3.1 mục 2, «Ghim và chỗ trong trần» (1); I-F4 (b1)) | byte kho + lưới > trần ⇒ thu hồi tự nguyện LRU mục rảnh trả ngay được tới khi vừa; vẫn vượt ⇒ từ chối |
-| `promote` | 2 | `budget` (`promote__budget`) | `resource/mod.rs:386-389` (`Accounting::fits`; `totals` `:394-406`); I-F4 (b2) | `Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối |
+| `promote` | 2 | `budget` (`promote__budget`) | `resource/mod.rs:503-506` (`Accounting::fits`; `totals` `:511-525`); I-F4 (b2) | `Demand { gpu: lưới, instance: 36 }` vừa CPU VÀ GPU, không thả gì; không vừa ⇒ từ chối |
 | `promote` | 3 | `create` (`promote__create`) | f4 (`create_buffer_init`) | tạo buffer và mục (`last_submit = submitted + 1`), byte kho += lưới, ghim, byte khung += 36; nâng lên |
 | `admit` | 1 | `fits` (`admit__fits`) | `gpu/draw.rs:1736-1738`; `gpu/admit.rs:221`, `:226` | vừa CPU và GPU (`headroom`; `Admission::Fits`) ⇒ nhận, byte khung += n |
-| `admit` | 2 | `gpu_short` (`admit__gpu_short`) | `gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:379-382` | phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì |
+| `admit` | 2 | `gpu_short` (`admit__gpu_short`) | `gpu/draw.rs:1740`, `:1746`; `gpu/admit.rs:134-137`, `:228`; `resource/mod.rs:496-499` | phía GPU (gồm `R`) không thiếu, tức chỉ thiếu CPU ⇒ từ chối, không thả gì |
 | `admit` | 3 | `pool` (`admit__pool`) | `gpu/draw.rs:1741-1744` (`release_next_idle`, `gpu/targets.rs:384-389`); `gpu/admit.rs:139-146` | thả bậc ô rảnh kế của pool; có ⇒ xét lại từ bước đầu |
 | `admit` | 4 | `store` (`admit__store`) | f4 (3.1 mục 2, «Sổ và ngân sách», thang (2)) | thu hồi tự nguyện mục kho rảnh trả ngay được kế (LRU, không ghim); có ⇒ xét lại từ bước đầu |
 | `admit` | 5 | `scene` (`admit__scene`) | `gpu/admit.rs:227-228`, `:237-242` (`FitsAfterShed`, `NoFit { scene_short }` ⇒ `shed_scene`) | `R` sống ⇒ thả `R` (cả khi rồi vẫn từ chối); xét lại từ bước đầu |
@@ -1187,7 +1190,7 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 
 | Bước | Nội dung và tệp | Test đỏ trước (hay khẳng định) | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge và home1 yên (C-F6; chủ dự án 2026-12-21). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` (cùng `chart_fill(n, 11, FULL)` như `poly-fill-10k-*` của b9) gọi **đúng** `Path::tessellate` và `work_split` có sẵn, **không** móc ép hướng (mục 5, "Probe theo cây"); bộ điều khiển A/B `changes/WP-PATH-PERF2-ab/` (6.2: `path_ab.rs`, `ab_hooks_base.rs`, `prepare_ab.sh`; JSON có `path_batches_expected`, `path_draw_calls`; nhóm "ngân sách" có lượt đối chứng ngân sách đủ và hai ca "gradient sát ngân sách", "bóng sát ngân sách" với kỳ vọng theo Q-F10 = A đăng ký trước mọi lượt đo; quét S-Q10 của 8.2 cho điều kiện mở WP riêng); parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới; khoá `chart-fill-*` có `result=err` trên cây chưa có f2 là trạng thái chờ, không phải `RUN_FAILED`) | Lượt thử kit và A/B (`main` với chính nó: đúng kỳ vọng hàng f0 của bảng 6.2) trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
+| **f0** | **Đăng ký đo, không đổi sản phẩm.** Sau khi #171 merge và home1 yên (C-F6; chủ dự án 2026-12-21). Thêm vào kit `changes/WP-PATH-perf` (hoặc kit mới `changes/WP-PATH-PERF2-perf`, PM chọn): cảnh S1 (H3 dịch +1 dp mỗi khung), khởi động ≥ 3 khung trước mọi cảnh `hit` (để kho nâng lên), khối `hit`/`miss`/`scroll` đảo thứ tự theo vòng (bài học b9 fix1), probe `tess` thêm `chart-fill-{10k,20k}-{s1,s2}` (cùng `chart_fill(n, 11, FULL)` như `poly-fill-10k-*` của b9) gọi **đúng** `Path::tessellate` và `work_split` có sẵn, **không** móc ép hướng (mục 5, "Probe theo cây"); bộ điều khiển A/B `changes/WP-PATH-PERF2-ab/` (6.2: `path_ab.rs`, `ab_hooks_base.rs`, `prepare_ab.sh`; JSON có `path_batches_expected`, `path_draw_calls`; nhóm "ngân sách" có lượt đối chứng ngân sách đủ và hai ca "gradient sát ngân sách", "bóng sát ngân sách" với kỳ vọng theo Q-F10 = A đăng ký trước mọi lượt đo; quét S-Q10 theo đặc tả duy nhất ở 8.2, cảnh và mức đã ghim ở đó); parser đọc ngưỡng của mục 7 **nguyên văn** | test của parser (ngưỡng mục 7, ba kết luận, khoá mới; khoá `chart-fill-*` có `result=err` trên cây chưa có f2 là trạng thái chờ, không phải `RUN_FAILED`) | Lượt thử kit và A/B (`main` với chính nó: đúng kỳ vọng hàng f0 của bảng 6.2) trên home1 (số không dùng); commit đăng ký trước mọi lượt đo; `git diff` của `crates/*/src` rỗng | S |
 | **f1** | H-5: `docs/SDK.md` mục 5 (`:424-437`), rustdoc `headless::run`, `HeadlessRunner::run`, comment `headless.rs:1317` | `headless_stops_at_a_path_over_the_work_cap` (sao `{363/181}`, bị trần cặp xa từ chối ở mọi hướng quét: `run` trả `Err(Budget)` ở khung 1, `on_frame` không gọi). **Khẳng định hành vi có sẵn**, không đỏ trước: ghi rõ trong PR. Q-F2 = (a): không thêm cấu hình, không đổi mặc định | `check_user_docs.py` | S |
 | **f2** | H-3: `graphics/path.rs` (`sweep_activity` theo trục, `plan`: quét ngang khi `u_dọc > U_PATH`, đếm lần hai cộng dồn), móc `#[cfg(test)]` ép hướng; `SDK.md:339`, `RELEASE_NOTES.md` "Thay đổi hành vi" (ghi cả: không bảo đảm mọi path lớn đều vẽ được, Q-F3) | `chart_fill_is_accepted_by_a_horizontal_sweep` (10.000 đoạn: `main` `Err(Budget)`; sau: `Ok`, công = giá trị tính trong test bằng `A_x` vét cạn); `fills_within_the_cap_keep_the_vertical_mesh` (2.000 `fill_cases`, 3 ô tô của golden `path_*`, biểu đồ 1.000: lưới giống từng bit lưới ép dọc); `horizontal_activity_matches_a_brute_force_count`; `the_second_activity_count_is_charged`; `horizontal_fills_pass_the_winding_oracle` (2.000 ca ép ngang: Oracle 2 0 lệch, I-P8 nghiêm ngặt ở `offset = 0`); `a_path_over_the_cap_both_ways_is_still_a_budget_error` (tô Bézier 1.000 cubic `s1`; biểu đồ 30.000 đoạn); `the_sweep_choice_follows_the_cap_boundaries` (Q-F3 "kiểm các biên quyết định": trần truyền vào hàm nội bộ `#[cfg(test)]` của `plan`, `U_PATH` sản phẩm giữ nguyên; với một path cố định: trần = `u_dọc` ⇒ quét dọc, lưới bằng `main`; trần = `u_dọc − 1` ⇒ thử quét ngang; trần = `u_ngang` gồm lần đếm thứ hai ⇒ `Ok` ngang; trần = `u_ngang − 1` ⇒ `Err(Budget)`); GPU `chart_fill_draws_and_matches_the_reference` (G-1/G-2 trên lưới quét ngang) | A/B 6.2 (ảnh path không đổi; chỉ ca mới vẽ thêm) | M |
 | **f3** | H-1 bố cục cho path đứng riêng: `gpu/draw.rs` (đứng riêng theo lượt thực tế: path mở lượt là đứng riêng tạm, chuyển sang mã hoá nhiều path khi path thứ hai gộp vào, phép nhận chỗ gồm phần chuyển; `LayerBuild` thêm `PathDraw`, buffer đỉnh 8 B và byte bản ghi instance, `encode_pass` mỗi lượt đứng riêng một `draw_indexed` có `base_vertex` và `first_instance`, cận `i32` cho buffer 8 B, `frame_bytes` theo loại), `gpu/batch.rs` (`Batch::paths`; quy tắc gộp không đổi), `gpu/path.rs` (`write_ndc`, chỉ số thô; `write_mesh` giữ cho lượt nhiều path), `gpu/pipeline.rs` (pipeline thứ hai, tạo lười: buffer 0 stride 8 `Vertex`, buffer 1 stride 4 `Instance`; `gpu/path.wgsl` không đổi); lưới rỗng xin chỗ như `main` (3.1 mục 0); `changes/WP-PATH-PERF2-ab/ab_hooks_lone.rs` (adapter A/B của cây có bộ đếm lời gọi path, 6.2); `SDK.md:336` và mục ngân sách sát với gradient hay bóng, `RELEASE_NOTES.md` "Thay đổi hành vi (không đổi chữ ký)" (giá path đứng riêng và hệ quả I-F10 (d) theo Q-F10 = A; giới hạn buffer theo bố cục mới, I-F10 (e), `SDK.md:341`; nội dung dòng ở 8.2) | `ndc_bytes_match_the_interleaved_encoding` (CPU, lưới ngẫu nhiên, dịch lẻ 1/256 px, cỡ đích 1–8192: từng bit); `lone_paths_follow_the_batch_plan` (CPU, I-F11: đứng riêng ⇔ lượt `Path` thực tế có một path khi đóng; ca: path đầu/cuối lớp, xen hình chữ nhật, đổi clip, hai lớp, và xen giữa hai path cùng clip: path ngoài scissor, path lưới rỗng, chữ không glyph, nhóm clip giao rỗng, nhóm clip mà mọi con bị cull ⇒ một lượt như `main`, như A.7); `a_merging_path_converts_the_lone_one` (path thứ hai gộp vào: phần đuôi đứng riêng của path trước bị cắt, cả hai ghi bằng `write_mesh`, byte khung = `12·V + 4·I + 32` mỗi path; biên ngân sách đúng bằng phần của path mới cộng phần chuyển ⇒ gộp, thiếu 1 B ⇒ path mới bị bỏ và path trước vẫn đứng riêng); `two_paths_share_one_draw_and_keep_colours` (có sẵn, giữ nguyên: lượt nhiều path vẫn một lượt, một lời gọi); `lone_paths_keep_their_records` (hai path đứng riêng xen một hình chữ nhật trong một lớp, không thường trú: màu đúng, path thứ hai có `base_vertex` ≠ 0 và `first_instance` = 1); `path_draw_calls_equal_merged_batches` (bộ đếm lời gọi `draw_indexed` của path, chỉ test: H1 ⇒ 1, H4 ⇒ 100, H5 ⇒ 1 mỗi biến thể, list trộn ⇒ đúng số lượt `Path`; I-F11); `frame_bytes_are_8v_4i_36` (path đứng riêng: biên ngân sách đúng bằng ⇒ `Ok`, thiếu 1 B ⇒ `Err(Budget)`; sửa số của `short_budget_drops_a_path_and_errs`, vốn một path đứng riêng); `multi_path_batches_keep_the_main_cost` (lượt hai path: biên `12·V + 4·I + 32` mỗi path như `main`); `a_budget_between_the_two_costs_draws_a_lone_path` và `a_dropped_neighbour_merges_like_main` (I-F10 (a), I-F11); `empty_meshes_are_admitted_like_main` (3.1 mục 0); `a_kept_gradient_can_drop_a_later_primitive` và `a_kept_shadow_can_drop_a_later_primitive` (I-F10 (d), QC của Q-F10: biên đủ và thiếu 1 B, bộ đếm đúng, biến thể cửa sổ); `vertex_base_is_capped_at_i32`; `buffer_limits_follow_the_new_layout` (I-F10 (e), PF-29: giới hạn buffer theo byte thực của bố cục mới, biên theo bố cục và khi chuyển, ví dụ review r7); `path_counters_stay_within_u32` (CPU, PF-29, 3.1 mục 1 "Bộ đếm": chặn `u32` trước phép nhận chỗ, ca `index_u32` và `index_u32_edge`; f4 thêm ca `r8`); `path_wgsl_is_unchanged` (SHA-256 của `gpu/path.wgsl` bằng của `main`, ghi trong PR); `first_instance_reads_the_record_on_this_adapter` (GPU: ba path đứng riêng, `first_instance` 0, 1, 2, ba màu khác nhau, so từng pixel tâm; in tên adapter); `submitted_work_done_advances_completion` (GPU thật, 3.1 mục 2: submit, đăng ký `on_submitted_work_done`, chỉ `poll(Poll)` lặp có giới hạn ⇒ callback tới, mốc = chỉ số submit; in tên adapter; kiểm hành vi wgpu 31.0.1 trước khi f4 dựa vào nó) | **A/B 6.2: 100 % ảnh giống từng byte `main` trong phạm vi I-F1, `batches` bằng `main` ở mọi khung trong phạm vi đó (gồm H5)**; **`submitted_work_done_advances_completion` `ok` trên home1 (llvmpipe) và CI (lavapipe, WARP)**, không `SKIPPED`; thiếu ⇒ f4 dùng đường lùi của 3.1 mục 2 và báo PM; `rt1_ab` 82/82 + bộ đếm (I-F3); **`first_instance` chạy thật trên WARP** (chủ dự án 2026-12-21): log job `check (windows-latest)` của PR có tên adapter WARP và `first_instance_reads_the_record_on_this_adapter` cùng `lone_paths_keep_their_records` là `ok`, không `SKIPPED`; job đó không đặt `MACON_REQUIRE_GPU` và WP này không đổi `.github`, nên PR dẫn nguyên văn dòng log; thiếu ⇒ f3 không merge, báo PM | M |
@@ -1198,22 +1201,24 @@ Cỡ gồm test: S < 300 dòng, M 300–700, L > 700. **Cổng chung mỗi bư�
 
 **Thứ tự và phụ thuộc (Q-F7, PM quyết 2026-12-20; chủ dự án 2026-12-21: f0 sau #171 và khi home1 yên, f2..f5 sau WP-LAYER
 b4).** WP-LAYER b4 sửa cùng vùng ghi đỉnh path (`gpu/path.rs`, `gpu/draw.rs`, C-F7), nên mọi bước đụng mã path chờ nó
-merge. Quyết định của chủ dự án mà mỗi bước cần (sửa review r2b) ghi ở cột giữa:
+merge, và cây B của A/B được ghim lại sau đó (6.2). Trạng thái 2026-12-24: b4 chưa merge (PR #199 đóng, không merge; điều
+kiện mở lại theo dõi ở #241), nên f2..f5 đang chờ. Quyết định của chủ dự án mà mỗi bước cần (sửa review r2b) ghi ở cột giữa:
 
 | Bước | Bắt đầu khi | Lý do |
 |---|---|---|
-| f0 | #171 (kit b9) đã merge **và** home1 yên **và** Q-F10 đã quyết (có: A, 2026-12-21; kỳ vọng ca "gradient sát ngân sách" và "bóng sát ngân sách" của 6.2 theo A) | chỉ tài liệu và kit đo; không đổi `crates/*/src` |
+| f0 | #171 (kit b9) đã merge **và** home1 yên **và** Q-F10 đã quyết (có: A, 2026-12-21; kỳ vọng ca "gradient sát ngân sách" và "bóng sát ngân sách" của 6.2 theo A) **và** Q-F12 đã quyết (có: 2026-12-24; tập S-Q10 đăng ký 53 cảnh, không có hai ca đó) | chỉ tài liệu và kit đo; không đổi `crates/*/src` |
 | f1 | ngay (độc lập); Q-F2 = (a) đã có (2026-12-21) | chỉ tài liệu và một test khẳng định hành vi có sẵn |
-| f2 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** Q-F3 duyệt (có, 2026-12-21) | đổi hành vi: path hôm nay bị từ chối nay vẽ được |
-| f3 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** Q-F4 duyệt (có, 2026-12-21) **và** Q-F5 (không, 2026-12-21) **và** Q-F10 (A, 2026-12-21) | đổi số công khai của byte khung; cùng vùng `gpu/path.rs`/`gpu/draw.rs` với b4 |
-| f4 | f3 đã merge **và** Q-F1 duyệt (có, 2026-12-21) **và** quyết định về ADR cho kho GPU (C-F1): **chờ ADR** (chủ dự án 2026-12-21: f4 vẫn chờ duyệt ADR 0015 về bộ nhớ mesh GPU), chưa triển khai trước đó | kho thường trú tính vào ngân sách; loại tài nguyên chưa có hàng ở ADR 0015 QĐ-3 |
-| f5 | f0 đã commit đăng ký (D7) **và** WP-LAYER b4 đã merge | PM xếp f2..f5 sau WP-LAYER b4 |
+| ghim lại B | WP-LAYER b4 đã merge; làm xong trước commit sản phẩm đầu tiên của f2, f3, f5 | B1 của 6.2 "Lịch ghim cây B": A/B chỉ đo PERF2, không lẫn WP-LAYER |
+| f2 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** đã ghim lại B **và** Q-F3 duyệt (có, 2026-12-21) | đổi hành vi: path hôm nay bị từ chối nay vẽ được |
+| f3 | f0 đã commit đăng ký **và** WP-LAYER b4 đã merge **và** đã ghim lại B **và** Q-F4 duyệt (có, 2026-12-21) **và** Q-F5 (không, 2026-12-21) **và** Q-F10 (A, 2026-12-21) | đổi số công khai của byte khung; cùng vùng `gpu/path.rs`/`gpu/draw.rs` với b4 |
+| f4 | f3 đã merge **và** Q-F1 duyệt (có, 2026-12-21) **và** ADR cho kho GPU đã duyệt và merge (có: ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`)) **và** WP có đủ test resident/MSAA/byte đã duyệt (8.2, "điều kiện chặn của f4"; thiếu thì f4 không merge) | kho thường trú tính vào ngân sách; loại tài nguyên theo hàng riêng của ADR 0015 QĐ-3 (`:139`) |
+| f5 | f0 đã commit đăng ký (D7) **và** WP-LAYER b4 đã merge **và** đã ghim lại B | PM xếp f2..f5 sau WP-LAYER b4 |
 | f6 | f2, f3, f5 đã merge, và f4 đã merge hoặc PM chọn dừng ở f3 (khi đó bỏ PF của kho) | kit đột biến chạy trên mã đã có |
 | f7 | f6 xong | đo cuối, theo bộ nghiệm thu của nhánh đã chọn (mục 7) |
 
 **Phương án lùi.** f1 vô hại một mình. f2 độc lập với f3/f4 về mã. f3 dừng được mà không cần f4 (đã có 0,806–0,837×
-byte cho path đứng riêng, A.2). Q-F1 đã duyệt, nên f4 không còn bị Q-F1 chặn; f4 vẫn có thể vắng khi việc ADR chưa xong
-(chờ ADR) hay PM chọn dừng ở f3 (vd. R-F1). Khi dừng ở f3, f6 và f7 dùng **bộ nghiệm thu "dừng ở f3"** đăng ký ở mục 7
+byte cho path đứng riêng, A.2). Q-F1 đã duyệt, và ADR 0015 sửa 15 đã merge, nên hai điều đó không còn chặn f4; f4 vẫn có
+thể vắng khi thiếu test đã duyệt hay PM chọn dừng ở f3 (vd. R-F1). Khi dừng ở f3, f6 và f7 dùng **bộ nghiệm thu "dừng ở f3"** đăng ký ở mục 7
 (sửa review r2b: bộ đầy đủ đòi kho hoạt động). f5 độc lập (chỉ test).
 
 **Probe theo cây (giải phụ thuộc f0 ↔ f2).** Bản đầu bắt probe của f0 "ép quét ngang qua móc test", mà móc đó chỉ có từ f2.
@@ -1242,14 +1247,28 @@ Sửa: probe không cần móc nào.
 
 ### 6.2 A/B ảnh có path (`path_ab`, home1)
 
-Hai cây `git archive` (B = `main`, SHA ghi lúc đăng ký; A = HEAD). Bản đầu dùng "cùng một tệp test tạm" với khung nâng lên,
+Hai cây `git archive` (B = `main`, SHA theo "Lịch ghim cây B" ngay dưới; A = HEAD). Bản đầu dùng "cùng một tệp test tạm" với khung nâng lên,
 thường trú, thu hồi "qua móc", mà `main` không có kho lẫn móc. Sửa: bộ điều khiển là kit có commit (f0), tách phần chung
 khỏi phần riêng của cây.
 
+- **Lịch ghim cây B** (issue #205 mục 2, review r12; dùng chung cho 6.2, 7.2 và quét S-Q10). f0 có thể đăng ký trước khi
+  WP-LAYER b4 merge, mà b4 sửa cùng vùng ghi đỉnh path (C-F7): giữ SHA của f0 thì A/B của f2..f7 đo cả WP-LAYER.
+  1. **B0, ở f0**: SHA của `main` lúc đăng ký. Chỉ dùng cho lượt thử kit (A = B = B0, hàng f0 của bảng kỳ vọng). Không số
+     nào của B0 làm cơ sở nghiệm thu f2..f7.
+  2. **B1, ghim lại**: sau khi WP-LAYER b4 đã merge và **trước** commit sản phẩm đầu tiên của PERF2 (f2, f3 hay f5, bước nào
+     trước). B1 là một commit của `main` chứa merge b4 và chưa chứa mã f2..f5. Ghim bằng một commit riêng chỉ đổi SHA và
+     ngày trong kit; ngưỡng, cảnh và mức ngân sách không đổi. Rồi chạy lại lượt thử kit với A = B = B1: phải đúng hàng
+     f0; lệch thì dừng, báo PM.
+  3. Từ đó B = B1 cho mọi A/B của f2..f7. `prepare_ab.sh` từ chối cây B không phải B1 (đọc SHA trong kit) và B1 không chứa
+     merge b4 (`git merge-base --is-ancestor`).
+  4. Nếu giữa B1 và HEAD có commit ngoài PERF2 đổi `crates/*/src` (vd. WP-LAYER b5 trở đi), A **không** là HEAD của `main`
+     mà là cây "B1 cộng các commit PERF2 theo thứ tự" (cherry-pick trên nhánh đo, ghi SHA), để hiệu A − B chỉ là PERF2.
+     Cherry-pick xung đột thì dừng, báo PM; không tự ghim lại lần nữa.
 - **Kit** `changes/WP-PATH-PERF2-ab/` (ngoài `crates/`, như probe b9; commit ở f0, trước mọi lượt A/B):
   - `path_ab.rs`: module `#[cfg(test)]` `offscreen::path_ab`, test `#[ignore]` `path_ab`. Chỉ dùng mục có ở **cả hai** cây:
-    `OffscreenRenderer::{new, render, last_frame_stats, set_budget, attach_memory, fit_memory}`,
-    `MemoryLedger::set_memory_pressure` (`memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
+    `OffscreenRenderer::{new, render, last_frame_stats, set_budget}` (công khai), `OffscreenRenderer::{attach_memory,
+    fit_memory}` (`pub(crate)`, `offscreen.rs:357`, `:371`; module test nằm trong crate nên gọi được),
+    `MemoryLedger::set_memory_pressure` (công khai, `memory/mod.rs:945`), `Diagnostics`, `ResourceBudget::default()`, `Msaa`;
     cộng bốn hàm của module `hooks` dưới đây. Ghi ảnh (PNG) và một dòng JSON mỗi (cảnh, chế độ, scale, ngân sách,
     khung), các trường (sửa review r4: bản trước thiếu hai trường mà H5 so):
     - `scene`, `mode`, `scale`, `budget` (`full` hay `tight`), `frame`, `result` (`ok` hay tên biến thể `Error`);
@@ -1280,8 +1299,8 @@ khỏi phần riêng của cây.
     `resident_len`: 0, P', P' với P' = số path đứng riêng theo phân loại cuối; H1: P' = 0, fix8); ở B và A không kho: ba khung thường (cache CPU trúng từ khung 2);
   - khung 4 "sau thu hồi LRU": `hooks::evict_resident`, rồi `render`. A có kho: mục rảnh bị thu hồi, khung 4 là khung
     không thường trú (trúng cache CPU). B: thao tác tương ứng là **không làm gì** (không có kho), khung 4 là khung thường;
-  - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng API
-    công khai ở hai cây: cả hai thả cache lưới CPU (và A thả kho, xoá lịch sử), khung 5 là khung trượt cache ở cả hai.
+  - khung 5 "sau áp lực": `set_memory_pressure(Hidden)`, `fit_memory`, `set_memory_pressure(Normal)`, rồi `render`. Cùng lời gọi
+    ở hai cây (`fit_memory` là `pub(crate)`, không phải API công khai): cả hai thả cache lưới CPU (và A thả kho, xoá lịch sử), khung 5 là khung trượt cache ở cả hai.
   So ảnh A với B **cùng (cảnh, chế độ, scale, khung)**. Thao tác khác nhau giữa hai cây chỉ là `hooks::evict_resident`,
   mà ở B là no-op, nên mọi khác biệt ảnh là của mã sản phẩm.
 - **Cảnh**: 6 ô `path_*` × 4 scale × {`Off`, `X4`, `Auto`}; ô paint (#9–#11), alpha (#12), cực trị (#13); 500 ca đầu của bộ
@@ -1397,8 +1416,8 @@ hoặc báo PM; không đổi ngưỡng. "CHƯA ĐỦ DỮ LIỆU" không phải
 ### 7.2 Thời gian (llvmpipe, home1, một mình)
 
 Cách đo: kit b9 (sau #171) cộng phần f0; bản release, `taskset` lõi 24–27, `LP_NUM_THREADS=4`; chờ loadavg 1 phút < 0,30;
-`OTHERS_START = OTHERS_END = 0`; ABBA WP-MSAA 7.3 (`NOISE = 0,03`, `LOAD = 1,0`), 24 vòng, hai lượt, A = HEAD, B = `main`
-(SHA ghi lúc đăng ký), A' = HEAD; mỗi cảnh 60 khung sau ≥ 3 khung khởi động; `hit`/`miss`/`scroll` đảo thứ tự theo vòng.
+`OTHERS_START = OTHERS_END = 0`; ABBA WP-MSAA 7.3 (`NOISE = 0,03`, `LOAD = 1,0`), 24 vòng, hai lượt, A = HEAD, B = B1
+("Lịch ghim cây B", 6.2), A' = HEAD; mỗi cảnh 60 khung sau ≥ 3 khung khởi động; `hit`/`miss`/`scroll` đảo thứ tự theo vòng.
 Kết luận một khoá: ĐẠT nếu trung vị A/B qua vòng sạch ≤ ngưỡng ở cả hai lượt; KHÔNG ĐẠT nếu trung vị và nhỏ nhất đều >
 ngưỡng ở cả hai; còn lại CHƯA ĐỦ DỮ LIỆU. GPU time chỉ là tỉ số trên llvmpipe, không suy ms RTX.
 
@@ -1420,7 +1439,7 @@ T2 không đạt không dẫn tới nới ngưỡng hay đổi thiết kế tron
 
 ### 7.3 Bộ nghiệm thu khi dừng ở f3 (không có f4)
 
-Sửa review r2b: bộ 7.1/7.2 đầy đủ đòi kho hoạt động (D1, D3, T1), nên khi f4 vắng (chờ ADR hay PM chọn dừng, mục 5) f6 và
+Sửa review r2b: bộ 7.1/7.2 đầy đủ đòi kho hoạt động (D1, D3, T1), nên khi f4 vắng (thiếu test đã duyệt hay PM chọn dừng, mục 5) f6 và
 f7 dùng bộ dưới đây, đăng ký ở f0 cùng các ngưỡng khác. Kết luận ghi rõ "dừng ở f3: lợi ích kho (D1, D3, T1) chưa giao".
 
 | # | Thay cho | Ngưỡng khi dừng ở f3 |
@@ -1498,8 +1517,8 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
   **Quyết định (nguyên văn):** "Có. Tính kho mesh GPU cả byte đang giữ lẫn chờ trả vào trần cứng
   max_gpu_bytes/gpu_bytes_held; cache thả được trước R và trước bỏ primitive; chấp nhận hệ quả ở ngân sách sát, nhưng cấm
   vượt trần/đợi GPU trên đường cửa sổ. 8 MiB chỉ là trần nội bộ ban đầu." Áp ở: 3.1 mục 2 ("Sổ và ngân sách", "Mốc submit
-  và mốc xong", "Thu hồi và byte chờ trả"), I-F4, I-F10 (c), I-F12 (e), C-F1. Chưa quyết: có cần ADR cho loại tài nguyên
-  này (bảng QĐ-3 của ADR 0015 chưa có hàng) ⇒ **chờ ADR**, f4 chưa triển khai trước đó (mục 5).
+  và mốc xong", "Thu hồi và byte chờ trả"), I-F4, I-F10 (c), I-F12 (e), C-F1. ADR cho loại tài nguyên này:
+  đã quyết và merge (ADR 0015 sửa 15 (PR #206, merge 2026-12-22, `938c9fd`); gạch "ADR 0015" dưới).
 - **Q-F2** Hợp đồng headless khi khung có primitive bị bỏ vì ngân sách: (a) giữ, ghi tài liệu; (b) thêm cấu hình công khai để
   bỏ và đếm như cửa sổ; (c) đổi mặc định? **Khuyến nghị: (a) ở f1; (b) nếu cần; không (c).**
   **Quyết định (nguyên văn):** "A, giữ Err(Budget) headless, ghi rõ SDK/rustdoc. Không đổi mặc định." Áp ở: 3.5, f1,
@@ -1553,22 +1572,45 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
       theo byte thực của bố cục mới (đỉnh 8 B của path đứng riêng ở buffer riêng, bản ghi 4 B mỗi path đứng riêng), nên
       một path trước đây bị bỏ vì giới hạn này nay có thể được vẽ, và (sau đó) một path khác có thể bị bỏ; vẫn không
       `over_budget`, `render` vẫn `Ok`. `docs/RELEASE_NOTES.md`, cùng mục "Thay đổi hành vi": một câu cùng ý.
-  - **Điều kiện mở WP riêng (QC 3; ngưỡng đã chốt: quyết định chủ dự án 2026-12-21 ngay dưới, thay đề xuất của
-    đoạn này ở chỗ hai bên khác nhau)**. Quét S-Q10 ở f7 (đăng ký ở
-    f0, một lượt, cả hai cây, offscreen): cảnh có hiệu ứng (ô paint #9–#11, hai ca "sát ngân sách" của 6.2, 50 ca đầu
-    của bộ ngẫu nhiên b7 có gradient hay bóng), mỗi cảnh 128 mức ngân sách đều từ phần giữ tới nhu cầu đủ của `main`;
-    một mức là **hồi quy** khi `main` `Ok` mà HEAD `Err(Budget)`, là **lợi ích** khi ngược lại. Đề xuất mở WP "ưu tiên
-    primitive trước hiệu ứng trang trí" khi một trong ba: (i) có cảnh mà mức hồi quy > 1 % số mức đã quét của cảnh đó;
-    (ii) tổng mức hồi quy > 10 % tổng mức lợi ích; (iii) có báo cáo từ ứng dụng thật (`macon-ui` hay người dùng) về
-    primitive bị bỏ do hệ quả này. Cơ sở: A.7 có 2 hồi quy trên 3.000 list ngẫu nhiên (175 lợi ích). Kết quả quét ghi
-    mục 9; chạm ngưỡng ⇒ PM báo chủ dự án, không tự sửa trong WP này.
-  - **Quyết định chủ dự án 2026-12-21** (PR #193, bình luận 7916548559; ghi ở fix11 theo bản PM chuyển, chỉ sao chép,
-    không thêm phạm vi). Mở WP "ưu tiên primitive" nếu một trong ba: (1) số mức ngân sách có primitive bị bỏ thêm (kể
-    cả `main` `Ok` → HEAD `Err(Budget)`) > 1 % số mức đã đăng ký của **bất kỳ** cảnh; (2) tổng số mức hồi quy > 10 %
-    tổng số mức lợi ích (lợi ích = 0 mà có hồi quy thì mở WP); (3) ứng dụng thật có hồi quy tái hiện được. Ghim
-    **trước f0** tập cảnh và khoảng/mức ngân sách; cặp (cảnh, mức) duy nhất; báo tử/mẫu tuyệt đối R/B/N; không trộn
-    lợi ích hiệu ứng với giữ primitive; không đổi thước sau khi đo. Đây chỉ là ngưỡng mở WP, không miễn correctness,
-    hard cap hay golden.
+  - **Đặc tả S-Q10: điều kiện mở WP "ưu tiên primitive trước hiệu ứng trang trí" (QC 3).** Đây là đặc tả **duy nhất**
+    (issue #205 mục 3): nó chép quyết định của chủ dự án 2026-12-21 (PR #193, bình luận 7916548559) và thay đề xuất cũ của
+    kế hoạch (đếm `main` `Ok` → HEAD `Err(Budget)`, đăng ký ở f0). Ngưỡng không đổi so với quyết định.
+    - **Cảnh, ghim ở đây, trước f0** (53 cảnh, mỗi cảnh một lần; `Msaa::Off`, scale 1x, khung 1 của một
+      `OffscreenRenderer` mới): ba ô paint `path_*` #9–#11; 50 ca đầu theo `index` tăng dần của bộ sinh b7
+      (`generate` ở `offscreen/path_tests/random/generator.rs`, `SEED` = `0x5eed_b007_0064_2000` ở
+      `offscreen/path_tests/random.rs:63`, scale 1x) có ít nhất một lớp với `paint` là gradient. Kit in danh sách `index`
+      ở commit đăng ký f0.
+    - **Ngoài tập cảnh** (Q-F12): hai ca "gradient sát ngân sách" và "bóng sát ngân sách" vẫn bắt buộc ở 6.2 và ở test
+      f3 (`a_kept_gradient_can_drop_a_later_primitive`, `a_kept_shadow_can_drop_a_later_primitive`); `R`/`B`/`N` của hai
+      ca báo riêng, **không** tính vào ngưỡng 1 % hay 10 %.
+    - **S-Q10 không phủ bóng** (bộ sinh b7 không sinh bóng, ba ô `path_*` cũng không): hồi quy do giữ bóng dựa vào ca
+      bóng của 6.2 (và test f3) và điều kiện mở (3).
+    - **Mức ngân sách, ghim ở đây, trước f0**: `H + ⌊k·D/127⌋`, `k` = 0..127, bỏ mức trùng. `H` = phần giữ, `D` = byte
+      instance để `main` vẽ đủ cảnh (gồm hiệu ứng), cả hai đọc ở cây B, tất định; cùng giá trị ngân sách ở hai cây. Kit ghi `H`, `D`,
+      danh sách mức vào commit đăng ký trước lượt quét đầu tiên; ghim lại cây B (6.2) thì chỉ tính lại `H`, `D` theo cùng
+      công thức.
+    - **Đơn vị đếm**: cặp (cảnh, mức) duy nhất. `N` = số mức duy nhất của cảnh.
+    - **Hồi quy `R`**: mức có ít nhất một primitive mà HEAD bỏ còn `main` vẽ, **kể cả khi cả hai cây cùng `Err(Budget)`**
+      (gồm `main` `Ok` → HEAD `Err(Budget)`). **Lợi ích `B`**: đối xứng, mức có ít nhất một primitive mà `main` bỏ còn HEAD
+      vẽ. Một mức có cả hai thì tính vào **cả** `R` lẫn `B`; không bù trừ trong mức, trong cảnh hay giữa các cảnh.
+    - **Hiệu ứng không tính** vào `R` hay `B` (gradient lùi về màu đặc, bóng bị bỏ): báo riêng bằng `effects_skipped`.
+    - **So theo từng primitive, không so tổng** (tổng bằng nhau vẫn có thể là hai primitive khác nhau). Không cần móc: phép
+      nhận chỗ đi theo thứ tự vẽ và không rút lại quyết định cũ, nên kết cục của primitive `i` là hiệu của
+      `paths_dropped` + `rects_dropped` + `glyphs_dropped` + `texts_skipped` + `viewports_skipped` giữa lượt vẽ
+      tiền tố `i` primitive và tiền tố `i − 1`, cùng mức, bộ vẽ mới. Tự kiểm: tổng các hiệu phải bằng bộ đếm của list đầy đủ;
+      lệch thì dừng, báo PM.
+    - **Mở WP nếu một trong ba**: (1) có cảnh mà `R > 1 %` của `N` cảnh đó; (2) tổng `R` > 10 % tổng `B` của mọi cảnh (tổng
+      `B` = 0 mà có hồi quy thì mở); (3) ứng dụng thật có hồi quy tái hiện được.
+    - **Báo**: tử và mẫu tuyệt đối `R`/`B`/`N` từng cảnh và tổng, kèm số mức vừa `R` vừa `B`. Không đổi thước sau khi đo. Quét
+      một lượt ở f7, kết quả ghi mục 9; chạm ngưỡng thì PM báo chủ dự án, không tự sửa trong WP này. Đây chỉ là
+      ngưỡng mở WP, không miễn correctness, hard cap hay golden.
+    - **Dự báo của mô hình** (A.7, chưa phải số đo): "gradient sát ngân sách" `R` = 12, `B` = 16, `N` = 128; "bóng sát ngân
+      sách" `R` = 10, `B` = 18, `N` = 128. Hai cảnh này được dựng để chạm hệ quả I-F10 (d), nên nằm ngoài tập cảnh (Q-F12).
+- **Q-F12** (mở 2026-12-22, issue #205 mục 3; **đã quyết 2026-12-24**: Opus quyết theo ủy quyền của chủ dự án) **Bỏ hai
+  ca "sát ngân sách" khỏi S-Q10 trước f0** (55 → 53 cảnh). Lý do: theo dự báo trên, hai ca vượt ngưỡng 1 % ngay từ thiết
+  kế (9,4 % và 7,8 % số mức), nên S-Q10 sẽ đòi mở WP "ưu tiên primitive" bất kể 53 cảnh còn lại; bỏ chúng thì ngưỡng
+  mới phân biệt được cảnh thường với ca dựng sẵn. Hai ca vẫn bắt buộc ở 6.2 và test f3, `R`/`B`/`N` báo riêng, không tính
+  vào ngưỡng; ngưỡng 1 % và 10 % giữ nguyên. Hệ quả: S-Q10 không phủ bóng, hồi quy bóng dựa vào 6.2 và điều kiện mở (3).
 - **Duyệt hướng fix8 và điều kiện chặn của f4** (chủ dự án 2026-12-21, cùng bình luận 7916548559; ghi ở fix11, chỉ sao
   chép). Duyệt hướng fix8: lượt `Path` logic thực sự vẽ (không dùng độ dài buffer chung); pipeline/binding theo
   `PathDraw`; byte vật lý theo buffer. f4 **CHẶN** nếu thiếu: hai test f4 đã ghi; kiểm `Off`/`X4`/`Auto` ở khung trước
@@ -1576,7 +1618,9 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 - **ADR 0015** (chủ dự án 2026-12-21, cùng bình luận; ghi ở fix11, chỉ sao chép): duyệt nguyên tắc: hàng GPU resident
   mesh riêng; trần nội bộ 8 MiB; `CacheKind::Other` chỉ để báo; hard cap tính held + reserved + pending_release đúng
   một lần; thả mục rảnh trước `R`/primitive, không đủ thì streamed; không đợi GPU trên đường cửa sổ. **Cần PR ADR
-  riêng** sửa QĐ-3; chủ dự án review diff trước merge; f4 chưa triển khai trước ADR (khớp "chờ ADR" của Q-F1).
+  riêng** sửa QĐ-3; chủ dự án review diff trước merge; f4 chưa triển khai trước ADR. **Trạng thái 2026-12-22: PR ADR
+  riêng đã merge** (PR #206, `938c9fd`; bảng truy vết ở `changes/ADR-0015-resident-mesh.md`). ADR không còn chặn f4; các
+  điều kiện khác của f4 (mục 5) giữ nguyên.
 
 **PM** (đã quyết 2026-12-20; chủ dự án 2026-12-21: "Giữ quyết định PM Q-F6..9"):
 
@@ -1627,8 +1671,8 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
 | `Queue::on_submitted_work_done` của wgpu 31.0.1: callback gọi khi nào trên native (trong `device.poll(Poll)`, hay cả trong `submit`), có cần `poll` không, và trên WebGPU (mốc `completed` ở cửa sổ, 3.1 mục 2): **chưa xác minh** | native: **f3**, test GPU thật `submitted_work_done_advances_completion` (cổng riêng: `ok` trên home1, lavapipe, WARP); đường cửa sổ: f4 `completion_advances_without_gpu_timing_or_pending_bytes`; WebGPU: chưa kiểm (không chạy trình duyệt, mục 0); không dùng được ⇒ đường lùi đã ghi ở 3.1 |
 | `create_buffer_init` của wgpu 31.0.1 đưa lệnh tải lên vào "pending writes" đi cùng submit kế (lý do `last_submit` của mục mới = `submitted + 1`, 3.1 mục 2); drop buffer có lệnh tải lên chưa submit hay còn bay thì wgpu tự hoãn giải phóng | đầu f4 (đọc mã wgpu 31.0.1 khi có trong registry); cách bảo thủ đúng cả khi sai (byte chỉ tính lâu hơn) |
 | Runner `windows-latest` của job `check` có adapter WARP mà test GPU của crate dùng (job không đặt `MACON_REQUIRE_GPU`, nên thiếu adapter thì test in `SKIPPED`) | PR f3 (cổng riêng); thiếu ⇒ f3 không merge, báo PM |
-| Có cần ADR (mới, hay sửa bảng QĐ-3 của ADR 0015) cho kho GPU thường trú (C-F1) | chủ dự án chưa quyết: **chờ ADR**; f4 chưa triển khai trước đó |
 | Dòng trích từ `offscreen.rs`, `gpu/draw.rs`, `gpu/context.rs`, `docs/SDK.md` sau khi gộp `main` `1f99b1f` (kế hoạch trích theo `2518887`) | đầu mỗi bước chạm các tệp đó |
+| Số dòng `tệp:dòng` còn lại của kế hoạch và mô hình sau khi gộp `main` 2026-12-24 (issue #205 chỉ đối chiếu lại dòng của `attach_memory`, `fit_memory` ở 6.2 và của `Accounting` trong docstring mô hình: `totals` `resource/mod.rs:511`, `fits` `:503`, `gpu_short` `:496`) | đầu mỗi bước chạm các tệp đó |
 | `size_of::<ResidentKey>()` = 72 B (ước: `PathKey` 40 B với đệm, `offset_bits` 16 B, `FrameCoords` 16 B) | f4 (test `size_of`) |
 | Lượt b1 fix1 (R3 của 3.4: 183 lưới, mọi mẫu X4 và tâm, `τ_o` = 0,002) tái dựng được từ mô tả trong `WP-PATH.md:1563-1569` (test gốc không commit) | f5; lệch ⇒ báo PM, R1/R2 vẫn là cổng |
 | Móc `fill_atlas` (`gpu/text_render.rs:326`) gọi được từ test offscreen để ép lần vẽ bị bỏ (I-F12 (c)) | f4 |
@@ -1701,6 +1745,9 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   `shed_scene` `:237-242`); `TargetPool::release_next_idle` `gpu/targets.rs:384-389`; `Accounting::gpu_short`
   `resource/mod.rs:379-382`, `fits` `:386-389`, `totals` `:394-406` (CPU `:404`). Bảng 4.1 (sinh từ `STEPS`), docstring
   của mô hình và các chỗ dẫn trong thân bài đã theo số này; lịch sử (mục 9) giữ nguyên số đã ghi lúc đó.
+- ADR 0015 sửa 15 là nguồn của hợp đồng kho; phần thân bài nói lại chỉ là chi tiết. Đầu f4 PM chốt các câu hỏi mà PR #206
+  để mở (thứ tự thả so với `LayerCache`; `FramePins` hay tập ghim riêng; byte kho vào `ResourceLedger` hay cộng vào
+  `gpu_bytes_held`; bảo trì Q-P16), và `Gpu::texture_budget` phải trừ thêm byte kho.
 - Q-F11 (8.2): nếu chủ dự án đòi ghi hệ quả, thêm vào I-F10 và `RELEASE_NOTES.md` ở f3; không đổi mã.
 
 ## 9. Lịch sử và kết quả
@@ -1926,6 +1973,17 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
   tools/check_user_docs.py` ⇒ OK; `python3 tools/check_boundaries.py` ⇒ OK ⇒ `REMOTE_EXIT=0`. Không chạy clippy,
   `cargo doc`, `cargo test` (không có mã sản phẩm).
 
+- 2026-12-22: issue #205 (năm mục còn lại của review Codex r12), chỉ `changes/WP-PATH-PERF2.md` và `model.py`. Kiểm từng
+  mục bằng mã ở `61bbb0e` (Strix 0.4.0): cả năm đúng. (1) `reserve()` thiếu `pending_instance` ở phía GPU của phép đối chiếu;
+  phép kiểm phạm vi (b-i) cùng hàm cũng thiếu (review chưa nêu). Sửa bằng một `totals()` duy nhất, ca biên và phép kiểm
+  AST (phụ lục A, A.9). Số cũ của A.1–A.8 không đổi; A.9: 43 → 45 ca, thêm sáu ca đối chiếu và ba đột biến. (2) Lịch ghim
+  cây B: B1 sau WP-LAYER b4, trước mã PERF2 (6.2, mục 5). (3) Một đặc tả S-Q10 (8.2), cảnh và mức ngân sách ghim ở đây;
+  A.7 thêm dự báo của hai ca "sát ngân sách", dẫn tới câu hỏi Q-F12. (4) ADR 0015: đã quyết cần ADR, và ADR đã merge
+  (PR #206) sau khi issue được viết, nên ghi trạng thái mới. (5) `attach_memory`, `fit_memory` là `pub(crate)`.
+- 2026-12-24: issue #205, gộp `main` và đối chiếu lại năm mục: `Accounting::totals` không đổi công thức,
+  `attach_memory`/`fit_memory` vẫn `pub(crate)`, ADR 0015 vẫn có hàng kho; `model.py --check` qua. Sửa chỗ lỗi thời:
+  #171 đã merge; b4 (PR #199) đóng chưa merge (#241); số dòng nêu ở bảng "chưa kiểm chứng". f2..f5 không làm.
+
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
 Lệnh (từ gốc repo): `python -X utf8 changes/WP-PATH-PERF2/model.py --check` (`-X utf8` cần trên Windows: bảng mã mặc
@@ -1940,7 +1998,7 @@ review r4 H2 của D2 thành 999.999), số đột biến bị bắt in ở dòn
 (fix8) so bảng 7.4 (giữa hai dấu `bảng sinh A.8`) với các dòng bảng của A.8 trong đầu ra, và tự kiểm bằng đột biến đổi
 chữ số cuối của từng số trong bảng 7.4 (in cùng dòng `số ghim theo hàng`).
 Dòng 15.000–25.000 đoạn là ước lượng về **nghĩa** (phần đếm cặp lấy tỉ lệ theo đoạn), còn phép tính tất định nên số được
-kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
+kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, issue #205):
 
 ```text
 ## A.1 Hoạt động quét A của vùng tô biểu đồ (dọc so ngang) và công u
@@ -2029,6 +2087,8 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 - ngân sách lone_between (1,292 B): hạng main (0,), over_budget 1; hạng fix3 (2,), over_budget 0, lượt fix3 1
 - Q-F10 = A, ca gradient_then_rect (HEAD giữ hiệu ứng từ 188 B, main từ 200 B; HEAD vẽ đủ từ 252 B); mỗi ngân sách: (hạng, over_budget, effects_skipped, rects_dropped, paths_dropped) của main / HEAD: 187 B: ((1, 2), 0, 1, 0, 0) / ((1, 2), 0, 1, 0, 0); 188 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 190 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 199 B: ((1, 2), 0, 1, 0, 0) / ((2, 0), 1, 0, 1, 0); 200 B: ((2, 0), 1, 0, 1, 0) / ((2, 0), 1, 0, 1, 0); 251 B: ((2, 0), 1, 0, 1, 0) / ((2, 0), 1, 0, 1, 0); 252 B: ((2, 0), 1, 0, 1, 0) / ((2, 2), 0, 0, 0, 0)
 - Q-F10 = A, ca shadow_then_rect (HEAD giữ hiệu ứng từ 252 B, main từ 264 B; HEAD vẽ đủ từ 316 B); mỗi ngân sách: (hạng, over_budget, effects_skipped, rects_dropped, paths_dropped) của main / HEAD: 251 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 0, 2, 2), 0, 1, 0, 0); 252 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 254 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 263 B: ((2, 0, 2, 2), 0, 1, 0, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 264 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 315 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 0), 1, 0, 1, 0); 316 B: ((2, 2, 2, 0), 1, 0, 1, 0) / ((2, 2, 2, 2), 0, 0, 0, 0)
+- dự báo S-Q10 (8.2, issue #205), cảnh gradient_then_rect: nhu cầu đủ của main 264 B, N = 128 mức duy nhất, R = 12, B = 16 (vừa R vừa B: 6, không bù trừ); mức main Ok mà HEAD Err(Budget): 6
+- dự báo S-Q10 (8.2, issue #205), cảnh shadow_then_rect: nhu cầu đủ của main 328 B, N = 128 mức duy nhất, R = 10, B = 18 (vừa R vừa B: 5, không bù trừ); mức main Ok mà HEAD Err(Budget): 5
 - 3,000 list ngẫu nhiên (hạt giống 0xBA7C; path cull/rỗng/lỗi/gradient/thường trú, chữ rỗng, hình gradient, bóng, nhóm clip rỗng, lồng; trần buffer paint ngẫu nhiên): ngân sách đủ: cây khác quyết định 0, lệch lượt/lời gọi/byte 0; r3 khác số lượt main 146 (list không trần paint)
 - cùng list, ngân sách ngẫu nhiên (cộng byte thả được theo thang 0/256/1.024 B): 769 list có quyết định khác nhau; khác biệt đầu tiên mà HEAD khắt khe hơn main: 0; theo loại của khác biệt đầu tiên: {'bóng 0→2': 74, 'glyph 0→2': 25, 'hình 0→2': 18, 'hình gradient 0→1': 9, 'hình gradient 0→2': 16, 'hình gradient 1→2': 19, 'path 0→1': 74, 'path 0→2': 475, 'path 1→2': 59}; sau khác biệt đầu tiên có primitive HEAD khắt khe hơn main: 227 list; main không bỏ gì mà HEAD bỏ (offscreen: main `Ok`, HEAD `Err(Budget)`): 2 list, trong đó khác biệt đầu tiên không phải hiệu ứng lùi: 0; chiều ngược (main bỏ, HEAD không bỏ gì: lợi ích Q-F4): 175 list
 - list không khác quyết định: lệch lượt, lời gọi path, byte theo phân loại cuối, byte HEAD > main, hay byte xin ≠ byte ghi, hay vượt ngân sách: 0; nhánh đã chạy: lượt nhiều path 479, hiệu ứng lùi ở main 698, bỏ bóng 874, path bỏ vì trần paint 188, list có thả theo thang khác nhau 76, lưới rỗng được nhận 1,603
@@ -2071,7 +2131,7 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 ## A.9 Trình tự bước của thao tác kho và phép nhận chỗ (4.1; fix10, review r10)
 - use (3 bước: pin → admit → settle): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ pin: vừa, không thả; bỏ admit: vừa, không thả; bỏ settle: vừa, không thả; đổi pin↔admit: ca Codex r10: thang thu hồi B (ngân sách 200 B); đổi admit↔settle: vừa, không thả
 - promote (3 bước: cap → budget → create): 5 ca, thiết kế đúng kỳ vọng 5/5; đột biến bước (ca đỏ đầu tiên): bỏ cap: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; bỏ budget: GPU thiếu 1 B; bỏ create: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi cap↔budget: trần: thu hồi A rồi nâng B; ngân sách chỉ đủ sau thu hồi; đổi budget↔create: GPU thiếu 1 B
-- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 15 ca, thiết kế đúng kỳ vọng 15/15; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
+- admit (6 bước: fits → gpu_short → pool → store → scene → reject): 17 ca, thiết kế đúng kỳ vọng 17/17; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU: không thả gì; bỏ pool: bậc ô rảnh trước kho; bỏ store: bậc kho trước R; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU: không thả gì; đổi pool↔store: bậc ô rảnh trước kho; đổi store↔scene: bậc kho trước R; đổi scene↔reject: bậc R
 - room (5 bước: fits → gpu_short → pool → scene → reject): 8 ca, thiết kế đúng kỳ vọng 8/8; đột biến bước (ca đỏ đầu tiên): bỏ fits: vừa; bỏ gpu_short: chỉ thiếu CPU; bỏ pool: thả một bậc; bỏ scene: bậc R; bỏ reject: thả hết vẫn thiếu (tác dụng phụ); đổi fits↔gpu_short: vừa; đổi gpu_short↔pool: chỉ thiếu CPU; đổi pool↔scene: bậc ô rảnh trước R; đổi scene↔reject: bậc R
 - release (2 bước: unlink → refund): 2 ca, thiết kế đúng kỳ vọng 2/2; đột biến bước (ca đỏ đầu tiên): bỏ unlink: mục GPU đã xong: trả ngay; bỏ refund: mục GPU đã xong: trả ngay; đổi unlink↔refund: mục GPU đã xong: trả ngay
 - reclaim (3 bước: pending → wait → idle): 3 ca, thiết kế đúng kỳ vọng 3/3; đột biến bước (ca đỏ đầu tiên): bỏ pending: không texture chờ: Ok(false), không chờ; bỏ wait: có texture chờ: chờ, Ok(true); bỏ idle: có texture chờ: chờ, Ok(true); đổi pending↔wait: không texture chờ: Ok(false), không chờ; đổi wait↔idle: có texture chờ: chờ, Ok(true)
@@ -2086,8 +2146,11 @@ kiểm đúng bằng. Đầu ra (2026-12-22, `--check`, fix10):
 - đột biến 'cpu_no_pending': ca đỏ đầu tiên admit: CPU: pending_instance 20 B, thiếu 1 B
 - đột biến 'cpu_no_used_here': ca đỏ đầu tiên admit: CPU: used_here 20 B, thiếu 1 B
 - đột biến 'cpu_no_demand': ca đỏ đầu tiên use: CPU thiếu 1 B: không thả gì
+- đột biến 'gpu_no_pending': ca đỏ đầu tiên admit: GPU: pending_instance 20 B, thiếu 1 B
 - vòng đời ca (fix11): lời gọi begin/gán ngân sách ngoài a9_begin_frame: không có; đột biến mã bị phép kiểm tĩnh bắt 4/4; 'budget_after_begin' khi tắt cờ (chỉ hành vi): ca đỏ đầu tiên use: ca Codex r11: ngân sách 135 B < byte giữ: đầu khung thu hồi A (LRU), A không thường trú, thang thu hồi B vẫn thiếu 1 B
-- tổng: 8 thao tác, 26 bước, 43 ca (thiết kế đúng 43); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
+- totals (issue #205): khớp số viết tay 8/8; đọc ngân sách ngoài totals/within: không có; đột biến mã bị phép kiểm tĩnh bắt 5/5
+- đối chiếu với chuỗi kho tắt khi pending_instance 20 B: 6/6 ca đúng kỳ vọng; đột biến (ca đỏ đầu tiên): store_off_no_pending: kho rỗng, thiếu 1 B (20 + 80 > 99); scope_no_pending: A còn bay, thiếu 1 B (179 B): ngoài phạm vi, I-F10 (c); gpu_no_pending: kho rỗng, thiếu 1 B (20 + 80 > 99)
+- tổng: 8 thao tác, 26 bước, 45 ca (thiết kế đúng 45); đột biến bước đỏ 44/44; tên bước của bảng 4.1 khớp phương thức mô hình: có
 - số ghim theo hàng: 73 hàng, 200 trường; đột biến chủ ý (đổi chữ số cuối của từng số trong đúng hàng của nó, bản sao trong bộ nhớ): bắt 200/200; ví dụ review r4 (H2 của D2 thành 999.999): bắt: True; bảng 7.4 (bảng sinh A.8): đổi từng số, bắt 235/235; bảng 4.1 (bảng sinh trình tự bước): bỏ từng hàng bước, đổi chỗ từng cặp hàng kề nhau, bắt 51/51
 MODEL_CHECK=OK
 ```
@@ -2227,3 +2290,12 @@ MODEL_CHECK=OK
   `live` của `Accounting::totals`; sáu ca `admit` mới: `reserved_cpu`, `pending_instance`, `used_here` 20 B, mỗi cái
   biên đủ và thiếu 1 B; đột biến `cpu_no_reserved`, `cpu_no_pending`, `cpu_no_used_here`, `cpu_no_demand` (bỏ một số
   hạng ở phía CPU) đều đỏ.
+  Issue #205 mục 1 (review r12): `StoreModel.reserve` tự cộng ngân sách của chuỗi kho tắt và quên `pending_instance` ở phía
+  GPU, nên báo sai I-F3 (b) ngay cả khi kho rỗng; phép kiểm phạm vi (b-i) cùng hàm thiếu cùng số hạng. Nay `totals()` là
+  phép cộng duy nhất, `within()` là phép so duy nhất với `max_gpu_bytes` cho mọi phép nhận chỗ, phép đối chiếu và bất biến
+  "không cấp phát vượt" (riêng phần giữ: `gpu_over_budget`, như mã Rust). Kiểm: (i) tám hàng số viết tay cho `totals`,
+  bốn hàng đầu là số của test Rust có sẵn trong `resource/mod.rs`; (ii) sáu ca `reserve` và hai ca `admit` với
+  `pending_instance` 20 B, biên đủ và thiếu 1 B, gồm ca Codex r12; (iii) đột biến `store_off_no_pending` (lỗi cũ),
+  `scope_no_pending`, `gpu_no_pending` đều đỏ; (iv) phép kiểm tĩnh trên AST: `budget`, `cpu_budget`, `pending_instance`,
+  `reserved_cpu` chỉ được đọc trong các hàm đó, tự kiểm bằng năm đoạn mã đột biến. Phần ngẫu nhiên và vét cạn của A.6 vẫn
+  chạy với `pending_instance` = 0.

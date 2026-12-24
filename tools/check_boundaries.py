@@ -8,7 +8,7 @@ Sáu kiểm tra:
      module `platform`; các module khác (render, geometry, input, ...) không dùng trực tiếp.
   3. Không có vòng phụ thuộc giữa các module cấp cao của `crates/macon-engine/src` (đồ thị `crate::x`). Vòng đã biết
      nằm trong `CYCLE_ALLOW`, mỗi mục có lý do và hạn; quá hạn hoặc vòng lớn thêm đều là lỗi.
-  4. Kiểu `wgpu`/`winit` không lộ trong chữ ký `pub` của API công khai (kiểm bằng văn bản, xem giới hạn ở `check_public_api`).
+  4. Kiểu `wgpu`/`winit`/`glam` không lộ trong chữ ký `pub` của API công khai (kiểm bằng văn bản, xem giới hạn ở `check_public_api`).
   5. Khoá hướng phụ thuộc của lớp runtime (`LAYER_RULES`): `runtime/` và `headless` không import `platform`, `render`/GPU,
      `winit`, `wgpu`; `platform` và `gpu` phụ thuộc runtime, không ngược lại (xem `check_layers`).
   6. Seam thời gian (ADR 0018 QĐ-2): `std::time::Instant` chỉ được nêu trong `src/time.rs`; mã khác (trừ test) lấy
@@ -206,12 +206,14 @@ def check_module_cycles(src, today=None, allow=None):
 _PUB_DECL = re.compile(
     r"^[ \t]*pub[ \t]+(?:(?:async|const|unsafe)[ \t]+)*(fn|struct|enum|trait|type|const|static|use)[ \t]+(\w+)", re.M
 )
-_EXTERNAL_USE = re.compile(r"\buse\s+(?:wgpu|winit)::([^;]*);")
-_EXTERNAL_PATH = re.compile(r"\b(?:wgpu|winit)::")
+# Crate ngoài mà kiểu của nó không được lộ ở API công khai. `glam`: ADR 0020 QĐ-10 (ma trận là `[[f32; 4]; 4]`).
+_EXTERNAL = "(?:wgpu|winit|glam)"
+_EXTERNAL_USE = re.compile(rf"\buse\s+{_EXTERNAL}::([^;]*);")
+_EXTERNAL_PATH = re.compile(rf"\b{_EXTERNAL}::|\buse\s+{_EXTERNAL}\b")
 
 
 def _external_names(text):
-    """Tên (hoặc bí danh) nhập từ `wgpu`/`winit` bằng `use`: dùng tên trần trong chữ ký vẫn là lộ kiểu."""
+    """Tên (hoặc bí danh) nhập từ `wgpu`/`winit`/`glam` bằng `use`: dùng tên trần trong chữ ký vẫn là lộ kiểu."""
     names = set()
     for m in _EXTERNAL_USE.finditer(text):
         stmt = re.sub(r"\b\w+\s+as\s+(\w+)", r"\1", m.group(1))  # `X as Y` chỉ gắn tên `Y` vào phạm vi
@@ -247,7 +249,7 @@ PUBLIC_REEXPORT_ALLOW = {"platform/android.rs": "pub use winit::platform::androi
 
 
 def check_public_api(src, allow=None):
-    """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::` (hoặc tên đã nhập từ chúng).
+    """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::`/`glam::` (hoặc tên đã nhập từ chúng).
 
     `allow`: danh sách chuỗi `"tệp.rs:tên_mục"` được miễn (kèm lý do ở chỗ gọi). Mặc định không miễn mục nào.
     """
@@ -260,8 +262,8 @@ def check_public_api(src, allow=None):
     reexported = set()
     for m in re.finditer(r"^pub use ([^;]+);", lib_text, re.M):
         reexported |= set(re.findall(r"\b([A-Z]\w*)\b", m.group(1)))
-        if re.search(r"\b(?:wgpu|winit)::", m.group(1)):
-            return [f"lib.rs: `pub use` re-export kiểu wgpu/winit: {m.group(0).strip()}"]
+        if _EXTERNAL_PATH.search(m.group(0)):
+            return [f"lib.rs: `pub use` re-export kiểu wgpu/winit/glam: {m.group(0).strip()}"]
     allow = set(allow or ())
     errors = []
     for path in sorted(src.rglob("*.rs")):
@@ -300,7 +302,7 @@ def check_public_api(src, allow=None):
                 line = text.count("\n", 0, m.start()) + 1
                 errors.append(
                     f"{path.as_posix()}:{line}: API công khai `{kind} {name}` lộ kiểu `{hit.group(0).rstrip(':')}` "
-                    "của wgpu/winit trong chữ ký"
+                    "của wgpu/winit/glam trong chữ ký"
                 )
     return errors
 
