@@ -721,9 +721,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Waker for WinitWaker` (`src/platform/mod.rs:366`): `wake`
   - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:376`): `wake`
   - `GpuHost for WindowHost` (`src/platform/mod.rs:973`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1009`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
-  - `MessageHost for WindowHost` (`src/platform/mod.rs:1045`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1083`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1013`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
+  - `MessageHost for WindowHost` (`src/platform/mod.rs:1049`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1087`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
@@ -854,7 +854,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GpuRecovery` (`src/runtime/gpu_recovery.rs:63`): `lost` L65, `next_attempt` L83, `due` L95, `restored` L110, `failed` L123, `abandon` L143, `nudge` L155, `suspend` L162, `is_suspended` L167, `resume` L173
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:744`): `accept_key` L745, `accept_ime` L749, `key_released` L754, `may_drop_key_text` L761
-  - `LoopState` (`src/runtime/loop_state.rs:90`): `apply` L93, `admit_redraw` L115, `frame_attempted` L131, `frame_refused` L145, `app_released` L173, `set_window_size` L182, `held_until` L202, `take_held_redraw` L207, `has_exited` L214, `is_continuous` L218, `wants_continuous_frame` L222, `set_surface_stalled` L230, `is_hidden` L235, `set_occluded` L241, `set_minimized` L254, `set_suspended` L261, `is_suspended` L268, `memory_pressure` L283, `hidden_wakeup` L296, `alarm_deadline` L306, `sync_hidden` L350
+  - `LoopState` (`src/runtime/loop_state.rs:97`): `apply` L100, `admit_redraw` L122, `frame_attempted` L138, `frame_refused` L156, `app_released` L203, `set_window_size` L212, `surface_renewed` L240, `held_until` L247, `take_held_redraw` L252, `has_exited` L259, `is_continuous` L263, `wants_continuous_frame` L267, `set_surface_stalled` L275, `is_hidden` L280, `set_occluded` L286, `set_minimized` L299, `set_suspended` L306, `is_suspended` L316, `memory_pressure` L331, `hidden_wakeup` L344, `alarm_deadline` L354, `sync_hidden` L398
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
   - `Proxy` (`src/runtime/scheduler.rs:253`): `new` L254, `wake` L333, `request_redraw` L338, `device_lost` L343, `take` L348, `close` L358
@@ -870,7 +870,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:239`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 92
+- Test đơn vị trong module (`#[test]`): 97
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
