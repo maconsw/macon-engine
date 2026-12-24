@@ -6937,7 +6937,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 548
+        "unit": 549
       },
       "used_by": [
         "offscreen",
@@ -14284,7 +14284,7 @@
         {
           "class": "test-only",
           "item": "create_pipeline",
-          "line": 272,
+          "line": 281,
           "module": "gpu",
           "path": "src/gpu/scene3d.rs"
         }
@@ -14447,7 +14447,7 @@
       ]
     }
   ],
-  "src_tests": 1881,
+  "src_tests": 1882,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
