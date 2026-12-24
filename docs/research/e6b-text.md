@@ -13,7 +13,9 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
 ## Giới hạn đã biết (KHÔNG tuyên bố hỗ trợ)
 - **Hướng đoạn tường minh `Ltr`/`Rtl`** chưa hỗ trợ: cosmic-text 0.19 gọi `BidiInfo::new(line, None)`
   nên mức đoạn luôn tự động; không dùng hack LRM/RLM. Cần vá upstream hoặc ADR (spec Q7); PM giữ
-  Auto-only cho E6b tới khi người dùng quyết.
+  Auto-only cho E6b tới khi người dùng quyết. Chữ ký đề xuất: `changes/ISSUE-396.md`.
+- **Canh lề RTL (issue #396):** hướng dò riêng cho từng dòng cứng. Không có `max_width`, cosmic-text canh mỗi
+  dòng RTL theo bề rộng của chính nó; engine dàn lại vị trí theo dòng dài nhất (`rtl_box_width`).
 - **Chưa kiểm:** ảnh golden Devanagari/Thai (chỉ kiểm hình học caret/chọn và số glyph, không kiểm
   hình vẽ có đúng; golden RTL Hebrew/Arabic có từ F2, `tests/text_rtl_golden.rs`, duyệt bằng mắt, chống
   hồi quy chứ không chứng minh đúng chính tả); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.
@@ -38,7 +40,7 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
   chữ dọc, không ruby, không kinsoku đặc thù ngoài quy tắc ngắt dòng UAX #14 của backend (chỉ kiểm
   dấu câu đóng không đứng đầu dòng trên một câu mẫu), không ảnh golden.
 - **Emoji màu (E6b.4), trạng thái từng điểm (review #71):**
-  - COLR v1 và SVG: KHÔNG hỗ trợ (không vẽ). Không thêm trường `color_unsupported` mới: dùng bộ đếm sẵn có `Diagnostics::glyphs_unsupported` (đã ghi trong doc của `resource.rs` và `display_list.rs`).
+  - COLR v1 và SVG: KHÔNG hỗ trợ (không vẽ), trừ glyph COLR v1 có kèm bản ghi v0: vẽ bằng lớp v0. Segoe UI Emoji 1.70 (Windows 11, đọc bảng font 2026-12-24) thuộc loại này, đủ 3487/3487 glyph. Không thêm trường `color_unsupported` mới: dùng bộ đếm sẵn có `Diagnostics::glyphs_unsupported` (đã ghi trong doc của `resource.rs` và `display_list.rs`).
   - Ngân sách GPU khi atlas màu tạo lười (review #71 P1, đã sửa): room instance tính TRƯỚC khi atlas 4 MiB được cấp, nên tổng có thể vượt ngân sách. Tái hiện ĐỎ (`tests/text_color.rs::budget_total`, 1 primitive = emoji + 70.000 chữ W, ngân sách = 32 KiB + 8 MiB + 1 MiB): held 8.388.608, tổng 12.901.440 > ngân sách 9.469.952, trả `Ok`. Sửa trong `text_render.rs::slot`: tạo atlas chỉ khi instance đã dựng + 1 quad + 4 MiB <= room, rồi trừ 4 MiB khỏi room. Sau sửa tổng <= ngân sách ở mọi biến thể (emoji đứng đầu/cuối, slack 0/1 KiB/1 MiB/3 MiB); emoji đứng cuối mà không còn chỗ cho atlas thì emoji bị bỏ và đếm `over_budget`. Số liệu là kế toán engine, không đo VRAM thật.
   - Thứ tự lớp trong MỘT primitive (review #71 P2): glyph mặt nạ luôn vẽ TRƯỚC glyph màu (hai batch). Giới hạn thiết kế, chưa sửa: nếu một glyph mặt nạ và một glyph màu chồng mực trong cùng primitive thì glyph màu luôn nằm trên, bất kể thứ tự trong chuỗi. Không dựng được trường hợp chồng mực tự nhiên với font test (QA độc lập: 14 chuỗi x 3 cỡ, 0 pixel chồng); giữa các primitive thứ tự đúng (`order::` và QA `interleaved_primitives_follow_display_list_order`). Chưa kiểm font/ligature khác.
   - Ngân sách CPU/GPU tách riêng (review #71): room CPU và room GPU tính riêng; atlas màu 4 MiB chỉ trừ vào room GPU. Test `budget_total::colour_atlas_cost_is_not_charged_to_a_small_cpu_budget` (CPU 1 MiB < 4 MiB, GPU đủ: emoji vẫn vẽ; ĐỎ trên mã trước khi tách) và `colour_atlas_is_refused_when_only_the_gpu_budget_lacks_room` (GPU thiếu: bỏ emoji, `over_budget` = 1).
