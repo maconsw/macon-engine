@@ -14318,15 +14318,15 @@
       ]
     },
     {
-      "doc": "Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này.",
+      "doc": "Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-GRAD không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Hình có cạnh dưới 1 px dùng lại `is_thin`, `thin_cover` và `thin_inner_share` (issue #263).",
       "entry_points": [
         {
-          "line": 33,
+          "line": 34,
           "name": "vs_paint",
           "stage": "vertex"
         },
         {
-          "line": 104,
+          "line": 105,
           "name": "fs_paint",
           "stage": "fragment"
         }
@@ -14390,7 +14390,7 @@
           "stage": "vertex"
         },
         {
-          "line": 46,
+          "line": 64,
           "name": "fs_main",
           "stage": "fragment"
         }
@@ -14481,15 +14481,15 @@
       ]
     },
     {
-      "doc": "Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.",
+      "doc": "Bóng giải tích của hình chữ nhật bo góc (WP-SHADOW). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại `CORNERS` và `rounded_box_distance`. WP-SHADOW không đổi `rect.wgsl` và pipeline màu đặc; issue #131 sau đó đổi `fs_main` của `rect.wgsl` (toạ độ từ tâm pixel), không đổi hai mục dùng lại này. Vùng cắt của hình có cạnh dưới 1 px dùng lại `is_thin` và `thin_cover` (issue #263), để khớp độ phủ của chính hình. Thuật toán và ngữ nghĩa: `gpu/shadow.rs`; mô hình CPU cùng phép, cùng thứ tự: `gpu/shadow/model.rs`. Mọi giá trị ở pixel vật lý. Chỉ + - * / sqrt abs min max clamp select: không exp/sin/cos.",
       "entry_points": [
         {
-          "line": 34,
+          "line": 35,
           "name": "vs_shadow",
           "stage": "vertex"
         },
         {
-          "line": 136,
+          "line": 137,
           "name": "fs_shadow",
           "stage": "fragment"
         }
