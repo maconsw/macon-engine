@@ -647,7 +647,7 @@ FLOW_ITEMS = (
     ("`graphics/backdrop_ref.rs`", "tệp thử", "backdrop_ref", "bk1",
      {"bk3": "backdrop_plan_matches_model", "bk6": "backdrop_gpu_in_interval_", "gl1": None, "rf3": None}, {}),
     ("`gpu/backdrop_plan.rs`", "tệp", "gpu/backdrop_plan.rs", "bk3", {"rf3": None}, {}),
-    ("`gpu/backdrop.wgsl`", "tệp", "gpu/backdrop.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
+    ("`gpu/compose.wgsl`", "tệp", "gpu/compose.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
     ("bộ đo của `bk14` (7.2, 7.3)", "bộ đo", None, "bk14", {"gl7": "WP-BACKDROP 7.2, 7.3"}, {}),
     # Kết quả đo/dò của bước đo (review Codex r9): bước dùng phải là hậu duệ của bước đo.
     ("D-1 của `bk0` (chép hộp con có `dst_origin`, đúng byte)", "kết quả đo", "D-1", "bk0", {"bk4": None}, {}),
@@ -3013,7 +3013,7 @@ def doc_spec(r):
         (b, "| Q-K15 |"): ["+" + i(r["sbd4_1080_bhat_per_sample_extra"]) + " B",
                            "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
         (b, "- `size_of::<EffectEntry>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
-        (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
+        (b, "- **WP-GLASS:** `gpu/compose.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
         (b, "9. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
