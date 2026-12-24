@@ -1,5 +1,5 @@
 //! `Blur` của lớp trên GPU (WP-BLUR bl5, `changes/WP-BLUR.md` 3.4–3.7, 5): khoảng 8 bit (G-B2), bất biến dịch và clip, số
-//! pass, ô uniform của nhiều lớp, chia khối.
+//! pass, ô uniform của nhiều lớp, chia khối. `DropShadow` (bl6) ở `shadow_tests`; hai bất biến ở đây chạy cả hai loại.
 //!
 //! Oracle của G-B2 là `graphics::blur_ref` (viết từ văn bản kế hoạch, không gọi mã `gpu/`): nội dung mép nguyên màu đục nên
 //! target nội dung là đúng mã đã cho, chạy bảng P-B với khoảng [`MODEL`] mỗi lần ghi và đọc, ghép lên nền đục. Nền đục cho alpha 255
@@ -9,6 +9,8 @@ use super::*;
 use crate::gpu::{PlanFault, effect_hooks};
 use crate::graphics::blur_ref::{self as br, Bounds, StepPx, Store};
 use crate::graphics::effect::{Blur, DropShadow, Effect};
+
+mod shadow_tests;
 
 /// Cặp màu nội dung / nền (6.1).
 const RED_WHITE: ([u8; 3], [u8; 3]) = ([220, 40, 40], [255; 3]);
@@ -296,6 +298,31 @@ fn blur_identity_threshold_jump() {
     }
 }
 
+/// Lớp có `effects` chứa một hình chữ nhật đặc.
+fn effect_rect(r: Rect, c: [u8; 3], effects: &[Effect]) -> LayerPrimitive {
+    layer(list_of(&[solid(r, color(c))]), 1.0)
+        .with_effects(effects.iter().copied())
+        .expect("chuỗi hợp lệ")
+}
+
+/// Chuỗi của hai bất biến I-B5, I-B8: `Blur` và `DropShadow` (sắc, `d = 1`, `d > 1`, offset lẻ), và chuỗi hai bước.
+fn blurs_and_shadows() -> Vec<Vec<Effect>> {
+    let shadow = |x: f32, y: f32, sigma: f32| {
+        Effect::from(DropShadow::new(Point::new(x, y), sigma, color(RED_WHITE.0)))
+    };
+    let blur = |sigma: f32| Effect::from(Blur::new(sigma));
+    vec![
+        vec![blur(3.0)],
+        vec![blur(12.0)],
+        vec![blur(30.0)],
+        vec![blur(48.0)],
+        vec![shadow(9.5, -6.25, 0.0)],
+        vec![shadow(9.5, -6.25, 4.0)],
+        vec![shadow(-14.0, 11.75, 12.0)],
+        vec![blur(3.0), shadow(20.0, 8.0, 6.0)],
+    ]
+}
+
 /// I-B8: dịch nội dung nguyên pixel thì ảnh dịch đúng bấy nhiêu, từng byte, ở mọi bậc.
 #[test]
 fn blur_translation_invariant_integer() {
@@ -306,12 +333,12 @@ fn blur_translation_invariant_integer() {
     };
     let side = 128u32;
     let size = (side as f32, side as f32);
-    for sigma in [3.0, 12.0, 24.0, 48.0] {
+    for effects in blurs_and_shadows() {
         let mut at = |dx: f32, dy: f32| {
             let r = rect(40.0 + dx, 44.0 + dy, 71.0 + dx, 77.0 + dy);
-            let list = scene([blurred_rect(r, WHITE_BLACK.0, &[sigma])]);
+            let list = scene([effect_rect(r, WHITE_BLACK.0, &effects)]);
             let (image, _) = rig.draw(&list, size, 1.0, color(WHITE_BLACK.1));
-            assert!(rig.r.gpu.layer_counts.effect_passes > 0, "σ {sigma}");
+            assert!(rig.r.gpu.layer_counts.effect_passes > 0, "{effects:?}");
             image
         };
         let base = at(0.0, 0.0);
@@ -322,7 +349,7 @@ fn blur_translation_invariant_integer() {
                     assert_eq!(
                         base.pixel(x, y),
                         moved.pixel(x + dx, y + dy),
-                        "σ {sigma} dịch ({dx}, {dy}) tại ({x}, {y})"
+                        "{effects:?} dịch ({dx}, {dy}) tại ({x}, {y})"
                     );
                 }
             }
@@ -340,11 +367,14 @@ fn blur_clip_cut_matches_unclipped() {
     };
     let size = (128.0, 128.0);
     let (fg, bg) = WHITE_BLACK;
-    for sigma in [4.0, 12.0, 30.0] {
+    for effects in blurs_and_shadows() {
         for r in [rect(37.0, 41.0, 90.0, 83.0), rect(-30.0, 10.0, 5.0, 60.0)] {
-            let content = || scene([blurred_rect(r, fg, &[sigma])]);
+            let content = || scene([effect_rect(r, fg, &effects)]);
             let (whole, _) = rig.draw(&content(), size, 1.0, color(bg));
-            assert!(rig.r.gpu.layer_counts.effect_passes > 0, "σ {sigma} {r:?}");
+            assert!(
+                rig.r.gpu.layer_counts.effect_passes > 0,
+                "{effects:?} {r:?}"
+            );
             for clip in [[50, 50, 70, 99], [6, 3, 33, 40], [91, 0, 128, 128]] {
                 let [x0, y0, x1, y1] = clip;
                 let mut list = DisplayList::new();
@@ -359,7 +389,11 @@ fn blur_clip_cut_matches_unclipped() {
                         } else {
                             opaque(bg)
                         };
-                        assert_eq!(cut.pixel(x, y), want, "σ {sigma} {r:?} {clip:?} ({x}, {y})");
+                        assert_eq!(
+                            cut.pixel(x, y),
+                            want,
+                            "{effects:?} {r:?} {clip:?} ({x}, {y})"
+                        );
                     }
                 }
             }
@@ -532,9 +566,9 @@ fn blur_ladder_follows_the_budget() {
     same(&again, &full, "đủ ngân sách trở lại");
 }
 
-/// Ngoài phạm vi bl5: chuỗi có bóng đổ, và lớp có hình, vẽ như lớp không hiệu ứng.
+/// Lớp có hình chờ mặt nạ của WP-LAYER b5: mọi chuỗi vẽ như lớp không hiệu ứng.
 #[test]
-fn effects_outside_bl5_draw_the_plain_layer() {
+fn shaped_layer_effects_draw_the_plain_layer() {
     let _watchdog = crate::gpu::test_watchdog();
     let _hooks = Hooks::new();
     let Some(mut rig) = Rig::new() else {
@@ -542,18 +576,14 @@ fn effects_outside_bl5_draw_the_plain_layer() {
     };
     let r = rect(16.0, 16.0, 48.0, 48.0);
     let (size, bg) = ((64.0, 64.0), color(WHITE_BLACK.1));
-    let content = || list_of(&[solid(r, color(WHITE_BLACK.0))]);
     let shape = LayerShape::rounded_rect(rect(8.0, 8.0, 40.0, 40.0), 0.0).expect("hình");
-    let shadow = DropShadow::new(Point::new(4.0, 4.0), 3.0, Color::WHITE);
+    let plain = layer(list_of(&[solid(r, color(WHITE_BLACK.0))]), 0.5).with_shape(shape);
+    let (want, _) = rig.draw(&scene([plain.clone()]), size, 1.0, bg);
+    let shadow = Effect::from(DropShadow::new(Point::new(4.0, 4.0), 3.0, Color::WHITE));
     let blur = Effect::from(Blur::new(4.0));
-    for (plain, effects) in [
-        (layer(content(), 0.5), vec![Effect::from(shadow)]),
-        (layer(content(), 0.5), vec![blur, Effect::from(shadow)]),
-        (layer(content(), 0.5).with_shape(shape), vec![blur]),
-    ] {
+    for effects in [vec![blur], vec![shadow], vec![blur, shadow]] {
         let what = format!("{effects:?}");
         let with = plain.clone().with_effects(effects).expect("chuỗi hợp lệ");
-        let (want, _) = rig.draw(&scene([plain]), size, 1.0, bg);
         let (got, work) = rig.draw(&scene([with]), size, 1.0, bg);
         assert_eq!(rig.r.gpu.layer_counts.effect_passes, 0, "{what}");
         assert_eq!(work.passes, 2, "{what}: passes");

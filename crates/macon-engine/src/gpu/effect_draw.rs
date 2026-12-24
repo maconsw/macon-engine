@@ -2,7 +2,7 @@
 //! một `PassWork::Effect`. Danh sách pass: `gpu/effect_passes.rs`; shader: `gpu/effect.wgsl`.
 //!
 //! Chỉ đọc kế hoạch, không biết lớp: `Gpu::encode_plan` gọi cho mọi pass hiệu ứng. Khung thật có pass đó từ bl5, do
-//! `gpu/draw/layer.rs` lập cho lớp không hình chỉ có `Blur`. Mặt nạ hình của bước đầu (3.5) chưa có (WP-LAYER b5).
+//! `gpu/draw/layer.rs` lập cho lớp không hình. Mặt nạ hình của bước đầu (3.5) chưa có (WP-LAYER b5).
 
 use std::num::NonZeroU64;
 use std::sync::atomic::Ordering;

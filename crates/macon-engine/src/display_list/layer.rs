@@ -12,8 +12,7 @@
 //! được lớp và không có đường công khai nào tới một lớp. Xuất lại, đổi các hàm sang `pub` và tài liệu công khai
 //! (`SDK.md`, `RELEASE_NOTES.md`) làm một đợt ở cuối b8, khi mọi tổ hợp ứng dụng dựng được đã vẽ được và có test (3.1).
 //! `Effect`, `with_effects`, `effects()` (WP-BLUR bl3, Q-L3) cũng `pub(crate)`: từ bl5 bộ vẽ đọc danh sách hiệu ứng và vẽ
-//! chuỗi chỉ có `Blur` trên lớp không hình; chuỗi có `DropShadow` và lớp có hình còn vẽ như không hiệu ứng (bl6). Công khai
-//! ở bl9.
+//! chúng trên lớp không hình (`DropShadow` từ bl6); lớp có hình còn vẽ như không hiệu ứng (chờ `L-b5`). Công khai ở bl9.
 
 // Chỉ test dựng lớp (chưa công khai tới b8); bộ vẽ chỉ đọc lớp, nên hàm dựng không có người gọi ngoài test.
 #![cfg_attr(not(test), allow(dead_code))]

@@ -1086,11 +1086,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 242,
+          "line": 241,
           "methods": [
             {
               "class": "production",
-              "line": 243,
+              "line": 242,
               "name": "eq",
               "vis": ""
             }
@@ -2241,7 +2241,7 @@
         "`image` (WP-IMG): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance; pipeline và sampler của ảnh.",
         "`path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).",
         "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
-        "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`). `draw::layer` gọi chúng từ bl5, cho lớp không hình chỉ có `Blur`; `DropShadow` và lớp có hình chờ bl6.",
+        "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`). `draw::layer` gọi chúng từ bl5, cho lớp không hình; lớp có hình chờ mặt nạ của WP-LAYER b5.",
         "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền.",
         "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
         "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
@@ -2814,7 +2814,7 @@
             "`image` (WP-IMG): đặt quad ảnh, kẹp vùng nguồn, toạ độ texel, instance; pipeline và sampler của ảnh.",
             "`path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).",
             "`shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).",
-            "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`). `draw::layer` gọi chúng từ bl5, cho lớp không hình chỉ có `Blur`; `DropShadow` và lớp có hình chờ bl6.",
+            "`effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`). `draw::layer` gọi chúng từ bl5, cho lớp không hình; lớp có hình chờ mặt nạ của WP-LAYER b5.",
             "`backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền.",
             "`text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).",
             "`textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.",
@@ -4188,11 +4188,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 220,
+          "line": 215,
           "methods": [
             {
               "class": "production",
-              "line": 224,
+              "line": 219,
               "name": "add_layer",
               "vis": "pub(super)"
             }
@@ -9600,9 +9600,16 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "`Blur` của lớp trên GPU (WP-BLUR bl5, `changes/WP-BLUR.md` 3.4–3.7, 5): khoảng 8 bit (G-B2), bất biến dịch và clip, số pass, ô uniform của nhiều lớp, chia khối.",
+          "doc": "`Blur` của lớp trên GPU (WP-BLUR bl5, `changes/WP-BLUR.md` 3.4–3.7, 5): khoảng 8 bit (G-B2), bất biến dịch và clip, số pass, ô uniform của nhiều lớp, chia khối. `DropShadow` (bl6) ở `shadow_tests`; hai bất biến ở đây chạy cả hai loại.",
           "doc_items": [],
           "path": "src/offscreen/layer_tests/effect_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "`DropShadow` của lớp không hình trên GPU (WP-BLUR bl6, `changes/WP-BLUR.md` 3.4–3.7, 5): khoảng 8 bit (G-B2) của bóng sắc, bóng mờ ở mọi bậc và chuỗi tới bốn bước, bộ đếm, byte, lùi. Oracle là `graphics::blur_ref` như ở module cha: cả `T`, số pass và byte target cũng tính bằng mô hình, không bằng mã `gpu/`.",
+          "doc_items": [],
+          "path": "src/offscreen/layer_tests/effect_tests/shadow_tests.rs"
         },
         {
           "class": "test-only",
@@ -10081,7 +10088,7 @@
             "tests": 4
           }
         ],
-        "unit": 358
+        "unit": 370
       },
       "used_by": [
         "headless"
@@ -15294,7 +15301,7 @@
       ]
     }
   ],
-  "src_tests": 2078,
+  "src_tests": 2090,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

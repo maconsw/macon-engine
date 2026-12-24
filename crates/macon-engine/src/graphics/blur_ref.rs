@@ -229,7 +229,7 @@ pub(crate) fn ideal_line(src: &[f64], sigma_px: f64) -> Vec<f64> {
 /// Lý tưởng một trục của ảnh bóng dịch `off`: `out(p) = Σ_q g(p − off − q)·src(q) / Σ_q g(p − off − q)`, `q` nguyên
 /// với `|p − off − q| ≤ ⌈6σ⌉`; `off` nguyên cho đúng [`ideal_line`] dịch `off`. Điều kiện trước: σ như
 /// [`assert_kernel_sigma`], `|off| ≤ OFFSET_CLAMP_PX` (nên hai cận của `q` ép kiểu đúng, tầm `2⌈6σ⌉ + 1`).
-fn ideal_shift_line(src: &[f64], sigma_px: f64, off: f64) -> Vec<f64> {
+pub(crate) fn ideal_shift_line(src: &[f64], sigma_px: f64, off: f64) -> Vec<f64> {
     assert_kernel_sigma(sigma_px);
     assert!(
         off.abs() <= f64::from(OFFSET_CLAMP_PX),

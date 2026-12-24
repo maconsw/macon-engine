@@ -27,11 +27,11 @@
 //! `TextSystem`) của lần phát lại không cộng (3.6 (iv)); trạng thái và công thật (cache, atlas, công tessellation,
 //! shaping) giữ. Cull sau dựng (L6) hoàn trả số stop của khung.
 //!
-//! # Hiệu ứng (WP-BLUR bl5, `changes/WP-BLUR.md` 3.4–3.6)
-//! Lớp không hình chỉ có `Blur`: nội dung dựng vào target `T` (`effect_plan::effect_target` của hộp mà D-L trả, neo lưới ở
-//! `effect_anchor`), cắt theo `SKD_fx`; lần kiểm cuối chọn bậc bằng thang H-B và cấp target trung gian; pass hiệu ứng đứng
-//! ngay sau pass nội dung trong kế hoạch khung; cha ghép ảnh cuối, `Out(L) = T ∩ KD`. Chưa vẽ hiệu ứng (lớp vẽ như không
-//! có): chuỗi có `DropShadow`, và lớp có hình (cần mặt nạ của L-b5): bl6.
+//! # Hiệu ứng (WP-BLUR bl5, bl6, `changes/WP-BLUR.md` 3.4–3.6)
+//! Lớp không hình có `Blur`, `DropShadow`: nội dung dựng vào target `T` (`effect_plan::effect_target` của hộp mà D-L trả,
+//! neo lưới ở `effect_anchor`), cắt theo `SKD_fx`; lần kiểm cuối chọn bậc bằng thang H-B và cấp target trung gian; pass
+//! hiệu ứng đứng ngay sau pass nội dung trong kế hoạch khung; cha ghép ảnh cuối, `Out(L) = T ∩ KD`. Lớp có hình vẽ như
+//! không hiệu ứng: phần đó của bl6 cần mặt nạ của L-b5.
 //!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
@@ -51,8 +51,8 @@ use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::effect_passes::NodeEffects;
 use crate::gpu::effect_plan::{
-    EffectChain, EffectLimits, EffectOutcome, StepPx, effect_target, effect_targets,
-    effective_chain, plan_effects, uniform_stride,
+    EffectChain, EffectLimits, EffectOutcome, effect_target, effect_targets, effective_chain,
+    plan_effects, uniform_stride,
 };
 use crate::gpu::instance::write_floats;
 use crate::gpu::layer_bounds::{
@@ -197,15 +197,10 @@ impl LayerEffects {
     }
 }
 
-/// Chuỗi `E*` mà bộ vẽ vẽ được cho `layer`: chỉ `Blur`, lớp không hình (bl5). Ngoài phạm vi đó: rỗng.
+/// Chuỗi `E*` mà bộ vẽ vẽ được cho `layer`: mọi chuỗi, lớp không hình. Lớp có hình cần mặt nạ của `L-b5`: rỗng.
 fn drawn_chain(layer: &LayerPrimitive, shape: LayerShapeBox, scale: f32) -> EffectChain {
-    let chain = effective_chain(layer.effects(), scale);
-    let blur_only = chain
-        .steps
-        .iter()
-        .all(|step| matches!(step, StepPx::Blur { .. }));
-    if blur_only && shape == LayerShapeBox::None {
-        chain
+    if shape == LayerShapeBox::None {
+        effective_chain(layer.effects(), scale)
     } else {
         EffectChain::default()
     }
