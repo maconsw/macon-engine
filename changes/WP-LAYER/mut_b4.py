@@ -375,13 +375,14 @@ MUTATIONS = [
      "            (LayerShapeBox::Other(_) | LayerShapeBox::GridRect(_), Some(shape)) => {"),
 ]
 
-# Test lớp b4 và b5 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), hai test đơn vị của b5
-# (tham số mặt nạ, tạo pipeline lười), và test tích hợp `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache
+# Test lớp b4 và b5 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), test đơn vị của b5
+# (tham số mặt nạ, tạo pipeline lười, gộp lượt, bảng quyết định: M74 không thấy được ở ảnh), và test tích hợp `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache
 # glyph, fix7; tên lọc không khớp test nào của `--lib`).
 # `--no-fail-fast`: binary lib đỏ không chặn binary `budget` (mọi test đỏ đều được ghi).
 TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--test", "budget", "--locked", "--no-fail-fast", "--",
         "offscreen::layer_tests", "glyph_cache_cap_without_layers", "shape_mask_of_a_layer_shape",
-        "only_shaped_layers_create_the_mask_pipeline"]
+        "only_shaped_layers_create_the_mask_pipeline", "viewports_are_never_merged_into_one_batch",
+        "layer_decision_table_exhaustive"]
 
 # Giây tối đa cho MỘT lần chạy cargo (biên dịch + test).
 TIMEOUT_S = float(os.environ.get("MUT_TIMEOUT_S", "1800"))

@@ -232,7 +232,8 @@ fn layer_shape_grid_rect_is_a_clip() {
     }
 }
 
-/// Nội dung lớn hơn hình (3.6, D-L L7): target đúng hộp hình, không dựng lại. PL-24, PL-40 làm nó dựng lại.
+/// Nội dung lớn hơn hình (3.6, D-L L7): target đúng hộp hình, không dựng lại. Scissor của nội dung đã giao
+/// hộp hình nên mực luôn nằm trong `S`: PL-24 không thấy được ở đây, `layer_decision_table_exhaustive` bắt nó.
 #[test]
 fn layer_content_larger_than_shape() {
     let _watchdog = crate::gpu::test_watchdog();
