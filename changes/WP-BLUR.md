@@ -1608,6 +1608,17 @@ bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đ�
 `check_chain` theo thẻ, vì `Effect` chưa có hai biến thể đó (WP-BACKDROP, WP-REFRACT). Còn lại: công khai API (bl9); hàng
 X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần chủ dự án.
 
+### 11.5 Bước nào làm được trước `L-b4`, bước nào bị chặn (kiểm 2026-12-24)
+
+| Bước | Trạng thái | Chặn bởi |
+|---|---|---|
+| bl0 | Chưa đo đủ | Gốc A/B cảnh lớp cần `L-b4` |
+| bl1, bl2, bl3, bl4 | **Xong** (11.1–11.3) | |
+| bl5, bl6 | Mã GPU đã viết trên nhánh `feat/wp-blur-bl5-next` (11.4), dựng trên bản `L-b4` cũ | `L-b4`; bl6 thêm `L-b5`. Cần đặt lại trên bản `L-b4` được merge |
+| bl7..bl14 | Chưa làm | Bước trước và các bước `L-b*` ở bảng mục 5 |
+
+WP-BLUR không còn phần thuần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
+
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 
 Python 3.10.11, numpy 2.2.6 (chỉ A.4, A.5). Mỗi script chạy trong một thư mục tạm, lệnh
