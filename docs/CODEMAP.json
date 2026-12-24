@@ -1128,7 +1128,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 4
+            "tests": 6
           },
           {
             "file": "tests/budget_total.rs",
@@ -1138,7 +1138,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 12
+            "tests": 13
           },
           {
             "file": "tests/hardening_repro.rs",
@@ -1550,7 +1550,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 4
+            "tests": 6
           },
           {
             "file": "tests/budget_total.rs",
@@ -1560,7 +1560,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 12
+            "tests": 13
           },
           {
             "file": "tests/font_resolution.rs",
@@ -6913,7 +6913,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 550
+        "unit": 552
       },
       "used_by": [
         "offscreen",
@@ -7883,7 +7883,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 12
+            "tests": 13
           },
           {
             "file": "tests/image.rs",
@@ -7911,7 +7911,7 @@
             "tests": 5
           }
         ],
-        "unit": 356
+        "unit": 357
       },
       "used_by": [
         "damage",
@@ -9271,7 +9271,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 12
+            "tests": 13
           },
           {
             "file": "tests/hardening_repro.rs",
@@ -9329,7 +9329,7 @@
             "tests": 4
           }
         ],
-        "unit": 285
+        "unit": 288
       },
       "used_by": [
         "headless"
@@ -11352,7 +11352,7 @@
           {
             "file": "tests/budget_slots.rs",
             "match": "import",
-            "tests": 4
+            "tests": 6
           },
           {
             "file": "tests/budget_total.rs",
@@ -13551,7 +13551,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 12
+            "tests": 13
           },
           {
             "file": "tests/font_resolution.rs",
@@ -14440,7 +14440,7 @@
       ]
     }
   ],
-  "src_tests": 1878,
+  "src_tests": 1884,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

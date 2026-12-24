@@ -10,7 +10,7 @@
 //! `test_watchdog` ở dòng đầu.
 
 use super::*;
-use crate::display_list::{RectPrimitive, TextPrimitive, ViewportPrimitive};
+use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
 use crate::gpu::AdmitItem;
 use crate::gpu::admit_log::{self, Log, Step};
@@ -1909,6 +1909,51 @@ fn retained_copy_cost() {
                 pct(t, 0.99),
                 pct(e, 0.5)
             );
+        }
+    }
+}
+
+/// Viewport ra, vào và thò một phần khỏi vùng clip: damage chỉ gồm hộp nhìn thấy cũ và mới (0 khi nó đi trong chỗ
+/// khuất), và ảnh của bộ vẽ có `R` bằng ảnh vẽ thẳng.
+#[test]
+fn viewport_moving_in_and_out_of_view_damages_only_its_visible_box() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    on.set_profile_level(ProfileLevel::Counters);
+    let size = Size::new(100.0, 100.0);
+    let scene = |x: f32| {
+        let mut content = DisplayList::new();
+        content.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(x, 10.0), Size::new(30.0, 20.0)),
+            Color::rgb(1.0, 0.0, 0.0),
+            DisplayList::new(),
+        ));
+        let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(50.0, 50.0)));
+        let mut list = DisplayList::new();
+        list.push_clip(ClipGroup::new(shape, content).expect("clip"));
+        list
+    };
+    // Hộp viewport 30x20 nới 1 px mỗi phía là 32x22, rồi cắt theo clip 50x50.
+    for (step, x, damage) in [
+        ("đầu", 10.0, None),
+        ("ra ngoài clip", 60.0, Some(32 * 22)),
+        ("đi trong chỗ khuất", 70.0, Some(0)),
+        ("vào lại", 10.0, Some(32 * 22)),
+        // [9, 41) ∪ [39, 50) = [9, 50).
+        ("thò một phần", 40.0, Some(41 * 22)),
+        ("ra ngoài đích", 200.0, Some(11 * 22)),
+        ("vào từ ngoài đích", 10.0, Some(32 * 22)),
+    ] {
+        let list = scene(x);
+        let a = on.render(&list, size, 1.0, Color::BLACK, None).expect(step);
+        let b = off
+            .render(&list, size, 1.0, Color::BLACK, None)
+            .expect(step);
+        same(&a, &b, step);
+        if let Some(damage) = damage {
+            assert_eq!(on.last_frame_stats().damage_px, damage, "{step}");
         }
     }
 }

@@ -577,6 +577,13 @@ fn pixel_grid(r: Rect, scale: f32) -> ([f64; 2], [f64; 2]) {
     (start, size)
 }
 
+/// Cỡ của [`pixel_grid`] bỏ sai số `f32` như engine (issue #240).
+#[test]
+fn pixel_grid_ignores_f32_error_above_an_integer() {
+    let r = Rect::new(Point::new(0.0, 0.0), crate::geometry::Size::new(25.0, 10.0));
+    assert_eq!(pixel_grid(r, 1.2), ([0.0, 0.0], [30.0, 12.0]));
+}
+
 /// So mọi pixel của `output` (một ảnh `image` ở `area`, trong `clip` nếu có) với tham chiếu; panic ở pixel đầu tiên lệch.
 /// Trả số pixel đã so và số pixel bỏ qua vì gần ngưỡng của `Nearest`.
 fn compare_with_reference(

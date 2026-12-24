@@ -6,6 +6,7 @@
 //! dò scissor 4 mẫu của chính device của bộ vẽ bằng phép dò dùng chung (`gpu::msaa_probe_tests::scissor_probe`) và bỏ
 //! qua phần 4 mẫu theo đúng quy tắc 3.9 (`SKIPPED-CAPABILITY: msaa-scissor-leak`).
 
+use super::msaa_random_tests::length_px;
 use super::*;
 use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
@@ -800,15 +801,15 @@ pub(super) const CLIPS: [Rect; 5] = [
     Rect::new(Point::new(77.3, 51.7), Size::new(3.0, 3.0)),
 ];
 
-/// Vùng pixel của clip `r`: gốc làm tròn, cỡ `ceil` (quy tắc của `tests/clip.rs`), cắt theo đích.
+/// Vùng pixel của clip `r`: gốc làm tròn, cỡ [`length_px`] (quy tắc của `tests/clip.rs`), cắt theo đích.
 pub(super) fn clip_pixels(r: Rect, scale: f32, (width, height): (u32, u32)) -> PixelRect {
     let x = (r.origin.x * scale).round() as u32;
     let y = (r.origin.y * scale).round() as u32;
     PixelRect::new(
         x,
         y,
-        ((r.size.width * scale).ceil() as u32).min(width - x),
-        ((r.size.height * scale).ceil() as u32).min(height - y),
+        (length_px(r.size.width, scale) as u32).min(width - x),
+        (length_px(r.size.height, scale) as u32).min(height - y),
     )
 }
 
@@ -923,4 +924,15 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
         Verdict::KnownLeak => assert!(leak.top_row > 0 && leak.left_column > 0, "{leak:?}"),
         Verdict::Other(detail) => panic!("scissor 4 mẫu lệch kiểu lạ: {detail}"),
     }
+}
+
+/// Cỡ của [`clip_pixels`] bỏ sai số `f32` như engine (issue #240).
+#[test]
+fn clip_pixels_ignores_f32_error_above_an_integer() {
+    let got = clip_pixels(
+        Rect::new(Point::new(0.0, 0.0), Size::new(25.0, 10.0)),
+        1.2,
+        (100, 100),
+    );
+    assert_eq!(got, PixelRect::new(0, 0, 30, 12));
 }

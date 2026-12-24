@@ -107,3 +107,10 @@ fn clip_golden_spot_checks_do_not_depend_on_the_stored_files() {
     let [r, g, b] = px(83, 67);
     assert!(r > 238 && g < 225 && b < 225, "({r}, {g}, {b})");
 }
+
+/// `25 · 1,2` là 30 pixel dù tích `f32` là 30,000002: mô hình dùng cùng quy tắc làm tròn cỡ với engine (issue #240).
+#[test]
+fn rect_clip_ignores_f32_error_above_an_integer() {
+    let (pixels, _) = Clip::Rect([0.0, 0.0, 25.0, 10.0]).at_scale(1.2);
+    assert_eq!(pixels, [0, 0, 30, 12]);
+}

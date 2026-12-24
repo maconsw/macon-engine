@@ -483,6 +483,13 @@ class WriteAndCheckNotes(unittest.TestCase):
         self.assertIn("xác nhận tệp trong commit: dùng checkout sạch", out)
         self.assertNotIn("đã commit với bản sinh lại", out)
 
+    def test_cli_help_prints_on_a_cp1252_console(self):
+        # Console Windows mặc định là cp1252; ép mã hoá đó để test đỏ được cả trên Linux (issue #345).
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, env=env, timeout=CLI_TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertIn("so hai tệp TRÊN ĐĨA", " ".join(r.stdout.decode("utf-8").split()))
+
     def test_claude_md_says_check_confirms_disk_content(self):
         text = " ".join((REPO / "CLAUDE.md").read_text(encoding="utf-8").split())
         self.assertIn("`--check` xác nhận nội dung trên đĩa; dùng checkout sạch khi cần xác nhận hai tệp trong commit", text)
