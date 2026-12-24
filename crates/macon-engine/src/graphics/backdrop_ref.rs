@@ -1,6 +1,16 @@
 //! Tham chiếu CPU của `Backdrop` (WP-BACKDROP 6.2; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ
 //! **văn bản** kế hoạch (3.3–3.8) và ADR 0019. Phần mờ và target nội dung dùng lại `blur_ref`.
 //!
+//! # (a)–(c) Ảnh
+//! Nền là ảnh mã 8 bit của target gốc ([`Root`]), đọc qua [`read_rule`].
+//! - **(a) Lý tưởng** ([`ideal_blurred`]): Gaussian rời rạc cắt `6σ` ở độ phân giải đầy đủ.
+//! - **(b) Thuật toán** ([`blurred`], [`composite`] với [`Store::Exact`]): bảng P-K bằng `f64`, làm tròn một lần ở lần
+//!   ghi cuối.
+//! - **(c) Khoảng** (cùng hai hàm với [`Store::Quantize`]): mỗi lần ghi target 8 bit sinh hai cận; lọc màu và công thức
+//!   ghép tính bằng số học khoảng. Mặt nạ coi là chính xác.
+//!
+//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`.
+//!
 //! # (d) Kế hoạch
 //! [`composite_box`], [`capture`], [`read_rule`], [`level`], [`ranks`], [`plan`]. Thang H-K viết theo thủ tục
 //! **liệt kê**: lập danh sách mọi tổ hợp (backdrop chạy hay lùi, số bước nội dung bỏ, nấc) theo thứ tự ưu tiên rồi lấy
@@ -9,7 +19,309 @@
 //! Tham chiếu và mã sản phẩm của bước này cùng một người viết (kế hoạch 5.2 muốn hai người), nên ca số cố định của kế
 //! hoạch được ghim riêng ở test của hai phía.
 
-use super::blur_ref::{self, Demand, IRect, StepPx};
+use super::blur_ref::{self, Bounds, Demand, IRect, Plane, Rgba, StepPx, Store};
+use super::glass_ref::{self, Glass};
+use super::layer_ref::{self, Code, Lin, RoundedBox, TRANSPARENT};
+
+#[cfg(test)]
+mod tests;
+
+// ---------------------------------------------------------------- (a)–(c): ảnh
+
+/// Gốc backdrop: nền đã vẽ xong trước lớp, trên target `T_P`.
+#[derive(Clone, Debug)]
+pub(crate) struct Root {
+    /// `G_P`.
+    pub(crate) region: IRect,
+    /// `T_P`.
+    pub(crate) target: IRect,
+    /// Mã đã lưu, hàng trước, cỡ `T_P`. Bản chép `B̂` chép mã nên không có sai số riêng.
+    pub(crate) codes: Vec<Code>,
+}
+
+impl Root {
+    /// Mã tại pixel khung `q` theo [`read_rule`].
+    fn code(&self, q: [i64; 2]) -> Code {
+        read_rule(q, &self.region, &self.target).map_or(TRANSPARENT, |[x, y]| {
+            self.codes[(y * self.target.width() + x) as usize]
+        })
+    }
+}
+
+/// Ảnh `region` của gốc, đọc qua [`read_rule`].
+fn read_image(root: &Root, region: &IRect) -> Rgba {
+    let (w, h) = (region.width() as usize, region.height() as usize);
+    let texels: Vec<Lin> = (region.y0..region.y1)
+        .flat_map(|y| (region.x0..region.x1).map(move |x| [x, y]))
+        .map(|q| layer_ref::load(root.code(q)))
+        .collect();
+    [0, 1, 2, 3].map(|c| Plane::new(w, h, texels.iter().map(|t| t[c]).collect()))
+}
+
+/// Chập một trục với `weights` (độ dài lẻ), ngoài target là 0.
+fn conv(line: &[f64], weights: &[f64]) -> Vec<f64> {
+    let half = weights.len() / 2;
+    let mut out = vec![0.0; line.len()];
+    for (i, o) in out.iter_mut().enumerate() {
+        for (j, w) in weights.iter().enumerate() {
+            if let Some(v) = (i + j).checked_sub(half).and_then(|at| line.get(at)) {
+                *o += w * v;
+            }
+        }
+    }
+    out
+}
+
+/// Trung bình từng nhóm `d` texel.
+fn shrink(line: &[f64], d: usize) -> Vec<f64> {
+    line.chunks(d)
+        .map(|c| c.iter().sum::<f64>() / d as f64)
+        .collect()
+}
+
+/// Song tuyến một trục của ảnh mức `d` tại các pixel `from..to` (tính từ gốc vùng thu): `u = (p + 0,5)/d − 0,5`.
+fn enlarge(line: &[f64], d: i64, from: i64, to: i64) -> Vec<f64> {
+    let texel = |i: i64| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| line.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    (from..to)
+        .map(|p| {
+            let u = (p as f64 + 0.5) / d as f64 - 0.5;
+            let i = u.floor();
+            let t = u - i;
+            (1.0 - t) * texel(i as i64) + t * texel(i as i64 + 1)
+        })
+        .collect()
+}
+
+/// Ghi một ảnh vào target theo `store`: thuật toán giữ nguyên, khoảng làm tròn hai phía.
+fn write(b: Bounds, store: Store) -> Bounds {
+    let Store::Quantize { eps } = store else {
+        return b;
+    };
+    let side = |img: &Rgba, upper: bool| {
+        [0, 1, 2, 3].map(|c| {
+            img[c].map(|v| {
+                let (lo, hi) = layer_ref::round_options(to_code(v, c), eps);
+                from_code(if upper { hi } else { lo }, c)
+            })
+        })
+    };
+    Bounds {
+        lo: side(&b.lo, false),
+        hi: side(&b.hi, true),
+    }
+}
+
+/// Giá trị trước làm tròn của kênh `c` trong target `*Srgb`.
+fn to_code(v: f64, c: usize) -> f64 {
+    255.0
+        * if c == 3 {
+            v.clamp(0.0, 1.0)
+        } else {
+            layer_ref::encode(v)
+        }
+}
+
+/// Ngược của [`to_code`] cho một mã đã lưu.
+fn from_code(code: u8, c: usize) -> f64 {
+    let v = f64::from(code) / 255.0;
+    if c == 3 { v } else { layer_ref::decode(v) }
+}
+
+/// Nền đã mờ `N₀` trên hộp ghép `shape` ở bậc `d` (bảng P-K): `σ < 0,25` là chính nền; `d = 1` là `H`, `V`; `d > 1` là
+/// `Down`, `H`, `V` rồi song tuyến ngay trong lệnh ghép (không có lần ghi nào sau phép phóng). (b) với
+/// [`Store::Exact`], (c) với [`Store::Quantize`].
+pub(crate) fn blurred(root: &Root, shape: &IRect, sigma: f64, d: u32, store: Store) -> Bounds {
+    if sigma < blur_ref::SIGMA_IDENTITY_PX {
+        return Bounds::exact(read_image(root, shape));
+    }
+    let a = capture(shape, sigma);
+    let weights = blur_ref::kernel(sigma / f64::from(d), blur_ref::CUT_SIGMAS);
+    let pass = |b: &Bounds, f: &dyn Fn(&Plane) -> Plane| {
+        let apply = |img: &Rgba| [0, 1, 2, 3].map(|c| f(&img[c]));
+        write(
+            Bounds {
+                lo: apply(&b.lo),
+                hi: apply(&b.hi),
+            },
+            store,
+        )
+    };
+    let mut img = Bounds::exact(read_image(root, &a));
+    if d > 1 {
+        img = pass(&img, &|p| {
+            p.rows(|r| shrink(r, d as usize))
+                .cols(|c| shrink(c, d as usize))
+        });
+    }
+    img = pass(&img, &|p| p.rows(|r| conv(r, &weights)));
+    img = pass(&img, &|p| p.cols(|c| conv(c, &weights)));
+    // `d = 1`: `u = p` nên phép phóng là cắt hộp `Ŝ` ra khỏi `A`.
+    let crop = |img: &Rgba| {
+        [0, 1, 2, 3].map(|c| {
+            img[c]
+                .rows(|r| enlarge(r, i64::from(d), shape.x0 - a.x0, shape.x1 - a.x0))
+                .cols(|r| enlarge(r, i64::from(d), shape.y0 - a.y0, shape.y1 - a.y0))
+        })
+    };
+    Bounds {
+        lo: crop(&img.lo),
+        hi: crop(&img.hi),
+    }
+}
+
+/// Lý tưởng (a): Gaussian rời rạc cắt `6σ` ở độ phân giải đầy đủ trên mặt phẳng `read_P` vô hạn.
+///
+/// Đọc kẹp nghĩa là pixel ngoài `G_P` lặp lại biên, nên trọng số của chúng dồn vào pixel biên: mỗi trục chỉ còn một
+/// tổng trên `G_P`, không cần dựng vùng thu.
+pub(crate) fn ideal_blurred(root: &Root, shape: &IRect, sigma: f64) -> Rgba {
+    if sigma < blur_ref::SIGMA_IDENTITY_PX {
+        return read_image(root, shape);
+    }
+    let kernel = blur_ref::kernel(sigma, blur_ref::IDEAL_CUT_SIGMAS);
+    let half = (kernel.len() / 2) as i64;
+    let gather = |line: &[f64], first: i64, from: i64, to: i64| -> Vec<f64> {
+        let last = line.len() as i64 - 1;
+        (from..to)
+            .map(|p| {
+                (-half..=half)
+                    .zip(&kernel)
+                    .map(|(j, w)| w * line[(p + j - first).clamp(0, last) as usize])
+                    .sum()
+            })
+            .collect()
+    };
+    let g = &root.region;
+    read_image(root, g).map(|p| {
+        p.rows(|r| gather(r, g.x0, shape.x0, shape.x1))
+            .cols(|c| gather(c, g.y0, shape.y0, shape.y1))
+    })
+}
+
+/// Lọc màu của tầng nền (3.6 bước 4, 5): bão hoà và độ sáng gộp một ma trận, rồi `tint`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tone {
+    /// Độ bão hoà.
+    pub(crate) saturation: f64,
+    /// Độ sáng.
+    pub(crate) brightness: f64,
+    /// Màu phủ, tuyến tính premultiplied.
+    pub(crate) tint: Lin,
+}
+
+impl Tone {
+    /// Không đổi màu.
+    pub(crate) const IDENTITY: Self = Self {
+        saturation: 1.0,
+        brightness: 1.0,
+        tint: [0.0; 4],
+    };
+
+    fn glass(&self) -> Glass {
+        Glass {
+            saturation: self.saturation,
+            brightness: self.brightness,
+            tint: self.tint,
+            noise: 0.0,
+            highlight: 0.0,
+        }
+    }
+
+    /// `N` từ `N₀`.
+    pub(crate) fn apply(&self, n0: Lin) -> Lin {
+        layer_ref::over(
+            self.tint,
+            glass_ref::apply_matrix(n0, &glass_ref::glass_matrix(&self.glass())),
+        )
+    }
+
+    /// Khoảng của `N` khi mỗi kênh của `N₀` ở trong `[lo, hi]`, số học khoảng (6.1 G-K2): hệ số âm đổi đầu mút,
+    /// phép chia bỏ nhân alpha lấy thương lớn nhất và nhỏ nhất.
+    pub(crate) fn apply_interval(&self, lo: Lin, hi: Lin) -> (Lin, Lin) {
+        let matrix = glass_ref::glass_matrix(&self.glass());
+        // Alpha có thể bằng 0: thương không bị chặn; số lớn hữu hạn này đã vượt mọi ngưỡng kẹp.
+        let ratio = |x: f64, a: f64| if a > 0.0 { x / a } else { 1e12 };
+        let straight = [0, 1, 2].map(|c| {
+            let least = if hi[3] > 0.0 { lo[c] / hi[3] } else { 0.0 };
+            (least, ratio(hi[c], lo[3]))
+        });
+        let color = |row: usize| {
+            let (mut least, mut most) = (0.0, 0.0);
+            for (k, (a, b)) in matrix[5 * row..5 * row + 3].iter().zip(straight) {
+                least += (k * a).min(k * b);
+                most += (k * a).max(k * b);
+            }
+            (least.clamp(0.0, 1.0) * lo[3], most.clamp(0.0, 1.0) * hi[3])
+        };
+        let [r, g, b] = [0, 1, 2].map(color);
+        (
+            layer_ref::over(self.tint, [r.0, g.0, b.0, lo[3]]),
+            layer_ref::over(self.tint, [r.1, g.1, b.1, hi[3]]),
+        )
+    }
+}
+
+/// Phần của lớp backdrop không phụ thuộc nền.
+pub(crate) struct Pane<'a> {
+    /// `S` (px).
+    pub(crate) shape: RoundedBox,
+    /// Opacity của lớp.
+    pub(crate) opacity: f64,
+    /// Lọc màu.
+    pub(crate) tone: Tone,
+    /// `C'` tại pixel khung, hai cận; đã nhân mặt nạ và qua bộ lọc nội dung.
+    pub(crate) content: &'a dyn Fn([i64; 2]) -> (Lin, Lin),
+}
+
+/// Mã của mọi pixel trong hộp ghép `shape` sau lệnh ghép (3.6 bước 1–7), cận dưới và trên; `n0` từ [`blurred`].
+pub(crate) fn composite(
+    root: &Root,
+    pane: &Pane<'_>,
+    shape: &IRect,
+    n0: &Bounds,
+    store: Store,
+) -> Vec<(Code, Code)> {
+    let mut out = Vec::new();
+    for y in shape.y0..shape.y1 {
+        for x in shape.x0..shape.x1 {
+            let (i, j) = ((x - shape.x0) as usize, (y - shape.y0) as usize);
+            let m = pane.shape.mask([x as f64 + 0.5, y as f64 + 0.5]);
+            let b = layer_ref::load(root.code([x, y]));
+            let (c_lo, c_hi) = (pane.content)([x, y]);
+            let pick = |img: &Rgba| [0, 1, 2, 3].map(|c| img[c].at(i, j));
+            let o = pane.opacity;
+            let (lo, hi, eps) = match store {
+                Store::Exact => {
+                    let v = layer_ref::compose(b, pane.tone.apply(pick(&n0.lo)), m, o, c_lo);
+                    (v, v, 0.0)
+                }
+                Store::Quantize { eps } => {
+                    let (n_lo, n_hi) = pane.tone.apply_interval(pick(&n0.lo), pick(&n0.hi));
+                    // Kênh màu giảm theo `a_C'` nên lấy alpha của cận kia; alpha tăng theo `a_C'`.
+                    let ends = |n: Lin, c: Lin, other: f64| {
+                        let [r, g, bl, _] =
+                            layer_ref::compose(b, n, m, o, [c[0], c[1], c[2], other]);
+                        [r, g, bl, layer_ref::compose(b, n, m, o, c)[3]]
+                    };
+                    (ends(n_lo, c_lo, c_hi[3]), ends(n_hi, c_hi, c_lo[3]), eps)
+                }
+            };
+            let code = |v: Lin, upper: bool| {
+                [0, 1, 2, 3].map(|c| {
+                    let (a, b) = layer_ref::round_options(to_code(v[c], c), eps);
+                    if upper { b } else { a }
+                })
+            };
+            out.push((code(lo, false), code(hi, true)));
+        }
+    }
+    out
+}
 
 // ---------------------------------------------------------------- (d): kế hoạch
 

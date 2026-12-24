@@ -6888,6 +6888,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Test của tham chiếu backdrop (WP-BACKDROP bk1): ca tính tay X19 (a) và A.4, bất biến X19 (b), hàm đọc gốc, cổng G-K1 (thuật toán so lý tưởng), khoảng 8 bit chứa thuật toán, dấu của ảnh (G-K4) và số đo bề rộng khoảng.",
+          "doc_items": [],
+          "path": "src/graphics/backdrop_ref/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Tham chiếu và mô hình CPU của `Blur`/`DropShadow` trên lớp (WP-BLUR `bl1`, `changes/WP-BLUR.md` 6.2; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch (3.3–3.7, phụ lục A), không đọc mã sản phẩm của blur (`gpu/blur_plan.rs` chưa có ở bước này).",
           "doc_items": [],
           "path": "src/graphics/blur_ref.rs"
@@ -7740,7 +7747,7 @@
             "tests": 5
           }
         ],
-        "unit": 338
+        "unit": 348
       },
       "used_by": [
         "damage",
@@ -14148,7 +14155,7 @@
       ]
     }
   ],
-  "src_tests": 1824,
+  "src_tests": 1834,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
