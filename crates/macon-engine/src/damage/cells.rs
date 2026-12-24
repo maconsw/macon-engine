@@ -64,7 +64,7 @@ impl CellRecord {
         let by_mesh = self.by_mesh.get_or_insert_with(|| {
             let mut index: HashMap<MeshHandle, Vec<usize>> = HashMap::new();
             for (i, cell) in cells.iter().enumerate().filter(|(_, c)| c.samples > 0) {
-                for object in &cell.scene.objects {
+                for object in cell.scene.objects.iter() {
                     let users = index.entry(object.mesh).or_default();
                     if users.last() != Some(&i) {
                         users.push(i);
@@ -119,24 +119,18 @@ impl CellRecord {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
-
     use super::*;
-    use crate::geometry::{Color, Point, Rect, Size};
-    use crate::graphics::scene3d::{Camera, Light};
+    use crate::geometry::{Point, Rect, Size};
+    use crate::graphics::scene3d::{Camera3d, Light3d};
 
     fn record(cells: &[(PixelBox, u32)]) -> CellRecord {
-        let scene = Arc::new(Scene3dPrimitive {
-            rect: Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)),
-            background: Color::BLACK,
-            camera: Camera::look_at(Vec3::Z, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 10.0).unwrap(),
-            light: Light {
-                to_light: Vec3::Y,
-                diffuse: 0.5,
-                ambient: 0.5,
-            },
-            objects: Vec::new(),
-        });
+        let (eye, up) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+        let scene = Arc::new(Scene3dPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)),
+            Camera3d::new(eye, [0.0; 3], up, 0.8, 0.1, 10.0).unwrap(),
+            Light3d::new(up, 0.5, 0.5),
+            [],
+        ));
         let mut record = CellRecord::default();
         for &(area, samples) in cells {
             let cell = record.insert(&scene, area);

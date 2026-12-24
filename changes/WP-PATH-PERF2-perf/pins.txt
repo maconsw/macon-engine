@@ -1,0 +1,8 @@
+# Cây B của WP-PATH-PERF2 ("Lịch ghim cây B", mục 6.2 của changes/WP-PATH-PERF2.md). Dùng chung cho hai kit
+# WP-PATH-PERF2-perf và WP-PATH-PERF2-ab. Dòng `<tên> <SHA đầy đủ | ->`; `-` là chưa ghim.
+# B0: `main` lúc đăng ký f0, chỉ cho lượt thử kit (A = B = B0).
+# LAYER_B4: commit merge của WP-LAYER b4. B1: commit của `main` chứa LAYER_B4, chưa chứa mã f2..f5.
+# Ghim B1 bằng một commit riêng chỉ đổi hai dòng cuối.
+B0 462247946a7e37c000297d399b9f3e524daa783d
+LAYER_B4 -
+B1 -

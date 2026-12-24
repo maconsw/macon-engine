@@ -2,8 +2,8 @@
 //! chính kho (`ResourceKind::AppMesh`). Cùng hợp đồng với kho texture (`textures`), trừ các điểm sau:
 //!
 //! - Lưới bất biến: không có cập nhật, không có hàng báo cáo; chỉ huỷ mới sinh damage. Trạng thái chỉ để đọc.
-//! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên không có trạng thái chờ. Web không đọc
-//!   được scope đồng bộ: trạng thái chờ phải thêm khi 3D chạy ở đó.
+//! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên kho chưa bao giờ tự đặt
+//!   `MeshStatus::Pending`. Web không đọc được scope đồng bộ: khi 3D chạy ở đó, kho phải đặt trạng thái này.
 //! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
 //!
 //! Một kho nằm trong `Gpu` (`Gpu::create_mesh`), dùng chung ngân sách với texture và khung. Mọi thứ chỉ biên dịch trong
@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::error::Error;
-use crate::graphics::scene3d::{INDEX_BYTES, MeshData, MeshHandle, VERTEX_BYTES};
+use crate::graphics::scene3d::{
+    INDEX_BYTES, MeshData, MeshFailure, MeshHandle, MeshStatus, VERTEX_BYTES,
+};
 use crate::resource::ledger::{
     NoPins, ReserveRequest, ResourceId, ResourceKind, ResourceLedger, Retention,
 };
@@ -32,21 +34,6 @@ mod window_tests;
 
 /// Cỡ một lần ghi vào hàng đợi, cũng là byte CPU tạm tối đa của một lần tạo. Chia hết cho 4 (`COPY_BUFFER_ALIGNMENT`).
 const UPLOAD_CHUNK: usize = 1 << 20;
-
-/// Vì sao GPU không nhận lưới.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MeshFailure {
-    OutOfMemory,
-    Validation,
-}
-
-/// Trạng thái của lưới còn sống.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MeshStatus {
-    Ready,
-    /// Không vẽ được; vẫn tính byte tới khi huỷ.
-    Failed(MeshFailure),
-}
 
 /// Phần GPU của một lưới.
 pub(super) struct GpuMesh {
@@ -214,7 +201,7 @@ impl MeshStore {
         } else {
             MeshStatus::Ready
         };
-        Ok(MeshHandle(slot.insert(MeshEntry {
+        Ok(MeshHandle::from_raw(slot.insert(MeshEntry {
             gpu,
             id: held.commit(),
             status,
@@ -226,24 +213,28 @@ impl MeshStore {
         if let Some(message) = self.health.lost_message() {
             return Err(lost(&message));
         }
-        Ok(self.table.get(mesh.0)?.status)
+        Ok(self.table.get(mesh.raw())?.status)
     }
 
-    /// Buffer của `mesh` nếu vẽ được: tay cầm sống, của kho này, GPU đã nhận, device còn.
+    /// Buffer của `mesh` nếu vẽ được: tay cầm sống, của kho này, GPU không từ chối, device còn.
+    /// Lưới `Pending` vẫn vẽ được (WP-3D mục 9, S3).
     pub(super) fn drawable(&self, mesh: MeshHandle) -> Option<&GpuMesh> {
         if self.health.is_lost() {
             return None;
         }
-        let entry = self.table.get(mesh.0).ok()?;
-        (entry.status == MeshStatus::Ready).then_some(&entry.gpu)
+        let entry = self.table.get(mesh.raw()).ok()?;
+        match entry.status {
+            MeshStatus::Pending | MeshStatus::Ready => Some(&entry.gpu),
+            MeshStatus::Failed(_) => None,
+        }
     }
 
     /// Huỷ `mesh` ở mọi trạng thái, kể cả sau mất device. Tay cầm chết ngay; byte về sổ khi GPU xong submit kế tiếp, hoặc
     /// ngay nếu device đã mất.
     pub(super) fn destroy(&mut self, mesh: MeshHandle) -> Result<(), Error> {
-        let id = self.table.get(mesh.0)?.id;
+        let id = self.table.get(mesh.raw())?.id;
         let ticket = self.ledger.begin_release(id, self.marks.next())?;
-        drop(self.table.remove(mesh.0)?);
+        drop(self.table.remove(mesh.raw())?);
         self.ledger
             .confirm_released(ticket)
             .map_err(|rejected| rejected.error)?;

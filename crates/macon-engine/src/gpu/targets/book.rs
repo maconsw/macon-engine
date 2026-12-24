@@ -475,7 +475,7 @@ impl LiveBytes {
     }
 }
 
-/// Chỗ giữ cho depth 1 mẫu của các ô 3D đã nhận chỗ mà chưa cấp depth (`changes/WP-3D.md` mục 13). Rỗng ngoài khung.
+/// Chỗ giữ cho depth 1 mẫu của các ô 3D đã nhận chỗ mà chưa cấp depth (`changes/WP-3D.md` mục 15). Rỗng ngoài khung.
 ///
 /// Một ô rảnh có thể đứng thay cho phần giữ: nó đã nằm trong tổng đang giữ, và khi nó bị thả thì chỗ của nó thừa cho depth. Nhờ
 /// vậy depth của khung trước không bị tính hai lần, nên trần vừa đủ không ép khung nào thả rồi tạo lại texture.

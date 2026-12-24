@@ -1360,6 +1360,44 @@ fn contains(outer: Option<PixelBox>, inner: B) -> bool {
     outer.is_some_and(|o| o.x0 <= inner.0 && o.y0 <= inner.1 && inner.2 <= o.x1 && inner.3 <= o.y1)
 }
 
+/// Chữ RTL có `max_width` nằm sát mép phải của `max_width`, ngoài bề rộng dòng dài nhất: ước lượng biên
+/// vẫn phải phủ nó.
+#[test]
+fn content_bounds_contains_right_aligned_rtl_ink() {
+    let font = include_bytes!("../../tests/fonts/MaconTestHebrew.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).expect("phông của repo");
+    let clip = (0, 0, 4_000, 4_000);
+    for s in SCALES {
+        let mut list = DisplayList::new();
+        let style = TextStyle::new(16.0).with_max_width(400.0);
+        let origin = Point::new(10.0, 10.0);
+        list.push_text(TextPrimitive::new(
+            origin,
+            "\u{5E9}\u{5DC}",
+            Color::BLACK,
+            style,
+        ));
+        let bounds = content_bounds(
+            &list,
+            s,
+            pixel_box(clip).expect("clip"),
+            Some(&mut system),
+            UNLIMITED,
+            Nesting::Full,
+        );
+        let mut oracle = InkOracle::default();
+        oracle.walk(&list, s, clip, &mut system);
+        assert_eq!(oracle.text.len(), 2);
+        for b in &oracle.text {
+            assert!(
+                contains(bounds.text_estimate, *b),
+                "scale {s}: mực {b:?} ngoài {:?}",
+                bounds.text_estimate
+            );
+        }
+    }
+}
+
 #[test]
 fn content_bounds_contains_ink() {
     const CASES: usize = 3_000;

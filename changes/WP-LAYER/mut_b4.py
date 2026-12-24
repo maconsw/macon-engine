@@ -274,15 +274,20 @@ MUTATIONS = [
     ("M49", "r9-3: atlas màu tạo sau lúc chụp: bộ xếp màu không về rỗng (giữ chỗ của lần dựng bị bỏ)", TEXT,
      "                .unwrap_or_else(|| ShelfPacker::new(COLOR_ATLAS_SIZE));",
      "                .unwrap_or_else(|| atlas.packer.clone());"),
-    # n1fix (N-1): đường hình đặc chỉ xét `in_layer` một lần.
+    # n1fix (N-1): hình đặc trong nội dung lớp có đường riêng (`add_layer_leaf`).
     ("M50", "n1fix: hình đặc trong nội dung lớp đi đường ngoài lớp (không gốc, hệ số, scissor)", DRAW,
-     "let (words, scissor) = if IN_LAYER {",
-     "let (words, scissor) = if IN_LAYER && build.physical.0 == 0 {"),
+     "} else if in_layer {\n                        self.add_layer_leaf",
+     "} else if in_layer && build.physical.0 == 0 {\n                        self.add_layer_leaf"),
     ("M51", "n1fix: mực của hình đặc trong nội dung lớp không ghi", DRAW,
-     """                        if in_layer {
-                            build.note_ink(""",
-     """                        if in_layer && build.physical.0 == 0 {
-                            build.note_ink("""),
+     """        let quad = self.add_layer_rect(build, rect, clip);
+        build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));""",
+     """        let quad = self.add_layer_rect(build, rect, clip);"""),
+    ("M63", "n1-s0: gradient lùi về `fill` và hình đặc trong target lớp không dời theo gốc", DRAW,
+     "        build.place_written_rect(at);",
+     "        let _ = at;"),
+    ("M64", "n1-s0: scissor của hình trong target lớp ở toạ độ khung", DRAW,
+     "self.add_rect_shape(build, rect, build.local(clip))",
+     "self.add_rect_shape(build, rect, clip)"),
     # layer-n1 (gộp WP-IMG): ảnh trong nội dung lớp.
     ("M52", "layer-n1: quad ảnh không dời theo gốc target", DRAW,
      "for (x, y) in [(0, 1), (2, 3)] {",

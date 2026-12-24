@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
-
 use crate::Error;
 use crate::damage::PixelBox;
 use crate::display_list::{
@@ -21,7 +19,7 @@ use crate::gpu::{
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path_ref::Mode;
 use crate::graphics::scene3d::tests::cube;
-use crate::graphics::scene3d::{Camera, Light, MeshHandle, Scene3dPrimitive, SceneObject};
+use crate::graphics::scene3d::{Camera3d, Light3d, MeshHandle, Object3d, Scene3dPrimitive};
 use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::profile::{DirectReason, ProfileLevel, SceneTargetState};
 use crate::resource::ResourceBudget;
@@ -77,8 +75,8 @@ fn cell_px() -> u64 {
     u64::from(TARGET.width) * u64::from(TARGET.height)
 }
 
-/// Màu sRGB của màu nền tuyến tính, đục.
-fn srgb(clear: [f64; 4]) -> Color {
+/// Màu sRGB đục của màu tuyến tính.
+fn srgb([r, g, b]: [f64; 3]) -> Color {
     let encode = |c: f64| {
         let c = if c <= 0.003_130_8 {
             12.92 * c
@@ -87,8 +85,7 @@ fn srgb(clear: [f64; 4]) -> Color {
         };
         c as f32
     };
-    assert_eq!(clear[3], 1.0);
-    Color::rgb(encode(clear[0]), encode(clear[1]), encode(clear[2]))
+    Color::rgb(encode(r), encode(g), encode(b))
 }
 
 fn scene_of(r: &mut OffscreenRenderer, case: &Case, rect: Rect) -> Scene3dPrimitive {
@@ -97,41 +94,32 @@ fn scene_of(r: &mut OffscreenRenderer, case: &Case, rect: Rect) -> Scene3dPrimit
         .iter()
         .map(|mesh| r.gpu.create_mesh(mesh).unwrap())
         .collect();
-    Scene3dPrimitive {
-        rect,
-        background: srgb(case.clear),
-        camera: case.camera,
-        light: case.light,
-        objects: case
-            .objects
-            .iter()
-            .map(|&(mesh, model, color)| SceneObject {
-                mesh: handles[mesh],
-                model,
-                color,
-            })
-            .collect(),
-    }
+    let objects: Vec<_> = case
+        .objects
+        .iter()
+        .map(|&(mesh, model, color)| {
+            Object3d::new(handles[mesh], srgb(color)).with_transform(model.to_cols_array_2d())
+        })
+        .collect();
+    let light = Light3d::new(
+        case.light.to_light.to_array(),
+        case.light.diffuse as f32,
+        case.light.ambient as f32,
+    );
+    let [r, g, b, a] = case.clear;
+    assert_eq!(a, 1.0);
+    let camera = Camera3d::from_camera(case.camera);
+    Scene3dPrimitive::new(rect, camera, light, objects).with_background(srgb([r, g, b]))
 }
 
 /// Một khối nhỏ trên nền trong suốt; `turn` xoay camera quanh vật.
 fn small_scene(mesh: MeshHandle, rect: Rect, turn: f32) -> Scene3dPrimitive {
-    let eye = Vec3::new(4.0 * turn.sin(), 1.0, 4.0 * turn.cos());
-    Scene3dPrimitive {
-        rect,
-        background: Color::new(0.0, 0.0, 0.0, 0.0),
-        camera: Camera::look_at(eye, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0).unwrap(),
-        light: Light {
-            to_light: Vec3::Y,
-            diffuse: 0.5,
-            ambient: 0.5,
-        },
-        objects: vec![SceneObject {
-            mesh,
-            model: Mat4::IDENTITY,
-            color: [0.1, 0.7, 0.2],
-        }],
-    }
+    let eye = [4.0 * turn.sin(), 1.0, 4.0 * turn.cos()];
+    let up = [0.0, 1.0, 0.0];
+    let camera = Camera3d::new(eye, [0.0; 3], up, 0.8, 0.1, 100.0).unwrap();
+    let light = Light3d::new(up, 0.5, 0.5);
+    let object = Object3d::new(mesh, srgb([0.1, 0.7, 0.2]));
+    Scene3dPrimitive::new(rect, camera, light, [object])
 }
 
 fn scene3d(scene: Scene3dPrimitive) -> Primitive {
@@ -638,7 +626,7 @@ fn a_cell_with_too_many_objects_is_skipped() {
     };
     let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
     let mut scene = small_scene(mesh, cell_rect(), 0.3);
-    scene.objects = vec![scene.objects[0]; 3];
+    scene.objects = [scene.objects[0]; 3].into();
     let plain = render(&mut r, &sandwich(None));
     for (limit, skipped) in [(3 * 144, 0), (3 * 144 - 1, 1)] {
         r.gpu.scene_record_limit = Some(limit);

@@ -1588,9 +1588,9 @@ struct Truth {
     /// Hình `S`: instance `f32` của hình, đổi sang `f64`.
     shape: [f64; 4],
     shape_radius: f64,
-    /// Hình rỗng (rộng hoặc cao `<= 0`): không phủ pixel nào nên không cắt bóng ngoài. Xét trên `f32`, vì `x + w`
-    /// bằng `f64` có thể làm tròn mất `w`.
-    shape_empty: bool,
+    /// Hình có cạnh dưới 1 px (gồm hình rỗng): độ phủ là diện tích phần chung với pixel (issue #263). Xét trên `f32`,
+    /// vì `x + w` bằng `f64` có thể làm tròn mất `w`.
+    shape_thin: bool,
     /// Viền px (bóng trong), 0 với bóng ngoài.
     border: f64,
     /// Hình bóng `T` hoặc lỗ `H` (`[0, 0, 0, 0]`: lỗ rỗng).
@@ -1610,7 +1610,7 @@ impl Truth {
             kind: e.kind,
             shape: [x, y, x + w, y + h],
             shape_radius: f64::from(e.shape_radius),
-            shape_empty: w <= 0.0 || h <= 0.0,
+            shape_thin: w.min(h) < 1.0,
             border: f64::from(e.border),
             target: e.edges.map_or([0.0; 4], |b| b.map(|v| v as f64 * unit)),
             target_radius: e.rho2 as f64 * unit * 0.5,
@@ -1675,6 +1675,15 @@ fn signed_distance(b: [f64; 4], radius: f64, p: [f64; 2]) -> f64 {
     qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
 }
 
+/// Diện tích phần chung của pixel tâm `p` và hộp `b` thu vào `inset` ở mỗi mép.
+fn pixel_overlap(b: [f64; 4], inset: f64, p: [f64; 2]) -> f64 {
+    let along = |i: usize| {
+        let (lo, hi) = (b[i] + inset, b[i + 2] - inset);
+        (hi.min(p[i] + 0.5) - lo.max(p[i] - 0.5)).max(0.0)
+    };
+    along(0) * along(1)
+}
+
 /// Cách biết giá trị kỳ vọng ở một pixel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Probe {
@@ -1694,15 +1703,18 @@ fn expected_at(t: &Truth, p: [f64; 2]) -> Option<([f64; 4], Probe)> {
             .fold(p[0].abs().max(p[1].abs()).max(r), |m, v| m.max(v.abs()))
     };
     let ramp = |v: f64| (0.5 - v).clamp(0.0, 1.0);
-    // Hệ số của hình: ngoài `1 − M_S` (`M_S = 0` khi hình rỗng), trong `K` (độ phủ bên trong viền).
+    // Hệ số của hình: ngoài `1 − M_S`, trong `K` (độ phủ bên trong viền).
     let edge = signed_distance(t.shape, t.shape_radius, p) + t.border;
     let err = scale_of(&t.shape, t.shape_radius.max(t.border)) * 1e-14;
-    if err > 1e-7 && (-0.5 - err..=0.5 + err).contains(&edge) {
+    if !t.shape_thin && err > 1e-7 && (-0.5 - err..=0.5 + err).contains(&edge) {
         return None;
     }
-    let k = ramp(edge);
+    let k = if t.shape_thin {
+        pixel_overlap(t.shape, t.border, p)
+    } else {
+        ramp(edge)
+    };
     let clip = match t.kind {
-        ShadowKind::Outer if t.shape_empty => 1.0,
         ShadowKind::Outer => 1.0 - k,
         ShadowKind::Inner => k,
     };

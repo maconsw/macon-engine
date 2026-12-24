@@ -102,10 +102,14 @@ impl Aabb {
 }
 
 /// Lưới tam giác đã kiểm. `clone` rẻ: dữ liệu dùng chung, không đổi được sau khi dựng.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `PartialEq` chỉ có trong test: chữ ký đề xuất (`changes/WP-3D.md` mục 9) không hứa phép so.
+#[derive(Debug, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct MeshData(Arc<MeshInner>);
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct MeshInner {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -207,29 +211,44 @@ fn in_range(p: Vec3) -> bool {
     p.to_array().iter().all(|c| c.abs() <= MAX_COORD)
 }
 
-/// Tay cầm tới một lưới của kho (`gpu/meshes.rs`). Huỷ tường minh; thả tay cầm không huỷ gì.
+/// Tay cầm tới một lưới do bộ vẽ sở hữu. `Copy`, không giữ dữ liệu: huỷ tường minh, thả tay cầm không huỷ gì. Tay cầm đã
+/// huỷ, giả, hay của bộ vẽ khác cho `Error::InvalidHandle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MeshHandle(pub(crate) RawHandle);
+pub(crate) struct MeshHandle(RawHandle);
 
-/// Một vật của cảnh: lưới, ma trận đặt vào cảnh, màu tuyến tính đặc.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct SceneObject {
-    pub(crate) mesh: MeshHandle,
-    pub(crate) model: Mat4,
-    pub(crate) color: [f64; 3],
+impl MeshHandle {
+    /// Bọc tay cầm của bảng tài nguyên.
+    pub(crate) const fn from_raw(raw: RawHandle) -> Self {
+        Self(raw)
+    }
+
+    /// Tay cầm của bảng tài nguyên.
+    pub(crate) const fn raw(self) -> RawHandle {
+        self.0
+    }
 }
 
-/// Ô 3D trong danh sách vẽ (ADR 0020 QĐ-1): cảnh vẽ vào `rect` (dp) trên nền `background`. Bản nội bộ của
-/// `Scene3dPrimitive` ở `changes/WP-3D.md` mục 9; chữ ký công khai chưa duyệt. `pub` chỉ vì `Primitive` là `pub`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Scene3dPrimitive {
-    pub(crate) rect: Rect,
-    /// Được phép trong suốt để thấy phần 2D bên dưới (QĐ-5).
-    pub(crate) background: Color,
-    pub(crate) camera: Camera,
-    pub(crate) light: Light,
-    /// Vẽ theo thứ tự này; chỉ quan trọng khi hai mặt trùng nhau tuyệt đối (vật đứng trước thắng).
-    pub(crate) objects: Vec<SceneObject>,
+/// Kết quả GPU của việc tạo một lưới còn sống.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum MeshStatus {
+    /// Đã nhận, chưa có kết quả GPU. **Vẫn vẽ được** bình thường, theo thứ tự hàng đợi GPU. Bản native biết kết quả ngay
+    /// trong lời gọi tạo nên chưa bao giờ trả trạng thái này; web sẽ trả.
+    Pending,
+    /// GPU đã nhận lưới.
+    Ready,
+    /// GPU không nhận lưới: vật dùng nó bị bỏ khi vẽ. Vẫn tính byte tới khi huỷ.
+    Failed(MeshFailure),
+}
+
+/// Vì sao GPU không nhận lưới. Không có mất device: khi đó hàm đọc trạng thái trả `Error::DeviceLost`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub(crate) enum MeshFailure {
+    /// GPU hết bộ nhớ.
+    OutOfMemory,
+    /// Lỗi validation của lớp đồ họa (lỗi cài đặt của engine).
+    Validation,
 }
 
 /// Một đèn hướng và ánh sáng nền.
@@ -248,6 +267,48 @@ pub(crate) fn usable_model(model: &Mat4) -> bool {
 
 /// Góc mở dọc nhỏ nhất và lớn nhất (radian).
 const FOV_RANGE: (f32, f32) = (0.01, 3.13);
+
+/// Lý do một camera bị từ chối. Bản công khai sẽ là `Error::InvalidScene` (ADR 0020 QĐ-7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CameraError {
+    /// `eye` hoặc `target` có số không hữu hạn hoặc vượt [`MAX_COORD`].
+    BadPosition,
+    /// `eye` trùng `target`.
+    NoDirection,
+    /// `up` có số không hữu hạn, dài bằng 0, hoặc song song hướng nhìn.
+    BadUp,
+    /// Góc mở ngoài [`FOV_RANGE`].
+    BadFov,
+    /// Không có `0 < near < far` hữu hạn.
+    BadDepthRange,
+}
+
+impl fmt::Display for CameraError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadPosition => write!(
+                f,
+                "camera eye or target is not finite or exceeds {MAX_COORD:e}"
+            ),
+            Self::NoDirection => write!(f, "camera eye and target are the same point"),
+            Self::BadUp => write!(
+                f,
+                "camera up is not finite, has zero length or is parallel to the view direction"
+            ),
+            Self::BadFov => write!(
+                f,
+                "camera fov_y is outside {}..={} radians",
+                FOV_RANGE.0, FOV_RANGE.1
+            ),
+            Self::BadDepthRange => {
+                write!(
+                    f,
+                    "camera near and far do not satisfy 0 < near < far < infinity"
+                )
+            }
+        }
+    }
+}
 
 /// Camera phối cảnh đã kiểm.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -271,9 +332,8 @@ pub(crate) struct Ray {
 }
 
 impl Camera {
-    /// Camera ở `eye` nhìn tới `target`. `fov_y` là góc mở dọc (radian). `None` khi tham số không cho một phép chiếu:
-    /// số không hữu hạn hoặc quá [`MAX_COORD`], `eye` trùng `target`, `up` song song hướng nhìn, `fov_y` ngoài
-    /// [`FOV_RANGE`], hoặc không có `0 < near < far`.
+    /// Camera ở `eye` nhìn tới `target`. `fov_y` là góc mở dọc (radian). Lỗi khi tham số không cho một phép
+    /// chiếu; [`CameraError`] nêu từng ca.
     pub(crate) fn look_at(
         eye: Vec3,
         target: Vec3,
@@ -281,24 +341,28 @@ impl Camera {
         fov_y: f32,
         near: f32,
         far: f32,
-    ) -> Option<Self> {
-        if !(in_range(eye) && in_range(target) && up.is_finite()) {
-            return None;
+    ) -> Result<Self, CameraError> {
+        if !(in_range(eye) && in_range(target)) {
+            return Err(CameraError::BadPosition);
         }
         if !(FOV_RANGE.0..=FOV_RANGE.1).contains(&fov_y) {
-            return None;
+            return Err(CameraError::BadFov);
         }
         if !(near > 0.0 && far > near && far.is_finite()) {
-            return None;
+            return Err(CameraError::BadDepthRange);
         }
         let eye = eye.as_dvec3();
-        let forward = (target.as_dvec3() - eye).try_normalize()?;
-        let side = forward.cross(up.as_dvec3().try_normalize()?);
+        let forward = (target.as_dvec3() - eye)
+            .try_normalize()
+            .ok_or(CameraError::NoDirection)?;
+        // `try_normalize` cũng từ chối `up` không hữu hạn.
+        let up = up.as_dvec3().try_normalize().ok_or(CameraError::BadUp)?;
+        let side = forward.cross(up);
         if side.length() < 1.0e-6 {
-            return None;
+            return Err(CameraError::BadUp);
         }
         let right = side.normalize();
-        Some(Self {
+        Ok(Self {
             eye,
             right,
             up: right.cross(forward),
@@ -540,5 +604,166 @@ impl OrbitCamera {
             self.distance * 1.0e-3,
             reach * 1.1,
         )
+        .ok()
+    }
+}
+
+/// Camera phối cảnh của một cảnh 3D: thuận tay phải, Y hướng lên, nhìn từ `eye` tới `target`. Tỷ lệ rộng/cao lấy từ ô
+/// lúc vẽ.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Camera3d(Camera);
+
+impl Camera3d {
+    /// Kiểm rồi nhận camera.
+    ///
+    /// - `fov_y`: góc mở dọc, radian, trong [0,01; 3,13].
+    /// - `near`, `far`: khoảng cách theo hướng nhìn, `0 < near < far`. Phần cảnh ngoài khoảng này bị cắt, không có nắp đậy.
+    /// - `up`: không cần dài 1 hay vuông góc hướng nhìn, nhưng không được song song với nó.
+    ///
+    /// Lỗi khi tham số không cho một phép chiếu; [`CameraError`] nêu từng ca.
+    pub(crate) fn new(
+        eye: [f32; 3],
+        target: [f32; 3],
+        up: [f32; 3],
+        fov_y: f32,
+        near: f32,
+        far: f32,
+    ) -> Result<Self, CameraError> {
+        Camera::look_at(eye.into(), target.into(), up.into(), fov_y, near, far).map(Self)
+    }
+
+    /// Nhận camera đã kiểm.
+    pub(crate) const fn from_camera(camera: Camera) -> Self {
+        Self(camera)
+    }
+
+    /// Phép chiếu cho bộ vẽ.
+    pub(crate) fn camera(&self) -> &Camera {
+        &self.0
+    }
+}
+
+/// Một đèn hướng và ánh sáng nền: `màu = màu vật × min(1, ambient + diffuse × max(0, n · l))`, tính trong màu tuyến tính.
+///
+/// Không có giá trị nào bị từ chối: `diffuse` hay `ambient` âm hoặc không hữu hạn tính là 0; `to_light` dài 0 hoặc không
+/// hữu hạn thì chỉ còn ánh sáng nền.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) struct Light3d {
+    /// Hướng từ vật tới đèn, không cần dài 1.
+    pub(crate) to_light: [f32; 3],
+    /// Độ mạnh của đèn hướng; 1 là đủ sáng cho mặt vuông góc tia.
+    pub(crate) diffuse: f32,
+    /// Độ mạnh của ánh sáng nền; 1 là đủ sáng cho mọi mặt.
+    pub(crate) ambient: f32,
+}
+
+impl Light3d {
+    /// Đèn theo hướng `to_light`.
+    pub(crate) fn new(to_light: [f32; 3], diffuse: f32, ambient: f32) -> Self {
+        Self {
+            to_light,
+            diffuse,
+            ambient,
+        }
+    }
+
+    /// Đèn cho bộ vẽ, mọi số đã hữu hạn và không âm theo hợp đồng ở trên.
+    pub(crate) fn light(&self) -> Light {
+        let strength = |v: f32| {
+            if v.is_finite() && v > 0.0 {
+                f64::from(v)
+            } else {
+                0.0
+            }
+        };
+        let to_light = Vec3::from(self.to_light);
+        Light {
+            to_light: if to_light.is_finite() {
+                to_light
+            } else {
+                Vec3::ZERO
+            },
+            diffuse: strength(self.diffuse),
+            ambient: strength(self.ambient),
+        }
+    }
+}
+
+/// Một vật của cảnh: lưới, ma trận đặt vào cảnh, màu đặc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub(crate) struct Object3d {
+    /// Lưới cần vẽ, của chính bộ vẽ đang vẽ. Tay cầm chết hay lưới hỏng thì vật bị bỏ và đếm, khung vẫn vẽ.
+    pub(crate) mesh: MeshHandle,
+    /// Ma trận từ lưới sang cảnh, theo **cột** (như glTF và WGSL). Phải hữu hạn và có hàng cuối (0, 0, 0, 1); khác thì vật
+    /// bị bỏ và đếm. Ma trận soi gương hay suy biến vẫn hợp lệ.
+    pub(crate) transform: [[f32; 4]; 4],
+    /// Màu của vật; alpha không dùng, vật luôn đặc.
+    pub(crate) color: Color,
+}
+
+impl Object3d {
+    /// Vật màu `color`, đặt bằng ma trận đơn vị.
+    pub(crate) fn new(mesh: MeshHandle, color: Color) -> Self {
+        Self {
+            mesh,
+            transform: Mat4::IDENTITY.to_cols_array_2d(),
+            color,
+        }
+    }
+
+    /// Đặt vật bằng `transform` (theo cột), thay ma trận đang có.
+    pub(crate) fn with_transform(self, transform: [[f32; 4]; 4]) -> Self {
+        Self { transform, ..self }
+    }
+
+    /// Ma trận đặt vật cho bộ vẽ; `None`: không dùng được, bỏ vật và đếm.
+    pub(crate) fn model(&self) -> Option<Mat4> {
+        Some(Mat4::from_cols_array_2d(&self.transform)).filter(usable_model)
+    }
+}
+
+/// Cảnh 3D trong một ô chữ nhật của khung 2D. Thứ vẽ trước nằm dưới ô, thứ vẽ sau nằm trên.
+///
+/// Các vật che nhau theo depth, không theo thứ tự trong danh sách; chỉ khi hai mặt trùng nhau tuyệt đối thì vật đứng trước
+/// thắng. `clone` rẻ: danh sách vật dùng chung.
+///
+/// `pub` chỉ vì `Primitive` là `pub`; chữ ký công khai chưa duyệt (`changes/WP-3D.md` mục 9).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Scene3dPrimitive {
+    /// Ô của cảnh (dp).
+    pub(crate) rect: Rect,
+    /// Màu nền của ô; trong suốt thì thấy nội dung 2D phía dưới.
+    pub(crate) background: Color,
+    /// Camera.
+    pub(crate) camera: Camera3d,
+    /// Đèn.
+    pub(crate) light: Light3d,
+    /// Các vật.
+    pub(crate) objects: Arc<[Object3d]>,
+}
+
+impl Scene3dPrimitive {
+    /// Cảnh trong ô `rect` (dp), nền trong suốt.
+    pub(crate) fn new(
+        rect: Rect,
+        camera: Camera3d,
+        light: Light3d,
+        objects: impl Into<Arc<[Object3d]>>,
+    ) -> Self {
+        Self {
+            rect,
+            background: Color::new(0.0, 0.0, 0.0, 0.0),
+            camera,
+            light,
+            objects: objects.into(),
+        }
+    }
+
+    /// Đặt màu nền của ô.
+    pub(crate) fn with_background(self, background: Color) -> Self {
+        Self { background, ..self }
     }
 }

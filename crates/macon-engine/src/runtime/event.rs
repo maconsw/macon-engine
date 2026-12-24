@@ -1,7 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::error::Error;
-use crate::geometry::{Point, Size};
+use crate::geometry::{EdgeInsets, Point, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
@@ -184,6 +184,32 @@ pub enum PlatformEvent {
         size: Size,
         /// Số pixel vật lý trên một dp.
         scale_factor: f32,
+    },
+    /// **Experimental.** Vùng an toàn đổi, vd. khi xoay máy. Cùng giá trị với [`Context::safe_area_insets`], xem ý nghĩa và giới hạn
+    /// ở đó.
+    ///
+    /// Chỉ phát khi giá trị khác lần báo trước (mốc đầu là [`EdgeInsets::ZERO`]), sau `Resized` nếu cả hai cùng đổi. Không tự gây
+    /// khung mới: bố cục lại rồi gọi [`Context::request_redraw`]. Desktop và web không phát; headless phát theo kịch bản.
+    ///
+    /// ```
+    /// use macon_engine::geometry::EdgeInsets;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Page {
+    ///     padding: EdgeInsets,
+    /// }
+    /// impl App for Page {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::Resized { .. } | PlatformEvent::SafeAreaChanged { .. } = event {
+    ///             self.padding = ctx.safe_area_insets();
+    ///             ctx.request_redraw();
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    SafeAreaChanged {
+        /// Lề mới (dp).
+        insets: EdgeInsets,
     },
     /// Cần vẽ khung mới.
     RedrawRequested,

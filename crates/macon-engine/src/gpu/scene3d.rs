@@ -15,9 +15,9 @@
 
 use std::time::Duration;
 
-use glam::{DMat3, DMat4};
+use glam::{DMat3, DMat4, Mat4};
 
-use crate::graphics::scene3d::{Camera, Light, SceneObject, VERTEX_BYTES, usable_model};
+use crate::graphics::scene3d::{Camera, Light, MeshHandle, VERTEX_BYTES, usable_model};
 use crate::resource::{Accounting, BYTES_PER_QUAD, Demand};
 use crate::time::Instant;
 
@@ -35,6 +35,14 @@ use super::targets::book::{
 
 #[cfg(test)]
 mod tests;
+
+/// Một vật của cảnh: lưới, ma trận đặt vào cảnh, màu tuyến tính đặc.
+#[derive(Clone, Copy)]
+pub(super) struct SceneObject {
+    pub(super) mesh: MeshHandle,
+    pub(super) model: Mat4,
+    pub(super) color: [f64; 3],
+}
 
 /// Một cảnh.
 pub(super) struct Scene<'a> {

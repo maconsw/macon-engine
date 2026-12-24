@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, AttrsList, Buffer, BufferLine, Family, LineEnding, Metrics, Shaping, fontdb,
+    Attrs, AttrsList, Buffer, BufferLine, Family, LayoutRun, LineEnding, Metrics, Shaping, fontdb,
 };
 
 use super::font::FaceAttrs;
@@ -88,6 +88,22 @@ fn add_spans(attrs: &mut AttrsList, line: &Range<usize>, spans: &[AttrsSpan]) {
         let from = range.start.max(line.start) - line.start;
         let to = range.end.min(line.end) - line.start;
         attrs.add_span(from..to, a);
+    }
+}
+
+/// Bề rộng (px) để dàn lại `buffer` không giới hạn chiều rộng, khi có dòng RTL hẹp hơn dòng dài nhất.
+/// Không có giới hạn thì cosmic-text canh phải mỗi dòng RTL theo bề rộng của CHÍNH nó, nên dòng ngắn nằm
+/// ở mép trái hộp chữ. `None` khi không cần dàn lại (mọi đoạn chỉ có LTR, hoặc chỉ một dòng).
+fn rtl_box_width(buffer: &Buffer) -> Option<f32> {
+    let widest = buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .fold(0.0, f32::max);
+    let short = |run: LayoutRun| run.rtl && run.line_w < widest;
+    if buffer.layout_runs().any(short) {
+        wrap_limit(widest)
+    } else {
+        None
     }
 }
 
@@ -275,6 +291,13 @@ impl TextSystem {
         buffer.set_text("", &base, Shaping::Advanced, None);
         buffer.lines = buffer_lines(text, &base, &pieces, &fallbacks);
         buffer.shape_until_scroll(&mut self.fonts, true);
+        if max_width.is_none()
+            && let Some(width) = rtl_box_width(&buffer)
+        {
+            // Chỉ dàn lại vị trí: kết quả shaping của từng dòng được giữ.
+            buffer.set_size(Some(width), None);
+            buffer.shape_until_scroll(&mut self.fonts, true);
+        }
         buffer
     }
 

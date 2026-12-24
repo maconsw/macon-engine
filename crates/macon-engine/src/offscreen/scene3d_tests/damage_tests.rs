@@ -2,6 +2,8 @@
 //! nó; đổi thì hỏng đúng hộp của ô (cũ ∪ mới). Đường P chưa có bộ vẽ thật (E-D3b), nên phần P của "P == F == D" được kiểm
 //! bằng định nghĩa của nó: ảnh khung trước, thay các pixel trong damage đã gộp bằng ảnh mới, phải là ảnh vẽ toàn bộ.
 
+use glam::{Mat4, Vec3};
+
 use super::*;
 use crate::damage::model::Rng;
 use crate::damage::quad_box;
@@ -108,20 +110,25 @@ fn every_part_of_a_scene_damages_its_cell() {
         edit(&mut scene);
         scene
     };
+    let object = |edit: fn(&mut Object3d)| {
+        let mut scene = base.clone();
+        edit(&mut Arc::make_mut(&mut scene.objects)[0]);
+        scene
+    };
     let mut other_mesh = base.clone();
-    other_mesh.objects[0].mesh = meshes[1];
+    Arc::make_mut(&mut other_mesh.objects)[0].mesh = meshes[1];
     let (a, b) = (dirty(CELL_A, FRAME), dirty(BLOCK, FRAME));
     for (case, scene, want) in [
         ("không đổi", base.clone(), &[][..]),
         ("camera", small_scene(meshes[0], CELL_A, 0.4), &[a]),
         ("đèn", changed(|s| s.light.ambient = 0.2), &[a]),
-        ("màu vật", changed(|s| s.objects[0].color[0] = 0.9), &[a]),
+        ("màu vật", object(|o| o.color = RED), &[a]),
         (
             "ma trận vật",
-            changed(|s| s.objects[0].model = Mat4::from_scale(Vec3::splat(0.5))),
+            object(|o| o.transform = Mat4::from_scale(Vec3::splat(0.5)).to_cols_array_2d()),
             &[a],
         ),
-        ("bỏ vật", changed(|s| s.objects.clear()), &[a]),
+        ("bỏ vật", changed(|s| s.objects = [].into()), &[a]),
         ("nền", changed(|s| s.background = RED), &[a]),
         ("lưới khác", other_mesh, &[a]),
         ("dời chỗ", changed(|s| s.rect = BLOCK), &[a, b]),
@@ -232,7 +239,7 @@ fn a_cell_over_the_device_limit_damages_only_its_box() {
     };
     let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
     let mut heavy = small_scene(mesh, cell_rect(), 0.3);
-    heavy.objects = vec![heavy.objects[0]; 3];
+    heavy.objects = [heavy.objects[0]; 3].into();
     let light = small_scene(mesh, cell_rect(), 1.0);
     let list = list_of([
         segment(1, list_of([scene3d(light)])),
@@ -510,7 +517,7 @@ struct Spec {
     /// Chỉ số trong [`SPOTS`]: ít chỗ, nên ô thường chồng nhau hay trùng hộp.
     spot: usize,
     turn: f32,
-    ambient: f64,
+    ambient: f32,
     mesh: usize,
     shown: bool,
 }
@@ -524,7 +531,7 @@ impl Spec {
             place: places[rng.below(4)],
             spot: rng.below(SPOTS.len()),
             turn: rng.below(6) as f32,
-            ambient: rng.below(4) as f64 / 4.0,
+            ambient: rng.below(4) as f32 / 4.0,
             mesh: rng.below(2),
             shown: rng.chance(3, 4),
         }
@@ -652,7 +659,7 @@ fn random_cell_frames_match_a_full_redraw() {
             }
             match op {
                 0 => specs[slot].turn = rng.below(6) as f32,
-                1 => specs[slot].ambient = rng.below(4) as f64 / 4.0,
+                1 => specs[slot].ambient = rng.below(4) as f32 / 4.0,
                 2 => specs[slot] = Spec::random(&mut rng),
                 3 => specs[slot].shown ^= true,
                 4 => {

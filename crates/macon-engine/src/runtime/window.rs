@@ -41,6 +41,8 @@ pub enum WindowCommand {
     /// Gửi khi con trỏ đã rê một quãng ngắn (vd. 4 dp) kể từ lần nhấn, không gửi ngay lúc nhấn: gửi ngay sẽ làm
     /// hỏng nhấp đúp. Kéo bắt đầu được thì engine phát ngay `PointerButton` nhả nút chính cho ứng dụng (hệ điều
     /// hành giữ chuột trong lúc kéo), và bỏ lần nhả thật sau đó: mỗi lần nhấn có đúng một lần nhả.
+    ///
+    /// Chỉ kéo được bằng chuột: lệnh gửi trong lúc ngón tay hay bút đang chạm bị bỏ qua, và lần chạm tiếp tục như thường.
     Drag,
     /// Thu nhỏ cửa sổ.
     Minimize,

@@ -14,10 +14,13 @@
 
 use std::sync::Arc;
 
+use glam::Mat4;
+
 use crate::damage::{CellId, PixelBox, quad_box};
 use crate::display_list::{DisplayList, Primitive};
+use crate::geometry::Color;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::scene3d::Scene3dPrimitive;
+use crate::graphics::scene3d::{Object3d, Scene3dPrimitive};
 use crate::profile::add_ns;
 use crate::resource::BYTES_PER_QUAD;
 
@@ -28,7 +31,7 @@ use super::super::context::Gpu;
 use super::super::instance::write_floats;
 use super::super::plan::{FramePlan, NodeKind, PassDesc, Scene3dSlots};
 use super::super::samples::SampleChoice;
-use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame};
+use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame, SceneObject};
 use super::super::target::{scene_texture_limit, viewport_placement};
 use super::super::targets::book::{MSAA_SAMPLES, TargetDesc};
 use super::{BLIT_TINT, ChildLayer, LayerBuild, clear_rgba};
@@ -59,6 +62,19 @@ pub(super) struct CellNode {
 /// Byte buffer bản ghi của cảnh.
 pub(super) fn record_bytes(scene: &Scene3dPrimitive) -> u64 {
     scene.objects.len() as u64 * RECORD_BYTES
+}
+
+/// Vật cho pass 3D: màu sang tuyến tính như mọi màu 2D, alpha bỏ qua (vật luôn đặc). Ma trận không dùng được thì pass bỏ vật và đếm.
+fn scene_object(object: &Object3d) -> SceneObject {
+    let [r, g, b, _] = clear_rgba(Color {
+        a: 1.0,
+        ..object.color
+    });
+    SceneObject {
+        mesh: object.mesh,
+        model: Mat4::from_cols_array_2d(&object.transform),
+        color: [r, g, b],
+    }
 }
 
 /// Số ô 3D trong nội dung `list` của một viewport bị bỏ. Ô trong lớp không tính (lớp chưa vẽ ô nào). Nội dung chưa được
@@ -326,10 +342,11 @@ impl Gpu {
             meshes: &self.meshes,
             timestamps: self.pass_timestamps(timed),
         };
+        let objects: Vec<_> = scene.objects.iter().map(scene_object).collect();
         let view = Scene {
-            camera: &scene.camera,
-            light: &scene.light,
-            objects: &scene.objects,
+            camera: scene.camera.camera(),
+            light: &scene.light.light(),
+            objects: &objects,
         };
         let encoded = self.scene3d.encode(encoder, &frame, pass, &view);
         self.scene_counts.drawn += 1;

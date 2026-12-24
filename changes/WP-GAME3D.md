@@ -49,7 +49,7 @@ Theo đúng ADR 0020, không mở rộng thêm. Làm tuần tự.
 | 1.2 | Pass 3D, còn `pub(crate)` (bước 7) | Khớp bộ vẽ chuẩn trong dung sai ghi trước, trên lavapipe và WARP; golden 2D và kế hoạch khung 2D không đổi byte nào | L |
 | 1.3 | Mở API (bước 8): `Primitive::Scene3d`, `create_mesh`, `destroy_mesh`, `mesh_status` | Chủ dự án duyệt chữ ký; hai khối đan nhau hiện đúng ở cửa sổ thật; SDK và CODEMAP cập nhật | S |
 | 1.4 | Ứng dụng mẫu xem `.glb` (bước 9), đặt ở `examples/` | Tệp hỏng hoặc quá lớn báo lỗi, không panic; bấm chọn đúng vật; đứng yên thì không vẽ thêm khung | M |
-| 1.5 | Đo trên RTX 5060, bản phát hành (đã đăng ký phần 3D, chưa chạy: `WP-3D.md` mục 12) | Có số cho 100, 1.000, 10.000 vật và cho lưới ở trần 2²²; khung 2D so với trước theo ADR 0020 QĐ-8 | M |
+| 1.5 | Đo trên RTX 5060, bản phát hành (đã đăng ký phần 3D, chưa chạy: `WP-3D.md` mục 14) | Có số cho 100, 1.000, 10.000 vật và cho lưới ở trần 2²²; khung 2D so với trước theo ADR 0020 QĐ-8 | M |
 
 - **Phụ thuộc:** `glam` chuyển từ `[dev-dependencies]` sang `[dependencies]` ở mốc 1.3 (mốc 1.2 còn sau `cfg(test)`). `gltf` ở lại `[dev-dependencies]`.
 - **Chuyển mã:** `graphics/scene3d/gltf_load.rs` dời sang ứng dụng mẫu ở mốc 1.4. Như vậy ADR 0020 (đọc tệp ở ngoài engine) đúng trở lại

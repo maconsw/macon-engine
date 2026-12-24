@@ -93,3 +93,37 @@ fn fs_merge(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let bottom = mix(shadow_alpha(p + vec2(0, 1)), shadow_alpha(p + vec2(1, 1)), f.x);
     return current + (1.0 - current.a) * mix(top, bottom, f.y) * params.color;
 }
+
+// Một `ColorMatrix` hoặc `Noise` đứng trước `Blur`/`DropShadow` (WP-GLASS A.3.3). Offset từng trường: `FilterParams`
+// trong `gpu/compose.rs`.
+struct SingleFilterParams {
+    kinds: vec4<u32>,             // chỉ ô đầu; entry đã định loại nên shader không đọc
+    seeds: vec4<u32>,             // chỉ ô đầu
+    params: array<vec4<f32>, 5>,
+    anchor: vec2<i32>,            // gốc neo hạt, pixel của đích
+    src_origin: vec2<i32>,        // gốc ảnh nguồn, pixel của đích
+    mask_rect: vec4<f32>,
+    mask_radii: vec4<f32>,
+    flags: u32,                   // FLAG_MASK_CONTENT: pass đầu tiên đọc nội dung
+};
+
+@group(0) @binding(0) var<uniform> single: SingleFilterParams;
+
+fn single_source(position: vec2<f32>) -> vec4<f32> {
+    let c = texel(vec2<i32>(position) - single.src_origin);
+    if (single.flags & FLAG_MASK_CONTENT) != 0u {
+        return c * shape_mask(position, single.mask_rect, single.mask_radii.x);
+    }
+    return c;
+}
+
+@fragment
+fn fs_color_matrix(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return apply_matrix(single_source(position.xy), single.params);
+}
+
+@fragment
+fn fs_noise(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(position.xy) - single.anchor;
+    return apply_noise(single_source(position.xy), single.params[0].x, single.seeds.x, at);
+}

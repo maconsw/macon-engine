@@ -8,6 +8,7 @@
 //! thả và dồn, và ô mới luôn được đặt đối tượng GPU ngay ở chỉ số của nó). Thả đối tượng GPU chỉ thả handle,
 //! không gọi `Texture::destroy()`: wgpu giữ tài nguyên mà lệnh đã ghi còn tham chiếu (3.4).
 
+pub(super) mod alias;
 pub(super) mod book;
 #[cfg(test)]
 mod tests;

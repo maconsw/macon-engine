@@ -1044,8 +1044,8 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
-| **b9** | QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
-| **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
+| **b9** | **Lịch thuần xong** (mục 10); phần nối chờ b8. **Chặn trước khi nối trên web:** vé trễ (ghi chú b9, mục 10). QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
+| **b10** | **Phần thuần xong** (mục 10); phần nối chờ b9. `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
 | **b13** | Commit 1: quy tắc đo và bộ đo `changes/WP-LAYER-perf/` (parser có bảng khoá, ràng buộc chéo, mô hình tham chiếu ngẫu nhiên, 7.3), chế độ `layers` của `examples/frame_report.rs`, **đăng ký trước** khi đo. Commit 2+: đo trên home1, kết quả vào mục 10. ĐO-OOM và ms RTX chạy qua `gpu-run` khi chủ dự án xếp lịch | test của parser | Mục 7 | M |
@@ -1631,6 +1631,8 @@ b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) 
 5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
 
 - 2026-12-20: b3 (nhánh `feat/wp-layer-b3`), ghi chú thực thi bên dưới.
+- 2026-12-24: phần thuần của b10 (nhánh `feat/layer-pure-steps`, làm trước PR #379), ghi chú thực thi ở cuối mục này.
+- 2026-12-24: lịch thuần của b9 (nhánh `feat/layer-pure-steps-2`, làm trước PR #379), ghi chú thực thi ở cuối mục này.
 
 **Ghi chú thực thi b3 (thực thi, không đổi phạm vi; mọi mục mới `pub(crate)`, không vẽ lớp).**
 Cây: `frame_plan` dựng dãy nút hậu tố `TreeNode` (`gpu/plan.rs`; loại `Viewport | Layer`, số con trực tiếp) và gọi
@@ -1826,6 +1828,57 @@ làm. Ngân sách của 7 áp nguyên khi đo; tới khi có số, N-2 và N-5 c
 
 Kích thước: b4 không đổi kiểu nào của `display_list` (chỉ thêm `DisplayList::push_layer` nội bộ), nên `size_of` của b2
 (`Primitive` 112 B, `LayerPrimitive` 88 B) giữ nguyên (suy ra từ mã, không đo lại).
+
+**Ghi chú thực thi b10, phần thuần (2026-12-24).** `gpu/effect_budget.rs` có đủ bảng trạng thái, quy tắc nhãn và lịch thử của
+ADR 0019 8.2; chưa khung nào gọi. Máy có lịch riêng (3.11) nên phần này không cần b9.
+
+| Phần của X18 | Trạng thái |
+|---|---|
+| (1), (2), (3), T1–T9 | Xong trên máy trạng thái |
+| (4) | Xong, trừ vế "từ chối của sổ, `held_over_budget`": người gọi không báo chúng, kiểm khi nối |
+| (6) | Xong phần kết quả trễ một và hai khung; bộ giả `FrameCheck` chờ E-W1b |
+| (8) | Xong: 6.000 chuỗi × 80 bước so với cài đặt thứ hai, đủ mọi dòng của bảng |
+| (9) | Xong 22 đột biến (`changes/WP-LAYER-b10/mut.py`). Còn "thu hồi ngay lúc hạ" và "lấy `U` từ sổ lúc kết quả tới": nằm ở phần nối |
+| (5), (7) | Chưa làm: cần pool và khung offscreen thật |
+
+**Còn lại của b10** (sau b9): bước 0 của 3.8, `U_k` từ bản ghi khung, kết quả scope, hạn đánh thức, bộ đếm công khai.
+
+Ba điểm thấy khi làm phần thuần, đã chốt:
+
+- **Validation lặp lại ở khung thử** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). **CHỜ CHỦ DỰ ÁN DUYỆT.**
+  Chốt validation ở khung thử: tính là một lượt (`n += 1`, đặt lại mốc hạn, giữ `B_eff`, không tăng `probe_failures`), vì hạn
+  này tự đánh thức vòng lặp nên giữ `n` sẽ thử mãi mỗi 0,5 s. Phải chờ chủ dự án/PM duyệt sửa ADR 8.2 và X18 (4), rồi đổi mã,
+  mô hình và test trước khi nối; không chặn PR này. Hiện mã và ADR 0019 vẫn giữ nguyên `n`.
+- **OOM ở khung thử có `U = 0`** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). OOM ở khung thử có `U = 0` là lần
+  thử thất bại, giữ mã (đúng quy tắc "Chốt lần thử" của ADR).
+- **Trần độ dài của `S`** (2026-12-24, review độc lập theo ủy quyền của chủ dự án). `S` không cần trần, vì mỗi mục ứng với một
+  OOM thật và giá trị giảm ngặt; chỉ cần sửa câu cận `log` sai trong ADR. Câu đó (ADR 0019 8.2, đoạn "Sàn") chưa sửa.
+
+**Ghi chú thực thi b9, lịch thuần (2026-12-24).** `gpu/retry.rs` có đủ bảng R-L, đồng hồ do người gọi đưa vào; chưa khung nào
+gọi. Điều kiện vào của b9 (b8) chưa đạt, nhưng phần này không cần bộ vẽ.
+
+| Phần của b9 | Trạng thái |
+|---|---|
+| Bốn test I-L10 và chín test lịch R-L | Xong, đúng mọi thời điểm của A.8 |
+| Bất biến 1–6 | Xong: 20.000 chuỗi so với cài đặt thứ hai, đủ mọi dòng (A.8 bản Python chạy 100.000) |
+| Đột biến PL-29 đến PL-35, PL-41, PL-45, PL-46, PL-47, PL-55 | Đều bị bắt (`changes/WP-LAYER-b9/mut.py`, gồm cả đột biến của `retry::book`) |
+| PL-44 (danh tính gồm biên) | Không còn chỗ để sai: module chỉ nhận `LayerOrdinal`, không nhận biên |
+| `retry_identity_*`, `retry_headless_wake_after_p3`, X15 (b), (c), (e) | Chưa làm: cần bộ vẽ lớp và vòng lặp |
+| Điểm tiêm OOM, `effects_deficient`, `effects_retried` | Chưa làm: cần bản ghi khung |
+
+Người gọi giữ vé của khung (`FrameTicket`) và trả lại khi có kết quả, nên `t` và `g` luôn là của lúc lập khung.
+
+**Điều kiện chặn trước khi nối trên web: vé trễ (review PR #427).** Bảng R-L và A.8 giả định kết quả của một khung về trước
+khi lập khung kế. Trên web kết quả có thể về trễ một khung trở lên; khi đó:
+
+- P1 chỉ xét `t ≥ d`, không xét `T_MIN`. `d` chưa đổi cho tới khi có kết quả, nên mỗi khung lập trong lúc chờ lại là P1:
+  bất biến 4 vỡ, và mỗi vé đó tiêu một lượt ở K3.
+- `wake` trả `d` đã qua, nên vòng lặp bị đánh thức liên tục tới khi có kết quả.
+
+**Đề xuất (chưa làm, bảng R-L chưa đổi):** P1 đòi thêm `t ≥ last + T_MIN` khi `last ≠ None`, và `wake` trả `max(d, last + T_MIN)`
+thay cho `d`. Khi kết quả về đúng khung, bất biến 3 đã cho `d ≥ last + T_MIN`, nên lịch hiện tại không đổi. Kết quả trễ hơn `T_MIN`
+vẫn cho một lần thử mới trước khi biết kết quả cũ (nhiều nhất 2 lần mỗi giây); lúc nối phải quyết có chờ vé cũ hay không.
+Trước khi nối: sửa bảng R-L, A.8 và `gpu/retry.rs` cùng lúc, thêm chuỗi ngẫu nhiên có vé trễ và một đột biến bỏ vế mới.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
@@ -4369,3 +4422,102 @@ trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa
   `prepare.py n1 <ra> b9705187 4d8ff350`, rồi `python3 kit/run.py n1-exe`, xong mới `python3 kit/run.py n1-test`.
 - Nếu trượt: tìm nguyên nhân bằng `phases`, sửa, chạy lại cổng và A/B I-L1, đăng ký lại. Không nới +2 %.
 - Đột biến M40, M55, M57–M60 trên `b9705187`: 6/6 KILLED. Các đột biến khác không chạy lại trên cây này; neo của chúng vẫn khớp.
+
+## Nhật ký eng-n1-s0 (2026-12-25, issue #241)
+
+**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `fee012ea` (đã gộp `origin/main` `327f16f8`). Mục này không có số đo thời gian mới.
+
+### Kết quả N-1 đã đăng ký (`370f43b2` so `4d8ff350`): KHÔNG ĐẠT
+
+- `n1-test`: `s0` `encode` **+4,56 %** (KTC 4,43..4,80; 85,9 → 89,8 µs), quá trần +2 %. `direct` `encode` −0,77 %, `render` đạt.
+- `n1-exe`: không kết luận được (26 vòng dùng được, cần 30). Số thô, không để kết luận: `s0` 83,3 → 89,5 µs, `direct` 110,4 → 113,2 µs.
+
+### Cách tìm
+
+Chạy từng lệnh (`ptrace`) đúng MỘT lần `draw_frame` (lần thứ 26) của nhị phân không sửa, giải mã bằng `objdump`, rồi đếm lệnh, nhánh và
+dòng cache theo pha và theo hàm. Thêm một mô hình đường ống (4 lệnh/chu kỳ, ROB 192, phạt 12 chu kỳ cho lần đọc bị chặn). Số lệnh là số đếm;
+**số chu kỳ là suy luận từ mô hình**, không phải đo. `rep movs/stos` dừng một lần mỗi vòng lặp nên được gộp thành một lệnh. Công cụ ở ngoài
+repo: `<pm>/tmp/layer-n1s0/kit/`; log `diag9.log` (trước khi sửa), `diag10.log` (cây cuối).
+
+### Nguyên nhân khả dĩ (chưa chứng minh bằng thời gian)
+
+- **Bác bỏ:** nhiều lệnh hơn, nhiều nhánh hơn, nhiều lỗi L1 hơn, struct phình to, cấp phát thêm. Ở `370f43b2` nhánh chạy ÍT lệnh hơn main ở cả
+  bốn ca (bảng dưới).
+- **Tìm thấy, theo từng hình:** `add_rect_shape::<false>` trả hộp quad `Option<[f32; 4]>` qua bộ nhớ bằng bốn lần ghi 4 byte; khoảng 20 lệnh
+  sau, `add_list` đọc lại bằng một lần đọc 16 byte. CPU không chuyển tiếp được dữ liệu từ nhiều lần ghi nhỏ sang một lần đọc lớn (store-to-load
+  forwarding bị chặn), nên lần đọc phải chờ. Nó xảy ra một lần mỗi hình (400 ở `s0`, 600 ở `direct`), trên đường tính damage. Ở main
+  `4d8ff350` lần đọc tương ứng cách lần ghi khoảng 258 lệnh nên vô hại.
+- **Mức chắc chắn:** việc đọc bị chặn thấy trực tiếp trong vết lệnh. Phần thời gian của nó là suy luận. Mô hình khớp dấu ở `s0`
+  (+2,7 % so với +4,56 % đo được) nhưng **sai dấu ở `direct` bản test** (+4,5 % so với −0,77 % đo được). Vì vậy đây là nguyên nhân có bằng
+  chứng ở mức lệnh, chưa phải nguyên nhân đã chứng minh bằng thời gian.
+
+### Sửa (`ed1c6a07`, `1b1193cc`, `7717936b`)
+
+- Khung không lớp không còn mang tham số lớp: `add_rect_shape` không generic nữa. Trong lớp có target, `add_layer_rect` ghi hình như ngoài lớp
+  rồi `place_written_rect` dời gốc và nhân hệ số trên instance vừa ghi.
+- `add_rect_leaf` dựng hình và ghi damage trong cùng một hàm, dùng hộp quad ngay chỗ tính, không trả qua bộ nhớ.
+- Đã thử và bỏ: `#[inline(always)]` cho `add_rect_shape` (vẫn bị chặn); chỉ đưa thân hàm về như main (bản test vẫn bị chặn); gộp cả vào
+  `add_list` (example release thêm 27 lệnh mỗi hình); `#[inline]` cho `DamageTracker::leaf` (bị chặn trở lại).
+- Giới hạn: kết quả phụ thuộc cách trình biên dịch sinh mã. Không test nào giữ được nó; đổi `add_rect_leaf` hay đổi rustc thì phải đếm lại.
+
+### Số lệnh và mô hình của `encode`
+
+"Chặn" là phần chu kỳ mô hình mất vì đọc bị chặn (mô hình đủ trừ mô hình bỏ phạt).
+
+| nhị phân, cảnh | lệnh: main cũ | trước sửa | main mới | cây cuối | cuối so main mới | chu kỳ mô hình: main cũ / trước sửa / main mới / cuối | chặn: trước sửa / main mới / cuối |
+|---|---:|---:|---:|---:|---:|---|---|
+| test `s0` | 544.511 | 526.711 | 582.520 | 554.070 | −4,9 % | 149.196 / 153.177 / 158.854 / 151.031 | 5.729 / 120 / 133 |
+| test `direct` | 781.157 | 728.899 | 836.574 | 785.632 | −6,1 % | 210.838 / 220.255 / 225.202 / 209.276 | 23.843 / 1.617 / 1.645 |
+| exe `s0` | 544.570 | 533.492 | 531.821 | 530.339 | −0,3 % | 149.607 / 154.072 / 154.750 / 145.295 | 5.726 / 6.101 / 130 |
+| exe `direct` | 748.959 | 733.575 | 738.080 | 727.872 | −1,4 % | 202.604 / 219.699 / 223.727 / 192.905 | 23.604 / 23.839 / 1.754 |
+
+- Main cũ `4d8ff350`, trước sửa `370f43b2`, main mới `327f16f8`, cây cuối `fee012ea`.
+- **Main mới tự có lỗi đọc bị chặn này ở example release** (`add_list`, cách lần ghi 19 lệnh). Nên `n1-exe` so với `327f16f8` có thể đẹp hơn
+  so với `4d8ff350`: một phần chênh là main chậm đi, không phải nhánh nhanh lên. Muốn tách ra thì đo thêm với `4d8ff350`.
+- **Bản test cũng lệch theo cây đối chứng:** ở `s0`, main mới nhiều hơn main cũ 7,0 % lệnh (mô hình +6,5 %). So với main mới, nhánh ít hơn 4,9 %
+  lệnh; so với main **cũ**, nhánh **nhiều hơn 1,8 %** lệnh (mô hình +1,2 %), sát trần +2 %.
+- Bản test của nhánh tăng lệnh sau khi gộp, chỉ một phần vì main tăng: từ `7717936b` nhánh tăng khoảng 41,7 nghìn lệnh ở `s0`, main tăng khoảng
+  25,6 nghìn.
+
+### Gộp `origin/main` (`647c7d59`, `20251b77`, `fee012ea`)
+
+- Gộp với `rerere` tắt: `rerere` chung của các worktree đã chèn mã WP-BLUR của nhánh khác vào lần gộp đầu, nên bỏ lần đó và giải tay.
+- `gpu/batch.rs`: `filled_buffer` của nhánh gọi `filled_buffer_parts` của main. `gpu/clip/rounded.rs`: bản ghi clip giữ gốc của target.
+  `gpu/context/replay.rs`: xếp loại trường mới `effects` và `meshes`.
+- `20251b77`: test mới của main `content_bounds_contains_right_aligned_rtl_ink` gọi `content_bounds` thiếu hai tham số của nhánh.
+- `fee012ea`: `main` thêm `gpu/retry.rs` (#427, chưa nối vào khung); chỉ xung đột ở `//!` của `gpu/mod.rs` và CODEMAP.
+- `docs/RELEASE_NOTES.md` bằng `origin/main`; CODEMAP sinh lại.
+
+### Kiểm trên `fee012ea`
+
+- home1: `cargo fmt --check`, clippy `-D warnings`, `cargo doc -D warnings`, ranh giới, CODEMAP, tài liệu người dùng, 348 test Python của
+  `tools`, 20 test của `changes/WP-LAYER`, `run.py --self-test`: đạt.
+- laptop, `MACON_REQUIRE_GPU=1`: `cargo test --workspace` 2.529 đạt, 0 trượt (gồm test lớp; bỏ `offscreen_` và hai test OOM).
+- home1, `MACON_REQUIRE_GPU=1`: golden `offscreen`, `clip`, `text_rtl_golden`, `image`, `alpha_pixels` đạt.
+- A/B I-L1 (Phụ lục B, bản vá v3; A = `327f16f8`, B = `fee012ea`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906` ở cả hai.
+- Đột biến M50, M51 (đổi neo) và M63, M64 (mới): 4/4 KILLED, chạy trên `20251b77` (mã `gpu/draw*` không đổi ở `fee012ea`). Các đột biến khác không chạy lại; neo của chúng vẫn khớp.
+
+### Đăng ký sửa đổi cho lần đo lại (2026-12-25, ghi TRƯỚC khi có số nào của cây này)
+
+Đăng ký cũ ghi cây đối chứng là `4d8ff350`. Sau khi gộp, main đã là `327f16f8`, và main mới tự chậm hơn theo số lệnh. Chỉ so với main mới thì phần
+main chậm đi sẽ che phần nhánh chậm đi. Theo review độc lập, lần đo lại **chặt hơn**:
+
+- Nhánh `fee012ea`, đo với **cả hai** cây đối chứng: `4d8ff350` (mốc đã đăng ký) và `327f16f8` (main hiện tại).
+- **N-1 đạt chỉ khi cả tám số đo đạt với cả hai cây (16 trên 16).** Trần +2 %, cảnh, số vòng, điều kiện loại vòng và công cụ không đổi.
+- Một lượt CHƯA ĐẠT thì dừng, không đo tiếp. Lượt không kết luận được thì chạy lại đúng lượt đó; không gộp số giữa các lượt.
+- Chênh giữa hai main là việc riêng của main, không dùng để miễn cho nhánh.
+
+### Lệnh đo cho PM
+
+Thứ tự: so main cũ trước (dễ trượt nhất), rồi main mới, rồi N-2.
+
+```sh
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r2-n1old" fee012ea 4d8ff350
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r2-n1" fee012ea 327f16f8
+# mỗi cây hai lượt, chạy lần lượt:
+bash "$RC" "$TREES/<cây>" b4r2-measure-n1-test "python3 kit/run.py n1-test"
+bash "$RC" "$TREES/<cây>" b4r2-measure-n1-exe "python3 kit/run.py n1-exe"
+```
+
+N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng đường hình trong lớp đã đổi (`place_written_rect`) và N-2 **chưa đo lại**:
+`python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" fee012ea`, rồi `python3 kit/run.py n2`. Main đi tiếp thì đếm lại trước khi đo.

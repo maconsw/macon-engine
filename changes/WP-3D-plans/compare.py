@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""So kế hoạch của mọi khung 2D trong test giữa hai commit (bằng chứng ADR 0020 QĐ-8, `changes/WP-3D.md` mục 13).
+"""So kế hoạch của mọi khung 2D trong test giữa hai commit (bằng chứng ADR 0020 QĐ-8, `changes/WP-3D.md` mục 15).
 
     git archive 87745702 | tar -x -C TRƯỚC      # cây trước khi nối ô 3D; TRƯỚC và SAU là hai thư mục mới
     git archive HEAD | tar -x -C SAU
