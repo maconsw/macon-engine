@@ -746,7 +746,7 @@ fn validate_rejects_mismatched_depth() {
     // Pass chép và pass hiệu ứng không có depth.
     let effect = PassWork::Effect(EffectPass {
         kind: EffectPassKind::H,
-        step: 0,
+        effect: StepPx::Blur { sigma: 1.0 },
         divisor: 1,
         uniform_slot: 0,
     });
@@ -2639,7 +2639,7 @@ fn plan_validate_effect_ping_pong() {
     let effect = |target, source, slot| PassDesc {
         work: PassWork::Effect(EffectPass {
             kind: EffectPassKind::H,
-            step: 0,
+            effect: StepPx::Blur { sigma: 1.0 },
             divisor: 1,
             uniform_slot: slot,
         }),
@@ -2676,7 +2676,7 @@ fn effect_passes_follow_the_draw_rules() {
             if let PassWork::Draw(_) = pass.work {
                 pass.work = PassWork::Effect(EffectPass {
                     kind: EffectPassKind::Merge,
-                    step: 0,
+                    effect: StepPx::Blur { sigma: 1.0 },
                     divisor: 1,
                     uniform_slot: 0,
                 });
