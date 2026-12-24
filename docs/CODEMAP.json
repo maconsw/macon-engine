@@ -2278,7 +2278,8 @@
             "src/gpu/meshes.rs",
             "src/gpu/meshes/tests.rs",
             "src/gpu/scene3d.rs",
-            "src/gpu/scene3d/tests.rs"
+            "src/gpu/scene3d/tests.rs",
+            "src/gpu/scene3d/tests/fit.rs"
           ],
           "title": "Cảnh 3D (chỉ biên dịch trong test tới khi mở API)"
         },
@@ -2851,6 +2852,13 @@
           "doc": "Pass 3D trên adapter phần mềm so với bộ vẽ chuẩn ở CPU. Dung sai: `graphics::scene3d_ref`, phần \"So với GPU\".",
           "doc_items": [],
           "path": "src/gpu/scene3d/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "`SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.",
+          "doc_items": [],
+          "path": "src/gpu/scene3d/tests/fit.rs"
         },
         {
           "class": "production",
@@ -5210,29 +5218,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 143,
+          "line": 144,
           "methods": [
             {
               "class": "production",
-              "line": 145,
+              "line": 146,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 150,
+              "line": 151,
               "name": "blocks",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 164,
+              "line": 165,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 169,
+              "line": 170,
               "name": "end_attempt",
               "vis": "pub(crate)"
             }
@@ -7071,7 +7079,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 564
+        "unit": 567
       },
       "used_by": [
         "offscreen",
@@ -14494,7 +14502,7 @@
         {
           "class": "test-only",
           "item": "create_pipeline",
-          "line": 281,
+          "line": 327,
           "module": "gpu",
           "path": "src/gpu/scene3d.rs"
         }
@@ -14657,7 +14665,7 @@
       ]
     }
   ],
-  "src_tests": 1919,
+  "src_tests": 1922,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -17,6 +17,8 @@ use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::time::Instant;
 
+mod fit;
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const SIZE: (u32, u32) = (TARGET.width, TARGET.height);
 

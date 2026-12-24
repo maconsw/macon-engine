@@ -519,7 +519,7 @@ class PublicApiLeaks(unittest.TestCase):
         self.assertEqual(self.check(files), [])
 
     def test_associated_type_in_impl_does_not_taint_the_name(self):
-        text = "pub struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
+        text = "struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
         self.assertEqual(self.check({"api.rs": text}), [])
 
     # Issue #382, lỗ 3: `pub use h::*` từ module riêng tư.
@@ -618,6 +618,82 @@ class PublicApiLeaks(unittest.TestCase):
         lib = self.LIB + "mod h;\npub mod a {\n    pub use crate::h::f;\n}\n"
         errs = self.check({"lib.rs": lib, "h.rs": "pub fn f(m: glam::Mat4) {}"})
         self.assertEqual(len(errs), 1, errs)
+
+
+class ImplLeaks(unittest.TestCase):
+    """Issue #392: phương thức `impl` của kiểu re-export đích danh từ module riêng tư, và kiểu liên kết."""
+
+    LIB = "pub mod api;\nmod hidden;\npub use hidden::Shown;\n"
+    SHOWN = "pub struct Shown;\n"
+
+    def check(self, files, allow=()):
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_public_api(write_tree(d, {"lib.rs": self.LIB, "api.rs": "", **files}), allow)
+
+    def assert_one(self, files, needle):
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, (files, errs))
+        self.assertIn(needle, errs[0])
+
+    def assert_clean(self, files):
+        self.assertEqual(self.check(files), [], files)
+
+    def test_method_of_named_reexport(self):
+        for body in (
+            "impl Shown {\n    pub fn d(&self) -> wgpu::Device { todo!() }\n}",
+            "use wgpu::Device;\nimpl Shown {\n    pub const fn d(d: &Device) {}\n}",
+            "impl<'a> Shown {\n    pub async fn d(&'a self, w: winit::window::Window) {}\n}",
+        ):
+            self.assert_one({"hidden.rs": self.SHOWN + body}, "`fn d`")
+        self.assert_one({"hidden.rs": self.SHOWN + "impl Shown {\n    pub const D: glam::Mat4 = todo!();\n}"}, "`const D`")
+
+    def test_impl_written_in_another_module(self):
+        for head in ("use super::Shown;\nimpl Shown", "impl super::Shown", "impl crate::hidden::Shown",
+                     "use crate::Shown as S;\nimpl S", "type A = super::Shown;\nimpl A"):
+            child = head + " {\n    pub fn d() -> wgpu::Device { todo!() }\n}"
+            self.assert_one({"hidden.rs": "mod more;\n" + self.SHOWN, "hidden/more.rs": child}, "more.rs")
+
+    def test_method_of_type_named_reexport_from_a_public_module(self):
+        files = {
+            "lib.rs": "pub mod api;\nmod h;\n", "api.rs": "pub use crate::h::S;",
+            "h.rs": "pub struct S;\nimpl S {\n    pub fn d() -> wgpu::Device { todo!() }\n}",
+        }
+        self.assert_one(files, "`fn d`")
+
+    def test_impl_that_is_not_public_api_is_allowed(self):
+        leak = "(d: wgpu::Device) {}"
+        for body in (
+            f"impl Shown {{\n    pub(crate) fn a{leak}\n    fn b{leak}\n}}",
+            f"pub struct Other;\nimpl Other {{\n    pub fn a{leak}\n}}",
+            f"#[cfg(test)]\nimpl Shown {{\n    pub fn a{leak}\n}}",
+            "impl Shown {\n    pub fn a() { let _d: wgpu::Device = todo!(); }\n}",
+            f"pub(crate) trait P {{ fn a{leak[:-3]}; type T; }}\nimpl P for Shown {{\n    type T = wgpu::Device;\n    fn a{leak}\n}}",
+        ):
+            self.assert_clean({"hidden.rs": self.SHOWN + body})
+
+    def test_method_in_a_public_module_is_reported_once(self):
+        self.assert_one({"api.rs": "pub struct W;\nimpl W {\n    pub fn d() -> wgpu::Device { todo!() }\n}"}, "`fn d`")
+
+    def test_associated_type_of_a_trait_impl(self):
+        body = "impl std::ops::Deref for Shown {\n    type Target = wgpu::Device;\n    fn deref(&self) -> &Self::Target { todo!() }\n}"
+        self.assert_one({"hidden.rs": self.SHOWN + body}, "`type Target`")
+        api = "pub struct W;\nuse glam::Mat4;\nimpl Iterator for W {\n    type Item = Vec<Mat4>;\n}"
+        self.assert_one({"api.rs": api}, "`type Item`")
+
+    def test_associated_type_of_a_public_crate_trait(self):
+        files = {
+            "api.rs": "pub trait T { type A; }\n",
+            "hidden.rs": "use crate::api::T;\n" + self.SHOWN + "impl T for Shown {\n    type A = wgpu::Device;\n}",
+        }
+        self.assert_one(files, "`type A`")
+
+    def test_trait_impl_method_signature(self):
+        body = "impl From<wgpu::Error> for Shown {\n    fn from(e: wgpu::Error) -> Self { todo!() }\n}"
+        self.assert_one({"hidden.rs": self.SHOWN + body}, "`fn from`")
+
+    def test_allow_list_applies_to_impl_items(self):
+        body = "impl Shown {\n    pub fn d() -> wgpu::Device { todo!() }\n}"
+        self.assertEqual(self.check({"hidden.rs": self.SHOWN + body}, ["hidden.rs:d"]), [])
 
 
 class ModulesEndToEnd(unittest.TestCase):
