@@ -1853,13 +1853,7 @@ impl Gpu {
                     } else if in_layer {
                         self.add_layer_leaf(build, rect, clip);
                     } else {
-                        self.add_rect_shape_then(build, rect, clip, |gpu, build, quad| {
-                            gpu.record_leaf(build, || {
-                                quad.and_then(|q| {
-                                    quad_box(rect_raster_quad(q), clip.scissor.pixel_box())
-                                })
-                            });
-                        });
+                        self.add_rect_leaf(build, rect, clip);
                     }
                 }
                 Primitive::Text(text) => {
@@ -2318,6 +2312,17 @@ impl Gpu {
         let quad = self.add_rect_shape(build, rect, build.local(clip));
         build.place_written_rect(at);
         quad
+    }
+
+    /// Hình không bóng ngoài nội dung lớp: vẽ rồi báo damage. Hàm riêng để thân của nó không tranh thanh ghi với vòng lặp
+    /// của `add_list`.
+    #[inline(never)]
+    fn add_rect_leaf(&mut self, build: &mut LayerBuild<'_>, rect: &RectPrimitive, clip: ClipState) {
+        self.add_rect_shape_then(build, rect, clip, |gpu, build, quad| {
+            gpu.record_leaf(build, || {
+                quad.and_then(|q| quad_box(rect_raster_quad(q), clip.scissor.pixel_box()))
+            });
+        });
     }
 
     /// Hình không bóng trong nội dung lớp: vẽ, ghi mực (3.6) và báo damage. Tách khỏi `add_list` để vòng lặp của khung
