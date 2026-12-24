@@ -8,6 +8,8 @@ mod viewer;
 mod orbit;
 #[path = "model_viewer/pick.rs"]
 mod pick;
+#[path = "model_viewer/redraw.rs"]
+mod redraw;
 
 /// Bộ sinh số giả ngẫu nhiên có hạt cố định (xorshift64*).
 struct Rng(u64);

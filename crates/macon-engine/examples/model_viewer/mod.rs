@@ -8,3 +8,4 @@
 
 pub mod orbit;
 pub mod pick;
+pub mod redraw;
