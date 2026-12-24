@@ -57,9 +57,11 @@ Dòng `RTX_ROW` của mỗi hàng ghi `data=ĐỦ_3_VÒNG` khi mọi khoá có �
 `data=THIẾU_VÒNG`. Đây là tình trạng số liệu, không phải ĐẠT hay KHÔNG ĐẠT.
 
 `--verdict` in số của hai lượt cạnh nhau, rồi `VERDICT=<kết luận của gpu_chart_10k> concluded=gpu_chart_10k
-data_only=<ba hàng còn lại>`. Ô D ở `Off:H3` (số tất định lệch giữa các vòng) ⇒ lượt đó `CHƯA_ĐỦ_DỮ_LIỆU`: theo quy tắc
-số tất định của 7.1 ("lệch ⇒ ... hàng dựa trên số đó là CHƯA ĐỦ DỮ LIỆU"). Dòng VERDICT ghi thêm `wgpu_backend=` là giá trị `WGPU_BACKEND` của lượt đo (`-` khi không
-đặt; hai lượt phải giống nhau). Đó là backend được XIN, `backend=unverified` giữ nguyên. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
+data_only=<ba hàng còn lại>`. Ô D ở `Off:H3` (số tất định lệch giữa các vòng) ⇒ lượt đó `CHƯA_ĐỦ_DỮ_LIỆU`, theo quy tắc
+số tất định của 7.1 ("lệch ⇒ ... hàng dựa trên số đó là CHƯA ĐỦ DỮ LIỆU"). Dòng VERDICT ghi thêm `wgpu_backend=` là giá trị
+`WGPU_BACKEND` của lượt đo (`-` khi không đặt; hai lượt phải giống nhau). P1 và P2 đo với `WGPU_BACKEND=vulkan` (mục 3.3,
+3.5). 7.1 không đặt điều kiện về backend, nên `wgpu_backend=-` không đổi kết luận. Đó là backend được XIN, `backend=unverified`
+giữ nguyên. Thiếu lượt, thước đo không `PASS`, hay log bị từ chối thì không có dòng `VERDICT=`.
 
 **Δ so `blank` không phải cận.** `blank` (một hình chữ nhật 1 × 1 dp) và `H3` đo ở các khung riêng. Chưa có cơ sở đo
 lường nào cho thấy `p50(H3) − p50(blank)` là cận dưới hay cận trên của chi phí GPU của nét. Bản trước của parser dùng nó
@@ -238,9 +240,10 @@ Ngoài dải tải, parser kiểm thời lượng của từng lần chạy busy
 
 ```sh
 export MACON_GPU_KEEP_TARGET=1   # P2 phải dùng lại tệp chạy của P1 (dưới)
+export WGPU_BACKEND=vulkan       # P1, P2: đúng một tên; engine không lùi sang backend khác
 bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p1 "python changes/WP-PATH-perf-rtx/run.py measure --run P1 --out <results>/pathb9-rtx" 5400
 bash <pm-tools>/gpu-run.sh <worktree> pathb9-rtx-p2 "python changes/WP-PATH-perf-rtx/run.py measure --run P2 --out <results>/pathb9-rtx" 5400
-unset MACON_GPU_KEEP_TARGET; rm -rf <worktree>/target-gpu
+unset MACON_GPU_KEEP_TARGET WGPU_BACKEND; rm -rf <worktree>/target-gpu
 ```
 
 - Chạy P2 sau khi P1 xong, không cùng lúc. Nên nghỉ 5–10 phút giữa hai lượt để GPU nguội.
@@ -502,6 +505,7 @@ bash <worktree>/changes/WP-PATH-perf-rtx/session.sh <worktree> <results> <pm-too
 - **P2 dùng tệp chạy của P1** (mục 3.3): script đặt `MACON_GPU_KEEP_TARGET=1` từ P1, và ngay trước P2 kiểm tệp chạy trong
   `target-gpu` còn đúng SHA-256 `bin` của log P1 (sai ⇒ dừng, không đo P2 vô ích). Nó tự xoá `<worktree>/target-gpu` sau P2 và trên mọi
   đường ra từ P1 trở đi; `target-gpu` có từ trước buổi đo thì script từ chối chạy (mã 2), không xoá.
+- Script đặt `WGPU_BACKEND=vulkan` cho cả P1 và P2 (đè giá trị người gọi đang đặt).
 - gpu-run.sh dọn dẹp lỗi (mã khác 0) mà log có `GPU_EXIT=0` ⇒ chỉ cảnh báo, lượt vẫn dùng.
 - **Bước 5 tự động.** Script chạy gpu-run.sh ở nền với lượt giả ngủ 30 s, chờ (≤ 120 s) tới khi khoá là của lượt đó VÀ
   `sysquery.py fake` thấy tiến trình giả, rồi mới xoá khoá. Khoá chỉ bị xoá khi nội dung ghi đúng tên lượt (có giờ của buổi) và đúng

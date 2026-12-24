@@ -106,6 +106,7 @@ case "$me" in
     fi
     say "LEFTOVER_ALL none mark=fake_frame_report.py left=0 unclear=0 total=9 unreadable=0" ;;
   *"measure --run "*)
+    echo "${name##*-} ${WGPU_BACKEND:-unset}" >> "$BACKENDS"
     exe=target-gpu/release/examples/frame_report.exe
     if [ ! -e "$exe" ]; then
       mkdir -p "${exe%/*}"
@@ -181,6 +182,7 @@ class Base(unittest.TestCase):
         write(self.gpu_run, GPU_RUN.replace("@LOCK@", self.lock))
         self.env = {**os.environ, "PATH": self.bin + os.pathsep + os.environ["PATH"], "CALLS": self.calls, "LOGS": self.logs,
                     "LOCK": self.lock, "RUNNING": self.running, "FLAG": self.flag, "HUNG": self.hung, "BUILDS": self.builds, "PROBE": PROBE,
+                    "BACKENDS": os.path.join(self.tmp, "backends"),
                     "REAL_SLEEP": shutil.which("sleep")}
 
 
@@ -286,6 +288,12 @@ class SessionTest(Base):
         self.assertEqual(read(os.path.join(self.results, name, "tree-check.txt")),
                          "đầu ra của lời gọi 24\nđầu ra của lời gọi 25\n", "hai lệnh của bước 6 vào một tệp")
         self.assertIn("XONG", read(os.path.join(self.results, name, "session.log")))
+
+    def test_both_runs_ask_for_vulkan(self):
+        # Người gọi đặt backend khác thì script vẫn đặt đúng một tên cho cả hai lượt.
+        code, text, _ = self.session(WGPU_BACKEND="dx12")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(read(self.env["BACKENDS"]).splitlines(), ["p1 vulkan", "p2 vulkan"])
 
     def test_any_failure_stops_the_session(self):
         want = self.expected()
