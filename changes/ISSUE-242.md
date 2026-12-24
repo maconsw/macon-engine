@@ -24,6 +24,11 @@ Chỗ nối trong `Runner` (`platform/mod.rs`) không có test tự động: nó
 ## Còn hở
 
 - Windows huỷ lần chạm (`POINTER_FLAG_CANCELED`, vd. lòng bàn tay) mà kèm cờ nhấc: winit báo `Ended`, nên engine coi là một lần bấm.
+- Windows lấy ngón mà cửa sổ không mất focus và không qua hai đường mở menu ở trên (vd. cử chỉ ba ngón bỏ dở): engine không biết.
+  Nếu lần nhấc không tới, nút chính coi như còn giữ và mọi lần chạm sau bị bỏ qua cho tới lần mất focus kế tiếp.
+- Chuột rê và `CursorLeft` giữa lần chạm vẫn tới ứng dụng: `PointerMoved` ở chỗ con chuột xen vào lần kéo bằng ngón, và `PointerLeft`
+  lúc nút còn giữ trông như lần chạm bị huỷ. Không chặn chuột trong lúc chạm: khi ngón bị kẹt như mục trên thì chuột cũng chết theo;
+  chặn cả lần nhả của nút chuột đã nhấn từ trước thì nút đó kẹt. Trên web cũng vậy (chuột và chạm là hai nguồn riêng).
 - Khung tự vẽ: chạm không kéo hay đổi cỡ cửa sổ. winit bắt đầu kéo bằng vị trí con trỏ chuột (`GetCursorPos`), mà chuột không ở chỗ
   ngón tay; hành vi thật chưa biết, nên lệnh `Drag` bị bỏ qua thay vì đoán.
 - Chuột và ngón cùng nhấn một lúc: ứng dụng nhận hai lần nhấn `Primary`.
