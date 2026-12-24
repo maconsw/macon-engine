@@ -289,6 +289,19 @@ match event {
 
 Trên Android, `platform::run` trả `Error::EventLoop`: vòng lặp cần `AndroidApp`. Ứng dụng là thư viện `cdylib` xuất `android_main(android_app: AndroidApp)` và gọi `platform::android::run(android_app, config, app)`; `AndroidApp` nằm ở `platform::android`. Engine bật `NativeActivity`. Module này chỉ có khi biên dịch cho Android. CI chỉ `cargo check`; đã chạy thử trên một điện thoại (arm64, Android 13) với bản vá font cục bộ của issue #410, bản trong repo chưa chạy lại trên máy thật (`changes/WP-MOBILE.md`).
 
+**Huỷ `Activity` và thoát.** Mọi điều trong phần này suy từ mã winit 0.30.13 và android-activity 0.6.1, CHƯA thử trên máy.
+
+- **Khai `configChanges`.** Mặc định Android huỷ rồi tạo lại `Activity` khi cấu hình đổi (xoay máy, đổi cỡ, chế độ tối, ngôn ngữ, ...). Khai để `Activity` được giữ lại:
+
+  ```xml
+  <activity android:name="android.app.NativeActivity"
+      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|locale|layoutDirection|fontScale">
+  ```
+
+- **Vì sao.** Khi `Activity` bị huỷ, android-activity giữ luồng giao diện Java chờ tới khi `android_main` trả về, còn winit chỉ ghi cảnh báo cho `MainEvent::Destroy` và chạy tiếp. Dự kiến ứng dụng treo (ANR) rồi bị hệ thống dừng. Ứng dụng không nhận sự kiện nào báo việc này. `configChanges` không ngăn được mọi lần huỷ (vd. tuỳ chọn nhà phát triển "Don't keep activities", hệ thống thu hồi `Activity` chạy nền), nên lưu trạng thái ngay khi nó đổi.
+- **Thoát.** Android không gửi `CloseRequested`: vòng lặp chỉ dừng khi ứng dụng gọi `exit` (hoặc engine lỗi). Nút Back không tự đóng `Activity` (winit nhận là đã xử lý); nó tới ứng dụng là `PlatformEvent::Key` với `physical: PhysicalKey::Unidentified(4)` và `key: Key::Unidentified`.
+- **Mở lại trong cùng tiến trình.** `android_main` trả về thì `Activity` đóng nhưng tiến trình có thể còn sống. Lần mở sau gọi `android_main` lần nữa, và winit không cho tạo vòng lặp thứ hai: `run` trả `Error::EventLoop` (`RecreationAttempt`). Muốn lần mở sau chạy được thì lưu trạng thái rồi gọi `std::process::exit(0)` sau khi `run` trả về.
+
 ## 3. Hẹn giờ và luồng nền
 
 `Proxy` (`macon_engine::scheduler::Proxy`) là `Clone + Send + Sync`. Luồng nền gọi `wake()` thì ứng dụng nhận `PlatformEvent::Woken` (nhiều `wake` trước khi vòng lặp xử lý gộp thành một). `wake()` trả lỗi khi vòng lặp đã đóng: luồng nền nên dừng, không panic. Hẹn giờ (`TimerId`) nằm ở `macon_engine::scheduler::TimerId`.
