@@ -1,17 +1,17 @@
 """Parser và số liệu của đường đo GPU thật WP-PATH b9 trên Windows (issue #177; tài liệu `changes/WP-PATH-perf-rtx.md`).
 
 Đọc log THÔ của `run.py` (driver), kiểm bằng BẢNG KHOÁ (`CROSS_RULES`, mã ô trong ngoặc vuông ở cuối mỗi thông báo) và
-BÁO SỐ LIỆU. KHÔNG kết luận ĐẠT/KHÔNG ĐẠT: bộ công cụ không tự đặt tiêu chí nghiệm thu (quyết định của PM ở mục 4 của
-Codex pathb9rtx-r1). `changes/WP-PATH.md` mục 7.1 chưa đăng ký tiêu chí nào áp dụng được cho các hàng ở đây (GPU RTX:
-"chưa đo ở b9"; các hàng CPU đăng ký gắn với home1), nên mọi số mang nhãn `CHƯA_ĐĂNG_KÝ` và dòng `VERDICT=` ghi rõ phần
-nào có kết luận (`concluded=`, hiện rỗng) và phần nào chỉ là dữ liệu (`data_only=`). Đề xuất tiêu chí GPU để PM đăng ký
-TRƯỚC lượt đo: `changes/WP-PATH-perf-rtx.md` mục 1.1.
+BÁO SỐ LIỆU. Bộ công cụ không tự đặt tiêu chí nghiệm thu (quyết định của PM ở mục 4 của Codex pathb9rtx-r1): nó chỉ kết
+luận hàng `gpu_chart_10k` (khoá `Off:H3`), theo tiêu chí đăng ký ở `changes/WP-PATH.md` mục 7.1 (2026-12-22): < 3 vòng
+dùng được hay có ô D ⇒ `CHƯA_ĐỦ_DỮ_LIỆU`; trung vị p50 qua vòng ≤ 0,5 ms ⇒ `ĐẠT`; trung vị VÀ nhỏ nhất > 0,5 ms ⇒
+`KHÔNG_ĐẠT`; còn lại `CHƯA_ĐỦ_DỮ_LIỆU`; hai lượt khác nhau ⇒ `CHƯA_ĐỦ_DỮ_LIỆU`. Mọi số khác mang nhãn `CHƯA_ĐĂNG_KÝ`;
+dòng `VERDICT=` ghi rõ phần nào có kết luận (`concluded=`) và phần nào chỉ là dữ liệu (`data_only=`).
 
 Dùng (từ gốc repo):
   python changes/WP-PATH-perf-rtx/parse.py --gauge <rtx-gauge.log>                 thước đo tải nền: GAUGE=PASS|FAIL
   python changes/WP-PATH-perf-rtx/parse.py --run <rtx-P1.log>                      số liệu một lượt
   python changes/WP-PATH-perf-rtx/parse.py --verdict <rtx-P1.log> <rtx-P2.log> --gauge <rtx-gauge.log>
-                                                                                   số liệu hai lượt (VERDICT=CHỈ_DỮ_LIỆU)
+                                                                                   số liệu và kết luận hai lượt (VERDICT=)
   python changes/WP-PATH-perf-rtx/parse.py --lint <stdout> --kind path|path-gpu --msaa Off|X4|Auto --round R
                                                                                    kiểm dạng đầu ra của MỘT lần chạy
                                                                                    frame_report (không kết luận)
@@ -58,7 +58,7 @@ là tình trạng số liệu, không phải kết luận.
 
 | hàng | nguồn | khoá | số theo vòng |
 |---|---|---|---|
-| `gpu_chart_10k` | bảng mục 7: "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)"; 7.1: chưa đo ở b9, chưa đăng ký cách đo | `Off:H3`, `Off:H3-blank` | p50 GPU của cảnh `H3` (chỉ nét biểu đồ, 1920 × 1080 px); Δ = p50 `H3` − p50 `blank` cùng vòng (chỉ số liệu: hai cảnh đo ở các khung riêng, Δ KHÔNG phải cận của chi phí nét) |
+| `gpu_chart_10k` | bảng mục 7: "GPU: biểu đồ 10.000 đoạn ≤ 0,5 ms (1080p, RTX)"; 7.1: tiêu chí đăng ký 2026-12-22 cho `Off:H3` | `Off:H3`, `Off:H3-blank` | p50 GPU của cảnh `H3` (chỉ nét biểu đồ, 1920 × 1080 px); Δ = p50 `H3` − p50 `blank` cùng vòng (chỉ số liệu: hai cảnh đo ở các khung riêng, Δ KHÔNG phải cận của chi phí nét) |
 | `gpu_chart_10k_msaa` | 7.1 "Chưa đo ở b9": GPU path ở `X4`/`Auto` | `X4`, `Auto` × `H3`, `H3-blank` | như trên |
 | `gpu_path_modes` | 7.1 "Chưa đo ở b9": GPU path ở Off/X4/Auto | ba cấu hình × `blank`, `H1`, `H2`, `H1-blank`, `H2-blank` | như trên |
 | `cpu_path_modes` | CPU trên máy dev, KHÔNG phải số đăng ký của home1 | ba cấu hình × `hit:H1..H3` (Δ`encode` so nền), `miss:stroke1k`, `miss:stroke10k` ((Δ`encode` miss − hit) / đoạn) | như kit Linux |
@@ -123,13 +123,17 @@ GPU_SIZE = (1920, 1080)
 GPU_SCALE = Fraction(3, 2)
 GPU_PATHS = {"blank": 0, "H1": 100, "H2": 1, "H3": 1}
 ROWS = ["gpu_chart_10k", "gpu_chart_10k_msaa", "gpu_path_modes", "cpu_path_modes"]
-# Nhãn của mọi số liệu ở đây: 7.1 chưa đăng ký tiêu chí nào áp dụng được cho chúng (xem đầu tệp).
+# Nhãn của số liệu mà 7.1 chưa đăng ký tiêu chí áp dụng được (xem đầu tệp).
 UNREGISTERED = "CHƯA_ĐĂNG_KÝ"
 # Tình trạng số liệu của một hàng (không phải kết luận): mọi khoá ≥ 3 vòng dùng được và không ô D, hay không.
 DATA_OK, DATA_SHORT = "ĐỦ_3_VÒNG", "THIẾU_VÒNG"
-# Hàng có tiêu chí ĐÃ ĐĂNG KÝ áp dụng được cho log của kit này: chưa có. Thêm hàng vào đây cần PM đăng ký tiêu chí ở
-# `changes/WP-PATH.md` TRƯỚC lượt đo (đề xuất ở `changes/WP-PATH-perf-rtx.md` mục 1.1), không đặt trong parser.
-CONCLUDED_ROWS = []
+# Hàng có tiêu chí ĐÃ ĐĂNG KÝ áp dụng được cho log của kit này. Thêm hàng vào đây cần PM đăng ký tiêu chí ở
+# `changes/WP-PATH.md` TRƯỚC lượt đo, không đặt trong parser.
+CONCLUDED_ROWS = ["gpu_chart_10k"]
+# `gpu_chart_10k` (7.1, đăng ký 2026-12-22): trung vị p50 GPU của khoá `Off:H3` qua các vòng dùng được, ≤ 0,5 ms.
+CHART_KEY = ("Off", "H3", False)
+CHART_LIMIT_NS = 500_000
+PASS, FAIL, INSUFFICIENT = "ĐẠT", "KHÔNG_ĐẠT", "CHƯA_ĐỦ_DỮ_LIỆU"
 # Phạm vi của `tree_clean` in kèm ở báo cáo (mục 4 của Codex pathb9rtx-r8; tài liệu mục 7): cam kết được thu hẹp.
 TREE_CLEAN_SCOPE = ("chỉ nguồn git theo dõi khớp HEAD; không gồm cấu hình Cargo bị Git bỏ qua hay ngoài cây, "
                     "biến môi trường CARGO_*/RUSTFLAGS")
@@ -379,7 +383,7 @@ def schemas():
                            "fake": en(["0", "1"]), "counters": en(["windows", "fake"]), "host": _enc, "os": _enc, "python": _enc, "cpu_name": _enc,
                            "ncpu": pu, "rustc": _enc, "cargo": _enc, "power_plan": _enc, "ac_power": en(["0", "1", "-"]),
                            "expect_adapter": _enc, "lock": _enc, "lock_tag": _enc, "target_dir": _enc,
-                           "started": _iso}
+                           "wgpu_backend": _enc, "started": _iso}
     s[("TREE_META", "")] = {"kit": _hex(HEX64), "head": _hex(HEX40), "tree": _hex(HEX40), "platform": tx,
                             "host": _enc, "os": _enc, "python": _enc, "started": _iso}
     s[("TREE_CHECK_ALL", "")] = {"platform": tx, "ended": _iso}
@@ -1096,28 +1100,40 @@ def data_fields(values, pooled=None):
             ("p99", fmt(pct[2])), ("round_median", fmt(st[0])), ("round_min", fmt(st[1])), ("round_max", fmt(st[2]))]
 
 
+def chart_label(run, det):
+    """Kết luận một lượt của `gpu_chart_10k`. Ô D ở khoá (`det`) ⇒ chưa đủ: số tất định lệch thì không kết luận."""
+    mode, scene, delta = CHART_KEY
+    p50 = [f["gpu_p50_ns"] for _, f, _ in gpu_rounds(run, mode, scene, delta)]
+    if det or len(p50) < L.MIN_CLEAN_PATH:
+        return INSUFFICIENT
+    if statistics.median(p50) <= CHART_LIMIT_NS:
+        return PASS
+    return FAIL if min(p50) > CHART_LIMIT_NS else INSUFFICIENT
+
+
 def analyse(run):
-    """Số liệu một lượt, KHÔNG kết luận (mục 4 của Codex pathb9rtx-r1, quyết định của PM: bộ công cụ không tự đặt
-    tiêu chí; 7.1 chưa đăng ký tiêu chí nào cho GPU RTX, chỉ ghi "chưa đo ở b9", và các hàng CPU đăng ký gắn với home1).
-    Mỗi khoá một dòng `RTX_DATA` (nhãn `CHƯA_ĐĂNG_KÝ`); mỗi hàng một dòng `RTX_ROW` cho biết số liệu có đủ ≥ 3 vòng
-    dùng được ở mọi khoá và không ô D không (`ĐỦ_3_VÒNG`/`THIẾU_VÒNG`), KHÔNG phải ĐẠT/KHÔNG ĐẠT.
-    Trả `(dòng in, {hàng: tình trạng số liệu}, dòng máy đọc, số ô D)`."""
+    """Số liệu một lượt. Bộ công cụ không tự đặt tiêu chí (mục 4 của Codex pathb9rtx-r1): chỉ khoá `Off:H3` của
+    `gpu_chart_10k` có nhãn kết luận, theo tiêu chí đã đăng ký ở 7.1; mọi khoá và hàng khác mang `CHƯA_ĐĂNG_KÝ`.
+    Mỗi khoá một dòng `RTX_DATA`; mỗi hàng một dòng `RTX_ROW` cho biết số liệu có đủ ≥ 3 vòng dùng được ở mọi khoá và
+    không ô D không (`ĐỦ_3_VÒNG`/`THIẾU_VÒNG`, tình trạng số liệu chứ không phải kết luận).
+    Trả `(dòng in, {hàng: tình trạng số liệu}, {hàng kết luận: nhãn}, dòng máy đọc, số ô D)`."""
     out, machine = [], []
     diffs = det_diffs(run)
     label = run["meta"]["run"]
-    rows = {}
+    rows, labels = {}, {}
 
-    def key(row, k, values, pooled, det):
+    def key(row, k, values, pooled, det, verdict=UNREGISTERED):
         f = data_fields(values, pooled) + [("det", int(det))]
         d = dict(f)
         out.append(f"| {row} | {k} | {d['used']} | {d['n']} | {d['p50']} | {d['p95']} | {d['p99']} | "
                    f"{d['round_median']} [{d['round_min']}..{d['round_max']}] | {'CÓ' if det else 'không'} | "
-                   f"{UNREGISTERED} |")
-        machine.append(f"RTX_DATA run={label} row={row} key={k} label={UNREGISTERED} " + " ".join(
+                   f"{verdict} |")
+        machine.append(f"RTX_DATA run={label} row={row} key={k} label={verdict} " + " ".join(
             f"{a}={b}" for a, b in f))
         return len(values) >= L.MIN_CLEAN_PATH and not det
 
-    out.append("Số liệu, KHÔNG kết luận: 7.1 chưa đăng ký tiêu chí cho các hàng này (nhãn CHƯA_ĐĂNG_KÝ).")
+    out.append("Số liệu. Chỉ `gpu_chart_10k` (khoá Off:H3) có kết luận, theo 7.1; nhãn CHƯA_ĐĂNG_KÝ là số chưa có "
+               "tiêu chí.")
     out.append("")
     out.append("| hàng | khoá | vòng dùng | n | p50 | p95 | p99 | theo vòng: trung vị [nhỏ nhất..lớn nhất] | lệch tất "
                "định | nhãn |")
@@ -1133,7 +1149,10 @@ def analyse(run):
                 ok = key(row, f"{mode}:{scene}-blank", values, None, det)
             else:
                 values = [f["gpu_p50_ns"] for _, f, _ in used]
-                ok = key(row, f"{mode}:{scene}", values, [x for _, f, _ in used for x in f["gpu_ns"]], det)
+                verdict = UNREGISTERED
+                if row in CONCLUDED_ROWS and (mode, scene, delta) == CHART_KEY:
+                    verdict = labels[row] = chart_label(run, det)
+                ok = key(row, f"{mode}:{scene}", values, [x for _, f, _ in used for x in f["gpu_ns"]], det, verdict)
             enough = enough and ok
         rows[row] = DATA_OK if enough else DATA_SHORT
     enough = True
@@ -1144,7 +1163,7 @@ def analyse(run):
             enough = key("cpu_path_modes", f"{mode}:{k}", cpu_series(run, mode, k), None, det) and enough
     rows["cpu_path_modes"] = DATA_OK if enough else DATA_SHORT
     for row in ROWS:
-        machine.append(f"RTX_ROW run={label} row={row} label={UNREGISTERED} data={rows[row]}")
+        machine.append(f"RTX_ROW run={label} row={row} label={labels.get(row, UNREGISTERED)} data={rows[row]}")
     ip11 = []
     for mode in K.MODES:
         for s in L.HEADLESS_BURSTS:
@@ -1155,7 +1174,7 @@ def analyse(run):
     out.append("Đợt path (số tất định, chỉ số liệu; I-P11 kết luận ở home1): " + "; ".join(ip11))
     for code, mode, what in diffs:
         machine.append(f"PATH_DETERMINISTIC_DIFF run={label} mode={mode} item={what} [{code}]")
-    return out, rows, machine, len(diffs)
+    return out, rows, labels, machine, len(diffs)
 
 
 def toolchain(m):
@@ -1269,7 +1288,7 @@ def tree_gate(logs):
 
 def run_report(path):
     run = load_measure(path)
-    out, rows, machine, diffs = analyse(run)
+    out, _, _, machine, diffs = analyse(run)
     tree_gate([run["log"]])
     for line in header(run) + out:
         print(line)
@@ -1345,7 +1364,7 @@ def gauge_report(path):
 # --- Hai lượt --------------------------------------------------------------------------------------------------------
 
 PAIR_KEYS = ["head", "tree", "kit", "linux_parse", "workload", "bin", "host", "os", "cpu_name", "ncpu", "rustc",
-             "cargo", "expect_adapter", "fake"]
+             "cargo", "expect_adapter", "wgpu_backend", "fake"]
 
 
 def verdict_report(paths, gauge_path):
@@ -1385,22 +1404,30 @@ def verdict_report(paths, gauge_path):
     tree_sha = tree_gate([glog, *(r["log"] for r in runs)])
     results, code = [], 0
     for run in runs:
-        out, rows, machine, diffs = analyse(run)
+        out, rows, labels, machine, diffs = analyse(run)
         for line in header(run) + out:
             print(line)
         for line in machine:
             emit(line)
         print("")
-        results.append(rows)
+        results.append((rows, labels))
         code = max(code, 1 if diffs else 0)
+    verdicts = {}
     for row in ROWS:
-        emit(f"RTX_VERDICT row={row} label={UNREGISTERED} p1={results[0][row]} p2={results[1][row]}")
+        if row in CONCLUDED_ROWS:
+            # Hai lượt cùng ĐẠT ⇒ ĐẠT, cùng KHÔNG ĐẠT ⇒ KHÔNG ĐẠT, còn lại CHƯA ĐỦ DỮ LIỆU (7.1).
+            p1, p2 = (labels[row] for _, labels in results)
+            verdicts[row] = p1 if p1 == p2 else INSUFFICIENT
+        else:
+            p1, p2 = (rows[row] for rows, _ in results)
+        emit(f"RTX_VERDICT row={row} label={verdicts.get(row, UNREGISTERED)} p1={p1} p2={p2}")
     data_only = [row for row in ROWS if row not in CONCLUDED_ROWS]
     # Định danh GPU của cặp lượt: chỉ TÊN do bộ vẽ báo; backend không xác minh; phần burst không có định danh.
     # Bằng chứng binary đo là của HEAD sạch (cùng ở hai lượt, [meta.pair]): HEAD, tree, workload, tệp chạy, toolchain.
     m = runs[0]["meta"]
-    emit(f"VERDICT=CHỈ_DỮ_LIỆU concluded={','.join(CONCLUDED_ROWS) or '-'} data_only={','.join(data_only)} "
-         f"adapter={K.enc(runs[0]['ident'])} identity=renderer_name backend={UNVERIFIED} burst_identity=none "
+    emit(f"VERDICT={verdicts['gpu_chart_10k']} concluded={','.join(CONCLUDED_ROWS)} data_only={','.join(data_only)} "
+         f"adapter={K.enc(runs[0]['ident'])} identity=renderer_name backend={UNVERIFIED} "
+         f"wgpu_backend={K.enc(m['wgpu_backend'])} burst_identity=none "
          f"head={m['head'] or '-'} tree={m['tree'] or '-'} workload={m['workload'] or '-'} bin={m['bin'] or '-'} "
          f"toolchain={toolchain(m) or '-'} tree_check={tree_sha or '-'}")
     return code

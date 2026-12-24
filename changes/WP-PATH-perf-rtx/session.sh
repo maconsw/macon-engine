@@ -388,6 +388,7 @@ $dirty" 2
 
 unset MACON_GPU_LOCK MACON_GPU_LOCK_TAG # chỉ gpu-run.sh (và bước 1) đặt hai biến này
 unset MACON_GPU_KEEP_TARGET             # chỉ `keep_target` đặt
+export WGPU_BACKEND=vulkan              # P1, P2 xin đúng một backend; engine không lùi sang backend khác
 stamp=$(date +%Y%m%d-%H%M%S)
 out="$results/pathb9-rtx-$stamp"
 mkdir -p "$results" && mkdir "$out" || die "không tạo được $out" 2

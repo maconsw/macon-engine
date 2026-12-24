@@ -856,7 +856,7 @@ fn dropped_attempt_keeps_texture_bytes_waiting() {
 
 /// Ba trường texture của `ResourceStats`, sau khi kiểm S1, S2 của `changes/WP-T4.md`: hai số byte không chồng nhau, cộng
 /// lại đúng bằng byte của kho và nằm trong `gpu_bytes_held`.
-fn texture_fields(gpu: &Gpu, context: &str) -> (u64, u64, u64) {
+pub(super) fn texture_fields(gpu: &Gpu, context: &str) -> (u64, u64, u64) {
     let stats = gpu.stats();
     let sum = stats.texture_bytes + stats.pending_release_bytes;
     assert_eq!(sum, gpu.textures.bytes(), "{context}: the store's bytes");
