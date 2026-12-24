@@ -6797,109 +6797,109 @@
             },
             {
               "class": "production",
-              "line": 839,
+              "line": 843,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 870,
+              "line": 874,
               "name": "fit_to_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 898,
+              "line": 902,
               "name": "idle_deadline",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 903,
+              "line": 907,
               "name": "over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 911,
+              "line": 915,
               "name": "quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 916,
+              "line": 920,
               "name": "held",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 926,
+              "line": 930,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 931,
+              "line": 935,
               "name": "bytes_of",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 939,
+              "line": 943,
               "name": "bytes_transient",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 945,
+              "line": 949,
               "name": "transient_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 965,
+              "line": 969,
               "name": "has_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 973,
+              "line": 977,
               "name": "transient_count",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 982,
+              "line": 986,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 987,
+              "line": 991,
               "name": "viewport_created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 992,
+              "line": 996,
               "name": "slot",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 997,
+              "line": 1001,
               "name": "slot_count",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 1003,
+              "line": 1007,
               "name": "msaa_slots",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 1009,
+              "line": 1013,
               "name": "slots_scanned",
               "vis": "pub(crate)"
             }
@@ -7941,17 +7941,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1214,
+          "line": 1218,
           "methods": [
             {
               "class": "production",
-              "line": 1215,
+              "line": 1219,
               "name": "lent",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1221,
+              "line": 1225,
               "name": "persistent_desc",
               "vis": ""
             }

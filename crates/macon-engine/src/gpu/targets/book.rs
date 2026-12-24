@@ -809,7 +809,8 @@ impl<Q: Quota> PoolBook<Q> {
         }))
     }
 
-    /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả số byte đã thả, trừ phần phải giữ tiếp cho depth của ô 3D (`held_in`).
+    /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả đúng phần mà `bytes_transient` giảm: byte các ô đã thả, trừ phần giữ cho
+    /// depth của ô 3D không còn ô nào đứng thay (`owed`).
     fn release_idle_where(&mut self, pins: &FramePins, pick: impl Fn(&TargetDesc) -> bool) -> u64 {
         let mut freed = 0_u64;
         #[cfg(test)]
@@ -827,8 +828,11 @@ impl<Q: Quota> PoolBook<Q> {
                     // Chính là depth đang được giữ chỗ: thả nó không thêm được byte nào.
                     continue;
                 }
-                freed = freed.saturating_add(bytes.saturating_sub(held));
+                // Phần giữ của ô `i` có thể chuyển sang ô rảnh khác, chưa thành byte: chỉ trừ phần `owed` tăng thật.
+                let owed = self.owed();
                 self.free(i);
+                let kept = self.owed().saturating_sub(owed);
+                freed = freed.saturating_add(bytes.saturating_sub(kept));
             }
         }
         freed

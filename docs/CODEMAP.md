@@ -488,7 +488,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TargetOwner` (`src/gpu/targets/book.rs:183`): `kind` L185
   - `FramePins` (`src/gpu/targets/book.rs:243`): `insert` L251, `contains` L260, `pin_scene` L265, `scene` L270
   - `Slot` (`src/gpu/targets/book.rs:339`): `serial` L350, `lifetime` L355
-  - `PoolBook` (`src/gpu/targets/book.rs:524`): `new` L526, `detach` L548, `attach` L564, `begin_frame` L580, `acquire` L588, `hold_depth` L645 (test-only), `unhold_depth` L668 (test-only), `holds_depth` L685 (test-only), `ensure_persistent` L720, `drop_persistent` L751, `persistent` L763, `release_idle` L769, `release_idle_msaa` L775, `unreserve_msaa` L784, `idle_reclaimable` L801, `end_frame` L839, `fit_to_quota` L870, `idle_deadline` L898, `over_quota` L903, `quota` L911 (test-only), `held` L916, `bytes` L926, `bytes_of` L931, `bytes_transient` L939, `transient_bytes` L945, `has_idle` L965, `transient_count` L973, `created` L982, `viewport_created` L987, `slot` L992, `slot_count` L997, `msaa_slots` L1003 (test-only), `slots_scanned` L1009 (test-only)
+  - `PoolBook` (`src/gpu/targets/book.rs:524`): `new` L526, `detach` L548, `attach` L564, `begin_frame` L580, `acquire` L588, `hold_depth` L645 (test-only), `unhold_depth` L668 (test-only), `holds_depth` L685 (test-only), `ensure_persistent` L720, `drop_persistent` L751, `persistent` L763, `release_idle` L769, `release_idle_msaa` L775, `unreserve_msaa` L784, `idle_reclaimable` L801, `end_frame` L843, `fit_to_quota` L874, `idle_deadline` L902, `over_quota` L907, `quota` L915 (test-only), `held` L920, `bytes` L930, `bytes_of` L935, `bytes_transient` L943, `transient_bytes` L949, `has_idle` L969, `transient_count` L977, `created` L986, `viewport_created` L991, `slot` L996, `slot_count` L1001, `msaa_slots` L1007 (test-only), `slots_scanned` L1013 (test-only)
   - `ShelfPacker` (`src/gpu/text_render.rs:42`): `new` L43, `allocate` L52, `reset` L76
   - `TextRenderer` (`src/gpu/text_render.rs:243`): `new` L244, `ensure_pipelines` L301, `color_atlas_bytes` L332, `color_bind_group` L340, `glyphs_dropped` L344, `glyphs_unsupported` L348, `texts_skipped` L352, `uploaded_bytes` L357, `set_counters` L361, `replay_mark` L369, `begin_replay` L414, `end_replay` L453, `stale_glyphs` L459 (test-only), `cache_entries` L463, `reset_if_overflowed` L468, `distrust` L491, `overflowed` L498, `fill_atlas` L505 (test-only), `queue_text` L518
   - `SubmitMarks` (`src/gpu/textures.rs:115`): `next` L117, `issue` L122, `cell` L128, `add_upload` L133, `over_cap` L143, `waiting` L160, `drain` L165, `finish` L171, `device_lost` L178, `upload_total` L186 (test-only)
@@ -512,7 +512,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::fmt::Display for Card` (`src/gpu/surface.rs:56`): `fmt`
   - `From<Error> for CreateError` (`src/gpu/surface.rs:70`): `from`
   - `Quota for CacheLink` (`src/gpu/targets/book.rs:287`): `quota`, `try_reserve`, `release`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1214`): `lent`, `persistent_desc`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1218`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 652

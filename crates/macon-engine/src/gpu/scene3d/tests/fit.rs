@@ -284,4 +284,15 @@ fn a_depth_hold_survives_whatever_happens_to_its_slot() {
     let got = moved.acquire(DEPTH_1, TargetKind::Depth, &mut pins);
     assert!(got.is_ok_and(|acquired| !acquired.created));
     assert_eq!(sums(&moved, &pins), (all, DEPTH_4.bytes() - one));
+
+    // Hai ô 4 mẫu, một phần giữ: thả ô đầu thì phần giữ sang ô sau, rồi ô sau cũng bị thả. Chỉ một phần giữ bị trừ.
+    type Release = fn(&mut Book, &FramePins) -> u64;
+    for release in [Book::release_idle_msaa as Release, Book::release_idle] {
+        let (mut twins, pins) = book(&[DEPTH_4, DEPTH_4], &[], false);
+        twins.hold_depth(CELL);
+        let (before, idle) = sums(&twins, &pins);
+        assert_eq!((before, idle), (2 * DEPTH_4.bytes(), before - one));
+        assert_eq!(release(&mut twins, &pins), idle);
+        assert_eq!(sums(&twins, &pins), (one, 0));
+    }
 }
