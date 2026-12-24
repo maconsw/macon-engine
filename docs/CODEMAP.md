@@ -405,8 +405,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipRecords` (`src/gpu/clip/rounded.rs:195`): `at` L197, `push` L206, `needs_record` L220, `get` L225, `bytes` L230, `contents` L235
   - `Gpu` (`src/gpu/context.rs:195`): `new` L198, `with_health` L214, `create_benchmark_timer` L311, `begin_attempt` L317, `times` L342, `legacy_timer` L348, `next_timed_pass` L355, `pass_timestamps` L368, `begin_plan` L380, `advance` L390, `open_frame` L403, `hold_frame` L418, `timer_mark` L424, `encode_in_frame` L430, `submit_frame` L447, `discard_frame` L479, `note_transient_peak` L516, `collect_legacy_timer` L522, `timed` L531, `end_attempt` L546, `attach_memory` L607, `scene_pool` L629, `fit_memory` L643, `fit_path_memory` L652, `memory_over_quota` L657, `idle_deadline` L663, `admit` L669, `scene_events` L687, `check_device` L698, `budget_key` L706, `holds_scene` L713, `scene_hold` L718, `finish_scene` L731, `finish_attachments` L744, `drop_frame_timer` L752, `distrust_frame_resources` L761, `release_idle_attachments` L774, `release_idle_viewports` L780, `gpu_bytes_held` L788, `held_without_scene` L796, `held_outside_pool` L802, `create_texture` L846, `update_texture` L853, `create_texture_blocking` L867, `update_texture_blocking` L878, `destroy_texture` L890, `reclaim_textures` L896, `texture_info` L901, `open_texture_attempt` L910, `take_texture_damage` L921, `settle_textures` L931, `next_texture_report` L936, `frame_timer_pairs` L942 (test-only), `has_scene_texture` L948 (test-only), `pool_held_and_quota` L955 (test-only), `pool_slots_scanned` L962 (test-only), `pool_bytes` L968 (test-only), `set_msaa` L981, `set_samples` L990 (test-only), `ensure_scene_pipelines` L995, `set_transient_attachments` L1007 (test-only), `msaa_targets` L1013 (test-only), `release_scene_while_pinned` L1026 (test-only), `plan_retired` L1043 (test-only), `damage_reused` L1049 (test-only), `fill_glyph_atlas` L1055 (test-only), `drop_mark` L1073, `set_path_frame_budget` L1089, `wants_path_frame` L1094, `paint_fallbacks` L1101 (test-only), `shadow_pipeline_created` L1107 (test-only), `shadow_budget_fallbacks` L1115 (test-only), `path_counters` L1121 (test-only), `path_frame_keys` L1127 (test-only), `path_valve` L1133 (test-only), `set_path_buffer_limit` L1140 (test-only), `set_paint_byte_cap` L1147 (test-only), `spare_rect_capacity` L1153 (test-only), `stale_glyphs` L1159 (test-only), `path_room_drops` L1165 (test-only), `four_sample_pipelines` L1172 (test-only), `layer_flags_capacity` L1190 (test-only), `path_pipeline_created` L1196 (test-only), `paint_pipeline_created` L1204 (test-only), `restore_diagnostics` L1212, `handover` L1227, `take_over` L1235, `stats` L1240
   - `Gpu` (`src/gpu/context/replay.rs:71`): `replay_mark` L74, `begin_replay` L171, `end_replay` L201, `refund_frame_stops` L219
-  - `Gpu` (`src/gpu/draw.rs:478`) (test-only): `path_room_base` L481, `probe_path_room` L491, `probe_add_path` L523
-  - `Gpu` (`src/gpu/draw.rs:728`): `draw` L732, `draw_frame` L758
+  - `Gpu` (`src/gpu/draw.rs:480`) (test-only): `path_room_base` L483, `probe_path_room` L493, `probe_add_path` L525
+  - `Gpu` (`src/gpu/draw.rs:730`): `draw` L734, `draw_frame` L760
   - `LayerCounters` (`src/gpu/draw/layer.rs:116`): `begin_draw` L118, `begin_replay` L128, `denied` L150 (test-only)
   - `Gpu` (`src/gpu/draw/layer.rs:167`): `add_layer` L171
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L90, `grow` L100
@@ -469,9 +469,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L237, `draw` L256, `resolve` L288
 - `impl Trait for Type`:
-  - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:438`): `fits`, `admit`
-  - `SceneStore for SceneRoom` (`src/gpu/draw.rs:690`): `pool`
-  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:696`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:440`): `fits`, `admit`
+  - `SceneStore for SceneRoom` (`src/gpu/draw.rs:692`): `pool`
+  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:698`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:301`) (test-only): `drop`
   - `Default for PerSamples` (`src/gpu/pipeline.rs:28`): `default`
@@ -680,7 +680,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:112`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 368
+- Test đơn vị trong module (`#[test]`): 370
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

@@ -4123,23 +4123,23 @@
         {
           "class": "test-only",
           "impl": "inherent",
-          "line": 478,
+          "line": 480,
           "methods": [
             {
               "class": "test-only",
-              "line": 481,
+              "line": 483,
               "name": "path_room_base",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 491,
+              "line": 493,
               "name": "probe_path_room",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 523,
+              "line": 525,
               "name": "probe_add_path",
               "vis": "pub(crate)"
             }
@@ -4151,17 +4151,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 728,
+          "line": 730,
           "methods": [
             {
               "class": "production",
-              "line": 732,
+              "line": 734,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 758,
+              "line": 760,
               "name": "draw_frame",
               "vis": "pub(crate)"
             }
@@ -7051,17 +7051,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 438,
+          "line": 440,
           "methods": [
             {
               "class": "production",
-              "line": 439,
+              "line": 441,
               "name": "fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 446,
+              "line": 448,
               "name": "admit",
               "vis": ""
             }
@@ -7073,11 +7073,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 690,
+          "line": 692,
           "methods": [
             {
               "class": "production",
-              "line": 691,
+              "line": 693,
               "name": "pool",
               "vis": ""
             }
@@ -7089,35 +7089,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 696,
+          "line": 698,
           "methods": [
             {
               "class": "production",
-              "line": 697,
+              "line": 699,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 709,
+              "line": 711,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 713,
+              "line": 715,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 715,
+              "line": 717,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 719,
+              "line": 721,
               "name": "evict_idle",
               "vis": ""
             }
@@ -9915,7 +9915,7 @@
             "tests": 4
           }
         ],
-        "unit": 368
+        "unit": 370
       },
       "used_by": [
         "headless"
@@ -15115,7 +15115,7 @@
       ]
     }
   ],
-  "src_tests": 2014,
+  "src_tests": 2016,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

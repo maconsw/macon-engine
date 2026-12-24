@@ -128,13 +128,15 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 }
 
 /// Lỗi tiêm vào kế hoạch khung (chỉ test, `Gpu::plan_fault`, dùng một lần) để chạy đường lùi của bản phát
-/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass của viewport đầu, hoặc pass của lớp chính.
+/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass đầu của một loại nút, pass của lớp chính, hoặc phép chép `R`.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanFault {
     FirstViewport,
+    FirstLayer,
     FirstScene3d,
     Root,
+    Copy,
 }
 
 /// Đích THẬT của một pass vẽ đã encode (chỉ test, `Gpu::attempt_draws`): đọc từ chính texture của view gắn vào pass,
@@ -871,17 +873,20 @@ impl Gpu {
             Decision::direct(DirectReason::Disabled)
         };
         self.work.damage_fraction = frame_damage.fraction();
-        let (plan, decision, skipped) =
+        let (plan, decision, mut skipped) =
             self.sealed_plan(&children, decision, output, color, physical, &attachments);
-        // C không vẽ ô nào nên không có gì bị hạ (ADR 0015 QĐ-15) hay bị kế hoạch làm mất.
-        #[cfg(test)]
-        if decision.path != RenderPath::RetainedCopyOnly {
+        // C chép `R`, vốn đã có ảnh của mọi nút: không nút nào được vẽ, và đó không phải là mất nội dung.
+        let copied = decision.path == RenderPath::RetainedCopyOnly;
+        let lost = !copied && skipped.contains(&true);
+        if copied {
+            skipped.fill(true);
+        } else {
+            #[cfg(test)]
             self.count_scene3d(&children, &skipped);
-            let mut lost = children.iter().zip(&skipped);
-            if lost.any(|(child, &skip)| skip && !child.kind.is_2d()) {
-                // Damage đã tính trước khi kế hoạch bỏ ô: bản ghi không còn đúng, khung sau là toàn khung.
-                self.damage.forget();
-            }
+        }
+        if lost {
+            // Kế hoạch bỏ nút SAU khi damage đã tính: bản ghi không còn đúng, khung sau là toàn khung.
+            self.damage.forget();
         }
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
@@ -897,11 +902,11 @@ impl Gpu {
         self.encode_plan(&plan, target, output, decision, built, children, &skipped);
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
         if retained {
-            // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
+            // `R` thiếu nội dung khi khung này bỏ primitive, kế hoạch bỏ một nút, hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
             // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
             self.retained.record(
                 decision,
-                events.dropped || self.text.overflowed(),
+                events.dropped || lost || self.text.overflowed(),
                 root_samples,
             );
         }
@@ -1271,11 +1276,13 @@ impl Gpu {
         };
         // Cây nút có target, hậu tố (WP-LAYER 3.5): pass của con trước pass của cha, cha đọc target của con.
         let output = self.targets.output();
-        // C chép `R`, vốn đã có ảnh của mọi nút: không nút nào có pass, và bỏ chúng ở đây không phải là mất nội dung.
-        if path == PlanPath::Cached {
-            skipped.fill(true);
-        }
-        let nodes: Vec<TreeNode> = children
+        // C chép `R`, vốn đã có ảnh của mọi nút: không nút nào có pass. `skipped` giữ nguyên, vì nút không bị mất: kế hoạch C
+        // bị từ chối thì kế hoạch D thay nó phải vẽ đủ mọi nút.
+        let planned = match path {
+            PlanPath::Cached => &[],
+            _ => children,
+        };
+        let nodes: Vec<TreeNode> = planned
             .iter()
             .map(|child| TreeNode {
                 kind: child.kind,
@@ -1285,7 +1292,8 @@ impl Gpu {
                 children: child.children,
             })
             .collect();
-        let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
+        let known = &mut skipped[..nodes.len()];
+        let reads = match plan.tree(&nodes, known, !list.is_empty(), &mut attach) {
             Ok(tree) => {
                 for &i in &tree.failed {
                     self.count_skipped_node(children[i].kind);
@@ -1351,8 +1359,7 @@ impl Gpu {
         plan.validate(&env).map(|lifetimes| lifetimes.peak_bytes())
     }
 
-    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu hoặc pass vẽ
-    /// của lớp chính đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
+    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass mà lỗi nêu đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
     fn inject_plan_fault(&mut self, plan: &mut FramePlan) -> bool {
         #[cfg(test)]
         if let Some(fault) = self.plan_fault.take() {
@@ -1361,6 +1368,12 @@ impl Gpu {
                 PlanFault::FirstViewport => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::FirstLayer => passes
+                    .iter_mut()
+                    .find(|pass| pass.group == super::plan::PassGroup::Layer),
+                PlanFault::Copy => passes
+                    .iter_mut()
+                    .find(|pass| matches!(pass.work, PassWork::Copy { .. })),
                 PlanFault::FirstScene3d => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Scene3d),

@@ -344,6 +344,115 @@ fn a_cell_lost_by_the_plan_forces_the_next_full_frame() {
     }
 }
 
+/// Kế hoạch làm mất một viewport hay một lớp 2D (bị phép kiểm từ chối, hay hết `TargetId`) ở khung đi đường F: `R` thiếu nội
+/// dung, nên khung sau vẽ lại toàn bộ chứ không chép `R`.
+#[test]
+fn content_lost_by_the_plan_is_never_copied() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let red = |at| list_of([Primitive::Rect(RectPrimitive::new(at, RED))]);
+    let view = viewport(BLOCK, red(rect(0.0, 0.0, 30.0, 30.0)));
+    let layer = Primitive::Layer(LayerPrimitive::new(red(BLOCK)).unwrap().with_opacity(0.5));
+    for (case, item, fault) in [
+        (
+            "viewport, bị từ chối",
+            &view,
+            Some(PlanFault::FirstViewport),
+        ),
+        ("viewport, hết TargetId", &view, None),
+        ("lớp, bị từ chối", &layer, Some(PlanFault::FirstLayer)),
+        ("lớp, hết TargetId", &layer, None),
+    ] {
+        let (Some(mut r), Some(mut direct)) = (copying(), renderer(auto())) else {
+            return;
+        };
+        let list = list_of([item.clone()]);
+        let want = render(&mut direct, &list);
+        render(&mut r, &DisplayList::new());
+
+        r.gpu.plan_fault = fault;
+        r.gpu.target_ids = fault.is_none().then_some(0);
+        let lost = render(&mut r, &list);
+        r.gpu.target_ids = None;
+        let path = r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedFull), "{case}: tiền đề");
+        assert_ne!(lost.rgba, want.rgba, "{case}: tiền đề");
+
+        let back = render(&mut r, &list);
+        let path = r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedFull), "{case}");
+        assert!(r.last_damage().full.is_some(), "{case}");
+        assert!(back.rgba == want.rgba, "{case}: khung sau còn thiếu");
+        let copied = render(&mut r, &list);
+        let path = r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedCopyOnly), "{case}");
+        assert!(copied.rgba == want.rgba, "{case}");
+    }
+}
+
+/// Khung không đổi có viewport, lớp 2D có target riêng, lớp làm phẳng và ô 3D: đường C chỉ chép, ảnh như vẽ thẳng, và một lớp
+/// đổi thì không còn là C. Kế hoạch C bị từ chối thì khung lùi về D với ĐỦ mọi nút: không mất gì, không đếm gì là bị bỏ.
+#[test]
+fn a_rejected_copy_plan_redraws_every_node() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut r), Some(mut direct)) = (copying(), renderer(auto())) else {
+        return;
+    };
+    let frame = |r: &mut OffscreenRenderer, opacity| {
+        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let layer = |x, opacity| {
+            let content = list_of([Primitive::Rect(RectPrimitive::new(
+                rect(x, 60.0, 30.0, 30.0),
+                RED,
+            ))]);
+            Primitive::Layer(LayerPrimitive::new(content).unwrap().with_opacity(opacity))
+        };
+        let local = rect(0.0, 0.0, 40.0, 40.0);
+        list_of([
+            Primitive::Rect(RectPrimitive::new(rect(0.0, 0.0, 200.0, 100.0), BACK)),
+            viewport(BLOCK, list_of([scene3d(small_scene(mesh, local, 0.3))])),
+            layer(8.0, opacity),
+            layer(48.0, 1.0),
+            scene3d(small_scene(mesh, CELL_A, 0.3)),
+        ])
+    };
+    let list = frame(&mut r, 0.5);
+    let same = frame(&mut direct, 0.5);
+    let want = render(&mut direct, &same);
+    let passes = |r: &OffscreenRenderer| r.gpu.last_plan.as_ref().unwrap().passes().len();
+
+    render(&mut r, &list);
+    let layers = r.gpu.layer_counts;
+    assert_eq!((layers.layers, layers.flattened), (1, 1), "tiền đề");
+    let copied = render(&mut r, &list);
+    let path = r.last_frame_stats().render_path;
+    assert_eq!(path, Some(RenderPath::RetainedCopyOnly));
+    assert_eq!(passes(&r), 1, "chỉ pass chép");
+    assert!(copied.rgba == want.rgba, "đường C");
+
+    r.gpu.plan_fault = Some(PlanFault::Copy);
+    let fallen = render(&mut r, &list);
+    assert_eq!(r.gpu.plan_fallbacks, 1);
+    let path = r.last_frame_stats().render_path;
+    assert_eq!(path, Some(RenderPath::Direct));
+    assert!(fallen.rgba == want.rgba, "lùi về D làm mất nội dung");
+    // Viewport, lớp, hai ô 3D, lớp chính.
+    assert_eq!(passes(&r), 5);
+    let counts = r.gpu.scene_counts;
+    assert_eq!((counts.drawn, counts.skipped), (2, 0));
+    assert_eq!(r.resource_stats().diagnostics.viewports_skipped, 0);
+
+    for want_path in [RenderPath::RetainedFull, RenderPath::RetainedCopyOnly] {
+        let next = render(&mut r, &list);
+        assert_eq!(r.last_frame_stats().render_path, Some(want_path));
+        assert!(next.rgba == want.rgba, "{want_path:?}");
+    }
+    let (faded, same) = (frame(&mut r, 0.8), frame(&mut direct, 0.8));
+    let faded = render(&mut r, &faded);
+    let path = r.last_frame_stats().render_path;
+    assert_ne!(path, Some(RenderPath::RetainedCopyOnly), "lớp đổi");
+    assert!(faded.rgba == render(&mut direct, &same).rgba, "lớp đổi");
+}
+
 /// Đối chứng: không báo lưới đổi, hay không so số mẫu, thì chính các khung đó chép `R` với ảnh cũ của ô.
 #[test]
 fn missing_cell_damage_shows_a_stale_cell() {
