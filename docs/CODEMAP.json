@@ -9479,7 +9479,7 @@
             "tests": 4
           }
         ],
-        "unit": 288
+        "unit": 289
       },
       "used_by": [
         "headless"
@@ -14637,7 +14637,7 @@
       ]
     }
   ],
-  "src_tests": 1911,
+  "src_tests": 1912,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
