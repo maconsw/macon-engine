@@ -490,6 +490,8 @@ impl Gpu {
             clear: CLEAR,
             kind: NodeKind::Layer,
             children: 0,
+            #[cfg(test)]
+            scene: None,
         });
         // Ghép (3.7): quad = `T_L` trừ gốc của cha, uv cả texture, tint `(1, 1, 1, o · a)`.
         let quad = [

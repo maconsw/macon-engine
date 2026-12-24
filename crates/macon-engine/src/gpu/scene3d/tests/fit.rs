@@ -33,7 +33,6 @@ fn cell(result: TargetDesc, samples: u32, objects: usize) -> SceneCell {
         result,
         samples,
         clear: [0.0; 4],
-        layer: LayerIndex(0),
         objects,
     }
 }
@@ -72,12 +71,13 @@ fn total(descs: &[TargetDesc]) -> u128 {
     descs.iter().map(|d| u128::from(d.bytes())).sum()
 }
 
-/// Thang của ô xin 4 hoặc 1 mẫu: mỗi nấc là trần GPU nhỏ nhất để nấc đó vừa.
+/// Thang của ô xin 4 hoặc 1 mẫu: mỗi nấc là trần GPU nhỏ nhất để nấc đó vừa. Khung đọc `R` (`scene_reads`) không có nấc
+/// thả `R`.
 fn ladder(
     requested: u32,
     idle: &[TargetDesc],
     lent: &[TargetDesc],
-    retained: bool,
+    (retained, scene_reads): (bool, bool),
     fixed: u128,
 ) -> Vec<(u128, CellFit)> {
     let scene = if retained { total(&[RETAINED]) } else { 0 };
@@ -101,6 +101,7 @@ fn ladder(
             needs
                 .into_iter()
                 .zip(ROOMS)
+                .filter(|(_, room)| !scene_reads || *room != SampleChoice::ReleaseIdleAndScene)
                 .map(|(need, room)| (need, CellFit { samples, room })),
         );
     }
@@ -123,7 +124,9 @@ fn fit_matches_the_model_around_every_threshold() {
     let mut seen = std::collections::BTreeMap::<String, u64>::new();
     for idle in idle_sets {
         for lent in lent_sets {
-            for retained in [false, true] {
+            for (retained, scene_reads) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let (book, pins) = book(idle, lent, retained);
                 for (requested, objects) in [(4, 0), (4, 3), (1, 3)] {
                     for (reserved, pending, outside, live) in
@@ -132,13 +135,13 @@ fn fit_matches_the_model_around_every_threshold() {
                         // 144 byte mỗi vật và một instance ghép ảnh 64 byte: nằm ở cả GPU lẫn CPU.
                         let instances = pending + live + 144 * objects as u64 + 64;
                         let fixed = u128::from(reserved + outside + instances);
-                        let ladder = ladder(requested, idle, lent, retained, fixed);
+                        let ladder = ladder(requested, idle, lent, (retained, scene_reads), fixed);
                         let cell = cell(RESULT, requested, objects);
                         let fit = |max_gpu, max_cpu| {
                             let mut a = acct(max_gpu, max_cpu);
                             a.reserved_gpu = reserved;
                             a.pending_instance = pending;
-                            cell.fit(&a, &book, &pins, outside, live)
+                            cell.fit(&a, &book, &pins, outside, live, scene_reads)
                         };
                         for need in ladder.iter().map(|(need, _)| *need) {
                             for max in [need - 1, need, need + 1] {
@@ -148,7 +151,7 @@ fn fit_matches_the_model_around_every_threshold() {
                                 assert_eq!(
                                     fit(max, instances),
                                     expected,
-                                    "rảnh {idle:?} đã cấp {lent:?} R {retained} xin {requested} trần {max}: {ladder:?}"
+                                    "rảnh {idle:?} đã cấp {lent:?} R {retained} đọc {scene_reads} xin {requested} trần {max}: {ladder:?}"
                                 );
                                 // Thiếu CPU: hạ mẫu hay thả texture đều không giúp.
                                 assert_eq!(fit(max, instances - 1), None);
@@ -170,7 +173,7 @@ fn a_cell_whose_bytes_overflow_is_skipped_even_under_the_largest_budget() {
     let a = acct(u64::MAX, u64::MAX);
     let fit = |size, objects, outside| {
         let result = TargetDesc::viewport(size, FMT);
-        cell(result, 4, objects).fit(&a, &book, &pins, outside, 0)
+        cell(result, 4, objects).fit(&a, &book, &pins, outside, 0, false)
     };
     let keep = |samples| {
         Some(CellFit {
@@ -206,7 +209,7 @@ fn the_pool_takes_exactly_the_bytes_that_fit_asked_for() {
         let mut plan = FramePlan::new();
         rig.pool.begin_frame();
         let mut cell = cell(TargetDesc::viewport(SIZE, rig.pool.output()), 4, 2);
-        let fit = cell.fit(&acct(max, u64::MAX), rig.pool.book(), &pins, 0, 0);
+        let fit = cell.fit(&acct(max, u64::MAX), rig.pool.book(), &pins, 0, 0, false);
         let drawn = fit.map(|fit| {
             assert_eq!(fit.room, SampleChoice::Keep);
             cell.samples = fit.samples;

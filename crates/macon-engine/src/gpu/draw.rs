@@ -99,6 +99,10 @@ mod layer;
 pub(crate) use layer::LayerCounters;
 #[cfg(test)]
 pub(crate) use layer::{Check as LayerCheck, Denial as LayerDenial, hooks as layer_hooks};
+#[cfg(test)]
+mod scene3d;
+#[cfg(test)]
+pub(crate) use scene3d::SceneCounters;
 
 #[cfg(test)]
 mod effect_tests;
@@ -129,6 +133,7 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanFault {
     FirstViewport,
+    FirstScene3d,
     Root,
 }
 
@@ -176,7 +181,7 @@ struct LayerBuild<'a> {
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
-    /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
+    /// thứ `k`). Chỉ lớp chính có (viewport không lồng), trừ ô 3D, vốn được nằm trong viewport.
     children: Vec<ChildLayer>,
     plan: BatchPlan,
     text_system: Option<&'a mut TextSystem>,
@@ -568,6 +573,20 @@ struct ChildLayer {
     clear: Color,
     kind: NodeKind,
     children: u32,
+    /// Cảnh của ô 3D (`NodeKind::Scene3d`; `built` của nó rỗng).
+    #[cfg(test)]
+    scene: Option<std::sync::Arc<crate::graphics::scene3d::Scene3dPrimitive>>,
+}
+
+impl ChildLayer {
+    /// Byte instance của nút sống tới khi khung submit (3.5): nội dung đã dựng, hoặc bản ghi vật của ô 3D.
+    fn used(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(scene) = &self.scene {
+            return scene3d::record_bytes(scene);
+        }
+        self.built.used()
+    }
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -789,6 +808,10 @@ impl Gpu {
         // Bộ đếm lớp của lần vẽ (WP-LAYER 3.13): lần vẽ lại chỉ đếm lần sau, như `shadows`.
         self.layer_counts.begin_draw();
         #[cfg(test)]
+        {
+            self.scene_counts = SceneCounters::default();
+        }
+        #[cfg(test)]
         layer::hooks::begin_draw();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
@@ -813,7 +836,7 @@ impl Gpu {
         self.work.layers_culled = self.layer_counts.culled;
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
-        let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
+        let deferred: u64 = children.iter().map(ChildLayer::used).sum();
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -847,11 +870,19 @@ impl Gpu {
         self.work.damage_fraction = frame_damage.fraction();
         let (plan, decision, skipped) =
             self.sealed_plan(&children, decision, output, color, physical, &attachments);
+        #[cfg(test)]
+        {
+            self.work.effects_degraded += u64::from(self.scene_counts.degraded);
+        }
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
         #[cfg(test)]
         if let Some(hook) = self.mid_frame.take() {
             hook();
+        }
+        #[cfg(test)]
+        {
+            self.last_plan = Some(plan.clone());
         }
         let root_samples = plan.root_samples();
         self.encode_plan(&plan, target, output, decision, built, children, &skipped);
@@ -917,10 +948,10 @@ impl Gpu {
         let flags = &self.msaa_layers;
         let sizes: Vec<(u32, u32)> = children
             .iter()
-            .map(|child| child.size)
-            .chain([physical])
+            .map(|child| child.kind.is_2d().then_some(child.size))
+            .chain([Some(physical)])
             .enumerate()
-            .filter_map(|(layer, size)| (every || flags[layer]).then_some(size))
+            .filter_map(|(layer, size)| size.filter(|_| every || flags[layer]))
             .collect();
         if sizes.is_empty() {
             return (Vec::new(), 1);
@@ -1112,15 +1143,15 @@ impl Gpu {
             PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
                 Some(layer as usize)
             }
+            #[cfg(test)]
+            PassWork::Scene3d(LayerIndex(layer)) => Some(layer as usize),
             _ => None,
         });
         match child {
             Some(child) => {
                 // Cả cây con của nút bị bỏ theo (`FramePlan::tree`); chỉ viewport đếm `viewports_skipped`.
                 skipped[child] = true;
-                if children[child].kind == NodeKind::Viewport {
-                    self.acct.diagnostics.viewports_skipped += 1;
-                }
+                self.count_skipped_node(children[child].kind);
             }
             None => decision = Decision::direct(DirectReason::Disabled),
         }
@@ -1142,8 +1173,8 @@ impl Gpu {
             Err(error) => {
                 debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
                 for (skip, child) in skipped.iter_mut().zip(children) {
-                    if !*skip && child.kind == NodeKind::Viewport {
-                        self.acct.diagnostics.viewports_skipped += 1;
+                    if !*skip {
+                        self.count_skipped_node(child.kind);
                     }
                     *skip = true;
                 }
@@ -1163,6 +1194,16 @@ impl Gpu {
         }
         self.advance(PlanStep::Revalidate);
         (plan, decision, skipped)
+    }
+
+    /// Đếm một nút có target bị bỏ khỏi kế hoạch theo loại của nó; lớp không có bộ đếm riêng ở đây.
+    fn count_skipped_node(&mut self, kind: NodeKind) {
+        match kind {
+            NodeKind::Viewport => self.acct.diagnostics.viewports_skipped += 1,
+            NodeKind::Layer => {}
+            #[cfg(test)]
+            NodeKind::Scene3d(_) => self.scene_counts.skipped += 1,
+        }
     }
 
     /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
@@ -1233,9 +1274,7 @@ impl Gpu {
         let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
             Ok(tree) => {
                 for &i in &tree.failed {
-                    if children[i].kind == NodeKind::Viewport {
-                        self.acct.diagnostics.viewports_skipped += 1;
-                    }
+                    self.count_skipped_node(children[i].kind);
                 }
                 tree.root_reads
             }
@@ -1308,6 +1347,9 @@ impl Gpu {
                 PlanFault::FirstViewport => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::FirstScene3d => passes
+                    .iter_mut()
+                    .find(|pass| pass.group == super::plan::PassGroup::Scene3d),
                 PlanFault::Root => passes.iter_mut().rev().find(|pass| {
                     pass.group == super::plan::PassGroup::Scene
                         && matches!(pass.work, PassWork::Draw(_))
@@ -1346,6 +1388,8 @@ impl Gpu {
             blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
         }
         let mut quads = self.layer_quads(&children, skipped);
+        #[cfg(test)]
+        let scenes: Vec<_> = children.iter().map(|child| child.scene.clone()).collect();
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
             .map(|child| Some(child.built))
@@ -1367,8 +1411,6 @@ impl Gpu {
         for pass in plan.passes() {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
-                    // Chưa nơi nào lập pass có depth cho khung thật (WP-3D bước 7 encode).
-                    debug_assert!(pass.depth.is_none(), "pass có depth chưa có bộ vẽ");
                     let layer = layer as usize;
                     // View và số mẫu của một target theo mô tả trong kế hoạch.
                     let view_of = |r: TargetRef| match r {
@@ -1407,6 +1449,14 @@ impl Gpu {
                 PassWork::Copy { .. } => {
                     if let Some(output) = output {
                         self.targets.copy_scene_to(&mut encoder, output);
+                    }
+                }
+                #[cfg(test)]
+                PassWork::Scene3d(LayerIndex(layer)) => {
+                    if let Some(Some(scene)) = scenes.get(layer as usize) {
+                        self.encode_scene3d(&mut encoder, plan, pass, scene);
+                    } else {
+                        debug_assert!(false, "pass 3D không có cảnh");
                     }
                 }
                 PassWork::Effect(effect) => {
@@ -1982,19 +2032,27 @@ impl Gpu {
                         },
                         build.scene_live,
                     );
-                    debug_assert!(nested.is_empty(), "viewport lồng đã bị bỏ khi dựng");
+                    debug_assert!(
+                        nested.iter().all(|child| !child.kind.is_2d()),
+                        "viewport lồng đã bị bỏ khi dựng"
+                    );
                     self.acct.pending_instance -= reserved_here;
                     // 3.5: byte instance của con sống tới khi khung submit (encode sau); `draw_frame` trừ lại.
                     // Blit của nó ghi ngay dưới đây vào lớp này, nên không cộng lần nữa.
                     self.acct.pending_instance += content.used();
-                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa có target (b4): không có nút con.
+                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa có target (b4): nút con chỉ có thể là ô 3D, và
+                    // ô 3D là lá, nên mọi nút của `nested` là con trực tiếp.
+                    let inner = nested.len() as u32;
+                    build.children.extend(nested);
                     build.children.push(ChildLayer {
                         built: content,
                         slot,
                         size,
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
-                        children: 0,
+                        children: inner,
+                        #[cfg(test)]
+                        scene: None,
                     });
                     #[cfg(not(test))]
                     let [tr, tg, tb, ta] = BLIT_TINT;
@@ -2059,6 +2117,8 @@ impl Gpu {
                 }
                 // WP-LAYER b4: lớp theo bảng D-L (`gpu/draw/layer.rs`).
                 Primitive::Layer(layer) => self.add_layer(build, layer, clip),
+                #[cfg(test)]
+                Primitive::Scene3d(scene) => self.add_scene3d(build, scene, clip),
             }
         }
     }

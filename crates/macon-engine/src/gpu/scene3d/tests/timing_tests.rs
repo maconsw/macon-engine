@@ -22,7 +22,7 @@
 //! 3. Ngưỡng đề xuất để xét instancing (WP-GAME3D mục 4): `cpu` ở 10.000 vật lớn hơn [`INSTANCING_CPU_MS`], tức một phần tư khung
 //!    60 Hz. Ca không ổn định thì không kết luận.
 //!
-//! **Không đo ở đây:** khung 2D so với trước (ADR 0020 QĐ-8), vì pass 3D chưa nối vào khung.
+//! **Không đo ở đây:** khung 2D so với trước (ADR 0020 QĐ-8); tệp này vẽ thẳng pass 3D, không qua khung.
 
 use super::*;
 
@@ -105,7 +105,6 @@ fn frame(rig: &mut Rig, size: (u32, u32), objects: &[SceneObject]) -> (u64, Time
         result: TargetDesc::viewport(size, rig.pool.output()),
         samples: 4,
         clear: [0.0; 4],
-        layer: LayerIndex(0),
         objects: objects.len(),
     };
     cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins)
@@ -117,8 +116,10 @@ fn frame(rig: &mut Rig, size: (u32, u32), objects: &[SceneObject]) -> (u64, Time
         pool: &rig.pool,
         plan: &plan,
         meshes: &rig.meshes,
+        timestamps: None,
     };
-    let skipped = rig
+    rig.pass.ensure(&rig.device, 4);
+    let encoded = rig
         .pass
         .encode(&mut encoder, &frame, &plan.passes()[0], &scene);
     rig.queue.submit([encoder.finish()]);
@@ -126,7 +127,7 @@ fn frame(rig: &mut Rig, size: (u32, u32), objects: &[SceneObject]) -> (u64, Time
     wait(rig);
     let done = ms(start);
     rig.pool.end_frame(Instant::now, pins);
-    (skipped, Times { cpu, done })
+    (encoded.skipped, Times { cpu, done })
 }
 
 fn ms(start: Instant) -> f64 {

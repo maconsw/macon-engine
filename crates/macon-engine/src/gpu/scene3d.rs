@@ -1,41 +1,37 @@
 //! Pass 3D (ADR 0020): vẽ một cảnh vào target tạm có depth, để lớp cha ghép ảnh đó như ảnh của viewport.
 //!
-//! - `SceneCell::plan` khai target của ô (ảnh kết quả, attachment 4 mẫu nếu có, depth) và thêm pass vào kế hoạch khung;
-//!   `ScenePass::encode` ghi pass đó. Pass luôn xoá depth về 0 và bỏ depth sau pass (QĐ-3).
+//! - `SceneCell::acquire` cấp target của ô (ảnh kết quả, attachment 4 mẫu nếu có, depth) và trả nút của ô cho cây target;
+//!   `FramePlan::node` khai chúng và thêm pass; `ScenePass::encode` ghi pass đó. Pass luôn xoá depth về 0 và bỏ depth sau
+//!   pass (QĐ-3).
 //! - Ma trận vật nhân với ma trận camera bằng `f64` ở CPU, tích đổi sang `f32` (QĐ-9).
 //! - Dữ liệu từng vật là bản ghi [`RECORD_FLOATS`] số thực trong một buffer đỉnh bước theo instance, mỗi lần vẽ gắn một
 //!   đoạn của buffer: không cần bind group, không cần `first_instance`.
-//! - `SceneCell::fit` chọn số mẫu theo ngân sách trước `SceneCell::plan`: thiếu chỗ thì về 1 mẫu, vẫn thiếu thì bỏ ô (QĐ-6).
-//! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::plan` từ chối cả ô, trước khi cấp hay khai target nào.
+//! - `SceneCell::fit` chọn số mẫu theo ngân sách trước `SceneCell::acquire`: thiếu chỗ thì về 1 mẫu, vẫn thiếu thì bỏ ô (QĐ-6).
+//! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::check` từ chối cả ô, trước khi thả hay cấp target nào.
 //! - Vật có ma trận không dùng được, hay lưới không vẽ được, bị bỏ và đếm; phần còn lại vẫn vẽ (QĐ-7).
 //!
-//! Chỉ biên dịch trong test tới khi mở API (bước 8). Chưa nối vào `Gpu::encode_plan`: nối cùng với `Primitive::Scene3d`.
+//! Chỉ biên dịch trong test tới khi mở API (bước 8). Nối vào khung ở `gpu/draw/scene3d.rs`.
 
-use glam::{DMat3, DMat4, Mat4};
+use std::time::Duration;
 
-use crate::graphics::scene3d::{Camera, Light, VERTEX_BYTES, usable_model};
-use crate::resource::{Accounting, BYTES_PER_QUAD};
+use glam::{DMat3, DMat4};
 
-use super::clip::PixelRect;
-use super::meshes::{MeshHandle, MeshStore};
+use crate::graphics::scene3d::{Camera, Light, SceneObject, VERTEX_BYTES, usable_model};
+use crate::resource::{Accounting, BYTES_PER_QUAD, Demand};
+use crate::time::Instant;
+
+use super::meshes::MeshStore;
 use super::pipeline::{PerSamples, multisample, pipeline_layout};
 use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, PassDesc, PassGroup, PassWork, Store, TargetRef,
+    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassDesc, Scene3dSlots, Store, TargetRef,
+    TreeNode,
 };
 use super::samples::{SampleChoice, room_for};
 use super::targets::TargetPool;
-use super::targets::book::{FramePins, PoolBook, Quota, TargetDesc, TargetKind};
+use super::targets::book::{FramePins, MSAA_SAMPLES, PoolBook, Quota, TargetDesc, TargetKind};
 
 #[cfg(test)]
 mod tests;
-
-/// Một vật của cảnh: lưới, ma trận đặt vào cảnh, màu tuyến tính đặc.
-#[derive(Clone, Copy)]
-pub(super) struct SceneObject {
-    pub(super) mesh: MeshHandle,
-    pub(super) model: Mat4,
-    pub(super) color: [f64; 3],
-}
 
 /// Một cảnh.
 pub(super) struct Scene<'a> {
@@ -53,7 +49,6 @@ pub(super) struct SceneCell {
     pub(super) samples: u32,
     /// Màu nền, tuyến tính, đã nhân alpha.
     pub(super) clear: [f64; 4],
-    pub(super) layer: LayerIndex,
     /// Số vật của cảnh, kể cả vật sẽ bị bỏ: `ScenePass::encode` phải nhận đúng cảnh này.
     pub(super) objects: usize,
 }
@@ -65,6 +60,20 @@ pub(super) struct SceneFrame<'a> {
     pub(super) pool: &'a TargetPool,
     pub(super) plan: &'a FramePlan,
     pub(super) meshes: &'a MeshStore,
+    pub(super) timestamps: Option<wgpu::RenderPassTimestampWrites<'a>>,
+}
+
+/// Kết quả ghi một pass 3D.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Encoded {
+    /// Vật đã vẽ, mỗi vật một lệnh vẽ.
+    pub(super) drawn: u64,
+    /// Vật bị bỏ (QĐ-7).
+    pub(super) skipped: u64,
+    /// Byte buffer bản ghi; 0 là không tạo buffer.
+    pub(super) record_bytes: u64,
+    /// Thời gian tạo và ghi buffer đó.
+    pub(super) upload: Duration,
 }
 
 /// Chỗ mà [`SceneCell::fit`] tìm được cho một ô.
@@ -72,7 +81,7 @@ pub(super) struct SceneFrame<'a> {
 pub(super) struct CellFit {
     /// Số mẫu để vẽ ô; ít hơn số ô xin nghĩa là đã hạ (đếm `effects_degraded`).
     pub(super) samples: u32,
-    /// Thứ phải thả TRƯỚC [`SceneCell::plan`]; không bao giờ là `SampleChoice::Single`.
+    /// Thứ phải thả TRƯỚC [`SceneCell::acquire`]; không bao giờ là `SampleChoice::Single`.
     pub(super) room: SampleChoice,
 }
 
@@ -89,7 +98,8 @@ impl SceneCell {
     ///
     /// Nhu cầu gồm target của ô, buffer bản ghi và một instance để lớp cha ghép ảnh. `outside`, `live`: như
     /// [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã nhận trước trong khung. Người gọi thả theo
-    /// [`CellFit::room`], đặt `samples`, rồi gọi [`SceneCell::plan`] trước khi xét ô kế tiếp.
+    /// [`CellFit::room`], đặt `samples`, rồi gọi [`SceneCell::acquire`] trước khi xét ô kế tiếp. `scene_reads`: khung đọc
+    /// `R`, nên không nấc nào thả `R`.
     pub(super) fn fit<Q: Quota>(
         &self,
         acct: &Accounting,
@@ -97,14 +107,13 @@ impl SceneCell {
         pins: &FramePins,
         outside: u64,
         live: u64,
+        scene_reads: bool,
     ) -> Option<CellFit> {
-        let live = live
-            .checked_add(self.record_bytes()?)?
-            .checked_add(BYTES_PER_QUAD as u64)?;
+        let live = live.checked_add(self.instance_bytes()?)?;
         [self.samples, 1].into_iter().find_map(|samples| {
             let (result, depth, attachment) = self.targets(samples);
             let targets: Vec<_> = [result, depth].into_iter().chain(attachment).collect();
-            let room = room_for(acct, book, pins, outside, live, &targets)?;
+            let room = room_for(acct, book, pins, outside, live, &targets, scene_reads)?;
             Some(CellFit { samples, room })
         })
     }
@@ -114,7 +123,57 @@ impl SceneCell {
         (self.objects as u64).checked_mul(RECORD_BYTES)
     }
 
-    /// Cấp target cho ô, khai chúng và thêm pass vào `plan`; trả ảnh kết quả để lớp cha đưa vào `reads`. Lỗi thì `plan` có
+    /// Byte instance mà ô thêm vào khung: buffer bản ghi và instance ghép ảnh.
+    fn instance_bytes(&self) -> Option<u64> {
+        self.record_bytes()?.checked_add(BYTES_PER_QUAD as u64)
+    }
+
+    /// Nhu cầu nhỏ nhất của ô (1 mẫu), khi phải tạo mọi target.
+    pub(super) fn least_demand(&self) -> Option<Demand> {
+        let (result, depth, _) = self.targets(1);
+        Some(Demand {
+            gpu: result
+                .checked_bytes()?
+                .checked_add(depth.checked_bytes()?)?,
+            instance: self.instance_bytes()?,
+        })
+    }
+
+    /// Buffer bản ghi có vừa một buffer `max_buffer` byte không (S6 của WP-3D mục 9).
+    pub(super) fn check(&self, max_buffer: u64) -> Result<(), SceneTargetError> {
+        match self.record_bytes() {
+            Some(bytes) if bytes <= max_buffer => Ok(()),
+            _ => Err(SceneTargetError::TooManyObjects),
+        }
+    }
+
+    /// Cấp và pin target của ô, trả nút lá cho cây target của khung. Ô đã qua [`SceneCell::check`] và [`SceneCell::fit`].
+    pub(super) fn acquire(
+        &self,
+        device: &wgpu::Device,
+        pool: &mut TargetPool,
+        pins: &mut FramePins,
+    ) -> Result<TreeNode, SceneTargetError> {
+        let mut acquire = |desc, kind| {
+            pool.acquire(device, desc, kind, pins)
+                .map_err(|_| SceneTargetError::TooLarge)
+        };
+        let (result, depth, attachment) = self.targets(self.samples);
+        let slot = acquire(result, TargetKind::Viewport)?;
+        let depth = acquire(depth, TargetKind::Depth)?;
+        let attachment = attachment
+            .map(|desc| acquire(desc, TargetKind::MsaaAttachment))
+            .transpose()?;
+        Ok(TreeNode {
+            kind: NodeKind::Scene3d(Scene3dSlots { depth, attachment }),
+            desc: result,
+            slot,
+            clear: self.clear,
+            children: 0,
+        })
+    }
+
+    /// Kiểm, cấp target rồi thêm pass của ô vào `plan` (đường của test không qua `Gpu`); trả ảnh kết quả. Lỗi thì `plan` có
     /// thể đã thêm khai báo thừa (K10): người gọi phải bỏ kế hoạch đó.
     pub(super) fn plan(
         &self,
@@ -123,41 +182,10 @@ impl SceneCell {
         pool: &mut TargetPool,
         pins: &mut FramePins,
     ) -> Result<TargetRef, SceneTargetError> {
-        let records = self.record_bytes();
-        if records.is_none_or(|bytes| bytes > device.limits().max_buffer_size) {
-            return Err(SceneTargetError::TooManyObjects);
-        }
-        let mut target = |desc, kind| -> Result<TargetRef, SceneTargetError> {
-            let slot = pool
-                .acquire(device, desc, kind, pins)
-                .map_err(|_| SceneTargetError::TooLarge)?;
-            let id = plan
-                .declare(desc, kind, slot)
-                .map_err(SceneTargetError::Declare)?;
-            Ok(TargetRef::Transient(id))
-        };
-        let (result, depth, attachment) = self.targets(self.samples);
-        let result = target(result, TargetKind::Viewport)?;
-        let depth = target(depth, TargetKind::Depth)?;
-        let attachment = attachment
-            .map(|desc| target(desc, TargetKind::MsaaAttachment))
-            .transpose()?;
-        plan.push(PassDesc {
-            target: attachment.unwrap_or(result),
-            load: Load::Clear(self.clear),
-            store: if attachment.is_some() {
-                Store::Discard
-            } else {
-                Store::Store
-            },
-            resolve_to: attachment.map(|_| result),
-            depth: Some(depth),
-            region: PixelRect::full(self.result.size),
-            reads: Vec::new(),
-            work: PassWork::Draw(self.layer),
-            group: PassGroup::Viewport,
-        });
-        Ok(result)
+        self.check(device.limits().max_buffer_size)?;
+        let node = self.acquire(device, pool, pins)?;
+        plan.node(&node, LayerIndex(0), Vec::new())
+            .map_err(SceneTargetError::Declare)
     }
 }
 
@@ -174,7 +202,7 @@ pub(super) enum SceneTargetError {
 
 /// Số thực của bản ghi một vật: ma trận clip (16), ba cột pháp tuyến (12), màu và đèn (4), hướng đèn và nền (4).
 const RECORD_FLOATS: usize = 36;
-const RECORD_BYTES: u64 = 4 * RECORD_FLOATS as u64;
+pub(super) const RECORD_BYTES: u64 = 4 * RECORD_FLOATS as u64;
 
 /// Bản ghi của `object`; `None` khi ma trận không dùng được hoặc tích với ma trận camera tràn `f32`.
 fn record(view_proj: &DMat4, object: &SceneObject, light: &Light) -> Option<[f32; RECORD_FLOATS]> {
@@ -228,14 +256,35 @@ impl ScenePass {
         }
     }
 
-    /// Ghi `pass` (do [`SceneCell::plan`] thêm vào `frame.plan`) vào `encoder`. Trả số vật bị bỏ.
+    /// Đã tạo biến thể nào của pipeline chưa.
+    pub(super) fn has_pipeline(&self) -> bool {
+        [1, MSAA_SAMPLES]
+            .into_iter()
+            .any(|samples| self.pipelines.get(samples).is_some())
+    }
+
+    /// Tạo pipeline `samples` mẫu nếu chưa có; gọi trước [`ScenePass::encode`].
+    pub(super) fn ensure(&mut self, device: &wgpu::Device, samples: u32) {
+        let format = self.format;
+        self.pipelines
+            .ensure(samples, |samples| create_pipeline(device, format, samples));
+    }
+
+    /// Ghi `pass` (pass 3D của `frame.plan`) vào `encoder`.
     pub(super) fn encode(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &SceneFrame<'_>,
         pass: &PassDesc,
         scene: &Scene<'_>,
-    ) -> u64 {
+    ) -> Encoded {
+        let total = scene.objects.len() as u64;
+        let nothing = Encoded {
+            drawn: 0,
+            skipped: total,
+            record_bytes: 0,
+            upload: Duration::ZERO,
+        };
         let target_of = |r: TargetRef| match r {
             TargetRef::Transient(id) => frame.plan.transients().get(usize::from(id.0)),
             TargetRef::Surface | TargetRef::Persistent(_) => None,
@@ -247,8 +296,8 @@ impl ScenePass {
             pass.depth.and_then(view_of),
             pass.load,
         ) else {
-            debug_assert!(false, "pass không do SceneCell::plan lập");
-            return 0;
+            debug_assert!(false, "pass 3D không do FramePlan::node lập");
+            return nothing;
         };
 
         let mut records = Vec::new();
@@ -262,7 +311,6 @@ impl ScenePass {
                 }
             }
         }
-        let skipped = (scene.objects.len() - meshes.len()) as u64;
 
         let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene3d"),
@@ -286,11 +334,17 @@ impl ScenePass {
                 }),
                 stencil_ops: None,
             }),
+            timestamp_writes: frame.timestamps.clone(),
             ..Default::default()
         });
         if meshes.is_empty() {
-            return skipped;
+            return nothing;
         }
+        let Some(pipeline) = self.pipelines.get(target.samples) else {
+            debug_assert!(false, "chưa gọi ScenePass::ensure({})", target.samples);
+            return nothing;
+        };
+        let started = Instant::now();
         let instances = frame.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene3d objects"),
             size: records.len() as u64,
@@ -298,12 +352,8 @@ impl ScenePass {
             mapped_at_creation: false,
         });
         frame.queue.write_buffer(&instances, 0, &records);
-        let format = self.format;
-        let Some(pipeline) = self.pipelines.ensure(target.samples, |samples| {
-            create_pipeline(frame.device, format, samples)
-        }) else {
-            return scene.objects.len() as u64;
-        };
+        let upload = started.elapsed();
+        let drawn = meshes.len() as u64;
         render.set_pipeline(pipeline);
         for (i, mesh) in (0u64..).zip(meshes) {
             let at = i * RECORD_BYTES;
@@ -312,7 +362,12 @@ impl ScenePass {
             render.set_index_buffer(mesh.indices().slice(..), wgpu::IndexFormat::Uint32);
             render.draw_indexed(0..mesh.index_count(), 0, 0..1);
         }
-        skipped
+        Encoded {
+            drawn,
+            skipped: total - drawn,
+            record_bytes: records.len() as u64,
+            upload,
+        }
     }
 }
 

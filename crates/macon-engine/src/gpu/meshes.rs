@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::error::Error;
-use crate::graphics::scene3d::{INDEX_BYTES, MeshData, VERTEX_BYTES};
+use crate::graphics::scene3d::{INDEX_BYTES, MeshData, MeshHandle, VERTEX_BYTES};
 use crate::resource::ledger::{
     NoPins, ReserveRequest, ResourceId, ResourceKind, ResourceLedger, Retention,
 };
-use crate::resource::table::{RawHandle, ResourceTable, next_renderer_id};
+use crate::resource::table::{ResourceTable, next_renderer_id};
 use crate::resource::{Demand, GpuHealth, ResourceBudget};
 
 use super::admit::Item;
@@ -32,10 +32,6 @@ mod window_tests;
 
 /// Cỡ một lần ghi vào hàng đợi, cũng là byte CPU tạm tối đa của một lần tạo. Chia hết cho 4 (`COPY_BUFFER_ALIGNMENT`).
 const UPLOAD_CHUNK: usize = 1 << 20;
-
-/// Tay cầm tới một lưới của kho. Huỷ tường minh; thả tay cầm không huỷ gì.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MeshHandle(RawHandle);
 
 /// Vì sao GPU không nhận lưới.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,9 +334,12 @@ impl Gpu {
         self.meshes.create(device, queue, budget, mesh)
     }
 
-    /// Huỷ lưới (xem [`MeshStore::destroy`]).
+    /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô dùng lưới đó đổi mà danh sách vẽ thì không, nên khung ghi damage
+    /// kế tiếp là toàn khung (chưa theo dõi lưới nào nằm ở ô nào).
     pub(crate) fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
-        self.meshes.destroy(mesh)
+        self.meshes.destroy(mesh)?;
+        self.damage.forget();
+        Ok(())
     }
 
     /// Trả byte lưới mà GPU đã báo xong (xem [`MeshStore::drain_progress`]).

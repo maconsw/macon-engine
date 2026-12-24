@@ -80,6 +80,9 @@ impl Nesting {
                 #[cfg(test)]
                 Self::Full => true,
             },
+            // Ô 3D cần target riêng như viewport: vẽ được trong lớp khi lớp lồng vẽ được (WP-LAYER b6).
+            #[cfg(test)]
+            Primitive::Scene3d(_) => self == Self::Full,
         }
     }
 }
@@ -265,6 +268,16 @@ fn add_list(
             }
             Primitive::Viewport(viewport) => {
                 let b = viewport_placement(&viewport.rect, scale, u32::MAX).and_then(
+                    |((x, y), (w, h))| {
+                        let (x, y) = (i64::from(x), i64::from(y));
+                        PixelBox::new(x, y, x + i64::from(w), y + i64::from(h))
+                    },
+                );
+                proven(out, b);
+            }
+            #[cfg(test)]
+            Primitive::Scene3d(scene) => {
+                let b = viewport_placement(&scene.rect, scale, u32::MAX).and_then(
                     |((x, y), (w, h))| {
                         let (x, y) = (i64::from(x), i64::from(y));
                         PixelBox::new(x, y, x + i64::from(w), y + i64::from(h))

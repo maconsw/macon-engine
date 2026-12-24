@@ -173,6 +173,18 @@ pub(crate) struct Gpu {
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
     pub(crate) attachment_fault: Option<usize>,
+    /// Kế hoạch đã encode ở lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) last_plan: Option<super::plan::FramePlan>,
+    /// Pass 3D (ADR 0020); pipeline tạo ở ô 3D đầu tiên.
+    #[cfg(test)]
+    pub(super) scene3d: super::scene3d::ScenePass,
+    /// Bộ đếm ô 3D của lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) scene_counts: super::draw::SceneCounters,
+    /// Trần buffer bản ghi của ô 3D thay cho `max_buffer_size` của device, để test nhánh quá nhiều vật.
+    #[cfg(test)]
+    pub(crate) scene_record_limit: Option<u64>,
     /// Bộ đếm lớp của lần vẽ gần nhất (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`) và số lớp
     /// lùi vì ngân sách cộng dồn (góp vào [`Gpu::drop_mark`], 3.14).
     pub(crate) layer_counts: super::draw::LayerCounters,
@@ -281,6 +293,14 @@ impl Gpu {
             frame_timer_inits: 0,
             #[cfg(test)]
             attachment_fault: None,
+            #[cfg(test)]
+            last_plan: None,
+            #[cfg(test)]
+            scene3d: super::scene3d::ScenePass::new(format),
+            #[cfg(test)]
+            scene_counts: super::draw::SceneCounters::default(),
+            #[cfg(test)]
+            scene_record_limit: None,
             layer_counts: super::draw::LayerCounters::default(),
             build_spare: super::batch::BuildSpare::default(),
         })
@@ -1047,7 +1067,13 @@ impl Gpu {
     /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
     /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
+    ///
+    /// Trong test gồm cả ô 3D bị bỏ hay hạ mẫu vì thiếu chỗ: nhờ đó khung sau vẽ lại và ô được thử lại.
     pub(super) fn drop_mark(&self) -> u64 {
+        #[cfg(test)]
+        let scenes = u64::from(self.scene_counts.short);
+        #[cfg(not(test))]
+        let scenes = 0;
         let d = &self.acct.diagnostics;
         d.over_budget
             .saturating_add(d.rects_dropped)
@@ -1060,6 +1086,7 @@ impl Gpu {
             .saturating_add(d.paths_deferred)
             .saturating_add(self.path.room_drops)
             .saturating_add(self.layer_counts.budget_fallbacks)
+            .saturating_add(scenes)
     }
 
     /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.

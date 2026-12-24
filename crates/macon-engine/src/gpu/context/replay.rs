@@ -144,6 +144,15 @@ impl Gpu {
             // Giữ: kho lưới 3D (dựng khung không tạo hay huỷ lưới).
             #[cfg(test)]
                 meshes: _,
+            // Giữ: pipeline 3D, bản ghi của test; bộ đếm ô 3D (ô trong lớp bị bỏ trước khi đếm, `DRAW_NESTING`).
+            #[cfg(test)]
+                scene3d: _,
+            #[cfg(test)]
+                scene_counts: _,
+            #[cfg(test)]
+                scene_record_limit: _,
+            #[cfg(test)]
+                last_plan: _,
         } = self;
         ReplayMark {
             acct: acct.replay_mark(),

@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 use glam::{DMat4, DVec3, DVec4, Mat4, Vec3, Vec4};
 
+use crate::geometry::{Color, Rect};
+use crate::resource::table::RawHandle;
+
 pub(crate) mod gltf_load;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -204,7 +207,33 @@ fn in_range(p: Vec3) -> bool {
     p.to_array().iter().all(|c| c.abs() <= MAX_COORD)
 }
 
+/// Tay cầm tới một lưới của kho (`gpu/meshes.rs`). Huỷ tường minh; thả tay cầm không huỷ gì.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MeshHandle(pub(crate) RawHandle);
+
+/// Một vật của cảnh: lưới, ma trận đặt vào cảnh, màu tuyến tính đặc.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SceneObject {
+    pub(crate) mesh: MeshHandle,
+    pub(crate) model: Mat4,
+    pub(crate) color: [f64; 3],
+}
+
+/// Ô 3D trong danh sách vẽ (ADR 0020 QĐ-1): cảnh vẽ vào `rect` (dp) trên nền `background`. Bản nội bộ của
+/// `Scene3dPrimitive` ở `changes/WP-3D.md` mục 9; chữ ký công khai chưa duyệt. `pub` chỉ vì `Primitive` là `pub`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scene3dPrimitive {
+    pub(crate) rect: Rect,
+    /// Được phép trong suốt để thấy phần 2D bên dưới (QĐ-5).
+    pub(crate) background: Color,
+    pub(crate) camera: Camera,
+    pub(crate) light: Light,
+    /// Vẽ theo thứ tự này; chỉ quan trọng khi hai mặt trùng nhau tuyệt đối (vật đứng trước thắng).
+    pub(crate) objects: Vec<SceneObject>,
+}
+
 /// Một đèn hướng và ánh sáng nền.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Light {
     /// Hướng từ vật tới đèn, không cần dài 1.
     pub(crate) to_light: Vec3,

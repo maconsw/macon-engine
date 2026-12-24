@@ -11,8 +11,8 @@ use crate::gpu::scope::with_frame_scopes;
 use crate::gpu::targets::book::TargetUsage;
 use crate::gpu::targets::output_format;
 use crate::graphics::path_ref::Mode;
-use crate::graphics::scene3d::MeshData;
 use crate::graphics::scene3d::tests::cube;
+use crate::graphics::scene3d::{MeshData, MeshHandle};
 use crate::graphics::scene3d_ref::tests::{Case, TARGET, cases};
 use crate::resource::{GpuHealth, ResourceBudget};
 use crate::time::Instant;
@@ -86,7 +86,6 @@ impl Rig {
             result,
             samples,
             clear,
-            layer: LayerIndex(0),
             objects: scene.objects.len(),
         };
         let image = cell
@@ -115,10 +114,13 @@ impl Rig {
             pool: &self.pool,
             plan: &plan,
             meshes: &self.meshes,
+            timestamps: None,
         };
-        let skipped = self
+        self.pass.ensure(&self.device, samples);
+        let encoded = self
             .pass
             .encode(&mut encoder, &frame, &plan.passes()[0], scene);
+        let skipped = encoded.skipped;
         let TargetRef::Transient(id) = image else {
             panic!("ảnh của ô 3D là target tạm");
         };
@@ -331,7 +333,6 @@ fn a_cell_that_does_not_fit_the_plan_is_an_error() {
         result: TargetDesc::viewport(SIZE, rig.pool.output()),
         samples: 4,
         clear: [0.0; 4],
-        layer: LayerIndex(0),
         objects: 0,
     };
     let planned = cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins);
@@ -371,7 +372,6 @@ fn a_scene_whose_records_exceed_the_device_buffer_limit_is_refused_before_the_gp
             result: TargetDesc::viewport(SIZE, rig.pool.output()),
             samples: 1,
             clear: [0.0; 4],
-            layer: LayerIndex(0),
             objects,
         };
         let planned = cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins);
