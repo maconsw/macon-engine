@@ -1,11 +1,15 @@
-//! Test của lệnh ghép backdrop: byte uniform theo bảng A.2, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry
+//! Test của lệnh ghép backdrop: byte uniform theo bảng C.1 của WP-GLASS, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry
 //! so với công thức `f64` của tham chiếu CPU. Texture vào dựng thẳng từ mã, không qua bộ vẽ.
 
 use super::*;
 use crate::geometry::Color;
 use crate::graphics::backdrop_ref::Tone;
-use crate::graphics::layer_ref::{self, Code, Lin, RoundedBox};
+use crate::graphics::effect::{ColorMatrix, EffectEntry, Noise};
+use crate::graphics::glass_ref::{self, Filter};
+use crate::graphics::layer_ref::{self, Lin, RoundedBox};
 
+use super::super::compose::encode_tail;
+use super::super::compose::kit_tests::{Draw, Image};
 use super::super::format_tests::software_device;
 use super::super::lock::lock_gpu;
 use super::super::scope::with_frame_scopes;
@@ -34,10 +38,40 @@ fn params() -> BackdropParams {
             masked_here: true,
         }),
         opacity: 0.75,
+        tail: FilterTail::default(),
+        anchor: [9, 6],
     }
 }
 
-/// Mỗi trường nằm đúng offset của bảng `BackdropParams` ở A.2.
+/// Đuôi trộn loại của nội dung: hạt, độ sáng, hàng alpha không đồng nhất (C.8), hạt.
+fn tail() -> [EffectEntry; 4] {
+    let mut m = ColorMatrix::IDENTITY.m;
+    (m[18], m[19]) = (0.5, 0.25);
+    [
+        Noise::new(0.3).with_seed(1).into(),
+        ColorMatrix::brightness(0.5).into(),
+        ColorMatrix::new(m).into(),
+        Noise::new(0.2).with_seed(2).into(),
+    ]
+}
+
+/// [`tail`] viết theo kiểu của tham chiếu.
+fn tail_ref() -> [Filter; 4] {
+    let noise = |amount: f32, seed| Filter::Noise {
+        amount: f64::from(amount),
+        seed,
+    };
+    let mut m = glass_ref::IDENTITY;
+    (m[18], m[19]) = (0.5, 0.25);
+    [
+        noise(0.3, 1),
+        Filter::Matrix(glass_ref::brightness(0.5)),
+        Filter::Matrix(m),
+        noise(0.2, 2),
+    ]
+}
+
+/// Mỗi trường nằm đúng offset của bảng `BackdropParamsGlass` (WP-GLASS C.1).
 #[test]
 fn backdrop_params_layout() {
     let bytes = params().encode();
@@ -67,7 +101,9 @@ fn backdrop_params_layout() {
     }
     let ints = [112, 116, 120, 124, 128, 132, 140, 144].map(int);
     assert_eq!(ints, [8, 5, -8, -16, 20, 3, 4, 3]);
-    assert_eq!(&bytes[148..], [0; 12]);
+    // Đệm tới 160, số hạng kính (`gl4`) và đuôi rỗng là 0; sau đó là gốc neo và số ô.
+    assert_eq!(&bytes[148..528], [0; 380]);
+    assert_eq!([528, 532, 536, 540].map(int), [9, 6, 0, 0]);
 
     let bare = BackdropParams {
         blurred: None,
@@ -77,6 +113,20 @@ fn backdrop_params_layout() {
     let bytes = bare.encode();
     assert_eq!(&bytes[120..136], [0; 16]);
     assert_eq!(&bytes[140..148], [0; 8]);
+
+    let filtered = BackdropParams {
+        tail: encode_tail(&tail()),
+        ..params()
+    };
+    let bytes = filtered.encode();
+    let int = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 byte"));
+    assert_eq!(&bytes[..176], &params().encode()[..176]);
+    assert_eq!([176, 180, 184, 188].map(int), [2, 1, 1, 2]);
+    assert_eq!([192, 196, 200, 204].map(int), [1, 0, 0, 2]);
+    assert_eq!(int(208), 0.3f32.to_bits() as i32);
+    assert_eq!(int(208 + 80), 0.5f32.to_bits() as i32);
+    assert_eq!(int(208 + 240), 0.2f32.to_bits() as i32);
+    assert_eq!([528, 532, 536].map(int), [9, 6, 4]);
 }
 
 /// Hàm khoảng cách trùng từng byte với `rect.wgsl`, để mép lớp khớp mép hình vẽ thường.
@@ -113,185 +163,6 @@ fn backdrop_uniform_size_matches_wgsl() {
     assert!(errors(1, BACKDROP_PARAMS_SIZE - 16).is_some());
 }
 
-// ---------------------------------------------------------------- ảnh
-
-/// Ảnh mã 8 bit.
-struct Image {
-    size: (u32, u32),
-    codes: Vec<Code>,
-}
-
-impl Image {
-    fn new(size: (u32, u32), at: impl Fn(u32, u32) -> Code) -> Self {
-        let codes = (0..size.1)
-            .flat_map(|y| (0..size.0).map(move |x| (x, y)))
-            .map(|(x, y)| at(x, y))
-            .collect();
-        Self { size, codes }
-    }
-
-    /// Mã có vẻ ngẫu nhiên, màu không vượt alpha (premultiplied hợp lệ trong không gian mã).
-    fn noisy(size: (u32, u32), salt: u32) -> Self {
-        Self::new(size, |x, y| {
-            let h = (x ^ (y << 8) ^ (salt << 16)).wrapping_mul(0x9E37_79B1);
-            let h = (h ^ (h >> 15)).wrapping_mul(0x85EB_CA77);
-            let [r, g, b, a] = (h ^ (h >> 13)).to_le_bytes();
-            let a = if a < 40 { 0 } else { a.saturating_add(60) };
-            [r.min(a), g.min(a), b.min(a), a]
-        })
-    }
-
-    /// Giá trị tuyến tính tại texel; ngoài ảnh là 0.
-    fn at(&self, x: i64, y: i64) -> Lin {
-        let (w, h) = (i64::from(self.size.0), i64::from(self.size.1));
-        if x < 0 || y < 0 || x >= w || y >= h {
-            return [0.0; 4];
-        }
-        layer_ref::load(self.codes[(y * w + x) as usize])
-    }
-
-    /// Texture chứa ảnh. `Rgba32Float` chứa thẳng giá trị tuyến tính của tham chiếu, nên bỏ sai số giải mã sRGB của
-    /// adapter khỏi phép so.
-    fn upload(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::Texture {
-        let float = format == wgpu::TextureFormat::Rgba32Float;
-        let bytes = if float {
-            let linear = self.codes.iter().flat_map(|c| layer_ref::load(*c));
-            linear.flat_map(|v| (v as f32).to_le_bytes()).collect()
-        } else {
-            self.codes.concat()
-        };
-        let size = wgpu::Extent3d {
-            width: self.size.0,
-            height: self.size.1,
-            depth_or_array_layers: 1,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("backdrop test image"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        queue.write_texture(
-            texture.as_image_copy(),
-            &bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(if float { 16 } else { 4 } * self.size.0),
-                rows_per_image: None,
-            },
-            size,
-        );
-        texture
-    }
-}
-
-/// Vẽ một lệnh ghép phủ cả đích đang chứa `root`, đọc ngược mã.
-fn draw(
-    (device, queue): (&wgpu::Device, &wgpu::Queue),
-    pipelines: &BackdropPipelines,
-    solid: bool,
-    params: &BackdropParams,
-    root: &Image,
-    (images, format): ([&Image; 3], wgpu::TextureFormat),
-) -> Vec<Code> {
-    let target = root.upload(device, queue, FORMAT);
-    let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("backdrop test params"),
-        size: BACKDROP_PARAMS_SIZE,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    queue.write_buffer(&uniform, 0, &params.encode());
-    let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-    let views = images.map(|i| view(&i.upload(device, queue, format)));
-    let params_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipelines.layouts[0],
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }],
-    });
-    let entry = |i: usize| wgpu::BindGroupEntry {
-        binding: i as u32,
-        resource: wgpu::BindingResource::TextureView(&views[i]),
-    };
-    let image_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipelines.layouts[1],
-        entries: &[entry(0), entry(1), entry(2)],
-    });
-    let (width, height) = root.size;
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("backdrop test readback"),
-        size: u64::from(4 * width * height),
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("backdrop test"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view(&target),
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(if solid {
-            &pipelines.solid
-        } else {
-            &pipelines.run
-        });
-        pass.set_bind_group(0, &params_group, &[0]);
-        pass.set_bind_group(1, &image_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    encoder.copy_texture_to_buffer(
-        target.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * width),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
-    readback
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("poll");
-    let view = readback.slice(..).get_mapped_range().expect("mapped");
-    view.as_chunks::<4>().0.to_vec()
-}
-
 /// Màu sRGB alpha thẳng thành tuyến tính premultiplied, `f64`.
 fn linear(c: Color) -> Lin {
     let a = f64::from(c.a);
@@ -321,6 +192,9 @@ fn reference_blur(image: &Image, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
 /// Mọi pixel của hai entry lệch công thức `f64` tối đa 1 mã: có và không mờ, có và không nội dung, hai cách nhân mặt nạ,
 /// bộ lọc đồng nhất và đủ, trên nền trong suốt một phần. Ngoài hình, `fs_backdrop_solid` là nội dung tràn.
 ///
+/// Đuôi bộ lọc của nội dung chạy ở cả hai entry (PG-16) và ở phần tràn ngoài hình (PG-20), chỉ với ảnh vào
+/// `Rgba32Float`: hạt đẩy màu xuống vùng tối, nơi sai số giải mã sRGB của adapter lớn hơn 1 mã.
+///
 /// Phép tính của shader kiểm bằng ảnh vào `Rgba32Float`. Với ảnh vào sRGB như khi chạy thật, sai số giải mã của adapter
 /// được bão hoà khuếch đại (llvmpipe: hai pixel lệch 2 mã), nên trần của riêng ca đó là 2 mã.
 #[test]
@@ -332,6 +206,7 @@ fn backdrop_shader_matches_reference() {
     let pipelines = BackdropPipelines::new(&device, FORMAT, 1);
     let root = Image::noisy(SIZE, 1);
     let base = params();
+    let tail_entries = tail();
     // `B̂` phủ trọn đích, gốc âm: mọi pixel của đích có nền trong bản chép.
     let copy_origin = [-3, -2];
     let copy = Image::new((SIZE.0 + 6, SIZE.1 + 5), |x, y| {
@@ -358,7 +233,17 @@ fn backdrop_shader_matches_reference() {
             let amplified = format == FORMAT && filter.saturation != 1.0;
             let mut worst = 0;
             for level in [None, Some((1, [16, 10])), Some((4, [-8, -16]))] {
-                for content_flags in [None, Some(false), Some(true)] {
+                for (content_flags, filtered) in [
+                    (None, false),
+                    (Some(false), false),
+                    (Some(true), false),
+                    (Some(false), true),
+                    (Some(true), true),
+                ] {
+                    if filtered && format == FORMAT {
+                        continue;
+                    }
+                    let filters = if filtered { &tail_ref()[..] } else { &[] };
                     for solid in [false, true] {
                         let case = BackdropParams {
                             filter,
@@ -368,17 +253,22 @@ fn backdrop_shader_matches_reference() {
                                 origin: [20, 3],
                                 masked_here,
                             }),
+                            tail: encode_tail(if filtered { &tail_entries } else { &[] }),
                             ..base
                         };
-                        let images = [&copy, &blurred, &content];
-                        let got = draw(
-                            (&device, &queue),
-                            &pipelines,
-                            solid,
-                            &case,
-                            &root,
-                            (images, format),
-                        );
+                        let draw = Draw {
+                            pipeline: if solid {
+                                &pipelines.solid
+                            } else {
+                                &pipelines.run
+                            },
+                            layouts: &pipelines.layouts,
+                            params: &case.encode(),
+                            images: &[(0, &copy), (1, &blurred), (2, &content)],
+                            input: format,
+                            target: FORMAT,
+                        };
+                        let got = draw.over((&device, &queue), &root);
                         assert_eq!(got.len(), root.codes.len());
                         let tone = Tone {
                             saturation: f64::from(filter.saturation),
@@ -400,9 +290,11 @@ fn backdrop_shader_matches_reference() {
                             };
                             let c = match content_flags {
                                 None => [0.0; 4],
-                                Some(masked) => layer_ref::scale(
+                                Some(masked) => glass_ref::content_term(
                                     content.at(p[0] - 20, p[1] - 3),
                                     if masked { m } else { 1.0 },
+                                    filters,
+                                    [x as i32 - 9, y as i32 - 6],
                                 ),
                             };
                             let want = layer_ref::store_exact(layer_ref::compose(
@@ -431,5 +323,5 @@ fn backdrop_shader_matches_reference() {
             );
         }
     }
-    assert_eq!(compared, 72 * SIZE.0 * SIZE.1);
+    assert_eq!(compared, (60 + 36) * SIZE.0 * SIZE.1);
 }

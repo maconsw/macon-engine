@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use self::resources::{HeadlessResources, Restore, scripted_loss};
 use crate::error::Error;
-use crate::geometry::{Color, Size};
+use crate::geometry::{Color, EdgeInsets, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::TextureFailure;
 use crate::memory::MemoryLedger;
@@ -417,6 +417,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
     match event {
         PlatformEvent::CloseRequested
         | PlatformEvent::Resized { .. }
+        | PlatformEvent::SafeAreaChanged { .. }
         | PlatformEvent::PointerMoved { .. }
         | PlatformEvent::PointerLeft
         | PlatformEvent::PointerButton { .. }
@@ -511,6 +512,8 @@ impl InputScript {
     /// cả kịch bản (mục "Văn bản" ở [`InputScript`]).
     /// `MemoryPressure` được nhận (headless không có cửa sổ nên không tự sinh áp lực): driver áp mức
     /// đó vào sổ cái bộ nhớ và cho cache của engine đuổi trước khi phát cho app.
+    /// `SafeAreaChanged` giả lập vùng an toàn của di động: từ sự kiện đó `Context::safe_area_insets` trả giá trị của nó (trước đó là
+    /// 0). Phát nguyên văn, kể cả khi trùng giá trị cũ; lề âm hoặc không hữu hạn trả [`Error::InvalidEvent`].
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
@@ -547,6 +550,22 @@ impl InputScript {
                  {modifiers:?} and a {}-byte text)",
                 text.len()
             )));
+        }
+        if let PlatformEvent::SafeAreaChanged { insets } = &event {
+            let EdgeInsets {
+                left,
+                top,
+                right,
+                bottom,
+            } = *insets;
+            if [left, top, right, bottom]
+                .iter()
+                .any(|edge| !edge.is_finite() || *edge < 0.0)
+            {
+                return Err(Error::InvalidEvent(format!(
+                    "safe-area insets must be finite and not negative (got {insets:?})"
+                )));
+            }
         }
         self.insert(at, ScriptStep::Event(event), false)
     }
@@ -1208,6 +1227,7 @@ fn drive_with_clipboard(
         config,
         size: config.size,
         scale_factor: config.scale_factor,
+        safe_area: EdgeInsets::ZERO,
         script,
         app,
         on_frame,
@@ -1284,6 +1304,8 @@ struct Driver<'p, A, F, P, C> {
     /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
     size: Size,
     scale_factor: f32,
+    /// Vùng an toàn cho `Context`; đổi khi kịch bản phát `SafeAreaChanged`.
+    safe_area: EdgeInsets,
     /// Mục kịch bản chưa tới lượt, đã đổi sang mốc `Instant`, tăng dần.
     script: VecDeque<(Instant, ScriptStep)>,
     app: A,
@@ -1335,6 +1357,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         {
             self.fit_engine_caches();
         }
+        if let PlatformEvent::SafeAreaChanged { insets } = &event {
+            self.safe_area = *insets;
+        }
         let origin = EventOrigin::of(&event);
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
@@ -1355,6 +1380,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         );
         ctx.frame_stats = frame_stats;
         ctx.frame_attempt = attempt;
+        ctx.safe_area = self.safe_area;
         ctx.stats = self.resources.stats();
         self.resources.set_profile_level(self.profiler.level());
         ctx.resources = Some(&mut self.resources);
