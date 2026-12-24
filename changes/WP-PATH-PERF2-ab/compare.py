@@ -1,7 +1,7 @@
 """So hai cây của kit A/B ảnh (WP-PATH-PERF2, mục 6.2) và đếm S-Q10 (mục 8.2).
 
   compare.py ab <hàng> <thư mục A> <thư mục B>     hàng: f0, f2, lone (cây f3) hay store (cây f4) của bảng kỳ vọng 6.2
-  compare.py sweep <thư mục A> <thư mục B>         `R`, `B`, `N` từng cảnh và điều kiện mở WP
+  compare.py sweep <thư mục A> <thư mục B>         `R`, `B`, `N`, `effects_skipped` từng cảnh và điều kiện mở WP
   compare.py levels <sq10_levels.txt> <.bench/ab>  mức S-Q10 đã đăng ký đủ và đúng SHA của cây B
 Mã thoát: 0 đúng kỳ vọng (sweep: chưa chạm ngưỡng), 1 lệch (sweep: chạm ngưỡng), 2 dữ liệu thiếu hay sai.
 
@@ -190,20 +190,27 @@ def tally(head, main):
 def opens_wp(counts):
     """Điều kiện (1), (2) của QC 3 trên 53 cảnh: danh sách lý do, rỗng khi chưa chạm."""
     inside = {s: c for s, c in counts.items() if s not in BUDGET_SCENES}
-    why = [f"(1) {s}: R {r} trên N {n}" for s, (r, _, n, _, _) in inside.items() if r > SCENE_LIMIT * n]
+    why = [f"(1) {s}: R {r} trên N {n}" for s, (r, _, n, *_) in inside.items() if r > SCENE_LIMIT * n]
     total_r, total_b = (sum(c[k] for c in inside.values()) for k in (0, 1))
     if total_r > TOTAL_LIMIT * total_b:
         why.append(f"(2) tổng R {total_r}, tổng B {total_b}")
     return why
 
 
+def skipped_effects(counts, head, main):
+    """Thêm vào mỗi hàng `effects_skipped` cộng mọi mức ở A rồi ở B: báo riêng, không vào ngưỡng (8.2)."""
+    return {s: (*c, *(sum(x["effects_skipped"] for x in tree[s].values()) for tree in (head, main)))
+            for s, c in counts.items()}
+
+
 def sweep_report(counts):
-    print("| cảnh | R | B | N | vừa R vừa B | R mà main Ok |\n|---|---:|---:|---:|---:|---:|")
+    print("| cảnh | R | B | N | vừa R vừa B | R mà main Ok | effects_skipped A | effects_skipped B |\n"
+          "|---|---:|---:|---:|---:|---:|---:|---:|")
     for scene, c in counts.items():
         note = " (báo riêng, không tính)" if scene in BUDGET_SCENES else ""
         print(f"| {scene}{note} | " + " | ".join(map(str, c)) + " |")
     inside = [c for s, c in counts.items() if s not in BUDGET_SCENES]
-    print("| tổng 53 cảnh | " + " | ".join(str(sum(c[k] for c in inside)) for k in range(5)) + " |")
+    print("| tổng 53 cảnh | " + " | ".join(str(sum(column)) for column in zip(*inside)) + " |")
     why = opens_wp(counts)
     print("S-Q10: " + ("chạm ngưỡng mở WP, báo PM: " + "; ".join(why) if why else "chưa chạm ngưỡng (1), (2)"))
     return 1 if why else 0
@@ -234,7 +241,8 @@ def main(argv):
             print(f"A/B hàng {argv[1]}: {len(expected_keys())} khung mỗi cây, {len(problems)} chỗ lệch")
             return 1 if problems else 0
         if len(argv) == 3 and argv[0] == "sweep":
-            return sweep_report(tally(load_sweep(argv[1]), load_sweep(argv[2])))
+            head, base = load_sweep(argv[1]), load_sweep(argv[2])
+            return sweep_report(skipped_effects(tally(head, base), head, base))
         if len(argv) == 3 and argv[0] == "levels":
             check_levels(argv[1], argv[2])
             return 0

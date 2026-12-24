@@ -136,6 +136,23 @@ class Sweep(unittest.TestCase):
                 compare.load_sweep(folder)
 
 
+    def test_the_report_counts_skipped_effects_apart(self):
+        names = [*compare.BUDGET_SCENES[1:], *(f"s{i}" for i in range(compare.SWEEP_CASES))]
+        with tempfile.TemporaryDirectory() as folder:
+            for tree, skipped in (("A", 1), ("B", 3)):
+                os.mkdir(os.path.join(folder, tree))
+                with open(os.path.join(folder, tree, "sweep.jsonl"), "w", encoding="utf-8") as f:
+                    for scene in names:
+                        for budget in (1, 2):
+                            f.write(json.dumps({"scene": scene, "budget": budget, "dropped": [0], "total": 0,
+                                                "result": "ok", "effects_skipped": skipped}) + "\n")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = compare.main(["sweep", os.path.join(folder, "A"), os.path.join(folder, "B")])
+        self.assertEqual(code, 0)
+        self.assertIn("| s0 | 0 | 0 | 2 | 0 | 0 | 2 | 6 |", out.getvalue())
+        self.assertIn("| tổng 53 cảnh | 0 | 0 | 106 | 0 | 0 | 106 | 318 |", out.getvalue())
+
 
 class Levels(unittest.TestCase):
     B, OLD = "b" * 40, "a" * 40
