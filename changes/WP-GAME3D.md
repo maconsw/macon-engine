@@ -130,6 +130,8 @@ Câu 1–3 do review Opus quyết theo ủy quyền của chủ dự án. Câu 4
 | 3 | Lập repo `macon-game`, để riêng tư? | **Có**, lập trước mốc 3.1 để có PR và CI; PM hỏi chủ dự án ngay trước khi tạo. Kiểm tên và nhãn hiệu trước khi công khai |
 | 4 | Có định bán một game 3D sớm không? | Tạm lấy **không**, **chờ chủ dự án xác nhận**. Nếu **có**, dùng Bevy cho game đó và chỉ giữ mức 1 ở đây |
 
+Câu 4 chủ dự án trả lời ngày 2026-12-24: không nhắm bán game, chỉ cần demo ("có để demo thì oke"). Giữ engine tự làm, không dùng Bevy.
+
 ## 10. Chưa kiểm
 
 - Chưa chạy pass 3D nào trên GPU, nên mọi cỡ và thứ tự là ước lượng, không phải lời hứa ngày.
