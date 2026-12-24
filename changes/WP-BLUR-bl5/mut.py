@@ -83,7 +83,7 @@ def main():
         state = "BUILD" if not ran else "KILLED" if failed else "SURVIVED"
         bad += state != "KILLED"
         print(f"{'OK ' if state == 'KILLED' else 'SAI'} {state}: {name} [{', '.join(failed) or tail}]", flush=True)
-    print(f"MUT bl5 {len(chosen)} đột biến, {bad} sai")
+    print(f"MUT {pathlib.Path(sys.argv[0]).parent.name} {len(chosen)} đột biến, {bad} sai")
     return 1 if bad or not chosen else 0
 
 
