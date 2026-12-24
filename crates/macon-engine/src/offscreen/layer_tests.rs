@@ -25,6 +25,8 @@
 
 use std::sync::{Arc, LazyLock};
 
+mod shape_tests;
+
 use super::*;
 use crate::damage::PixelBox;
 use crate::display_list::layer::{LayerPrimitive, LayerShape};
@@ -131,7 +133,14 @@ struct Rig {
 
 impl Rig {
     fn new() -> Option<Self> {
-        let r = match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+        Self::with_msaa(Msaa::Off)
+    }
+
+    fn with_msaa(msaa: Msaa) -> Option<Self> {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(true)
+            .with_msaa(msaa);
+        let r = match OffscreenRenderer::new(config) {
             Ok(r) => r,
             Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
                 eprintln!("SKIPPED: {e}");

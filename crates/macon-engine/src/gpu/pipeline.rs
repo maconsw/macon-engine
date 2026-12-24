@@ -406,6 +406,11 @@ pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
     })
 }
 
+/// Nguồn của lượt ghép lớp có hình: `layer.wgsl` dùng hàm mặt nạ `shape_mask` của `filter.wgsl`, cùng định nghĩa với pass
+/// ghép và pass hiệu ứng (`gpu/compose.rs`, `gpu/effect_draw.rs`).
+pub(super) const LAYER_WGSL: &str =
+    concat!(include_str!("filter.wgsl"), include_str!("layer.wgsl"));
+
 /// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn premultiplied (`BLEND`).
 pub(super) fn create_textured_quad_pipeline(
     device: &wgpu::Device,

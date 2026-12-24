@@ -1098,7 +1098,7 @@ class Shaders(unittest.TestCase):
         for path, s in shaders.items():
             stages = {e["stage"] for e in s["entry_points"]}
             # clip.wgsl được ghép sau shader khác (`clipped_source`): vertex là của shader đó. filter.wgsl chỉ có hàm, ghép
-            # trước compose.wgsl và effect.wgsl.
+            # trước compose.wgsl, effect.wgsl và layer.wgsl.
             want = {"src/gpu/clip.wgsl": {"fragment"}, "src/gpu/filter.wgsl": set()}.get(path, {"vertex", "fragment"})
             self.assertEqual(stages, want, path)
             self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)

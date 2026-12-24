@@ -13,7 +13,9 @@ pub(super) mod book;
 #[cfg(test)]
 mod tests;
 
-use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
+use super::pipeline::{
+    LAYER_WGSL, PerSamples, create_textured_quad_pipeline, texture_sampler_layout,
+};
 use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::time::Instant;
@@ -88,6 +90,8 @@ struct GpuTarget {
 pub(crate) struct TargetPool {
     /// Pipeline ghép viewport theo số mẫu của lớp CHA (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng pool.
     pub(super) pipelines: PerSamples<wgpu::RenderPipeline>,
+    /// Pipeline ghép lớp có hình (`layer.wgsl`) theo số mẫu của lớp cha: tạo ở pass đầu tiên cần nó.
+    pub(super) mask_pipelines: PerSamples<wgpu::RenderPipeline>,
     pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
@@ -121,6 +125,7 @@ impl TargetPool {
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let mut pool = Self {
             pipelines: PerSamples::default(),
+            mask_pipelines: PerSamples::default(),
             layout,
             sampler,
             format,
@@ -143,6 +148,21 @@ impl TargetPool {
                 &self.layout,
                 "viewport blit",
                 include_str!("blit.wgsl"),
+                samples,
+                None,
+            )
+        });
+    }
+
+    /// Tạo biến thể `samples` mẫu của pipeline ghép lớp có hình nếu chưa có.
+    pub(super) fn ensure_mask_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
+        self.mask_pipelines.ensure(samples, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                self.format,
+                &self.layout,
+                "layer mask",
+                LAYER_WGSL,
                 samples,
                 None,
             )

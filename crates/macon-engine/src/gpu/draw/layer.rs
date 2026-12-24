@@ -14,11 +14,13 @@
 //! Mọi quyết định, clip, mực và damage ở toạ độ khung; build của lớp chỉ đổi toạ độ lúc ghi instance (trừ `g`) và lúc
 //! đặt scissor (dời theo `g`, kẹp vào target). Ghép: quad = target cuối `T_L` trừ gốc của cha, uv phủ cả texture, tint
 //! `(1, 1, 1, o · a)` với `a` là hệ số của build cha, scissor = clip hiện hành của cha. Lượt ghép dùng
-//! `BatchKind::Viewport` (một lượt mỗi texture, cùng pipeline blit), nên texture ghép đi theo thứ tự nút của cây hậu tố
-//! (`gpu/plan.rs`) như viewport.
+//! `BatchKind::Viewport` (một lượt mỗi texture, cùng pipeline blit); lớp có hình bo góc hay lệch lưới dùng
+//! `BatchKind::MaskedLayer` (`layer.wgsl`: `o · a · M · C`, mặt nạ `shape_mask` của `filter.wgsl`), instance cùng cỡ trong
+//! cùng buffer. Vì vậy texture ghép đi theo thứ tự nút của cây hậu tố (`gpu/plan.rs`) như viewport.
 //!
 //! # Lùi (3.10)
-//! Nội dung vẽ thẳng vào build cha với `alpha_scale` nhân thêm `o` (hệ số chỉ trong phạm vi nội dung lớp, rồi trả lại).
+//! Nội dung vẽ thẳng vào build cha, cắt theo hộp bao của hình (không mặt nạ), với `alpha_scale` nhân thêm `o` (hệ số chỉ
+//! trong phạm vi nội dung lớp, rồi trả lại).
 //! `effects_skipped` +1 mỗi lớp lùi, không `over_budget`, offscreen vẫn `Ok`. Lùi vì ngân sách (không phải `TooLarge`)
 //! góp `drop_mark` (3.14). Hạch toán theo nội dung CUỐI CÙNG (`gpu/context/replay.rs`, bảng phân loại ở đó): trước lần
 //! dựng đầu bộ vẽ chụp toàn bộ trạng thái hạch toán của khung; trước mỗi lần phát lại (dựng lại, lùi sau dựng) mọi
@@ -31,9 +33,8 @@
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
 //! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
 //! được vẽ do một định nghĩa quyết (`layer_bounds::DRAW_NESTING`), dùng chung cho đường vẽ và lượt biên: nội dung lồng
-//! bị bỏ không góp biên, nên không làm `V` (và lần kiểm ngân sách trước dựng) lớn ra. Lớp có hình cần target ghép
-//! không mặt nạ (nội dung đã cắt theo hộp hình `S`); mặt nạ SDF ở b5. Phép kiểm ngân sách dùng `Item::Viewport` của
-//! phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
+//! bị bỏ không góp biên, nên không làm `V` (và lần kiểm ngân sách trước dựng) lớn ra. Phép kiểm
+//! ngân sách dùng `Item::Viewport` của phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
 
 use crate::damage::{PixelBox, union_opt};
 use crate::display_list::layer::LayerPrimitive;
@@ -41,12 +42,13 @@ use crate::geometry::Color;
 use crate::gpu::batch::BatchKind;
 use crate::gpu::clip::rounded::ClipRecords;
 use crate::gpu::clip::{ClipState, PixelRect};
+use crate::gpu::compose::ShapeMask;
 use crate::gpu::context::{Gpu, ReplayMark};
 use crate::gpu::effect_bounds::quad_pixels;
 use crate::gpu::instance::write_floats;
 use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds, layer_shape_box, nested_skipped};
 use crate::gpu::layer_decide::{
-    ContentBounds, Ink, LayerFacts, OpacityClass, Row, Step, contains, decide,
+    ContentBounds, Ink, LayerFacts, LayerShapeBox, OpacityClass, Row, Step, contains, decide,
 };
 use crate::gpu::plan::NodeKind;
 use crate::gpu::targets::book::{TargetDesc, TargetKind};
@@ -491,7 +493,8 @@ impl Gpu {
             kind: NodeKind::Layer,
             children: 0,
         });
-        // Ghép (3.7): quad = `T_L` trừ gốc của cha, uv cả texture, tint `(1, 1, 1, o · a)`.
+        // Ghép (3.7): quad = `T_L` trừ gốc của cha, rồi uv cả texture và tint `(1, 1, 1, o · a)` (`blit.wgsl`), hoặc
+        // hình, bán kính và `o · a` (`layer.wgsl`). Hai loại cùng cỡ instance và cùng buffer.
         let quad = [
             (rect.x0 - build.origin.0) as f32,
             (rect.y0 - build.origin.1) as f32,
@@ -499,20 +502,37 @@ impl Gpu {
             size.1 as f32,
         ];
         let tint = layer.opacity() * build.alpha;
+        // Rect trùng lưới có `M = 1` trên cả target (đã nằm trong hình): blit trần cho cùng kết quả.
+        let mask = match (facts.shape, layer.shape()) {
+            (LayerShapeBox::Other(_), Some(shape)) => {
+                ShapeMask::of(shape, build.scale, build.origin)
+            }
+            _ => None,
+        };
+        let (kind, second, params) = match mask {
+            Some(ShapeMask { rect, radius }) => {
+                (BatchKind::MaskedLayer, rect, [radius, tint, 0.0, 0.0])
+            }
+            None => (
+                BatchKind::Viewport,
+                [0.0, 0.0, 1.0, 1.0],
+                [1.0, 1.0, 1.0, tint],
+            ),
+        };
         write_floats(
             &[
                 quad[0],
                 quad[1],
                 quad[2],
                 quad[3],
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-                1.0,
-                tint,
+                second[0],
+                second[1],
+                second[2],
+                second[3],
+                params[0],
+                params[1],
+                params[2],
+                params[3],
                 build.physical.0 as f32,
                 build.physical.1 as f32,
                 0.0,
@@ -521,7 +541,7 @@ impl Gpu {
             &mut build.blit_bytes,
         );
         let scissor = build.local(clip);
-        build.plan.push(BatchKind::Viewport, 1, scissor);
+        build.plan.push(kind, 1, scissor);
         build.note_ink(rect.intersect(clip.scissor.pixel_box()));
         log.target = Some(rect);
         log.quad = Some(quad);

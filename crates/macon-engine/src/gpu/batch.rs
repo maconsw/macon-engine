@@ -21,6 +21,9 @@ pub(super) enum BatchKind {
     ColorGlyph,
     /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
     Viewport,
+    /// Ghép target của một lớp có hình, nhân mặt nạ (`layer.wgsl`, WP-LAYER 3.7). Instance nằm chung buffer và chung thứ tự
+    /// với [`BatchKind::Viewport`]; không gộp vì cùng lý do.
+    MaskedLayer,
     /// Lưới path (pipeline `path`, WP-PATH): `count` là số **chỉ số** (không phải instance), `first` là chỉ số đầu
     /// trong buffer chỉ số của lớp; vẽ bằng `draw_indexed`.
     Path,
@@ -139,7 +142,7 @@ impl BatchPlan {
             BatchKind::Shadow => &mut self.shadows,
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
-            BatchKind::Viewport => &mut self.viewports,
+            BatchKind::Viewport | BatchKind::MaskedLayer => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
             BatchKind::Image { .. } => &mut self.images,
         };
@@ -150,7 +153,7 @@ impl BatchPlan {
                 if last.kind == kind
                     && last.scissor == clip.scissor
                     && last.clip == clip.set
-                    && kind != BatchKind::Viewport =>
+                    && !matches!(kind, BatchKind::Viewport | BatchKind::MaskedLayer) =>
             {
                 last.count += count;
             }
@@ -494,8 +497,12 @@ mod tests {
         let mut plan = BatchPlan::default();
         plan.push(BatchKind::Viewport, 1, FULL);
         plan.push(BatchKind::Viewport, 1, FULL);
-        assert_eq!(plan.batches.len(), 2);
+        plan.push(BatchKind::MaskedLayer, 1, FULL);
+        plan.push(BatchKind::MaskedLayer, 1, FULL);
+        assert_eq!(plan.batches.len(), 4);
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+        // Lớp có hình đếm chung chỉ số instance với viewport.
+        assert_eq!((plan.batches[3].first, plan.batches[3].count), (3, 1));
     }
 
     /// Mọi lượt trả giá cho cỡ của `Batch` (issue #318): dữ liệu riêng của một loại lượt để ở bảng phụ.

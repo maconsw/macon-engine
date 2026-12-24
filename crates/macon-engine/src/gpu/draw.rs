@@ -177,7 +177,7 @@ struct LayerBuild<'a> {
     image_bytes: Vec<u8>,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
-    /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
+    /// Viewport con đã dựng, theo thứ tự lượt ghép (`Viewport`, `MaskedLayer`) của lớp này (lượt thứ `k` ghép con
     /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
     children: Vec<ChildLayer>,
     plan: BatchPlan,
@@ -1580,6 +1580,16 @@ impl Gpu {
             self.image
                 .ensure_pipeline(&self.core.device, self.textures.bind_layout(), samples);
         }
+        // Chỉ duyệt lượt khi pass có lượt ghép: khung không viewport, không lớp không trả gì thêm.
+        if !blit_bytes.is_empty()
+            && plan
+                .batches
+                .iter()
+                .any(|batch| batch.kind == BatchKind::MaskedLayer)
+        {
+            self.targets
+                .ensure_mask_pipeline(&self.core.device, samples);
+        }
         if clips.bytes() > 0 {
             self.ensure_clip_pipelines(&plan, samples);
         }
@@ -1717,14 +1727,17 @@ impl Gpu {
                             buffers.draw(&mut pass, range);
                         }
                     }
-                    (BatchKind::Viewport, _, _) => {
+                    (BatchKind::Viewport | BatchKind::MaskedLayer, _, _) => {
+                        let pipelines = if batch.kind == BatchKind::MaskedLayer {
+                            &self.targets.mask_pipelines
+                        } else {
+                            &self.targets.pipelines
+                        };
                         let slot = viewports.get(next_viewport).copied().flatten();
                         next_viewport += 1;
-                        if let (Some(slot), Some(buffers), Some(pipeline)) = (
-                            slot,
-                            &blit_buffer,
-                            choose(self.targets.pipelines.get(samples)),
-                        ) {
+                        if let (Some(slot), Some(buffers), Some(pipeline)) =
+                            (slot, &blit_buffer, choose(pipelines.get(samples)))
+                        {
                             pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, self.targets.bind_group(slot), &[]);
                             buffers.draw(&mut pass, range);

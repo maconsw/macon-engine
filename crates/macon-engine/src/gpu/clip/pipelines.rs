@@ -5,8 +5,9 @@
 
 use crate::gpu::batch::BatchKind;
 use crate::gpu::pipeline::{
-    PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
-    create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline,
+    LAYER_WGSL, PerSamples, create_image_pipeline, create_paint_rect_pipeline,
+    create_path_pipeline, create_rect_pipeline, create_shadow_pipeline,
+    create_textured_quad_pipeline,
 };
 
 use super::rounded::{RECORD_BYTES, RECORD_STRIDE};
@@ -18,7 +19,7 @@ pub(in crate::gpu) const CLIP_GROUP: u32 = 2;
 pub(in crate::gpu) const CLIPPED_ENTRY: &str = "fs_clipped";
 
 /// Số loại pipeline vẽ ([`slot`]).
-const KINDS: usize = 8;
+const KINDS: usize = 9;
 
 /// Mã nguồn `wgsl` với entry fragment `entry` đổi thành hàm thường `clip_content` (WGSL không cho gọi entry point), rồi
 /// `clip.wgsl`. `None` nếu không có đúng một entry dạng `@fragment fn entry(in: Kiểu) -> @location(0) Kiểu {`.
@@ -63,6 +64,7 @@ fn slot(kind: BatchKind) -> usize {
         BatchKind::Viewport => 5,
         BatchKind::Path => 6,
         BatchKind::Image { .. } => 7,
+        BatchKind::MaskedLayer => 8,
     }
 }
 
@@ -111,6 +113,7 @@ impl ClipPipelines {
                 "viewport blit",
                 include_str!("../blit.wgsl"),
             )),
+            BatchKind::MaskedLayer => Some(quad(shared.viewport, "layer mask", LAYER_WGSL)),
             BatchKind::Path => shared
                 .paint
                 .map(|paint| create_path_pipeline(device, format, samples, paint, Some(clip))),

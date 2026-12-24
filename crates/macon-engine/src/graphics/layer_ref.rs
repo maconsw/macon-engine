@@ -63,6 +63,10 @@ pub(crate) const EPS_Q_HIST: f64 = 0.4;
 /// `ε_q` hiệu chuẩn cho cổng (G-L2, G-L3) và số đo. **Chờ b0**: chưa đo; tạm bằng [`EPS_Q_HIST`] theo kế hoạch 6.1.
 pub(crate) const EPS_Q: f64 = EPS_Q_HIST;
 
+/// `ε_M` của mặt nạ hình (kế hoạch 6.1): `|M_gpu − M_f64|` lớn nhất được phép cho cảnh nằm trong 256 px mỗi trục. Chốt bằng
+/// `changes/WP-LAYER-b5/eps_mask.py` trước mọi test GPU có hình; không nới theo số đo.
+pub(crate) const EPS_M: f64 = 7e-5;
+
 /// Mã trong suốt (khởi đầu của mọi target lớp).
 pub(crate) const TRANSPARENT: Code = [0, 0, 0, 0];
 
@@ -292,9 +296,14 @@ impl Node {
 
     /// Lớp có target với mặt nạ một giá trị `m`.
     pub(crate) fn target(opacity: f64, m: f64, content: Vec<Node>) -> Self {
+        Self::masked(opacity, Mask::exact(m), content)
+    }
+
+    /// Lớp có target với mặt nạ `mask`.
+    pub(crate) fn masked(opacity: f64, mask: Mask, content: Vec<Node>) -> Self {
         Node::Layer(Layer {
             opacity,
-            mode: Mode::Target(Mask::exact(m)),
+            mode: Mode::Target(mask),
             content,
         })
     }
@@ -578,6 +587,15 @@ impl RoundedBox {
     pub(crate) fn mask(&self, p: [f64; 2]) -> f64 {
         (self.inside_distance(p) + 0.5).clamp(0.0, 1.0)
     }
+
+    /// Mặt nạ tại `p` khi khoảng cách sai tối đa `eps`: ngoài dải mép vẫn đúng một giá trị (0 hoặc 1).
+    pub(crate) fn mask_within(&self, p: [f64; 2], eps: f64) -> Mask {
+        let m = self.inside_distance(p) + 0.5;
+        Mask {
+            nominal: m.clamp(0.0, 1.0),
+            ranges: vec![((m - eps).clamp(0.0, 1.0), (m + eps).clamp(0.0, 1.0))],
+        }
+    }
 }
 
 // ---------------------------------------------------------------- cảnh golden (6.2)
@@ -714,11 +732,12 @@ pub(crate) fn pixel_nodes(scene: Scene, scale: f64, px: u32, py: u32) -> (Code, 
                 // Nội dung phủ trọn hình nên `V` = hộp hình.
                 if coverage(shape, scale, px, py) > 0.0 {
                     let rbox = RoundedBox::from_dp(shape, radius, scale).expect("hình hợp lệ");
-                    let m = rbox.mask([f64::from(px) + 0.5, f64::from(py) + 0.5]);
+                    let center = [f64::from(px) + 0.5, f64::from(py) + 0.5];
+                    let mask = rbox.mask_within(center, EPS_M);
                     let leaves = rect_leaf(GREEN, content, scale, px, py)
                         .into_iter()
                         .collect();
-                    nodes.push(Node::target(opacity, m, leaves));
+                    nodes.push(Node::masked(opacity, mask, leaves));
                 }
             }
             (bg, nodes)

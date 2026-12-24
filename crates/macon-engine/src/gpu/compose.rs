@@ -5,12 +5,14 @@
 //! - Phần tử đứng trước `Blur`/`DropShadow`: pass riêng ([`FilterPipelines`], `effect.wgsl`).
 //! - Phần dùng chung với `backdrop_pass`: nguồn `compose.wgsl`, bố trí bind group, pipeline tam giác phủ cả đích.
 //!
-//! Chưa có bộ vẽ gọi: chọn pass, target `X` và bộ đếm chờ bộ vẽ lớp (`bk7`). Test chạy shader với ảnh dựng sẵn.
+//! Bộ vẽ lớp mới dùng [`ShapeMask::of`] (`draw/layer.rs`). Phần còn lại chưa có bộ vẽ gọi: chọn pass, target `X` và bộ đếm chờ bộ vẽ lớp (`bk7`). Test chạy shader với ảnh dựng sẵn.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
+use crate::display_list::layer::LayerShape;
 use crate::graphics::effect::{EffectEntry, MAX_EFFECTS_PER_LAYER};
 
+use super::clip::rounded::clip_px;
 use super::effect_draw::WGSL as EFFECT_WGSL;
 use super::pipeline::{BLEND, multisample};
 
@@ -100,6 +102,18 @@ pub(super) struct ShapeMask {
 }
 
 impl ShapeMask {
+    /// Mặt nạ của `shape` (dp) ở `scale` trong đích có gốc `origin` (pixel khung). Điểm duy nhất đổi hình của lớp sang tham
+    /// số của `shape_mask`; phép đổi sang pixel là của clip bo góc ([`clip_px`]). `None`: hình ngoài miền số của mặt nạ, chỉ
+    /// còn cắt theo hộp bao, như clip bo góc.
+    pub(super) fn of(shape: &LayerShape, scale: f32, origin: (i64, i64)) -> Option<Self> {
+        let LayerShape::RoundedRect { rect, radius } = shape;
+        let px = clip_px(rect, *radius, scale);
+        px.in_domain().then_some(Self {
+            rect: [px.x - origin.0 as f32, px.y - origin.1 as f32, px.w, px.h],
+            radius: px.r,
+        })
+    }
+
     /// Các từ của `mask_rect`, `mask_radii` và cờ; không hình thì đều 0 (không nhân mặt nạ).
     fn words(mask: Option<Self>) -> (impl Iterator<Item = [u8; 4]>, u32) {
         let (rect, radius, flags) = mask.map_or(([0.0; 4], 0.0, 0), |m| {

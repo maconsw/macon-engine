@@ -582,3 +582,22 @@ fn separate_filter_passes_match_reference() {
     }
     println!("MEASURED pass riêng: lệch nhiều nhất {worst} mã");
 }
+
+/// Hình của lớp sang tham số mặt nạ: nhân `scale`, trừ gốc của đích, bán kính theo pixel; hình ngoài miền số không có mặt
+/// nạ.
+#[test]
+fn shape_mask_of_a_layer_shape() {
+    use crate::display_list::layer::LayerShape;
+    use crate::geometry::{Point, Rect, Size};
+
+    let shape = |x, w| {
+        let rect = Rect::new(Point::new(x, 7.5), Size::new(w, 20.0));
+        LayerShape::rounded_rect(rect, 4.0).expect("hình")
+    };
+    let mask = |origin| ShapeMask::of(&shape(10.5, 40.0), 2.0, origin);
+    let want = |rect| Some(ShapeMask { rect, radius: 8.0 });
+    assert_eq!(mask((0, 0)), want([21.0, 15.0, 80.0, 40.0]));
+    assert_eq!(mask((20, -3)), want([1.0, 18.0, 80.0, 40.0]));
+    assert_eq!(ShapeMask::of(&shape(0.0, 1e6), 1.0, (0, 0)), None);
+    assert_eq!(ShapeMask::of(&shape(-1e6, 40.0), 1.0, (0, 0)), None);
+}

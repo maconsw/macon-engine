@@ -12,9 +12,10 @@ use std::cell::Cell;
 use super::clip::pipelines::record_layout;
 use super::context::Gpu;
 use super::pipeline::{
-    PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
-    create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines,
-    image_sampler_layout, image_texture_layout, paint_buffer_layout, texture_sampler_layout,
+    LAYER_WGSL, PerSamples, create_image_pipeline, create_paint_rect_pipeline,
+    create_path_pipeline, create_rect_pipeline, create_shadow_pipeline,
+    create_textured_quad_pipeline, created_pipelines, image_sampler_layout, image_texture_layout,
+    paint_buffer_layout, texture_sampler_layout,
 };
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
@@ -292,6 +293,15 @@ fn pipelines_in_pass(
                 samples,
                 clip,
             ),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "layer mask",
+                LAYER_WGSL,
+                samples,
+                clip,
+            ),
             create_image_pipeline(device, FORMAT, images.each_ref(), samples, clip),
         ];
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -336,7 +346,7 @@ fn pipelines_in_pass(
 }
 
 /// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, path, bóng, chữ, chữ màu,
-/// ghép, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
+/// ghép, ghép lớp có hình, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
 /// lỗi validation, nên phép kiểm thấy được số mẫu sai.
 #[test]
 fn each_pipeline_builds_for_one_and_four_samples() {
@@ -421,5 +431,55 @@ fn lists_without_images_create_no_image_pipeline() {
                 "{name}: sampler"
             );
         }
+    }
+}
+
+/// Pipeline ghép có mặt nạ tạo lười: lớp không hình, lớp làm phẳng và hình là rect trùng lưới không tạo nó; lớp có hình bo
+/// góc đầu tiên tạo đúng một biến thể 1 mẫu, khung sau không tạo thêm.
+#[test]
+fn only_shaped_layers_create_the_mask_pipeline() {
+    use crate::display_list::layer::{LayerPrimitive, LayerShape};
+
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let mut gpu = Gpu::new(device.clone(), queue, FORMAT).expect("bộ vẽ");
+    let target = crate::gpu::unpremultiply::surface_stand_in(&device, SURFACE);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let scene = |opacity: f32, radius: Option<f32>| {
+        let area = rect(4.0, 4.0, 24.0, 24.0);
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(area, Color::WHITE));
+        let mut layer = LayerPrimitive::new(content)
+            .expect("lớp")
+            .with_opacity(opacity);
+        if let Some(radius) = radius {
+            layer = layer.with_shape(LayerShape::rounded_rect(area, radius).expect("hình"));
+        }
+        let mut list = DisplayList::new();
+        list.push_layer(layer);
+        list
+    };
+    for (name, list, layers, pipelines) in [
+        ("không hình", scene(0.5, None), 1, 0),
+        ("làm phẳng", scene(1.0, Some(0.0)), 0, 0),
+        ("rect trùng lưới", scene(0.5, Some(0.0)), 1, 0),
+        ("bo góc", scene(0.5, Some(6.0)), 1, 1),
+        ("bo góc, khung hai", scene(1.0, Some(6.0)), 1, 0),
+    ] {
+        let before = created_pipelines();
+        let ((), errors) = with_frame_scopes(&device, || {
+            gpu.draw(&view, Color::BLACK, &list, None, 1.0, SURFACE);
+            gpu.submit_frame(&crate::time::Instant::now);
+        });
+        assert_eq!(errors, Default::default(), "{name}");
+        assert_eq!(gpu.layer_counts.layers, layers, "{name}: lớp có target");
+        let now = created_pipelines();
+        assert_eq!(
+            (now.0 - before.0, now.1 - before.1),
+            (pipelines, 0),
+            "{name}"
+        );
     }
 }
