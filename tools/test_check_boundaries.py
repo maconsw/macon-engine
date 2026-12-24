@@ -483,6 +483,45 @@ class PublicApiLeaks(unittest.TestCase):
         text = "pub const A: bool = 1 < 2;\nfn g(m: glam::Mat4) {}\npub type B = [u8; 4];\nfn h(d: wgpu::Device) {}"
         self.assertEqual(self.check({"api.rs": text}), [])
 
+    # Issue #382, lỗ 2: bí danh hay `type` khai ở tệp khác.
+    def test_alias_or_type_declared_in_another_file(self):
+        for decl, use in (
+            ("pub type M = CRATE::TYPE;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub type M = CRATE::TYPE;", "pub fn f(m: crate::other::M) {}"),
+            ("use CRATE::TYPE;\npub type M = Vec<TYPE>;", "use super::other::M;\npub struct S { pub m: M }"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub use CRATE as g;", "use crate::other::g;\npub fn f(m: g::TYPE) {}"),
+            ("pub use CRATE as g;", "use crate::other as o;\npub fn f(m: o::g::TYPE) {}"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::*;\npub fn f(m: M) {}"),
+            ("pub type A = CRATE::TYPE;\npub type M = A;", "pub type N = crate::other::M;"),
+        ):
+            src = lambda t: t.replace("CRATE", "glam").replace("TYPE", "Mat4")
+            errs = self.check({"lib.rs": self.LIB + "mod other;\n", "other.rs": src(decl), "api.rs": src(use)})
+            self.assertEqual(len(errs), 1, (decl, use, errs))
+            self.assertIn("api.rs", errs[0])
+
+    def test_pub_use_of_an_alias_from_another_file(self):
+        files = {"lib.rs": self.LIB + "mod other;\n", "other.rs": "pub use glam::Mat4 as M;", "api.rs": "pub use crate::other::M;"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("api.rs:1", errs[0])
+
+    def test_private_type_alias_in_the_same_file(self):
+        self.assert_rejected("type M = CRATE::TYPE;\npub fn f(m: M) {}")
+
+    def test_same_name_elsewhere_is_not_a_leak(self):
+        files = {
+            "lib.rs": self.LIB + "mod other;\nmod own;\n",
+            "other.rs": "pub type M = glam::Mat4;\npub use wgpu::Device;",
+            "own.rs": "pub struct M;\npub struct Device;",
+            "api.rs": "use crate::own::{Device, M};\nuse crate::other::*;\npub fn f(m: M, d: Device) {}",
+        }
+        self.assertEqual(self.check(files), [])
+
+    def test_associated_type_in_impl_does_not_taint_the_name(self):
+        text = "pub struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):
