@@ -4249,6 +4249,43 @@ Quyết định kèm theo cho N-1:
 - Chạy thử `--smoke` trên home1 (`814a25fd`): `RUN_DONE`, 40 tiến trình trong 64 s khi máy đang có tải. Lượt đủ là 10.800 tiến trình,
   nên ước tính khoảng 4 tới 5 giờ độc quyền (ngoại suy, chưa đo khi máy yên).
 
+### Giữ số thô khi mất kết nối (sửa công cụ N-1 và N-2, 2026-12-24, trước mọi số đăng ký)
+
+**Chỉ công cụ.** Không đổi trần, số vòng, số tiến trình, thứ tự xen kẽ, cách tính hay điều kiện loại vòng. Lúc ghi mục này N-1 và N-2
+chưa có số đăng ký nào.
+
+- Lỗi: `run.py` chỉ in số ở cuối lượt, và đo thẳng bản trong `target/`. Khi ssh rớt, `remote-check.sh` nối lại rồi xoá `target/` trong lúc
+  lượt đo còn chạy. Gửi lại cùng tên thì xoá cả cây, và cổng khác dọn cây cũ hơn 3 giờ, nên `run.log` trong cây cũng mất.
+- Sửa: mỗi lượt có thư mục riêng trên home1, `~/macon-results/<tên cổng>-<loại>-<giờ UTC>/`, ngoài `~/macon-build`:
+  - `bin/`: bản chép của các nhị phân, so SHA-256 với bản gốc rồi mới đo; xoá khi lượt xong.
+  - `raw.jsonl`: thêm một dòng và `fsync` sau MỖI vòng, ngoài khoảng đo tải. Có tải ngoài, số của từng lần chạy và của từng tiến trình,
+    đủ chữ số (N-1: ns; N-2: `runs` là µs, `processes` là ns). `--smoke` ghi `null`, không lộ số.
+  - `run.log`: mọi dòng in ra.
+- **SHA-256 đã đăng ký không đổi:** đăng ký chỉ ghim `s20_measure.rs`, vẫn là `14b1a270…58c6`; tệp này, `probe.rs`, `prepare.py`, `bb.py` và
+  `parse.py` không sửa. `run.py` trước đây không ghim SHA, nay ghi thêm: `267adc3b…f004` thành
+  `88ee01afa3b1d14c0ee4c0b4599fed14a56d89a2f4dfdfb3518bad2ee0a5ea6c`.
+- Kiểm: `--self-test` đạt (thêm kiểm `raw.jsonl` có trên đĩa ngay sau từng vòng). Hai lượt `--smoke` (THĂM DÒ, `n2` và `n1-exe`, cây
+  `370f43b2` / `4d8ff350`) cố ý xoá `target/` khi bản chép vừa xong: đều `RUN_DONE`, `REMOTE_EXIT=0`, đủ `raw.jsonl` và `run.log`. Chưa thử
+  rớt ssh thật. Log: `<pm>/macon-engine/results/layer-runpy/`.
+
+Lệnh đo, từ gốc worktree này, chạy lần lượt và tách khỏi phiên (tác vụ nền của agent bị dừng sau tối đa 2 giờ). Nếu mã đổi sau
+`370f43b2` thì thay bằng commit mã cuối:
+
+```sh
+# TREES: thư mục chứa cây đo (ngoài repo); RC: công cụ gửi cổng từ xa của người đo; LOGS: nơi ghi log.
+python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" 370f43b2
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r-n1" 370f43b2 4d8ff350
+bash "$RC" "$TREES/b4r-n2" b4r-measure-n2 "python3 kit/run.py n2" > "$LOGS/measure-n2.log" 2>&1
+bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-exe "python3 kit/run.py n1-exe" > "$LOGS/measure-n1-exe.log" 2>&1
+bash "$RC" "$TREES/b4r-n1" b4r-measure-n1-test "python3 kit/run.py n1-test" > "$LOGS/measure-n1-test.log" 2>&1
+```
+
+- Ước tính, ngoại suy từ một vòng khói khi máy có tải (× 270), chưa kể tối đa 30 phút chờ máy yên và vài phút dựng: `n2` 4,5–4,8 giờ,
+  `n1-exe` 1,9–3 giờ, `n1-test` khoảng 2,8 giờ. Cả ba: khoảng 9–12 giờ.
+- Gửi khi hàng cổng vắng và không có `.defer-measure`: cây **chờ** ở cổng quá 3 giờ vẫn có thể bị cổng khác dọn trước khi đo.
+- Ssh rớt giữa lượt: **không gửi lại**. Lượt dự kiến vẫn chạy tiếp trên home1; chờ `RUN_DONE` trong `run.log` ở thư mục kết quả rồi chép thư
+  mục đó về.
+
 ### Tối ưu cho N-2 (`370f43b2`)
 
 - **Buffer chung:** instance loại quad (hình, glyph, glyph màu, ghép) của mọi lớp có target nằm trong MỘT buffer của khung

@@ -4,15 +4,21 @@ Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <n1-exe|n1-test
      python3 changes/WP-LAYER-perf/run.py --self-test
 `--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo. Lịch, khoảng tin cậy và kết luận dùng nguyên hàm của
 `changes/BETA-BUDGETS-perf/run.py` (ở đây là `bb`) và `changes/WP-MSAA-perf/parse.py`; quy tắc là của `clip-p2-36`.
-Mọi dòng in ra cũng ghi vào `run.log` ở gốc cây đo.
+Mỗi lượt có thư mục riêng `~/macon-results/<tên cổng>-<loại>-<giờ>/`, ngoài `~/macon-build` vì remote-check.sh xoá `target/` khi
+nối lại, xoá cả cây khi gửi lại cùng tên, và dọn cây cũ hơn 3 giờ. Trong đó: `bin/` (bản đang đo, xoá khi lượt xong), `raw.jsonl`
+(số thô, thêm một dòng sau MỖI vòng) và `run.log` (mọi dòng in ra).
 """
 import hashlib
+import json
 import os
 import pathlib
 import re
+import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -33,12 +39,13 @@ TEST = "gpu::layer_plan_tests::s20_measure::measure"
 N2_SCENES = ("s20", "s20flat", "s40", "s40flat", "direct")
 N2_LIMIT_US, N2_CONTROL_US, N2_RATIO, N2_CONTROL_RATIO = 10.0, 0.5, 1.25, 0.05
 PHASE_SCENES = ("r0", "r400", "r1600", "r6400")
+OUT = None  # thư mục kết quả của lượt, do main() tạo
 
 
 def say(*a):
     """In ra stdout và `run.log`: mất kết nối ssh thì lượt đo vẫn chạy hết và còn số."""
-    if (HERE / "commits").exists():
-        with open(bb.TOP / "run.log", "a", encoding="utf-8") as f:
+    if OUT:
+        with open(OUT / "run.log", "a", encoding="utf-8") as f:
             print(*a, file=f)
     try:
         print(*a, flush=True)
@@ -47,6 +54,20 @@ def say(*a):
 
 
 bb.say = say
+
+
+def save_round(out, r, load, runs, processes):
+    """Thêm một dòng JSON cho vòng `r`: số của từng lần chạy (đúng số `report` dùng) và của từng tiến trình. `--smoke` ghi null."""
+    def plain(v):
+        return {" ".join(k): None if SMOKE else x for k, x in v.items()}
+
+    row = {"round": r, "external": load.external, "seconds": load.seconds,
+           "runs": {f"{t}.{n}": plain(v) for (q, t, n), v in runs.items() if q == r},
+           "processes": {f"{t}.{n}": [plain(v) for v in vs] for (t, n), vs in processes.items()}}
+    with open(out / "raw.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(row) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def build(tree, kind):
@@ -64,13 +85,20 @@ def build(tree, kind):
         raise SystemExit(f"TREE_CHECK_FAILED {tree}: cargo không biên dịch {where}")
     exe = (where / re.search(r"Executable unittests src/lib\.rs \((.*)\)", p.stderr).group(1) if kind == "test"
            else bb.TOP / "target" / tree / "release/examples/layer_probe")
-    say(f"{hashlib.sha256(exe.read_bytes()).hexdigest()}  {tree} {kind}")
-    return str(exe)
+    sha = hashlib.sha256(exe.read_bytes()).hexdigest()
+    copy = OUT / "bin" / tree
+    shutil.copy2(exe, copy)
+    if hashlib.sha256(copy.read_bytes()).hexdigest() != sha:
+        raise SystemExit(f"COPY_FAILED {tree}")
+    say(f"{sha}  {tree} {kind}")
+    return str(copy)
 
 
 def build_all(trees, kind):
     with ThreadPoolExecutor(len(trees)) as pool:
-        return dict(zip(trees, pool.map(lambda t: build(t, kind), trees)))
+        exe = dict(zip(trees, pool.map(lambda t: build(t, kind), trees)))
+    say(f"BIN_READY {OUT / 'bin'}")
+    return exe
 
 
 def one(exe, kind):
@@ -105,13 +133,14 @@ def n1(kind):
     bb.wait_idle()
     runs, loads = {}, {}
     for r in range(ROUNDS):
-        seen = dict.fromkeys(exe, 0)
+        seen, processes = dict.fromkeys(exe, 0), {}
         with bb.Load() as load:
             for t in parse.schedule(r):
                 seen[t] += 1
-                got = [one(exe[t], kind) for _ in range(PROCESSES)]
+                got = processes[t, seen[t]] = [one(exe[t], kind) for _ in range(PROCESSES)]
                 runs[(r, t, seen[t])] = {k: bb.trimmed_mean([g[k] for g in got]) for k in KEYS}
         loads[r] = load
+        save_round(OUT, r, load, runs, processes)
         say(f"vòng {r} xong, {load.seconds:.0f} s, tải_ngoài {load.external:.3f}")
     if not SMOKE:
         report(kind, runs, loads)
@@ -152,7 +181,7 @@ def n2():
     bb.wait_idle()
     runs, loads = {}, {}
     for r in range(ROUNDS):
-        seen = dict.fromkeys(exe, 0)
+        seen, processes = dict.fromkeys(exe, 0), {}
         with bb.Load() as load:
             for t in (("A", "A2", "A2", "A"), ("A2", "A", "A", "A2"))[r % 2]:
                 seen[t] += 1
@@ -163,7 +192,9 @@ def n2():
                         got[s].append(scene(exe[t], s, ("cpu", "encode", "upload"), frames=7, warmup=8))
                 runs[(r, t, seen[t])] = {(s, k): bb.trimmed_mean([g[k] for g in v]) / 1e3
                                          for s, v in got.items() for k in v[0]}
+                processes[t, seen[t]] = [{(s, k): x for s in N2_SCENES for k, x in got[s][p].items()} for p in range(PROCESSES)]
         loads[r] = load
+        save_round(OUT, r, load, runs, processes)
         say(f"vòng {r} xong, {load.seconds:.0f} s, tải_ngoài {load.external:.3f}")
     if not SMOKE:
         report_n2(runs, loads)
@@ -279,17 +310,33 @@ def self_test():
     assert verdict_n2(lambda r: 8.0, lambda r: 8.0, a2=lambda r: (0.0, 0.5 * (-1) ** r)) == bb.OPEN
     assert verdict_n2(lambda r: 99.0 if r < 6 else 8.0, lambda r: 8.0, busy=range(6)) == bb.OK
     assert verdict_n2(lambda r: 8.0, lambda r: 8.0, busy=range(7)) == bb.OPEN
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp, load = pathlib.Path(tmp), type("L", (), {"external": 0.5, "seconds": 2.0})()
+        runs = {(r, "A", 1): {("s0", "encode"): r + 1 / 3} for r in range(2)}
+        for r in range(2):
+            save_round(tmp, r, load, runs, {("A", 1): [{("s0", "encode"): 7}, {("s0", "encode"): 8}]})
+            rows = [json.loads(x) for x in (tmp / "raw.jsonl").read_text(encoding="utf-8").splitlines()]
+            assert len(rows) == r + 1  # có trên đĩa ngay sau vòng
+        assert rows[1] == {"round": 1, "external": 0.5, "seconds": 2.0, "runs": {"A.1": {"s0 encode": 1 + 1 / 3}},
+                           "processes": {"A.1": [{"s0 encode": 7}, {"s0 encode": 8}]}}
     say("SELF_TEST_OK")
 
 
 def main():
+    global OUT
     sys.stdout.reconfigure(encoding="utf-8")
     if "--self-test" in sys.argv:
         return self_test()
+    mode = {"n1-exe": lambda: n1("exe"), "n1-test": lambda: n1("test"), "n2": n2, "phases": phases}[sys.argv[1]]
+    OUT = pathlib.Path.home() / "macon-results" / f"{bb.TOP.name}-{sys.argv[1]}-{time.strftime('%Y%m%d-%H%M%S')}"
+    (OUT / "bin").mkdir(parents=True)
+    say(f"RESULTS {OUT}")
     say((HERE / "commits").read_text())
     say(f"ghim lõi {bb.CORES}, vòng {ROUNDS}, tiến trình {PROCESSES}, smoke {SMOKE}")
-    {"n1-exe": lambda: n1("exe"), "n1-test": lambda: n1("test"), "n2": n2, "phases": phases}[sys.argv[1]]()
+    mode()
     say("loadavg cuối", os.getloadavg())
+    shutil.rmtree(OUT / "bin")
     say("RUN_DONE")
 
 
