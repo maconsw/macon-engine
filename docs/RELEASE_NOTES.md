@@ -26,7 +26,7 @@ Chưa tag. Mục này mô tả `main` tại `fa458065` (2026-12-24) cùng các i
 
 **Vẽ 2D**
 - Ảnh (`Primitive::Image`) đã vẽ được và đã xem trên cửa sổ thật (`image_window`, Windows, 2026-12-23, bản chưa đóng băng). Chi phí khung **có ảnh** chưa đo (`changes/WP-IMG.md` mục 7, 13).
-- Clip có hình chữ nhật (cạnh không khử răng cưa) và hình chữ nhật bo góc (mép khử răng cưa, lồng nhiều nhất 4); chưa clip được theo path. Nhiều hình đục chồng nhau trong clip bo góc để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên DX12 với GPU thật hay trên cửa sổ thật (issue #287); thời gian encode của khung không có clip bo góc ở cảnh lưới chữ chưa đủ dữ liệu để kết luận (issue #307).
+- Clip có hình chữ nhật (cạnh không khử răng cưa) và hình chữ nhật bo góc (mép khử răng cưa, lồng nhiều nhất 4); chưa clip được theo path. Nhiều hình đục chồng nhau trong clip bo góc để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên DX12 với GPU thật hay trên cửa sổ thật (issue #287). Khung không dùng clip bo góc không chậm đi quá ngân sách +2 % thời gian encode (đo trên bộ vẽ phần mềm); chi phí của khung **có** clip bo góc chưa đo.
 - Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
 - Texture API: ba ngân sách chi phí (P1, P2, P6) đạt, mới đo trên bộ vẽ phần mềm. `texture_window` đã kiểm tay trên Windows ngày 2026-12-23, trừ phím L (tạo texture từ luồng nền). Trên DX12 mới chạy với bộ vẽ phần mềm (WARP) trong CI, chưa chạy với GPU thật (issue #288).
 - Hình chữ nhật rất mảnh (vd. rộng 0,01 px) được vẽ với độ phủ khoảng 50% thay vì gần như không thấy (issue #263).
