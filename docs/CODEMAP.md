@@ -568,22 +568,22 @@ Không thiếu `//!` trong các tệp được kiểm.
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
   - struct: `HeadlessConfig` [L66](../crates/macon-engine/src/headless.rs#L66), `HeadlessRunner` [L990](../crates/macon-engine/src/headless.rs#L990), `InputScript` [L372](../crates/macon-engine/src/headless.rs#L372)
   - enum: `TimeMode` [L44](../crates/macon-engine/src/headless.rs#L44)
-  - fn: `run` [L1042](../crates/macon-engine/src/headless.rs#L1042)
+  - fn: `run` [L1050](../crates/macon-engine/src/headless.rs#L1050)
   - const: `DEFAULT_MAX_EVENTS` [L87](../crates/macon-engine/src/headless.rs#L87), `MAX_SCRIPT_EVENTS` [L94](../crates/macon-engine/src/headless.rs#L94)
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:96`): `new` L122, `with_scale_factor` L136, `with_time` L143, `with_duration` L150, `with_prefer_software` L157, `with_max_events` L164, `with_msaa` L172
   - `InputScript` (`src/headless.rs:461`): `new` L463, `push` L500, `with` L558, `type_text` L583, `with_key` L659, `with_ime_commit` L707, `with_gpu_loss` L754, `len` L877, `is_empty` L882
-  - `HeadlessRunner` (`src/headless.rs:995`): `new` L997, `with_script` L1005, `run` L1019
+  - `HeadlessRunner` (`src/headless.rs:995`): `new` L997, `with_script` L1005, `run` L1021
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:187`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:208`): `now`, `wait`
   - `Pacer for VirtualPacer` (`src/headless.rs:243`): `now`, `wait`
   - `App for Steps` (`src/headless/resource_tests.rs:50`): `event`
-  - `ResourceService for HeadlessResources` (`src/headless/resources.rs:291`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `create_texture_blocking`, `update_texture_blocking`, `max_texture_dimension`
-  - `TextureTurns for HeadlessResources` (`src/headless/resources.rs:351`): `open_turn`, `next_event`, `has_work`
+  - `ResourceService for HeadlessResources` (`src/headless/resources.rs:292`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `create_texture_blocking`, `update_texture_blocking`, `max_texture_dimension`
+  - `TextureTurns for HeadlessResources` (`src/headless/resources.rs:352`): `open_turn`, `next_event`, `has_work`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 113
+- Test đơn vị trong module (`#[test]`): 114
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 8 test)
   - `headless_clipboard.rs` (theo tên; 7 test)

@@ -1016,6 +1016,8 @@ impl HeadlessRunner {
     /// việc nào có mốc (hẹn, khung xin vẽ, sự kiện kịch bản), runner chờ `wake` từ luồng khác. Trên `wasm32` chỗ
     /// đó có thể panic hoặc chặn luồng; trên web hãy đặt `duration` hoặc bảo đảm app gọi `exit`. Bỏ chỗ chờ này
     /// là việc của E-W2 (scheduler hợp tác, ADR 0018 QĐ-4).
+    ///
+    /// Khung có primitive bị bỏ vì ngân sách kết thúc lần chạy bằng [`Error::Budget`], khác cửa sổ: xem [`run`].
     pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
         let Self { config, script } = self;
         match config.time {
@@ -1037,6 +1039,12 @@ impl HeadlessRunner {
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
 /// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên hoặc ở lần tạo texture đầu tiên) và đưa cho
 /// `on_frame`. App không bao giờ vẽ và không tạo texture thì không cần adapter GPU.
+///
+/// Khung có primitive bị bỏ vì ngân sách ([`Diagnostics::over_budget`](crate::Diagnostics::over_budget) tăng) làm
+/// `run` trả [`Error::Budget`] ở chính khung đó, và khung đó không tới `on_frame`. Áp cho mọi loại primitive không vừa
+/// [`ResourceBudget`](crate::ResourceBudget), và cho path quá phức tạp (vượt trần công, đỉnh hay chỉ số của một path)
+/// dù ngân sách còn chỗ. Cửa sổ thì khác: nó bỏ primitive đó, đếm và vẫn hiển thị khung. Path chỉ bị hoãn vì hết công
+/// của khung (`Diagnostics::paths_deferred`) không phải lỗi: runner tự xin khung sau, như cửa sổ.
 ///
 /// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(
@@ -2112,6 +2120,88 @@ mod tests {
                 panic!("ngân sách 1 byte phải làm khung thất bại bằng Error::Budget: {other:?}")
             }
         }
+    }
+
+    /// Vẽ một path ở ba khung liên tiếp rồi thoát; ghi số khung đã vẽ. Tự thoát vì ở thời gian ảo, xin khung ngay không
+    /// làm đồng hồ tiến: `duration` không dừng được app này.
+    struct DrawsPath {
+        path: crate::graphics::path::Path,
+        asked: Arc<Mutex<u32>>,
+    }
+    impl App for DrawsPath {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::RedrawRequested => {
+                    let mut asked = self.asked.lock().unwrap();
+                    if *asked == 3 {
+                        ctx.exit();
+                        return;
+                    }
+                    *asked += 1;
+                    let mut list = crate::display_list::DisplayList::new();
+                    list.push_path(crate::display_list::PathPrimitive::fill(
+                        self.path.clone(),
+                        crate::graphics::path::FillRule::NonZero,
+                        Color::BLACK,
+                    ));
+                    ctx.draw(list);
+                    ctx.request_redraw();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// WP-PATH-PERF2 f1 (Q-F2 = (a)): path mà trần công của một path từ chối làm `run` trả `Error::Budget` ngay ở
+    /// khung đầu, không ảnh nào tới `on_frame`. Sao `{363/181}` có khoảng 65.000 cặp cạnh cắt nhau, vượt trần cặp xa ở
+    /// mọi hướng quét. Đối chứng: cùng app với tam giác vẽ đủ ba khung và `run` trả `Ok`.
+    #[test]
+    fn headless_stops_at_a_path_over_the_work_cap() {
+        let polygon = |n: usize, k: usize| {
+            let mut b = crate::graphics::path::PathBuilder::new();
+            for i in 0..n {
+                let a = (i * k % n) as f32 / n as f32 * std::f32::consts::TAU;
+                let p = crate::geometry::Point::new(20.0 + 15.0 * a.cos(), 20.0 + 15.0 * a.sin());
+                if i == 0 {
+                    b.move_to(p);
+                } else {
+                    b.line_to(p);
+                }
+            }
+            b.close();
+            b.finish().unwrap()
+        };
+        let attempt = |path| {
+            let asked = Arc::new(Mutex::new(0));
+            let mut images = 0;
+            let app = DrawsPath {
+                path,
+                asked: asked.clone(),
+            };
+            let config = HeadlessConfig {
+                prefer_software: true,
+                ..virtual_config(Duration::from_millis(100))
+            };
+            let result = run(config, app, |_| images += 1);
+            let asked = *asked.lock().unwrap();
+            (result, asked, images)
+        };
+
+        let (result, asked, images) = attempt(polygon(3, 1));
+        if matches!(result, Err(Error::Font(_)) | Err(Error::NoAdapter(_)))
+            && std::env::var_os("MACON_REQUIRE_GPU").is_none()
+        {
+            eprintln!("SKIPPED: headless_stops_at_a_path_over_the_work_cap: {result:?}");
+            return;
+        }
+        result.unwrap();
+        assert_eq!((asked, images), (3, 3), "đối chứng phải vẽ đủ ba khung");
+
+        let (result, asked, images) = attempt(polygon(363, 181));
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+        assert_eq!(asked, 1, "phải dừng ở khung đầu");
+        assert_eq!(images, 0, "khung lỗi không được tới on_frame");
     }
 
     /// Ghi lại `gpu_bytes_held` mà app thấy ở mỗi sự kiện.

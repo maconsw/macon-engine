@@ -8110,7 +8110,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 1042,
+          "line": 1050,
           "name": "run",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -8307,7 +8307,7 @@
             },
             {
               "class": "production",
-              "line": 1019,
+              "line": 1021,
               "name": "run",
               "vis": "pub"
             }
@@ -8395,53 +8395,53 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 291,
+          "line": 292,
           "methods": [
             {
               "class": "production",
-              "line": 292,
+              "line": 293,
               "name": "create_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 296,
+              "line": 297,
               "name": "update_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 305,
+              "line": 306,
               "name": "destroy_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 313,
+              "line": 314,
               "name": "texture_info",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 320,
+              "line": 321,
               "name": "texture_status",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 328,
+              "line": 329,
               "name": "create_texture_blocking",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 333,
+              "line": 334,
               "name": "update_texture_blocking",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 343,
+              "line": 344,
               "name": "max_texture_dimension",
               "vis": ""
             }
@@ -8453,23 +8453,23 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 351,
+          "line": 352,
           "methods": [
             {
               "class": "production",
-              "line": 352,
+              "line": 353,
               "name": "open_turn",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 358,
+              "line": 359,
               "name": "next_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 362,
+              "line": 363,
               "name": "has_work",
               "vis": ""
             }
@@ -8520,7 +8520,7 @@
             "tests": 5
           }
         ],
-        "unit": 113
+        "unit": 114
       },
       "used_by": [],
       "visibility": "pub"
@@ -14649,7 +14649,7 @@
       ]
     }
   ],
-  "src_tests": 1918,
+  "src_tests": 1919,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
