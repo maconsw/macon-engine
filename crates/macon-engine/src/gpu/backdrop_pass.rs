@@ -4,7 +4,7 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use crate::graphics::effect::BackdropFilter;
+use crate::graphics::effect::{BackdropFilter, LUMA};
 
 use super::instance::linear_rgba;
 use super::pipeline::{BLEND, multisample};
@@ -17,9 +17,6 @@ const WGSL: &str = include_str!("backdrop.wgsl");
 
 /// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (A.2).
 pub(super) const BACKDROP_PARAMS_SIZE: u64 = 160;
-
-/// Hệ số độ chói Rec. 709 trên kênh tuyến tính (WP-GLASS C-G4).
-const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
 /// Ảnh nội dung của lớp trong lệnh ghép.
 #[derive(Debug, Clone, Copy, PartialEq)]
