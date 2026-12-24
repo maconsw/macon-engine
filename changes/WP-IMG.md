@@ -317,7 +317,7 @@ thành khi cổng đầy đủ trên home1 xanh với `MACON_REQUIRE_GPU=1`, `ca
 | **i2** | `gpu/image.wgsl`, bind group, sampler, pipeline; mọi mục công khai trừ `resource_damage_rects`; S1 ở `draw_frame`; nhánh ảnh ở mọi `match`; bước CI | `Primitive::Image` chưa có; I13 đỏ khi bỏ lời gọi phân giải | V11, V12 (offscreen và nửa headless), S1–S5, M1, M2; V13; doctest |
 | **i3** | Bản ghi ảnh trong `damage.rs`; nối damage của kho; `resource_damage_rects`; ảnh trong mô hình `damage_tests` | I20: damage rỗng ở nhánh dùng lại; I23: thay đổi mất | V14, V16 (a), (c), pixel của (b); D1–D4; V13 |
 | **i4** | Test ngẫu nhiên với tham chiếu CPU, đột biến, đo; `docs/SDK.md`, `docs/RELEASE_NOTES.md`, câu "ảnh chưa có" ở `lib.rs` và `display_list.rs` | (nghiệm thu) | Mọi ngưỡng có kết luận; V13 |
-| **i5** | R1; test headless; `examples/image_window.rs`. **Cần t3b, t3f, t3g** | Không khung nào được xin | V12, V16 trọn; biên bản của người xem |
+| **i5** | R1; test headless; `examples/image_window.rs`. **Cần t3b, t3f, t3g** | Không khung nào được xin | V12, V16 trọn; hai đột biến `shown_needs_profiler`, `shown_accumulates` bị bắt (i4 chưa chạy được vì R1 chưa có mã); biên bản của người xem |
 
 Nhánh phải thêm ở i2: `nested` (`display_list.rs`), `limit_content` (`display_list.rs`), huỷ (`display_list.rs`), so sánh
 (`display_list.rs`), `add_list` (`gpu/draw.rs`), biên lớp (`gpu/layer_bounds.rs`), và các `match` trong test. Byte
