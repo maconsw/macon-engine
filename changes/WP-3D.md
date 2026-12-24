@@ -37,10 +37,11 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 ## 4. Còn lại
 
-- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa đo thời gian, chưa thử GPU thật.
+- Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa thử GPU thật. Chưa đo thời gian.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
-  của việc 4 đã viết trước, không cần chữ ký (mục 10).
+  của việc 4 đã viết trước, không cần chữ ký (mục 10). Việc 2 xong (mục 11).
+- Bước 8 còn: việc 1 (chờ S1), việc 3 và phần còn lại của việc 4 (chờ PR #379), việc 5.
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -208,7 +209,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 ### Việc của bước 8
 
 1. Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
-2. Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
+2. **Xong, còn sau `#[cfg(test)]` (mục 11).** Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
    submit rỗng khi khung bị từ chối, như kho texture.
 3. Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
    chỉ tới lớp 2D; K14 đổi theo.
@@ -233,3 +234,26 @@ Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh m�
 
 Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
 `scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
+
+## 11. Kho lưới trong `Gpu` (bước 8, việc 2)
+
+`Gpu` giữ một `MeshStore`; `Gpu::create_mesh`, `destroy_mesh`, `mesh_status` là `pub(crate)`. Trường, hàm và mọi chỗ gọi đều sau `#[cfg(test)]`:
+không có API mới. Khi mở API (việc 1) chỉ cần bỏ các `#[cfg(test)]` đó.
+
+- **Byte:** cộng ở một chỗ, `Gpu::fixed_bytes`, nên `gpu_bytes_held`, `held_outside_pool` và `texture_budget` cùng thấy. Kho lưới nhận phần còn lại
+  sau atlas, pool, bề mặt và texture.
+- **Tạo lưới** qua `Gpu::admit` (`Item::AppMesh`): `R` bị thả trước khi tạo, như texture.
+- **Byte về:** `note_submit` sau submit của khung; `drain_progress` ở đầu lần thử vẽ, ở đầu lượt phát sự kiện, và sau lần đọc ảnh offscreen.
+- **Khung bị từ chối** (bề mặt `PostMultiplied`): kho gửi submit rỗng nếu còn byte chờ. `PostMultipliedOutput::refusal` cũng phải trừ byte chờ của
+  lưới; thiếu nó thì khung chỉ đang chờ GPU bị coi là lỗi cứng và vòng `Continuous` dừng (issue #281). Bản kế hoạch chưa ghi chỗ này.
+- **Mất device:** kho dùng chung `GpuHealth` với kho texture. Byte chờ về 0, `mesh_status` và `create_mesh` trả `DeviceLost`, huỷ vẫn `Ok`; bộ vẽ
+  thay thế trả `InvalidHandle` cho tay cầm cũ.
+
+Kiểm: năm test (`gpu/meshes/window_tests.rs` và `retained_target_is_shed_before_an_app_mesh`), cả năm đỏ khi kho đã ở trong `Gpu` mà chưa có chỗ
+nối nào.
+
+Quyết ở việc 1:
+
+- Hai kho không lấy lại byte chờ của nhau. Huỷ lưới rồi tạo texture ngay trong ngân sách đầy thì nhận `Budget` tới khi một khung sau đó xong
+  (và ngược lại); huỷ rồi tạo cùng loại thì kho tự chờ GPU.
+- `ResourceStats::pending_release_bytes` chỉ gồm texture; `gpu_bytes_held` đã gồm lưới.
