@@ -12375,115 +12375,115 @@
             },
             {
               "class": "production",
-              "line": 155,
+              "line": 156,
               "name": "frame_refused",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 201,
+              "line": 203,
               "name": "app_released",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 210,
+              "line": 212,
               "name": "set_window_size",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 238,
+              "line": 240,
               "name": "surface_renewed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 245,
+              "line": 247,
               "name": "held_until",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 250,
+              "line": 252,
               "name": "take_held_redraw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 257,
+              "line": 259,
               "name": "has_exited",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 261,
+              "line": 263,
               "name": "is_continuous",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 265,
+              "line": 267,
               "name": "wants_continuous_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 273,
+              "line": 275,
               "name": "set_surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 278,
+              "line": 280,
               "name": "is_hidden",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 284,
+              "line": 286,
               "name": "set_occluded",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 297,
+              "line": 299,
               "name": "set_minimized",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 304,
+              "line": 306,
               "name": "set_suspended",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 314,
+              "line": 316,
               "name": "is_suspended",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 329,
+              "line": 331,
               "name": "memory_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 342,
+              "line": 344,
               "name": "hidden_wakeup",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 352,
+              "line": 354,
               "name": "alarm_deadline",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 396,
+              "line": 398,
               "name": "sync_hidden",
               "vis": "pub(crate)"
             }
@@ -12876,7 +12876,7 @@
             "tests": 9
           }
         ],
-        "unit": 96
+        "unit": 97
       },
       "used_by": [
         "gpu",
@@ -14655,7 +14655,7 @@
       ]
     }
   ],
-  "src_tests": 1922,
+  "src_tests": 1923,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
