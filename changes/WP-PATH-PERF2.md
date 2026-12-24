@@ -836,7 +836,9 @@ gọi vẽ chỉ vẽ được một lưới thường trú (mỗi lưới một
   cỡ đích, `Msaa` (`Off`, `X4`, `Auto`): ảnh có path sau f2, f3 và f4 bằng từng byte ảnh của `main` (A/B 6.2 trên home1, chạy
   với `ResourceBudget::default()` = 1 GiB/1 GiB, `resource/mod.rs:97-101`), ở khung không thường trú, khung nâng lên, khung
   thường trú và khung sau thu hồi (f2: trừ ca chỉ HEAD vẽ được, vốn ngoài phạm vi). A/B ghi Δ`Diagnostics` của từng khung ở
-  cả hai cây; một ca đăng ký mà khác 0 ở một cây là lỗi của A/B (dừng, báo), không bị loại âm thầm. Trên mọi adapter: byte
+  cả hai cây; một ca đăng ký mà khác 0 ở một cây là lỗi của A/B (dừng, báo), không bị loại âm thầm. **Ngoại lệ duy nhất**
+  (đã quyết 2026-12-24, mục 9 (a)): ca mà bộ sinh b7 cố ý sinh path sai có `paths_dropped` **đúng bằng** số path sai đã
+  đăng ký ở cả hai cây, mọi trường khác vẫn 0, và vẫn thuộc phạm vi. Trên mọi adapter: byte
   NDC do `write_ndc` ghi bằng từng bit phần vị trí của `write_mesh` (test CPU), và ảnh qua G-1/G-2. Ngoài phạm vi: I-F10.
 - **I-F2 Byte hạch toán = byte cấp phát.** Δ`instance_bytes` của khung = Σ`(8·V + 4·I + 36)` của path đứng riêng không
   thường trú + `36` mỗi path đứng riêng thường trú + Σ`(12·V + 4·I + 32)` của path trong lượt nhiều path + byte gradient mới.
@@ -1326,7 +1328,8 @@ khỏi phần riêng của cây.
 - **Ngưỡng**: trong phạm vi I-F1 (Δ`Diagnostics` = 0 và `Ok` ở cả hai cây, đọc từ JSON): **100 % giống** (f3, f4), và
   `FrameStats::batches` của A bằng B ở mọi khung đó (I-F11; mọi giai đoạn, cả lượt thử f0). f2:
   giống ở mọi cảnh trừ ca chỉ A vẽ được. Ca thuộc phạm vi I-F1 (mọi cảnh trừ nhóm "ngân sách") mà Δ`Diagnostics` khác 0 ở
-  một cây: dừng, báo (I-F1). Kèm `rt1_ab` 82/82 và bộ đếm (I-F3).
+  một cây: dừng, báo (I-F1). Ngoại lệ (mục 9 (a)): ở ca ngẫu nhiên b7 có path sai cố ý, `paths_dropped` phải đúng bằng số
+  path sai đã đăng ký (không hơn, không kém), mọi trường khác 0. Kèm `rt1_ab` 82/82 và bộ đếm (I-F3).
 - **Kỳ vọng theo giai đoạn** (sửa review r2b: lượt thử f0 có A = B = `main` nên không thể đòi "B `Err`, A `Ok`"). Đăng ký ở
   f0 cùng kit; parser đọc cây A (`store_kind`, có f3 hay chưa: `.bench/config` ghi SHA và bước) rồi áp đúng một hàng:
 
@@ -2006,14 +2009,22 @@ Không đổi hành vi; làm khi viết mã f4 (hay f3 với `room`), không ch�
     `run.sh` và hai lượt `MODE=abba bash changes/WP-PATH-perf/run.sh` (T6); cây `prepare.sh probe <ra> $A` một lượt
     `MODE=probe`; kết luận: `parse.py --verdict <lượt 1> <lượt 2> <probe> <b9 lượt 1> <b9 lượt 2>`. Ảnh:
     `prepare_ab.sh check <ra> $A $B1`, rồi `run_ab.sh` và `MODE=sweep`.
-  - **Chỗ kế hoạch để ngỏ hay mâu thuẫn, chốt trong kit trước khi đo; PM xem lại** (không ngưỡng nào đổi): (a) bộ sinh
-    b7 cố ý sinh path sai nên `paths_dropped` khác 0 ngay ở `main`, trái "Δ`Diagnostics` = 0" của 6.2; kit đòi
-    `paths_dropped` đúng bằng số path sai đăng ký, mọi trường khác 0. (b) #9, #10, #11 là một cảnh khi vẽ `Off` ở 1x
-    (chỉ khác số mẫu và scale), nên 53 cảnh của S-Q10 có ba cảnh trùng nhau và cảnh đó nặng gấp ba trong tổng `R`, `B`; kit
-    giữ 53 như đặc tả. (c) Vòng sạch tối thiểu 8 mỗi lượt (WP-MSAA 7.3) và 3 cho probe (b9). (d) Δ của T3 trừ khung
-    rỗng, của H4 trừ nền có cùng 99 hình xen. (e) Ngân sách sát đặt ở `max_cpu_bytes`, phần giữ = byte ảnh trả về, như test
-    `short_budget_drops_a_path_and_errs`. (f) `path_ab.rs` cần thêm `ab_scenes.rs`, vì bộ sinh b7 chỉ thấy được trong
-    module của nó. (g) Ca ngẫu nhiên b7 vẽ ở `Off` và `X4`, không `Auto`.
+  - **Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)**: chỗ kế hoạch để ngỏ hay mâu thuẫn, chốt
+    trong kit trước khi đo; không ngưỡng nào đổi.
+    - (a) NHẬN: bộ sinh b7 cố ý sinh path sai nên `paths_dropped` khác 0 ngay ở `main`; số path sai phải đúng bằng số
+      đăng ký, mọi trường khác 0. Ngoại lệ này đã ghi vào I-F1 và 6.2.
+    - (b) GIỮ 53 cảnh. #9, #10, #11 là một cảnh khi vẽ `Off` ở 1x (chỉ khác số mẫu và scale), nên có ba cảnh trùng nhau
+      và cảnh đó nặng gấp ba trong tổng `R`, `B`; khi báo thì kèm tổng `R`/`B` đã bỏ hai cảnh trùng. Muốn đổi tập cảnh
+      hay cách tính ngưỡng thì **chủ dự án** quyết.
+    - (c) NHẬN vòng sạch tối thiểu 8 mỗi lượt (WP-MSAA 7.3) và 3 cho probe (b9): thiếu vòng sạch chỉ ra CHƯA ĐỦ DỮ
+      LIỆU, không thành ĐẠT.
+    - (d) NHẬN: Δ của T3 trừ khung rỗng, của H4 trừ nền có cùng 99 hình xen; nền đó mới tách được phần path.
+    - (e) NHẬN: ngân sách sát đặt ở `max_cpu_bytes`, phần giữ = byte ảnh trả về, như test
+      `short_budget_drops_a_path_and_errs`; engine lấy phần nhỏ hơn của chỗ GPU và chỗ CPU. Phép kiểm
+      `gpu_bytes_held ≤ max_gpu_bytes` vì vậy gần như luôn đúng, nên **f4 cần test trần GPU riêng**.
+    - (f) NHẬN: `path_ab.rs` cần thêm `ab_scenes.rs` (bộ sinh b7 chỉ thấy được trong module của nó); tệp này chỉ vào
+      cây đo.
+    - (g) NHẬN: ca ngẫu nhiên b7 vẽ ở `Off` và `X4`; `Auto` đã có ở các cảnh khác của kit (trừ nhóm ngân sách).
 
 ## Phụ lục A. Mô hình Python (cục bộ, không cargo)
 
