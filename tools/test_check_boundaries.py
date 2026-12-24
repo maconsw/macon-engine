@@ -549,6 +549,76 @@ class PublicApiLeaks(unittest.TestCase):
         files = {"lib.rs": lib, "api.rs": "", "h.rs": h, "h/inner.rs": "pub fn f(m: glam::Mat4) {}"}
         self.assertEqual(self.check(files), [])
 
+    # Issue #385: mục `pub` ở gốc `lib.rs`, trường con trỏ hàm, `pub use` từ module riêng, `pub mod` nội tuyến.
+    def test_pub_item_written_in_the_root_of_lib_rs(self):
+        for text in (
+            "pub fn f(m: CRATE::TYPE) {}",
+            "use CRATE::TYPE;\npub struct S { pub m: TYPE }",
+            "pub type M = CRATE::TYPE;",
+        ):
+            self.assert_rejected(text, "lib.rs")
+
+    def test_non_public_code_in_lib_rs_is_not_api(self):
+        lib = (
+            self.LIB + "pub(crate) fn f(m: glam::Mat4) {}\nfn g(m: glam::Mat4) {}\n"
+            "mod own {\n    pub fn f(m: glam::Mat4) {}\n}\n"
+            "#[cfg(test)]\npub mod t {\n    pub fn f(m: glam::Mat4) {}\n}\n"
+        )
+        self.assertEqual(self.check({"lib.rs": lib}), [])
+
+    def test_fn_pointer_field(self):
+        for text in (
+            "pub struct S { pub f: fn() -> CRATE::TYPE }",
+            "pub struct S { pub a: u8, pub f: Option<fn(u8) -> CRATE::TYPE> }",
+            "pub struct S { pub f: Box<dyn Fn() -> Vec<CRATE::TYPE>> }",
+        ):
+            self.assert_rejected(text)
+
+    def test_private_field_after_a_fn_pointer_field_is_still_private(self):
+        self.assertEqual(self.check({"api.rs": "pub struct S { pub f: fn() -> u8, d: wgpu::Device }"}), [])
+
+    def test_glob_reexport_of_an_enum(self):
+        h = "pub enum E { A(glam::Mat4) }"
+        for files in (
+            {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::E::*;", "h.rs": h},
+            {"lib.rs": "pub mod api;\nmod h;\npub use h::E::*;\n", "api.rs": "", "h.rs": h},
+        ):
+            errs = self.check(files)
+            self.assertEqual(len(errs), 1, (files, errs))
+            self.assertIn("`enum E`", errs[0])
+
+    def test_named_reexport_from_a_public_module(self):
+        for decl in ("pub struct S { pub m: glam::Mat4 }", "pub fn S(m: glam::Mat4) {}"):
+            files = {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::S;", "h.rs": decl}
+            errs = self.check(files)
+            self.assertEqual(len(errs), 1, (decl, errs))
+            self.assertIn("h.rs:1", errs[0])
+        files = {"lib.rs": "mod h;\npub use h::f;\n", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_named_reexport_of_a_module_from_a_public_module(self):
+        files = {
+            "lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::sub;",
+            "h.rs": "pub mod sub;", "h/sub.rs": "pub fn f(m: glam::Mat4) {}",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_named_reexport_in_a_private_module_is_not_api(self):
+        files = {"lib.rs": self.LIB + "mod h;\nmod own;\n", "own.rs": "pub use crate::h::f;", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(self.check(files), [])
+
+    def test_inline_pub_mod_in_lib_rs(self):
+        for text in (
+            "pub mod a {\n    pub fn f(m: CRATE::TYPE) {}\n}",
+            "pub mod a {\n    pub mod b {\n        pub struct S { pub m: CRATE::TYPE }\n    }\n}",
+        ):
+            self.assert_rejected(text, "lib.rs")
+        lib = self.LIB + "mod h;\npub mod a {\n    pub use crate::h::f;\n}\n"
+        errs = self.check({"lib.rs": lib, "h.rs": "pub fn f(m: glam::Mat4) {}"})
+        self.assertEqual(len(errs), 1, errs)
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):

@@ -28,9 +28,10 @@ module trong câu `use` mà parser không đọc trọn (`rust_scan.malformed_re
 mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
 tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs`, các tên được `pub use` ở `lib.rs` và
-phần lộ ra qua `pub use ..::*` từ gốc crate hay module `pub` (`_Names.glob_exposed`). Bí danh, `pub use` và `type` cấp
-module được lần theo qua các tệp (`_Names`). Không thấy kiểu lộ qua kiểu liên kết (`type` trong `impl`), macro, mục `pub`
-viết thẳng ở gốc `lib.rs`, hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
+mục viết trong `lib.rs` (ở gốc hay trong `pub mod`
+nội tuyến), cùng phần lộ ra qua `pub use` từ gốc crate hay module `pub` (`_Names.glob_exposed`). Bí danh, `pub use` và `type` cấp
+module được lần theo qua các tệp (`_Names`). Không thấy kiểu lộ qua kiểu liên kết (`type` trong `impl`), macro, phương thức
+`impl` của kiểu chỉ được re-export đích danh từ module riêng tư, hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
 
 Dùng:  python tools/check_boundaries.py [--root .]
 Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
@@ -275,6 +276,9 @@ def _pub_fields(body):
         depth, j = 0, m.end()
         while j < len(body):
             c = body[j]
+            if body.startswith("->", j):  # `>` của `fn() -> T` không đóng ngoặc nào
+                j += 2
+                continue
             if c in "<([{":
                 depth += 1
             elif c in ">)]}":
@@ -375,13 +379,14 @@ class _Names:
         return tuple(crate.files[rel].modpath + names)
 
     def glob_exposed(self, public_mods):
-        """(module, mục): phần của crate lộ ra qua `pub use ..::*` viết ở gốc crate hay module `pub` (`public_mods`).
+        """(module, mục): phần của crate lộ ra qua `pub use` viết ở gốc crate hay module `pub` (`public_mods`).
         `module`: tập đường dẫn module mà MỌI mục `pub` là công khai (gồm `pub mod` và `pub use ..::*` bên trong, bắc
-        cầu); `mục`: {(module, tên)} được một module như vậy re-export đích danh."""
+        cầu) và module được re-export đích danh; `mục`: {(module, tên)} được re-export đích danh, hay là enum bị
+        `pub use ..::E::*`."""
         modules, items = set(), set()
         todo = [
             (scope, segs) for scope, uses in self.pub_uses.items() for segs in uses
-            if segs[-1] == "*" and (not scope or scope[0] in public_mods)
+            if not scope or scope[0] in public_mods
         ]
         while todo:
             scope, segs = todo.pop()
@@ -390,8 +395,7 @@ class _Names:
             if not target:  # crate ngoài (đã báo ở chỗ `use`)
                 continue
             if target not in self.modules:
-                if not glob:
-                    items.add((target[:-1], target[-1]))
+                items.add((target[:-1], target[-1]))  # glob trên enum: cả enum lộ ra
             elif target not in modules:
                 modules.add(target)
                 todo += [(target, use) for use in self.pub_uses.get(target, ())]
@@ -477,6 +481,7 @@ def check_public_api(src, allow=None):
     paths = {path.relative_to(src).as_posix(): path for path in sorted(src.rglob("*.rs"))}
     texts = {rel: _source(path) for rel, path in paths.items()}
     table = _Names(crate, {rel: t for rel, t in texts.items() if not crate.files[rel].test_only})
+    public_mods |= set(table.pub_mods.get((), ()))  # gồm cả `pub mod a { }` nội tuyến ở `lib.rs`
     exposed, exposed_items = table.glob_exposed(public_mods)
     for rel, path in paths.items():
         mod = _module_of(path, src)
@@ -514,7 +519,10 @@ def check_public_api(src, allow=None):
             if kind == "use":
                 continue  # đã xét theo cây `use` ở trên
             scope = scope_at(m.start())
-            named = mod != "lib" and (mod in public_mods or name in reexported)  # mục ở gốc `lib.rs` chưa được xét
+            if mod == "lib":  # mã viết trong `lib.rs`: ở gốc crate, hay trong `pub mod` nội tuyến
+                named = scope is not None and (not scope or scope[0] in public_mods)
+            else:
+                named = mod in public_mods or name in reexported
             if not (named or scope in exposed or (scope, name) in exposed_items):
                 continue
             if f"{path.name}:{name}" in allow:
