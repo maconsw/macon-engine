@@ -1163,7 +1163,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -1600,7 +1600,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -7920,6 +7920,11 @@
             "tests": 20
           },
           {
+            "file": "tests/lifecycle.rs",
+            "match": "import",
+            "tests": 6
+          },
+          {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
             "tests": 4
@@ -9315,7 +9320,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -9348,7 +9353,7 @@
             "tests": 4
           }
         ],
-        "unit": 284
+        "unit": 285
       },
       "used_by": [
         "headless"
@@ -10294,7 +10299,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/offscreen.rs",
@@ -11386,7 +11391,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/qa_p5_budget.rs",
@@ -13590,7 +13595,7 @@
           {
             "file": "tests/lifecycle.rs",
             "match": "import",
-            "tests": 5
+            "tests": 6
           },
           {
             "file": "tests/limits.rs",
@@ -14459,7 +14464,7 @@
       ]
     }
   ],
-  "src_tests": 1886,
+  "src_tests": 1887,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
