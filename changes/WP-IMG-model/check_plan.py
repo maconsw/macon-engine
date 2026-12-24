@@ -14,7 +14,7 @@ import rust_scan  # noqa: E402
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 SRC, DOC = 'crates/macon-engine/src/', 'changes/WP-IMG.md'
 STEPS = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5']
-DELIVERED = ['i0', 'i1', 'i2', 'i3']                             # bước đã có mã: test của nó phải có, test của bước sau thì chưa
+DELIVERED = ['i0', 'i1', 'i2', 'i3', 'i4']                       #bước đã có mã: test của nó phải có, test của bước sau thì chưa
 A13, A15 = 'docs/adr/0013-texture-api.md', 'docs/adr/0015-gpu-resource-contract.md'
 
 # Mục pub mới: tên -> (bước giao, khai báo, ADR, ADR ghi tới đâu)
