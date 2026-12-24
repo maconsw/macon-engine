@@ -1,4 +1,4 @@
-//! Cảm ứng thành sự kiện con trỏ (Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
+//! Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
 
 use winit::event::TouchPhase;
 
@@ -6,15 +6,20 @@ use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{ButtonState, PointerButton};
 
-/// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động và web (winit web báo chạm bằng
-/// `WindowEvent::Touch`, không kèm sự kiện chuột); trên desktop native, cảm ứng vẫn chưa được hỗ trợ (issue #242).
+/// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động, web và Windows: ở đó winit báo chạm (và
+/// bút, trên Windows) bằng `WindowEvent::Touch`, không kèm sự kiện chuột. Linux và macOS: chưa hỗ trợ.
 pub(super) const TOUCH_IS_POINTER: bool = touch_is_pointer(
     cfg!(any(target_os = "android", target_os = "ios")),
     cfg!(target_arch = "wasm32"),
+    cfg!(windows),
 );
 
-const fn touch_is_pointer(mobile: bool, web: bool) -> bool {
-    mobile || web
+/// Hệ thống có thể lấy mất ngón mà không báo hay không. winit trên Windows bỏ `WM_POINTERCAPTURECHANGED` nên không bao giờ
+/// phát `TouchPhase::Cancelled`; nơi khác winit tự báo huỷ.
+pub(super) const TOUCH_LOST_SILENTLY: bool = cfg!(windows);
+
+const fn touch_is_pointer(mobile: bool, web: bool, windows: bool) -> bool {
+    mobile || web || windows
 }
 
 /// Ngón đang đóng vai con trỏ. Các ngón khác bị bỏ qua tới khi ngón này rời màn hình; ngón còn lại không thế chỗ nó, chỉ
@@ -76,6 +81,32 @@ impl TouchPointer {
             ]
         })
     }
+
+    /// Sự kiện phải phát khi cửa sổ nhận hoặc mất focus. `lost_silently` (xem `TOUCH_LOST_SILENTLY`): mất focus thì huỷ lần
+    /// chạm đang dở TRƯỚC `FocusChanged`, vì lần nhấc ngón có thể không tới, và ngón kẹt lại sẽ chặn mọi lần chạm sau.
+    pub(super) fn focus_changed(
+        &mut self,
+        focused: bool,
+        lost_silently: bool,
+    ) -> Vec<PlatformEvent> {
+        let mut events = if !focused && lost_silently {
+            self.cancel()
+        } else {
+            Vec::new()
+        };
+        events.push(PlatformEvent::FocusChanged(focused));
+        events
+    }
+
+    /// Sự kiện phải phát ở cuối một lượt mà menu hệ thống đang chờ mở (`menu_pending`) hay không: menu lấy mất ngón đang
+    /// chạm, nên lần chạm bị huỷ trước khi menu mở.
+    pub(super) fn before_menu(&mut self, menu_pending: bool) -> Vec<PlatformEvent> {
+        if menu_pending {
+            self.cancel()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 fn moved(position: Point) -> PlatformEvent {
@@ -122,10 +153,11 @@ mod tests {
     use ButtonState::{Pressed, Released};
 
     #[test]
-    fn touch_becomes_the_pointer_on_mobile_and_web_only() {
-        assert!(touch_is_pointer(true, false), "di động");
-        assert!(touch_is_pointer(false, true), "web");
-        assert!(!touch_is_pointer(false, false), "desktop");
+    fn touch_becomes_the_pointer_on_mobile_web_and_windows_only() {
+        assert!(touch_is_pointer(true, false, false), "di động");
+        assert!(touch_is_pointer(false, true, false), "web");
+        assert!(touch_is_pointer(false, false, true), "Windows");
+        assert!(!touch_is_pointer(false, false, false), "Linux, macOS");
     }
 
     #[test]
@@ -208,5 +240,69 @@ mod tests {
         assert_eq!(touch.cancel(), []);
         // Ngón đó nhấc lên sau khi đã huỷ: không nhả lần thứ hai.
         assert_eq!(touch.event(Ended, 3, Point::new(2.0, 5.0)), []);
+    }
+
+    /// Ngón `3` đang chạm ở x = 2.
+    fn touching() -> TouchPointer {
+        let mut touch = TouchPointer::default();
+        touch.event(Started, 3, Point::new(2.0, 5.0));
+        touch
+    }
+
+    #[test]
+    fn losing_focus_cancels_a_touch_the_system_may_take_silently() {
+        let mut touch = touching();
+        assert_eq!(
+            touch.focus_changed(false, true),
+            [
+                PlatformEvent::PointerLeft,
+                button(Released, 2.0),
+                PlatformEvent::FocusChanged(false),
+            ]
+        );
+        // Ngón cũ không bao giờ báo nhấc; lần chạm mới (mã khác) vẫn thành con trỏ.
+        assert_eq!(
+            touch.event(Started, 4, Point::new(6.0, 5.0)),
+            [moved(6.0), button(Pressed, 6.0)]
+        );
+    }
+
+    /// Chạm vào cửa sổ chưa có focus: focus có thể tới sau lần chạm, lần bấm vẫn còn.
+    #[test]
+    fn gaining_focus_keeps_the_touch() {
+        let mut touch = touching();
+        assert_eq!(
+            touch.focus_changed(true, true),
+            [PlatformEvent::FocusChanged(true)]
+        );
+        assert_eq!(
+            touch.event(Ended, 3, Point::new(2.0, 5.0)),
+            [button(Released, 2.0), PlatformEvent::PointerLeft]
+        );
+    }
+
+    #[test]
+    fn losing_focus_keeps_the_touch_where_the_system_reports_cancels() {
+        let mut touch = touching();
+        assert_eq!(
+            touch.focus_changed(false, false),
+            [PlatformEvent::FocusChanged(false)]
+        );
+        assert_eq!(
+            touch.event(Ended, 3, Point::new(2.0, 5.0)),
+            [button(Released, 2.0), PlatformEvent::PointerLeft]
+        );
+    }
+
+    #[test]
+    fn a_menu_about_to_open_cancels_the_touch_once() {
+        let mut touch = touching();
+        assert_eq!(touch.before_menu(false), [], "không có menu nào chờ");
+        assert_eq!(
+            touch.before_menu(true),
+            [PlatformEvent::PointerLeft, button(Released, 2.0)]
+        );
+        // Chính hai sự kiện đó được phát khi menu vẫn còn chờ.
+        assert_eq!(touch.before_menu(true), []);
     }
 }

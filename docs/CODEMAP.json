@@ -9664,7 +9664,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Cảm ứng thành sự kiện con trỏ (Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.",
+          "doc": "Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.",
           "doc_items": [],
           "path": "src/platform/touch.rs"
         },
@@ -9964,41 +9964,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 970,
+          "line": 971,
           "methods": [
             {
               "class": "production",
-              "line": 973,
+              "line": 974,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 977,
+              "line": 978,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 981,
+              "line": 982,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 985,
+              "line": 986,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 997,
+              "line": 998,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1001,
+              "line": 1002,
               "name": "request_frame",
               "vis": ""
             }
@@ -10010,41 +10010,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1006,
+          "line": 1007,
           "methods": [
             {
               "class": "production",
-              "line": 1007,
+              "line": 1008,
               "name": "mark_suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1011,
+              "line": 1012,
               "name": "cancel_touch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1015,
+              "line": 1016,
               "name": "restart_opening",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1019,
+              "line": 1020,
               "name": "measure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1033,
+              "line": 1034,
               "name": "update_pressure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1037,
+              "line": 1038,
               "name": "arm_alarm",
               "vis": ""
             }
@@ -10056,35 +10056,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1042,
+          "line": 1043,
           "methods": [
             {
               "class": "production",
-              "line": 1045,
+              "line": 1046,
               "name": "menu",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1049,
+              "line": 1050,
               "name": "take_requests",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1054,
+              "line": 1055,
               "name": "leaving",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1058,
+              "line": 1059,
               "name": "serve_deadlines",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1065,
+              "line": 1066,
               "name": "set_alarm",
               "vis": ""
             }
@@ -10096,41 +10096,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1080,
+          "line": 1081,
           "methods": [
             {
               "class": "production",
-              "line": 1081,
+              "line": 1082,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1100,
+              "line": 1101,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1104,
+              "line": 1105,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1108,
+              "line": 1109,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1116,
+              "line": 1117,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1146,
+              "line": 1147,
               "name": "window_event",
               "vis": ""
             }
@@ -10245,7 +10245,7 @@
             "tests": 5
           }
         ],
-        "unit": 198
+        "unit": 202
       },
       "used_by": [],
       "visibility": "pub"
@@ -12657,11 +12657,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 72,
+          "line": 74,
           "methods": [
             {
               "class": "production",
-              "line": 83,
+              "line": 85,
               "name": "show_menu",
               "vis": "pub"
             }
@@ -14637,7 +14637,7 @@
       ]
     }
   ],
-  "src_tests": 1911,
+  "src_tests": 1915,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
