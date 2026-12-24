@@ -39,6 +39,8 @@
 //! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
 //!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
 //!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `retry` (WP-LAYER b9, thuần CPU, chưa nối vào khung): lịch thử lại chất lượng của lớp bị lùi hay hạ (bảng R-L);
+//!   `retry::book` (WP-LAYER-POOL pc0): lịch theo từng phần tử (bảng R-E).
 //! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
 //!   (`B_eff`, ADR 0019 8.2).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
@@ -110,6 +112,7 @@ mod plan;
 mod recovery;
 mod release;
 mod retained;
+mod retry;
 mod samples;
 #[cfg(test)]
 mod scene3d;

@@ -978,13 +978,13 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   đích 128 × 96, `Ŝ` như cảnh (a). Cảnh (f) giữ G-K2 chặt khi các cảnh khác có khoảng rộng.
 - **Bề rộng khoảng** (mô hình, khoá `interval_rows`; cách chạy như `backdrop_ref/tests.rs`: σ ∈ {0, 4, 12, 24, 48, 128} px,
   bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Cổng dùng số đo trên llvmpipe (11.3): `δ = 0,35`,
-  `ε_q = 0,16`. Hai cột còn lại chỉ báo số: `backdrop_ref` (Rust) như hiện tại, và khoảng khi thay `±δ` bằng độ lệch đo
-  được của từng mã (đã bác làm cổng, xem 11.3).
+  `ε_q = 0,16`, và `backdrop_ref` (Rust) dùng đúng hai số này (`Precision::GATE`). Hai cột còn lại chỉ báo số: tham số
+  trước khi đo, và khoảng khi thay `±δ` bằng độ lệch đo được của từng mã (đã bác làm cổng, xem 11.3).
   Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c); năm cảnh
   còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
 
 <!-- model:table interval -->
-| Cảnh | `backdrop_ref` hiện tại: `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (cổng) | lọc (cổng) | pixel-kênh rộng hơn 24 mã (cổng) |
+| Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (cổng) | lọc (cổng) | pixel-kênh rộng hơn 24 mã (cổng) |
 |---|---|---|---|---|---|---|
 | a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 |
 | b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 |
@@ -1259,12 +1259,12 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | Bước | Trạng thái | Chặn bởi |
 |---|---|---|
 | `bk0` | Chưa làm. D-2 (cỡ kiểu) đã thay bằng test cỡ ở `bk2` | D-1, D-3, D-4, D-5, D-6 cần `L-b4` và `bl5` để có mã mà đo |
-| `bk1` | **Xong** (`0fd5cc78`) | |
+| `bk1` | **Xong** (`0fd5cc78`); thêm `δ`, `ε_q` đã đo (#384) và cảnh (f) ở `8d82b873` | |
 | `bk2` | **Xong** (`e43fd5b2`) | |
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
-| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: đưa `δ`, `ε_q` đã đo và cảnh (f) vào `backdrop_ref`; cảnh (c) vượt ngưỡng 24, xem 11.3 |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cảnh (c) vẫn vượt ngưỡng 24, nên bước này phải kiểm từng pass (11.3) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
 
@@ -1285,12 +1285,14 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 
 - **Bề rộng khoảng vượt ngưỡng 24 mã của 6.1:** rộng nhất 30 mã ở cảnh "sát mép đích", σ 12, bậc 2, bão hoà 1,8; kế đó 23
   mã (cùng cảnh, σ 4). **Quyết định:** giữ cổng G-K2 và ngưỡng 24 mã, không nới. Trước `bk6`, thêm cảnh khoảng hẹp để
-  G-K2 còn chặt. Test `bk1` chặn bề rộng ở 30 mã (số đã đo) để khoảng không rộng thêm; trần này không thay ngưỡng 24.
+  G-K2 còn chặt. Hai số này tính trước khi đo #384. Trần 30 mã của test `bk1` đã bỏ: test nay so bề rộng sáu
+  cảnh với cột cổng của bảng 6.1 (cảnh (c) 53 mã, không đạt ngưỡng 24).
 - **Sai số giải mã sRGB:** mô hình khoảng coi phép giải mã texture là chính xác. Số ở 11.2 cho thấy llvmpipe không hẳn vậy;
   **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
 - **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
   `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
-  `backdrop_ref` (Rust) chưa có `δ` và cảnh (f): làm trước `bk6`, ngoài phạm vi của lượt chỉ sửa `changes/**` này.
+  `backdrop_ref` (Rust) nay có cảnh (f) và cổng `Precision::GATE` theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
+  dùng cùng số đo. Test `backdrop_ref_scene_c_exceeds_the_interval_limit` ghi rõ cảnh (c) vượt ngưỡng.
 - **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
   chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
   ghi `*Srgb` (`EPS_Q = 0,4` đang là số tạm). Chạy thử ở cảnh (c), `δ = 0`: `ε_q` 0,4 / 0,2 / 0,1 cho 30 / 24 / 11 mã; `ε_q` 0,2 với
@@ -1307,7 +1309,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   - Đọc rồi ghi lại, không tính gì: không mã nào đổi.
 - **Mô hình dùng** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
   `H`, `V` và `fs_backdrop` ghi không trộn nên không dùng số đó. `fs_backdrop_solid` có trộn: `ε_q` này không áp cho nó.
-  `layer_ref::EPS_Q` và `backdrop_ref` (Rust) giữ 0,4.
+  `layer_ref::EPS_Q` giữ 0,4. Cổng của `backdrop_ref` (Rust) dùng 0,35 và 0,16 (`SRGB_DECODE_DELTA`, `EPS_Q_UNBLENDED`); chỉ
+  test `backdrop_ref_scene_c_width_before_the_measurement` còn dùng 0,4, để giữ hai số trước khi đo.
 - **Kết quả: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
 - **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
