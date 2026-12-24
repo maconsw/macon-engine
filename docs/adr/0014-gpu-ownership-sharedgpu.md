@@ -1215,7 +1215,7 @@ GpuUnavailable(Error),
 - Mỗi lần thử chặn luồng UI khi tạo device và pipeline. 1.5 ghi khoảng 0,2 giây cho adapter và device; phải đo lại.
 - Mỗi lần phục hồi ghi một dòng ra stderr: lý do, lần thử, backend và tên card (trước, sau), kết quả.
 - **Headless (sửa theo issue #299, API Experimental đã duyệt theo ủy quyền, 2026-12-23):** có bước giả lập công khai, Experimental: `InputScript::with_gpu_loss(at)`. Nó thay bộ vẽ một lần, luôn được, theo thứ tự sự kiện ở 9.13.2; không mô phỏng lịch thử, giới hạn hay `GpuUnavailable`. Chữ của gạch kế về bước "mất GPU" chưa công khai là chữ cũ.
-- **Headless, GPU mất thật (issue #291, đã có mã 2026-12-24):** cùng thứ tự sự kiện, lịch thử, chặn lặp, quy tắc card phần mềm và bắt panic lúc thả. Ba điểm riêng do người viết mã chọn, **chờ chủ dự án xác nhận**:
+- **Headless, GPU mất thật (issue #291, đã có mã 2026-12-24):** cùng thứ tự sự kiện, lịch thử, chặn lặp, quy tắc card phần mềm và bắt panic lúc thả. Ba điểm riêng do người viết mã chọn, **Opus quyết theo ủy quyền chủ dự án, 2026-12-24**:
   - Ở Ngừng: phát `GpuUnavailable` rồi `run` trả chính lỗi đó. Headless không có cửa sổ để người dùng quay lại; chạy tiếp thì lượt CI không có ảnh vẫn "xanh", hoặc chờ mãi khi `duration` là `None`. Hết `duration` lúc đang phục hồi cũng là lỗi (`Error::DeviceLost`). Ứng dụng gọi `exit` thì vẫn `Ok`, trừ khi chính khung được vẽ trong lần gọi đó mất GPU: ứng dụng chưa được báo và không có ảnh, nên `run` trả `Error::DeviceLost` (mục đích: không "xanh giả").
   - Lịch thử theo đồng hồ của lượt chạy: ở `TimeMode::Virtual` năm lần thử đi liền nhau, không chờ thật.
   - Khung hết bộ nhớ GPU vẫn kết thúc lượt chạy bằng `Error::Budget`, kể cả khi device mất theo.
@@ -1307,4 +1307,4 @@ Q1 do chủ dự án duyệt. Q2–Q8 do Opus quyết theo ủy quyền của ch
 - 2026-12-22 (sửa 4.3): mất device báo bằng `Error::DeviceLost` thay `Error::Device`; quyết theo ủy quyền của chủ dự án (nguồn ghi ở 4.3). Không đổi quyết định 6.1; chính sách "báo lỗi, chưa tự phục hồi" (6.1 #4) giữ nguyên.
 - 2026-12-23 (mục 9.13, **chấp nhận**): tự phục hồi khi mất GPU cho cửa sổ và headless, thay 6.1 #4. Q1 do chủ dự án duyệt; Q2–Q8 do Opus quyết theo ủy quyền của chủ dự án. Q6: chưa công khai bước "mất GPU" ở headless. Nghiệm thu bằng giả lập: chủ dự án đồng ý 2026-12-22. Chưa có mã.
 - 2026-12-23 (mục 9.13, đã duyệt theo ủy quyền của chủ dự án, 2026-12-23): nhãn theo mã đã có; ngoại lệ chặn lặp khi chạy lại và một lần thử mỗi lần quay lại (issue #316); bắt panic lúc thả bộ vẽ (issue #311); khoá GPU và bộ đếm `Lost` riêng (issue #312); bước mất GPU công khai ở headless, Q6 (issue #299).
-- 2026-12-24 (mục 9.13, issue #291): headless tự phục hồi khi mất GPU thật, đã có mã. Ba điểm riêng của headless ở 9.13.3 chờ chủ dự án xác nhận.
+- 2026-12-24 (mục 9.13, issue #291): headless tự phục hồi khi mất GPU thật, đã có mã. Ba điểm riêng của headless ở 9.13.3: Opus quyết theo ủy quyền chủ dự án, 2026-12-24.
