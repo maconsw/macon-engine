@@ -1349,8 +1349,8 @@ fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
 ///   cả ảnh trong viewport;
 /// - kế hoạch bỏ một nút (viewport, lớp, ô 3D) sau khi damage đã tính thì `R` không được giữ là Hợp lệ, và kế hoạch C bị từ chối
 ///   thì khung D thay nó vẽ đủ mọi nút: `content_lost_by_the_plan_is_never_copied`, `a_rejected_copy_plan_redraws_every_node`
-///   (`scene3d_tests/damage_tests.rs`). Hai test đó mới chạy với lớp một tầng: PR #379 đổi cách vẽ lớp, nên gộp nó xong phải chạy
-///   lại chúng và thêm ca cho mọi loại nút mới của nó; đường P phải lùi về F khi kế hoạch bỏ nút.
+///   (`scene3d_tests/damage_tests.rs`). Hai test đó mới chạy với lớp một tầng (cách vẽ lớp của PR #379 ở `79c0a75a`); lớp lồng
+///   hay loại nút mới phải thêm ca; đường P phải lùi về F khi kế hoạch bỏ nút.
 #[test]
 fn partial_and_copy_paths_stay_off_until_they_are_proven() {
     let off = PathCaps {

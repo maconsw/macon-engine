@@ -360,6 +360,7 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 - **Trần vừa đủ không làm tạo lại texture.** Bản trước tính depth giữ chỗ đủ byte dù pool còn depth rảnh của khung trước, tức tính hai lần. Khi trần dư
   chưa tới 4 byte mỗi pixel của ô, mỗi khung tạo lại 2 đến 6 texture (số mẫu thì đứng yên, không dao động giữa 1 và 4). Nay một depth rảnh cùng cỡ,
   1 hay 4 mẫu, đứng thay cho phần giữ; nó bị thả thì phần giữ thành byte. Trần của từng nấc không đổi.
+- Thả ô rảnh báo đúng số byte đã thả, kể cả khi phần giữ chuyển từ một depth rảnh sang depth rảnh khác cũng bị thả (trước đó báo thiếu 4 byte mỗi pixel).
 - Phần 2D về 1 mẫu mà khung còn ô 3D thì không thả attachment rảnh nữa: nó có thể là của ô, và thả thì mỗi khung lại tạo lại.
 - Test đếm texture: `a_tight_ceiling_settles_without_recreating_textures`. Chưa xét: texture của chính viewport 2D ở trần sát (`target_room` tính đủ byte dù có ô
   rảnh đúng khoá, có từ trước 3D) vẫn có thể thả ô rảnh của ô 3D.
@@ -385,6 +386,11 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
   - `random_image_frames_match_a_full_redraw`: 235 cặp. Chính test đổi, nay cho phép đường C ở khung có viewport.
   - `every_primitive_kind_is_clipped`: 2 cặp trong 216; `window_timer_samples_arrive_without_polling_the_device`: 2 và 3 khung. Chạy riêng năm lần mỗi cây thì
     trùng hết. Cặp đọc được nguyên văn chỉ khác chỉ số ô của pool: ô rảnh hết tuổi 1 giây khi máy tải nặng.
+- Sau khi gộp bản sửa N-1 của đường vẽ lớp (`79c0a75a` và `24ec068d`, laptop): 364 test, 25.325 kế hoạch, một test khác. Trên bản chép của cây sau, `copy_only` của
+  `random_image_frames_match_a_full_redraw` được trả về `shown == 0`, nên 235 cặp bị che ở lần trước nay so được: trùng hết.
+  - `x4_random_layers_match_off_within_one_texel_code`: 1 cặp trong 16. Chạy riêng ba lần mỗi cây thì trùng hết. Cặp khác chỉ có mã băm, chưa đọc nguyên văn.
+- Số lệnh `encode` của một khung không có 3D, cùng hai cây (đếm bằng dấu vết lệnh trên laptop, không đo thời gian). Bản phát hành: cảnh `s0` 530.179 → 529.421, cảnh `direct`
+  729.548 → 720.843. Bản test, có biên dịch phần 3D: 554.031 → 543.865 và 785.653 → 774.231. Số lệnh không thay cho phép đo thời gian.
 - Mọi golden đạt, không sửa ảnh nào. `a_frame_without_3d_uses_nothing_of_3d`: không pipeline, target hay pass 3D.
 - Chạy trên lavapipe (laptop), bản test. Bản phát hành chưa biên dịch phần 3D nào.
 
@@ -423,5 +429,7 @@ damage đã gộp, bằng ảnh vẽ toàn bộ từng byte.
 **Đã kiểm.** Bộ ngẫu nhiên gồm cả đổi scale, lần thử lỗi sau khi damage đã tính, mất device (bộ vẽ và lưới tạo lại), huỷ rồi tạo lại lưới giữa hai khung liền
 nhau. Lớp 2D qua đường C: `a_rejected_copy_plan_redraws_every_node` (lớp có target riêng và lớp làm phẳng) và `content_lost_by_the_plan_is_never_copied`.
 
-**Chưa kiểm:** lớp trong bộ ngẫu nhiên; lớp lồng, lớp trong viewport và mọi thứ PR #379 đổi ở cách vẽ lớp. Điều kiện khi bật C hay P: đầu test
+Hai test đó đạt sau khi gộp PR #379 tới `79c0a75a`.
+
+**Chưa kiểm:** lớp trong bộ ngẫu nhiên; lớp lồng, lớp trong viewport. Điều kiện khi bật C hay P: đầu test
 `partial_and_copy_paths_stay_off_until_they_are_proven`.
