@@ -870,16 +870,16 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> Runner<A> {
-    /// Đặt hình con trỏ rồi giao sự kiện của `reaction`. Trả `true` nếu app đã thoát.
+    /// Đặt hình con trỏ rồi giao sự kiện của `reaction` (luôn do CHUỘT gây ra, xem `TouchPointer::mouse_event`). Trả `true`
+    /// nếu app đã thoát.
     fn react(&mut self, event_loop: &ActiveEventLoop, reaction: Reaction) -> bool {
         if let Some(cursor) = reaction.cursor
             && let Some(gfx) = self.state.as_ref()
         {
             gfx.window.set_cursor(cursor);
         }
-        dispatch_in_order(reaction.event, |event| {
-            self.dispatch_event(event_loop, event)
-        })
+        let event = self.touch.mouse_event(reaction.event);
+        dispatch_in_order(event, |event| self.dispatch_event(event_loop, event))
     }
 
     /// Đọc lại vùng an toàn, trước mỗi `Resized` để `Context` trong đó đã có giá trị mới. Desktop và web không đọc gì.
