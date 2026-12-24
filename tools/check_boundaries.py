@@ -33,7 +33,8 @@ nội tuyến), cùng phần lộ ra qua `pub use` từ gốc crate hay module `
 module được lần theo qua các tệp (`_Names`). Mọi khối `impl` có kiểu `Self` là kiểu công khai (viết ở module nào cũng
 vậy) được xét: `pub fn`/`pub const` của `impl` riêng, và kiểu liên kết cùng chữ ký `fn` của `impl Trait`, trừ khi trait
 là trait của crate không công khai. Không thấy kiểu lộ qua macro, `impl` tổng quát (`impl<T> .. for T`), `const` liên
-kết của `impl Trait`, hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở
+kết của `impl Trait`, ràng buộc trên đầu khối `impl` (`impl<T: Into<wgpu::X>> ..`), `impl From<KiểuCôngKhai> for wgpu::X`,
+hay `pub` trong module riêng tư không được re-export. Ngoại lệ duy nhất: `AndroidApp` ở
 `platform/android.rs` (`PUBLIC_REEXPORT_ALLOW`).
 
 Dùng:  python tools/check_boundaries.py [--root .]
