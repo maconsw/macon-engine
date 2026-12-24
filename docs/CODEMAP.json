@@ -2961,7 +2961,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "`SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.",
+          "doc": "`SceneCell::hold` và `SceneCell::raise` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.",
           "doc_items": [],
           "path": "src/gpu/scene3d/tests/fit.rs"
         },
@@ -9875,7 +9875,7 @@
             "tests": 4
           }
         ],
-        "unit": 352
+        "unit": 359
       },
       "used_by": [
         "headless"
@@ -14912,7 +14912,7 @@
         {
           "class": "test-only",
           "item": "create_pipeline",
-          "line": 382,
+          "line": 407,
           "module": "gpu",
           "path": "src/gpu/scene3d.rs"
         }
@@ -15075,7 +15075,7 @@
       ]
     }
   ],
-  "src_tests": 1997,
+  "src_tests": 2004,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

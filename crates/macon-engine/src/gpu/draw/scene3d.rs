@@ -3,14 +3,18 @@
 //!
 //! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport. Trong lớp thì bị bỏ và
 //!   đếm `nested_skipped` như viewport (WP-LAYER b4 vẽ một tầng).
-//! - Chỗ được xin lúc DỰNG, tức trước khi khung chọn đường và pin `R` (`Gpu::choose_path`). Khung đọc `R` thì `R` không
-//!   bao giờ bị thả vì ô 3D.
+//! - Chỗ được xin hai bước (ADR 0015 QĐ-4: ô về 1 mẫu trước khi hình 2D nào bị bỏ). Lúc DỰNG, ô chỉ xin chỗ cho 1 mẫu: ảnh
+//!   kết quả được cấp, byte của depth 1 mẫu được giữ chỗ trong `Accounting::reserved_gpu`. Dựng xong và phần 2D đã xin
+//!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
+//!   Cả hai bước đứng trước khi khung chọn đường và pin `R` (`Gpu::choose_path`), và không dựng lại khung.
+//! - Khung đọc `R` thì `R` không bao giờ bị thả vì ô 3D.
 //! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Đây là đề xuất sửa 20 của ADR 0015 (PR #416), CHƯA được duyệt.
 //! - Thiếu chỗ (hạ mẫu hay bỏ ô) làm khung thành thiếu (`Gpu::drop_mark`): khung sau vẽ lại, nên ô được thử lại.
 
 use std::sync::Arc;
 
 use crate::damage::quad_box;
+use crate::display_list::{DisplayList, Primitive};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::Scene3dPrimitive;
 use crate::profile::add_ns;
@@ -21,7 +25,7 @@ use super::super::batch::BatchKind;
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
-use super::super::plan::{FramePlan, PassDesc};
+use super::super::plan::{FramePlan, NodeKind, PassDesc, Scene3dSlots};
 use super::super::samples::SampleChoice;
 use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame};
 use super::super::target::{scene_texture_limit, viewport_placement};
@@ -33,9 +37,9 @@ use super::{BLIT_TINT, ChildLayer, LayerBuild, clear_rgba};
 pub(crate) struct SceneCounters {
     /// Ô có pass trong khung.
     pub(crate) drawn: u32,
-    /// Ô vẽ ít mẫu hơn số xin; cộng vào `effects_degraded` của khung.
+    /// Ô đã vẽ với ít mẫu hơn số xin; cộng vào `effects_degraded` của khung. Ô bị kế hoạch bỏ không tính ở đây.
     pub(crate) degraded: u32,
-    /// Ô bị bỏ, vì bất kỳ lý do nào (`Diagnostics::scenes_skipped` khi mở API).
+    /// Ô bị bỏ, vì bất kỳ lý do nào, kể cả mất theo viewport chứa nó (`Diagnostics::scenes_skipped` khi mở API).
     pub(crate) skipped: u32,
     /// Ô bị bỏ hay hạ mẫu vì thiếu chỗ: khung tính là thiếu (`Gpu::drop_mark`).
     pub(crate) short: u32,
@@ -46,6 +50,20 @@ pub(crate) struct SceneCounters {
 /// Byte buffer bản ghi của cảnh.
 pub(super) fn record_bytes(scene: &Scene3dPrimitive) -> u64 {
     scene.objects.len() as u64 * RECORD_BYTES
+}
+
+/// Số ô 3D trong nội dung `list` của một viewport bị bỏ. Ô trong lớp không tính (lớp chưa vẽ ô nào). Nội dung chưa được
+/// dựng nên không biết ô nào nằm ngoài vùng thấy được: mọi ô đều tính.
+fn cells_in(list: &DisplayList) -> u32 {
+    list.iter()
+        .map(|primitive| match primitive {
+            Primitive::Scene3d(_) => 1,
+            Primitive::Clip(group) => cells_in(group.content()),
+            Primitive::Segment(segment) => cells_in(segment.content()),
+            Primitive::Viewport(viewport) => cells_in(&viewport.content),
+            _ => 0,
+        })
+        .sum()
 }
 
 impl Gpu {
@@ -91,57 +109,27 @@ impl Gpu {
         self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
     }
 
-    /// Chọn số mẫu theo ngân sách (QĐ-6), thả thứ phải thả rồi cấp target của ô; `None` là bỏ ô.
-    fn scene3d_node(
-        &mut self,
-        build: &LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
-        size: (u32, u32),
-    ) -> Option<ChildLayer> {
-        let wanted = match self.msaa {
+    /// Số mẫu mà mọi ô 3D xin theo cấu hình.
+    fn scene3d_samples(&self) -> u32 {
+        match self.msaa {
             Msaa::Off => 1,
             Msaa::Auto | Msaa::X4 => MSAA_SAMPLES,
-        };
-        let mut cell = SceneCell {
+        }
+    }
+
+    /// Ô của `scene` với ảnh kết quả cỡ `size`, xin `samples` mẫu.
+    fn scene3d_cell(&self, scene: &Scene3dPrimitive, size: (u32, u32), samples: u32) -> SceneCell {
+        SceneCell {
             result: TargetDesc::viewport(size, self.targets.output()),
-            samples: wanted,
+            samples,
             clear: clear_rgba(scene.background),
             objects: scene.objects.len(),
-        };
-        // Trước mọi phép thả: ô không bao giờ vẽ được thì không được lấy chỗ của ai.
-        let max_buffer = self.core.device.limits().max_buffer_size;
-        cell.check(self.scene_record_limit.unwrap_or(max_buffer))
-            .ok()?;
-        // Lần thử trước vừa cấp attachment mà GPU báo lỗi: chờ ở 1 mẫu như phần 2D.
-        if wanted > 1 {
-            let budget = self.budget_key();
-            if self.attachment_retry.blocks(budget) {
-                cell.samples = 1;
-            }
         }
-        let live = build.used();
-        let scene_reads = self.retained.scene_reads();
-        let fit = cell.fit(
-            &self.acct,
-            self.targets.book(),
-            &self.frame_pins,
-            self.held_outside_pool(),
-            live,
-            scene_reads,
-        );
-        let Some(fit) = fit else {
-            // `R` đi trước khi khung mất nội dung, nếu nó góp vào phần thiếu (ADR 0015 QĐ-4).
-            if build.live()
-                && !scene_reads
-                && let Some(demand) = cell.least_demand()
-            {
-                let fits = self.admit(Item::Viewport, live, demand);
-                debug_assert!(!fits, "fit từ chối mà phép nhận chỗ thì nhận");
-            }
-            self.scene_counts.short += 1;
-            return None;
-        };
-        match fit.room {
+    }
+
+    /// Thả thứ mà một phép hỏi chỗ của ô (`SceneCell::hold`, `SceneCell::raise`) bảo phải thả.
+    fn make_room(&mut self, room: SampleChoice) {
+        match room {
             SampleChoice::Keep | SampleChoice::Single => {}
             SampleChoice::ReleaseIdle => self.release_idle_viewports(),
             SampleChoice::ReleaseIdleAndScene => {
@@ -149,28 +137,135 @@ impl Gpu {
                 self.scene_hold().shed_scene();
             }
         }
-        cell.samples = fit.samples;
-        let created = self.targets.created();
-        let node = cell
-            .acquire(&self.core.device, &mut self.targets, &mut self.frame_pins)
+    }
+
+    /// Nhận chỗ cho ô ở 1 mẫu (QĐ-6): thả thứ phải thả, cấp ảnh kết quả, giữ chỗ cho depth; `None` là bỏ ô. Depth và số mẫu
+    /// thật do [`Gpu::settle_scene3d`] quyết khi cả khung đã dựng.
+    fn scene3d_node(
+        &mut self,
+        build: &LayerBuild<'_>,
+        scene: &Arc<Scene3dPrimitive>,
+        size: (u32, u32),
+    ) -> Option<ChildLayer> {
+        let cell = self.scene3d_cell(scene, size, 1);
+        // Trước mọi phép thả: ô không bao giờ vẽ được thì không được lấy chỗ của ai.
+        let max_buffer = self.core.device.limits().max_buffer_size;
+        cell.check(self.scene_record_limit.unwrap_or(max_buffer))
             .ok()?;
-        if cell.samples > 1 && self.targets.created() != created {
-            self.attachment_retry.created();
-        }
-        if cell.samples < wanted {
-            self.scene_counts.degraded += 1;
+        let live = build.used();
+        let scene_reads = self.retained.scene_reads();
+        let room = cell.hold(
+            &self.acct,
+            self.targets.book(),
+            &self.frame_pins,
+            self.held_outside_pool(),
+            live,
+            scene_reads,
+        );
+        let Some(room) = room else {
+            // `R` đi trước khi khung mất nội dung, nếu nó góp vào phần thiếu (ADR 0015 QĐ-4).
+            if build.live()
+                && !scene_reads
+                && let Some(demand) = cell.least_demand()
+            {
+                let fits = self.admit(Item::Viewport, live, demand);
+                debug_assert!(!fits, "ô bị từ chối mà phép nhận chỗ thì nhận");
+            }
             self.scene_counts.short += 1;
-        }
+            return None;
+        };
+        self.make_room(room);
+        let slot = cell
+            .acquire_result(&self.core.device, &mut self.targets, &mut self.frame_pins)
+            .ok()?;
+        self.acct.reserved_gpu += cell.held_depth()?;
         let empty = LayerBuild::new(None, build.scale, size, false, false, false);
         Some(ChildLayer {
             built: empty.finish().0,
-            slot: node.slot,
+            slot,
             size,
             clear: scene.background,
-            kind: node.kind,
+            // Chưa có depth: ô tạm này bị kế hoạch từ chối (một ô khai hai lần) nếu `settle_scene3d` không thay nó.
+            kind: NodeKind::Scene3d(Scene3dSlots {
+                depth: slot,
+                attachment: None,
+            }),
             children: 0,
             scene: Some(Arc::clone(scene)),
         })
+    }
+
+    /// Chọn số mẫu của mọi ô 3D và cấp depth, attachment của chúng, theo thứ tự danh sách. Gọi sau khi dựng cả khung và sau
+    /// khi phần 2D đã xin attachment, trước khi đọc [`Gpu::drop_mark`] và trước `Gpu::choose_path`. `live`: byte instance của
+    /// lớp chính.
+    pub(super) fn settle_scene3d(
+        &mut self,
+        mut children: Vec<ChildLayer>,
+        live: u64,
+    ) -> Vec<ChildLayer> {
+        let wanted = self.scene3d_samples();
+        for child in &mut children {
+            let Some(scene) = &child.scene else { continue };
+            let mut cell = self.scene3d_cell(scene, child.size, wanted);
+            // Từ đây tới lúc cấp không ai khác xin chỗ, nên depth 1 mẫu luôn còn chỗ vừa trả.
+            self.acct.reserved_gpu -= cell.held_depth().unwrap_or(0);
+            if wanted > 1 && !self.raise_scene3d(&cell, live) {
+                cell.samples = 1;
+                self.scene_counts.short += 1;
+            }
+            let created = self.targets.created();
+            let slots =
+                cell.acquire_slots(&self.core.device, &mut self.targets, &mut self.frame_pins);
+            if cell.samples > 1 && self.targets.created() != created {
+                self.attachment_retry.created();
+            }
+            debug_assert!(slots.is_ok(), "mô tả đã qua phép hỏi chỗ: {slots:?}");
+            if let Ok(slots) = slots {
+                child.kind = NodeKind::Scene3d(slots);
+            }
+        }
+        children
+    }
+
+    /// Có chỗ cho `cell` ở số mẫu nó xin không; có thì thả thứ phải thả.
+    fn raise_scene3d(&mut self, cell: &SceneCell, live: u64) -> bool {
+        // Lần thử trước vừa cấp attachment mà GPU báo lỗi: chờ ở 1 mẫu như phần 2D.
+        let budget = self.budget_key();
+        if self.attachment_retry.blocks(budget) {
+            return false;
+        }
+        let room = cell.raise(
+            &self.acct,
+            self.targets.book(),
+            &self.frame_pins,
+            self.held_outside_pool(),
+            live,
+            self.retained.scene_reads(),
+        );
+        let Some(room) = room else { return false };
+        self.make_room(room);
+        true
+    }
+
+    /// Đếm ô bị bỏ và ô hạ mẫu của khung theo kế hoạch cuối (`skipped`: nút không có trong kế hoạch).
+    pub(super) fn count_scene3d(&mut self, children: &[ChildLayer], skipped: &[bool]) {
+        let wanted = self.scene3d_samples();
+        for (child, &skip) in children.iter().zip(skipped) {
+            let NodeKind::Scene3d(slots) = child.kind else {
+                continue;
+            };
+            if skip {
+                self.scene_counts.skipped += 1;
+            } else if wanted > 1 && slots.attachment.is_none() {
+                self.scene_counts.degraded += 1;
+            }
+        }
+        self.work.effects_degraded += u64::from(self.scene_counts.degraded);
+    }
+
+    /// Viewport có nội dung `content` bị bỏ khi dựng: mọi ô 3D trong đó mất theo.
+    pub(super) fn count_lost_scene3d(&mut self, content: &DisplayList) {
+        self.scene_counts.skipped += cells_in(content);
     }
 
     /// Ghi pass 3D `pass` của `plan` và cộng bộ đếm của khung.

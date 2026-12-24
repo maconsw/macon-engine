@@ -837,6 +837,11 @@ impl Gpu {
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(ChildLayer::used).sum();
+        // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
+        let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
+        // Ô 3D xin nhiều mẫu sau phần 2D, và trước khi đọc `drop_mark` (ô phải hạ mẫu làm khung thành thiếu).
+        #[cfg(test)]
+        let children = self.settle_scene3d(children, built.used());
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -860,8 +865,6 @@ impl Gpu {
                 self.last_damage = damage;
             }
         }
-        // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
-        let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         let decision = if retained {
             self.choose_path(frame_damage, built.used(), samples)
         } else {
@@ -871,9 +874,7 @@ impl Gpu {
         let (plan, decision, skipped) =
             self.sealed_plan(&children, decision, output, color, physical, &attachments);
         #[cfg(test)]
-        {
-            self.work.effects_degraded += u64::from(self.scene_counts.degraded);
-        }
+        self.count_scene3d(&children, &skipped);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
         #[cfg(test)]
@@ -1201,8 +1202,9 @@ impl Gpu {
         match kind {
             NodeKind::Viewport => self.acct.diagnostics.viewports_skipped += 1,
             NodeKind::Layer => {}
+            // Đếm một lần theo kế hoạch cuối (`Gpu::count_scene3d`), gồm cả ô mất theo viewport.
             #[cfg(test)]
-            NodeKind::Scene3d(_) => self.scene_counts.skipped += 1,
+            NodeKind::Scene3d(_) => {}
         }
     }
 
@@ -1966,6 +1968,8 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         continue;
                     }
                     let Some((dst, size)) = viewport_placement(
@@ -1974,6 +1978,8 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.record_leaf(build, || None);
                         continue;
                     };
@@ -1999,6 +2005,8 @@ impl Gpu {
                     let fits = self.target_room(build, demand);
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
@@ -2012,6 +2020,8 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;

@@ -1,12 +1,13 @@
 //! Pass 3D (ADR 0020): vẽ một cảnh vào target tạm có depth, để lớp cha ghép ảnh đó như ảnh của viewport.
 //!
-//! - `SceneCell::acquire` cấp target của ô (ảnh kết quả, attachment 4 mẫu nếu có, depth) và trả nút của ô cho cây target;
-//!   `FramePlan::node` khai chúng và thêm pass; `ScenePass::encode` ghi pass đó. Pass luôn xoá depth về 0 và bỏ depth sau
+//! - `SceneCell::acquire_result` và `SceneCell::acquire_slots` cấp target của ô (ảnh kết quả; rồi depth và attachment 4 mẫu
+//!   nếu có); `FramePlan::node` khai chúng và thêm pass; `ScenePass::encode` ghi pass đó. Pass luôn xoá depth về 0 và bỏ depth sau
 //!   pass (QĐ-3).
 //! - Ma trận vật nhân với ma trận camera bằng `f64` ở CPU, tích đổi sang `f32` (QĐ-9).
 //! - Dữ liệu từng vật là bản ghi [`RECORD_FLOATS`] số thực trong một buffer đỉnh bước theo instance, mỗi lần vẽ gắn một
 //!   đoạn của buffer: không cần bind group, không cần `first_instance`.
-//! - `SceneCell::fit` chọn số mẫu theo ngân sách trước `SceneCell::acquire`: thiếu chỗ thì về 1 mẫu, vẫn thiếu thì bỏ ô (QĐ-6).
+//! - Ngân sách (QĐ-6) xét hai bước: `SceneCell::hold` lúc dựng khung chỉ xin chỗ cho 1 mẫu, thiếu thì bỏ ô;
+//!   `SceneCell::raise` sau khi dựng xin nốt cho nhiều mẫu, thiếu thì ô vẽ 1 mẫu.
 //! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::check` từ chối cả ô, trước khi thả hay cấp target nào.
 //! - Vật có ma trận không dùng được, hay lưới không vẽ được, bị bỏ và đếm; phần còn lại vẫn vẽ (QĐ-7).
 //!
@@ -28,7 +29,9 @@ use super::plan::{
 };
 use super::samples::{SampleChoice, room_for};
 use super::targets::TargetPool;
-use super::targets::book::{FramePins, MSAA_SAMPLES, PoolBook, Quota, TargetDesc, TargetKind};
+use super::targets::book::{
+    FramePins, MSAA_SAMPLES, PoolBook, PoolSlot, Quota, TargetDesc, TargetKind,
+};
 
 #[cfg(test)]
 mod tests;
@@ -76,15 +79,6 @@ pub(super) struct Encoded {
     pub(super) upload: Duration,
 }
 
-/// Chỗ mà [`SceneCell::fit`] tìm được cho một ô.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CellFit {
-    /// Số mẫu để vẽ ô; ít hơn số ô xin nghĩa là đã hạ (đếm `effects_degraded`).
-    pub(super) samples: u32,
-    /// Thứ phải thả TRƯỚC [`SceneCell::acquire`]; không bao giờ là `SampleChoice::Single`.
-    pub(super) room: SampleChoice,
-}
-
 impl SceneCell {
     /// Target của ô khi vẽ `samples` mẫu: ảnh kết quả, depth, attachment nhiều mẫu nếu có.
     fn targets(&self, samples: u32) -> (TargetDesc, TargetDesc, Option<TargetDesc>) {
@@ -93,14 +87,15 @@ impl SceneCell {
         (self.result, TargetDesc::depth(size, samples), attachment)
     }
 
-    /// Chọn số mẫu cho ô theo ngân sách (QĐ-6): số mẫu ô xin, không vừa thì 1 mẫu, vẫn không vừa thì `None` (bỏ ô). Ở mỗi
-    /// số mẫu, thử giữ mọi thứ, thả ô rảnh, rồi thả cả `R`, như phép chọn số mẫu của khung 2D. Chỉ đọc.
+    /// Chỗ cho ô ở 1 mẫu, hỏi lúc DỰNG khung: thứ phải thả trước [`SceneCell::acquire_result`] (không bao giờ là
+    /// `SampleChoice::Single`), hoặc `None` là bỏ ô. Thử giữ mọi thứ, thả ô rảnh, rồi thả cả `R`, như phép chọn số mẫu của
+    /// khung 2D. Chỉ đọc.
     ///
-    /// Nhu cầu gồm target của ô, buffer bản ghi và một instance để lớp cha ghép ảnh. `outside`, `live`: như
-    /// [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã nhận trước trong khung. Người gọi thả theo
-    /// [`CellFit::room`], đặt `samples`, rồi gọi [`SceneCell::acquire`] trước khi xét ô kế tiếp. `scene_reads`: khung đọc
-    /// `R`, nên không nấc nào thả `R`.
-    pub(super) fn fit<Q: Quota>(
+    /// Nhu cầu gồm ảnh kết quả, depth 1 mẫu ([`SceneCell::held_depth`]), buffer bản ghi và một instance để lớp cha ghép ảnh.
+    /// Depth luôn tính đủ byte, kể cả khi pool có ô rảnh đúng khoá: ô đó chưa bị pin, nên ô 3D khác hay phần 2D còn lấy
+    /// hoặc thả được. `outside`, `live`: như [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã
+    /// nhận trước trong khung. `scene_reads`: khung đọc `R`, nên không nấc nào thả `R`.
+    pub(super) fn hold<Q: Quota>(
         &self,
         acct: &Accounting,
         book: &PoolBook<Q>,
@@ -108,14 +103,32 @@ impl SceneCell {
         outside: u64,
         live: u64,
         scene_reads: bool,
-    ) -> Option<CellFit> {
+    ) -> Option<SampleChoice> {
         let live = live.checked_add(self.instance_bytes()?)?;
-        [self.samples, 1].into_iter().find_map(|samples| {
-            let (result, depth, attachment) = self.targets(samples);
-            let targets: Vec<_> = [result, depth].into_iter().chain(attachment).collect();
-            let room = room_for(acct, book, pins, outside, live, &targets, scene_reads)?;
-            Some(CellFit { samples, room })
-        })
+        let outside = outside.checked_add(self.held_depth()?)?;
+        room_for(acct, book, pins, outside, live, &[self.result], scene_reads)
+    }
+
+    /// Chỗ cho depth và attachment ở `samples` mẫu, hỏi SAU khi dựng, khi phần giữ cho depth 1 mẫu đã trả lại: thứ phải thả
+    /// trước [`SceneCell::acquire_slots`], hoặc `None` là vẽ 1 mẫu. Tham số như [`SceneCell::hold`], nhưng `live` đã gồm
+    /// instance của chính ô này.
+    pub(super) fn raise<Q: Quota>(
+        &self,
+        acct: &Accounting,
+        book: &PoolBook<Q>,
+        pins: &FramePins,
+        outside: u64,
+        live: u64,
+        scene_reads: bool,
+    ) -> Option<SampleChoice> {
+        let (_, depth, attachment) = self.targets(self.samples);
+        let targets: Vec<_> = [depth].into_iter().chain(attachment).collect();
+        room_for(acct, book, pins, outside, live, &targets, scene_reads)
+    }
+
+    /// Byte depth 1 mẫu: phần khung phải giữ chỗ cho ô từ lúc dựng tới lúc cấp depth thật.
+    pub(super) fn held_depth(&self) -> Option<u64> {
+        self.targets(1).1.checked_bytes()
     }
 
     /// Byte buffer bản ghi của cảnh; `None`: tràn `u64`.
@@ -147,30 +160,34 @@ impl SceneCell {
         }
     }
 
-    /// Cấp và pin target của ô, trả nút lá cho cây target của khung. Ô đã qua [`SceneCell::check`] và [`SceneCell::fit`].
-    pub(super) fn acquire(
+    /// Cấp và pin ảnh kết quả của ô.
+    pub(super) fn acquire_result(
         &self,
         device: &wgpu::Device,
         pool: &mut TargetPool,
         pins: &mut FramePins,
-    ) -> Result<TreeNode, SceneTargetError> {
+    ) -> Result<PoolSlot, SceneTargetError> {
+        pool.acquire(device, self.result, TargetKind::Viewport, pins)
+            .map_err(|_| SceneTargetError::TooLarge)
+    }
+
+    /// Cấp và pin depth, và attachment nếu ô vẽ nhiều mẫu, theo `samples`.
+    pub(super) fn acquire_slots(
+        &self,
+        device: &wgpu::Device,
+        pool: &mut TargetPool,
+        pins: &mut FramePins,
+    ) -> Result<Scene3dSlots, SceneTargetError> {
         let mut acquire = |desc, kind| {
             pool.acquire(device, desc, kind, pins)
                 .map_err(|_| SceneTargetError::TooLarge)
         };
-        let (result, depth, attachment) = self.targets(self.samples);
-        let slot = acquire(result, TargetKind::Viewport)?;
+        let (_, depth, attachment) = self.targets(self.samples);
         let depth = acquire(depth, TargetKind::Depth)?;
         let attachment = attachment
             .map(|desc| acquire(desc, TargetKind::MsaaAttachment))
             .transpose()?;
-        Ok(TreeNode {
-            kind: NodeKind::Scene3d(Scene3dSlots { depth, attachment }),
-            desc: result,
-            slot,
-            clear: self.clear,
-            children: 0,
-        })
+        Ok(Scene3dSlots { depth, attachment })
     }
 
     /// Kiểm, cấp target rồi thêm pass của ô vào `plan` (đường của test không qua `Gpu`); trả ảnh kết quả. Lỗi thì `plan` có
@@ -183,7 +200,15 @@ impl SceneCell {
         pins: &mut FramePins,
     ) -> Result<TargetRef, SceneTargetError> {
         self.check(device.limits().max_buffer_size)?;
-        let node = self.acquire(device, pool, pins)?;
+        let slot = self.acquire_result(device, pool, pins)?;
+        let slots = self.acquire_slots(device, pool, pins)?;
+        let node = TreeNode {
+            kind: NodeKind::Scene3d(slots),
+            desc: self.result,
+            slot,
+            clear: self.clear,
+            children: 0,
+        };
         plan.node(&node, LayerIndex(0), Vec::new())
             .map_err(SceneTargetError::Declare)
     }
