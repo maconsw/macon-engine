@@ -25,7 +25,7 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 |---|---|---|
 | A-1 | `macon_engine::platform::run_on_canvas(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error>`, chỉ có trên `wasm32` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-1c | Hành vi thêm của A-1/A-1b (issue #320), không thêm mục API: yêu cầu GPU không được trả lời trong 30 s thì `failed`; lỗi `run_on_canvas` trả ngay cũng đặt `failed`; chạm đóng vai con trỏ | Đã duyệt (2026-12-23) |
-| A-1d | Hai hành vi thêm của A-1 (issue #320), không thêm mục API: canvas được đặt `touch-action: none` trừ khi `style` của nó đã khai; `run_on_canvas` đặt một móc panic (gọi tiếp móc đã có) để panic thành `failed` | **Chờ duyệt** |
+| A-1d | Hai hành vi thêm của A-1 (issue #320), không thêm mục API: canvas được đặt `touch-action: none` trừ khi `style` của nó đã khai; `run_on_canvas` đặt một móc panic (gọi tiếp móc đã có) để panic thành `failed` | Đã duyệt 2026-12-24 (review Opus, chủ dự án giao). Ghi đè được bằng `style` inline hoặc `!important` |
 | A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
 | A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
 | A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
