@@ -589,6 +589,35 @@ fn headless_sends_one_event_per_transition() {
     assert_eq!(statuses(&events), [ready, ready, (texture, FAILED)]);
 }
 
+/// Lỗi GPU thật không tiêu lỗi của kịch bản: lỗi đó còn cho thao tác kế tiếp.
+#[test]
+fn a_real_gpu_failure_does_not_use_up_a_scripted_one() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let script = InputScript::new()
+        .with_texture_failure(Duration::ZERO, TextureFailure::OutOfMemory)
+        .expect("valid");
+    let mut made = Vec::new();
+    let (ran, events, _) = run_script(script, 100, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            arm_fault(FaultPoint::Make, Fault::Validation);
+            made.extend((0..3).map(|_| create(ctx).expect("accepted")));
+        }
+    });
+    ran.expect("the run ends normally");
+    let scripted = TextureStatus::Failed(TextureFailure::OutOfMemory);
+    assert_eq!(
+        statuses(&events),
+        [
+            (made[0], FAILED),
+            (made[1], scripted),
+            (made[2], TextureStatus::Ready)
+        ]
+    );
+}
+
 /// T41 (V8, E3).
 #[test]
 fn headless_app_that_never_draws_gets_its_event() {

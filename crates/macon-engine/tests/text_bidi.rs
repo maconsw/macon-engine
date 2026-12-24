@@ -271,6 +271,86 @@ fn wrapped_rtl_paragraph_keeps_affinity_at_the_soft_wrap() {
     assert!(line_breaks >= 1);
 }
 
+/// Vị trí x (dp) của con trỏ đầu mỗi dòng cứng.
+fn line_starts_x(l: &TextLayout, text: &str) -> Vec<f32> {
+    let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1));
+    starts.map(|i| x(l, i, Affinity::Downstream)).collect()
+}
+
+/// Không đặt `max_width`: mọi dòng RTL bắt đầu ở mép PHẢI của hộp chữ, dòng LTR ở mép trái, dù dòng dài
+/// ngắn khác nhau.
+#[test]
+fn hard_lines_without_max_width_align_to_the_edges_of_the_text_box() {
+    for (font, text, rtl) in [
+        (HEBREW, "שלום\nשלום שלום שלום", vec![true, true]),
+        (HEBREW, "שלום שלום abc\nשלום", vec![true, true]),
+        (HEBREW, "שלום \nשלום שלום  ", vec![true, true]),
+        (
+            HEBREW,
+            "abc def abc def\nשלום\nabc",
+            vec![false, true, false],
+        ),
+        (
+            ARABIC,
+            "مرحبا\nabc\nمرحبا بالعالم abc",
+            vec![true, false, true],
+        ),
+    ] {
+        let l = layout(font, text);
+        assert_eq!(l.line_count(), rtl.len(), "{text:?}: không thêm dòng");
+        for (at, rtl) in line_starts_x(&l, text).into_iter().zip(rtl) {
+            let edge = if rtl { width(&l) } else { 0.0 };
+            assert!((at - edge).abs() < 0.05, "{text:?}: {at}, mép {edge}");
+        }
+    }
+}
+
+/// Có `max_width`: dòng RTL bắt đầu ở `max_width`, dòng LTR ở 0; `size` chỉ là bề rộng dòng dài nhất.
+#[test]
+fn hard_lines_with_max_width_align_to_the_edges_of_max_width() {
+    let text = "abc\nשלום abc\nשלום";
+    let mut s = setup(HEBREW);
+    let style = s.style.with_max_width(300.0);
+    let l = s.system.layout_text(text, &style, &[]).unwrap();
+    let xs = line_starts_x(&l, text);
+    assert!(xs[0].abs() < 0.05, "{xs:?}");
+    assert!((xs[1] - 300.0).abs() < 0.05, "{xs:?}");
+    assert!((xs[2] - 300.0).abs() < 0.05, "{xs:?}");
+    assert!(width(&l) < 150.0);
+}
+
+/// Đoạn Ả Rập/Do Thái lẫn Latin, nhiều dòng (ngắt cứng và ngắt mềm): con trỏ khứ hồi qua `hit_test`, mỗi
+/// dòng chọn hết là một khối bắt đầu và kết thúc trong khung.
+#[test]
+fn mixed_paragraphs_keep_caret_and_selection_consistent_on_every_line() {
+    for (font, text) in [
+        (HEBREW, "שלום abc 123 שלום def שלום\nabc שלום def"),
+        (ARABIC, "مرحبا abc بالعالم def مرحبا\nabc مرحبا بالعالم"),
+    ] {
+        for limit in [None, Some(110.0)] {
+            let mut s = setup(font);
+            let style = limit.map_or(s.style, |w| s.style.with_max_width(w));
+            let l = s.system.layout_text(text, &style, &[]).unwrap();
+            for &i in &boundaries(text) {
+                for a in [Affinity::Upstream, Affinity::Downstream] {
+                    let r = l.caret_rect(i, a).unwrap();
+                    let middle = Point::new(r.origin.x, r.origin.y + r.size.height / 2.0);
+                    let pos = l.hit_test(middle).unwrap();
+                    let back = l.caret_rect(pos.index, pos.affinity).unwrap();
+                    assert_eq!(back, r, "{text:?} {limit:?} index {i} {a:?}");
+                }
+            }
+            let all = l.selection_rects(0..text.len()).unwrap();
+            assert_eq!(all.len(), l.line_count(), "{text:?} {limit:?}: {all:?}");
+            let right = limit.unwrap_or(width(&l));
+            for r in &all {
+                assert!(r.origin.x > -0.05, "{r:?}");
+                assert!(r.origin.x + r.size.width < right + 0.05, "{r:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn explicit_direction_is_not_exposed_yet() {
     // Ghi nhận phạm vi: `TextStyle` không có trường hướng; hướng đoạn luôn là Auto. Nếu thêm API

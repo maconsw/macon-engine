@@ -182,6 +182,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Tự phục hồi ở headless: `Driver::serve_gpu` (`headless.rs`), gọi ở đầu mỗi bước, cùng thứ tự và cùng `GpuRecovery`;
   `HeadlessResources` (`headless/resources.rs`) thả, tạo lại `OffscreenRenderer` và trả lời các lời gọi texture lúc chưa có nó. Thôi
   thử, hoặc hết `duration` lúc còn chờ, thì lần chạy kết thúc bằng lỗi. Giả lập: `InputScript::with_gpu_loss` → `Driver::lose_gpu`.
+- Lỗi texture giả lập ở headless: `InputScript::with_texture_failure` → `HeadlessResources::failures` → `TextureStore::outcome`. Hàng
+  đợi chỉ nằm trong kho texture lúc gọi tạo hay cập nhật; lỗi thật được xét trước.
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
   của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.

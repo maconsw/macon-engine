@@ -180,6 +180,15 @@ pub(crate) fn rounded_box_distance<R: Real>(p: [R; 2], half: [R; 2], radius: R) 
     (ox * ox + oy * oy).sqrt() + min(max(qx, qy), R::of(0.0)) - radius
 }
 
+/// `thin_cover` của `rect.wgsl`.
+fn thin_cover<R: Real>(p: [R; 2], half: [R; 2]) -> R {
+    let axis = |p: R, h: R| {
+        let raw = min(R::of(0.5) - (p.abs() - h), R::of(2.0) * h);
+        clamp(raw, R::of(0.0), R::of(1.0))
+    };
+    axis(p[0], half[0]) * axis(p[1], half[1])
+}
+
 /// Giá trị premultiplied của bóng `inst` (bố cục của `shadow::shadow_instance`) tại tâm pixel `p`
 /// (`fs_shadow` của shader), với `n` đoạn cầu phương.
 pub(crate) fn fragment<R: Real>(inst: &[R; SHADOW_FLOATS], p: [R; 2], n: u32) -> [R; 4] {
@@ -193,10 +202,13 @@ pub(crate) fn fragment<R: Real>(inst: &[R; SHADOW_FLOATS], p: [R; 2], n: u32) ->
     ];
     let d = rounded_box_distance(local, shape_half, inst[12]);
     let inner = inst[22] > half;
-    let clip = if inner {
+    let clip = if min(shape_half[0], shape_half[1]) < half {
+        // `is_thin` của `rect.wgsl`; hình rỗng có độ phủ 0.
+        let inset = if inner { inst[15] } else { zero };
+        let cover = thin_cover(local, [shape_half[0] - inset, shape_half[1] - inset]);
+        if inner { cover } else { one - cover }
+    } else if inner {
         clamp(half - (d + inst[15]), zero, one)
-    } else if inst[2] <= zero || inst[3] <= zero {
-        one
     } else {
         one - clamp(half - d, zero, one)
     };

@@ -157,6 +157,12 @@ pub(super) fn split_range(
     parts
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tổng byte luồng này đã ghi vào buffer map sẵn (chỉ test, #367).
+    pub(crate) static MAPPED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Buffer `usage` chứa `contents` (không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không panic khi buffer
 /// không tạo được (GPU hết bộ nhớ, hay device mất giữa khung; issue #202).
 ///
@@ -172,7 +178,20 @@ pub(super) fn filled_buffer(
     contents: &[u8],
     usage: wgpu::BufferUsages,
 ) -> wgpu::Buffer {
-    let len = contents.len() as wgpu::BufferAddress;
+    let parts = std::iter::once((0, contents));
+    filled_buffer_parts(device, label, contents.len(), parts, usage)
+}
+
+/// Như [`filled_buffer`], cho buffer `len` byte chỉ có vài phần mang dữ liệu: mỗi phần `(offset, byte)` ghi thẳng vào vùng
+/// map. Byte không phần nào ghi là 0 (WebGPU xoá buffer map lúc tạo). Mọi phần phải nằm trong `len`.
+pub(super) fn filled_buffer_parts<B: AsRef<[u8]>>(
+    device: &wgpu::Device,
+    label: &str,
+    len: usize,
+    parts: impl Iterator<Item = (usize, B)>,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    let len = len as wgpu::BufferAddress;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: len.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT),
@@ -184,7 +203,13 @@ pub(super) fn filled_buffer(
     #[cfg(test)]
     let mapped = !super::frame_fault::hit(super::frame_fault::Stage::Mapping, device);
     if mapped && let Ok(mut view) = buffer.get_mapped_range_mut(..) {
-        view.slice(..contents.len()).copy_from_slice(contents);
+        for (offset, part) in parts {
+            let part = part.as_ref();
+            view.slice(offset..offset + part.len())
+                .copy_from_slice(part);
+            #[cfg(test)]
+            MAPPED_BYTES.with(|n| n.set(n.get() + part.len() as u64));
+        }
         drop(view);
         buffer.unmap();
     }

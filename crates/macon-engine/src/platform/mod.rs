@@ -54,7 +54,7 @@ use crate::runtime::title::apply_title;
 pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
-use touch::{TOUCH_IS_POINTER, TouchPointer};
+use touch::{TOUCH_IS_POINTER, TOUCH_LOST_SILENTLY, TouchPointer};
 use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
 #[cfg(target_arch = "wasm32")]
 use winit::platform::web::WindowExtWebSys;
@@ -409,7 +409,7 @@ struct Runner<A: App> {
     loop_state: LoopState,
     /// Kéo, phóng to và nút đang giữ của cửa sổ.
     frame: FrameState,
-    /// Ngón đang đóng vai con trỏ (di động và web, xem `TOUCH_IS_POINTER`).
+    /// Ngón đang đóng vai con trỏ (Windows, di động và web, xem `TOUCH_IS_POINTER`).
     touch: TouchPointer,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
@@ -853,10 +853,11 @@ impl<A: App> Runner<A> {
         if self.menu.is_pending() {
             self.arm_alarm();
         }
+        let cancelled = self.touch.before_menu(self.menu.is_pending());
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
         dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)
-        })
+        }) || dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event))
     }
 }
 
@@ -1251,10 +1252,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
                 let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                // Không đụng `self.pointer`: đó là chỗ của con trỏ chuột. Trên Windows chuột không nhúc nhích khi chạm, và
+                // winit không báo lại vị trí của nó, nên bấm chuột ngay sau khi chạm sẽ rơi vào chỗ vừa chạm.
                 let events = self.touch.event(touch.phase, touch.id, position);
-                if !events.is_empty() {
-                    self.pointer = position;
-                }
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
@@ -1280,7 +1280,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 } else {
                     self.nudge_gpu();
                 }
-                self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
+                let events = self.touch.focus_changed(focused, TOUCH_LOST_SILENTLY);
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::KeyboardInput {
                 event,
@@ -1295,6 +1296,13 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     repeat: event.repeat,
                     is_synthetic,
                 };
+                // Trước `keyboard_events`: phím bị nuốt vẫn mở menu.
+                let cancelled =
+                    self.touch
+                        .before_key(&key_input, self.modifiers, TOUCH_LOST_SILENTLY);
+                if dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event)) {
+                    return;
+                }
                 let Some((key_event, text)) = input::keyboard_events(
                     key_input,
                     self.modifiers,
@@ -1388,14 +1396,15 @@ mod tests {
         assert_eq!(run_refusal(false, true), Some(ANDROID_NEEDS_APP));
     }
 
-    /// Khoá lời hứa "desktop không đổi": ba công tắc của đường di động phải tắt ngoài Android và iOS.
+    /// Khoá lời hứa "desktop không đổi": công tắc của đường di động phải tắt ngoài Android và iOS. Riêng chạm thành con trỏ
+    /// cũng bật trên Windows (issue #242).
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn the_desktop_keeps_the_mobile_switches_off() {
         // So cả mảng để thông báo lỗi chỉ ra công tắc nào bật (và tránh lint `assertions_on_constants`).
         assert_eq!(
             [TOUCH_IS_POINTER, MOBILE, SUSPEND_DROPS_SURFACE],
-            [false, false, false]
+            [cfg!(windows), false, false]
         );
     }
 

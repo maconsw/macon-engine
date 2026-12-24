@@ -28,8 +28,8 @@ dưới đây đọc từ mã winit 0.30.13, android-activity 0.6.1, wgpu 31.0.1
 | Cửa sổ không xin cỡ (iOS mở cửa sổ đúng cỡ được xin, nhỏ hơn màn hình) | `initial_size` | test host |
 | iOS: cỡ vẽ là cả cửa sổ, không phải vùng an toàn, để khớp với `Resized`, bề mặt và toạ độ chạm | `FrameWindow::inner_size` | đọc mã, chưa kiểm |
 
-Desktop không đổi hành vi: winit không phát `suspended` ở đó, và cảm ứng, cỡ cửa sổ, việc thả bề mặt đều nằm sau `cfg!` di động. Cảm ứng
-trên Windows vẫn chưa được hỗ trợ (issue #242).
+Desktop không đổi hành vi: winit không phát `suspended` ở đó, và cảm ứng, cỡ cửa sổ, việc thả bề mặt đều nằm sau `cfg!` di động. Từ
+issue #242, chạm thành con trỏ cũng bật trên Windows (`changes/ISSUE-242.md`).
 
 ## 2. Quyết định đã chọn
 

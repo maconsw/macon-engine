@@ -71,7 +71,11 @@ pub(crate) fn choose_samples<Q: Quota>(
     live: u64,
     attachments: &[TargetDesc],
 ) -> SampleChoice {
-    branch(acct, book, pins, outside, live, attachments).unwrap_or(SampleChoice::Single)
+    debug_assert!(
+        attachments.is_sorted_by(|a, b| a.size < b.size),
+        "mỗi cỡ một mô tả, tăng dần: {attachments:?}"
+    );
+    room_for(acct, book, pins, outside, live, attachments).unwrap_or(SampleChoice::Single)
 }
 
 /// Các phần tử khác nhau của `items`, tăng dần: `O(n log n)` phép so, không so từng đôi (3.5: số viewport của một khung
@@ -82,22 +86,19 @@ pub(super) fn distinct<T: Ord>(mut items: Vec<T>) -> Vec<T> {
     items
 }
 
-/// [`choose_samples`], với `None` là tràn số hoặc không vừa nhánh nào (N4).
-fn branch<Q: Quota>(
+/// Nhánh N1–N3 đầu tiên có chỗ cho mọi target của `targets` (khác nhau từng đôi, mỗi mô tả một ô); `None` là tràn số hoặc
+/// không vừa nhánh nào (N4). Tham số khác như [`choose_samples`]; ô 3D (`gpu/scene3d.rs`) cũng dùng hàm này.
+pub(super) fn room_for<Q: Quota>(
     acct: &Accounting,
     book: &PoolBook<Q>,
     pins: &FramePins,
     outside: u64,
     live: u64,
-    attachments: &[TargetDesc],
+    targets: &[TargetDesc],
 ) -> Option<SampleChoice> {
-    debug_assert!(
-        attachments.is_sorted_by(|a, b| a.size < b.size),
-        "mỗi cỡ một mô tả, tăng dần: {attachments:?}"
-    );
-    // `mới`: attachment chưa có ô rảnh cùng khoá; `đủ`: mọi cỡ (sau khi thả ô rảnh thì phải tạo lại hết).
+    // `mới`: target chưa có ô rảnh cùng khoá; `đủ`: mọi target (sau khi thả ô rảnh thì phải tạo lại hết).
     let (mut missing, mut all) = (0_u64, 0_u64);
-    for desc in attachments {
+    for desc in targets {
         let bytes = desc.checked_bytes()?;
         all = all.checked_add(bytes)?;
         if !book.has_idle(desc) {
