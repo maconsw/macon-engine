@@ -724,7 +724,7 @@ impl OffscreenRenderer {
 
     /// Vật canh của device (chỉ test): chết khi device của wgpu-core đã bị huỷ. Callback mất device không dùng được cho việc
     /// này: wgpu nhả nó ngay khi device mất (ADR 0014 9.13.6). Lỗi không vào scope nào vẫn làm test đỏ, như mặc định của wgpu.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn device_canary(&self) -> std::sync::Weak<()> {
         let held = std::sync::Arc::new(());
         let canary = std::sync::Arc::downgrade(&held);
@@ -739,7 +739,7 @@ impl OffscreenRenderer {
     }
 
     /// Một bản sao của device, để dựng một chỗ rò (chỉ test).
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn leaked_device(&self) -> Box<dyn std::any::Any> {
         Box::new(self.gpu.core.device.clone())
     }
