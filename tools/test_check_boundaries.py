@@ -467,6 +467,88 @@ class PublicApiLeaks(unittest.TestCase):
         files = {"api.rs": "#[cfg(test)]\nmod tests;", "api/tests.rs": "use glam::*;"}
         self.assertEqual(self.check(files), [])
 
+    # Issue #382, lỗ 1: `;` trong `[T; N]` hay `{` trong `<{ N }>` cắt chữ ký giữa chừng.
+    def test_semicolon_or_brace_inside_signature_does_not_cut_it(self):
+        for text in (
+            "pub fn f(a: [u8; 4], m: CRATE::TYPE) {}",
+            "pub fn f(a: [[f32; 4]; 4]) -> CRATE::TYPE { todo!() }",
+            "pub fn f(a: W<{ 1 + 1 }>, m: CRATE::TYPE) {}",
+            "pub struct S<const N: usize> where [u8; N]: X { pub m: CRATE::TYPE }",
+            "pub trait T: Into<[u8; 4]> { fn f(&self, m: CRATE::TYPE); }",
+            "pub trait T { fn f(&self, a: [u8; 4], m: CRATE::TYPE); }",
+        ):
+            self.assert_rejected(text)
+
+    def test_signature_still_ends_at_its_own_semicolon(self):
+        text = "pub const A: bool = 1 < 2;\nfn g(m: glam::Mat4) {}\npub type B = [u8; 4];\nfn h(d: wgpu::Device) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    # Issue #382, lỗ 2: bí danh hay `type` khai ở tệp khác.
+    def test_alias_or_type_declared_in_another_file(self):
+        for decl, use in (
+            ("pub type M = CRATE::TYPE;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub type M = CRATE::TYPE;", "pub fn f(m: crate::other::M) {}"),
+            ("use CRATE::TYPE;\npub type M = Vec<TYPE>;", "use super::other::M;\npub struct S { pub m: M }"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::M;\npub fn f(m: M) {}"),
+            ("pub use CRATE as g;", "use crate::other::g;\npub fn f(m: g::TYPE) {}"),
+            ("pub use CRATE as g;", "use crate::other as o;\npub fn f(m: o::g::TYPE) {}"),
+            ("pub use CRATE::TYPE as M;", "use crate::other::*;\npub fn f(m: M) {}"),
+            ("pub type A = CRATE::TYPE;\npub type M = A;", "pub type N = crate::other::M;"),
+        ):
+            src = lambda t: t.replace("CRATE", "glam").replace("TYPE", "Mat4")
+            errs = self.check({"lib.rs": self.LIB + "mod other;\n", "other.rs": src(decl), "api.rs": src(use)})
+            self.assertEqual(len(errs), 1, (decl, use, errs))
+            self.assertIn("api.rs", errs[0])
+
+    def test_pub_use_of_an_alias_from_another_file(self):
+        files = {"lib.rs": self.LIB + "mod other;\n", "other.rs": "pub use glam::Mat4 as M;", "api.rs": "pub use crate::other::M;"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("api.rs:1", errs[0])
+
+    def test_private_type_alias_in_the_same_file(self):
+        self.assert_rejected("type M = CRATE::TYPE;\npub fn f(m: M) {}")
+
+    def test_same_name_elsewhere_is_not_a_leak(self):
+        files = {
+            "lib.rs": self.LIB + "mod other;\nmod own;\n",
+            "other.rs": "pub type M = glam::Mat4;\npub use wgpu::Device;",
+            "own.rs": "pub struct M;\npub struct Device;",
+            "api.rs": "use crate::own::{Device, M};\nuse crate::other::*;\npub fn f(m: M, d: Device) {}",
+        }
+        self.assertEqual(self.check(files), [])
+
+    def test_associated_type_in_impl_does_not_taint_the_name(self):
+        text = "pub struct W;\nimpl std::ops::Deref for W {\n    type Target = glam::Mat4;\n}\npub struct Target;\npub fn f(t: Target) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
+    # Issue #382, lỗ 3: `pub use h::*` từ module riêng tư.
+    def test_glob_reexport_of_private_module(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        for files in (
+            {"h.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub struct S { pub m: glam::Mat4 }"},
+            {"h.rs": "pub use glam::Mat4;"},
+            {"h.rs": "mod inner;\npub use inner::*;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "mod inner;\npub use inner::f;", "h/inner.rs": "pub fn f(m: glam::Mat4) {}"},
+            {"h.rs": "pub mod sub;", "h/sub.rs": "pub fn f(m: glam::Mat4) {}"},
+        ):
+            errs = self.check({"lib.rs": lib, "api.rs": "", **files})
+            self.assertEqual(len(errs), 1, (files, errs))
+
+    def test_glob_reexport_in_a_public_module_or_of_an_inline_module(self):
+        files = {"lib.rs": self.LIB + "mod h;\n", "api.rs": "pub use crate::h::*;", "h.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(len(self.check(files)), 1)
+        lib = "mod h {\n    pub fn f(m: glam::Mat4) {}\n}\npub use h::*;\n"
+        errs = self.check({"lib.rs": lib})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_clean_or_non_public_glob_is_allowed(self):
+        lib = "pub mod api;\nmod h;\npub use h::*;\n"
+        h = "pub fn f(m: u8) {}\npub(crate) fn g(m: glam::Mat4) {}\nmod inner;\npub(crate) use inner::*;"
+        files = {"lib.rs": lib, "api.rs": "", "h.rs": h, "h/inner.rs": "pub fn f(m: glam::Mat4) {}"}
+        self.assertEqual(self.check(files), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):
