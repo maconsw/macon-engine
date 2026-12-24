@@ -91,10 +91,81 @@ pub(crate) fn map_key_event(
         key: map_key(logical_key),
         physical: map_physical(physical_key),
         state: map_state(state),
-        repeat,
+        // Lần nhả không bao giờ là lặp. winit 0.30 trên Windows tính cờ bằng XOR hai bit của
+        // `lParam` cả cho `WM_KEYUP`, nên có lần nhả tới với `repeat = true` (issue #346).
+        repeat: repeat && state == ElementState::Pressed,
         modifiers,
         // `keyboard_events` đặt chữ (sau `TextDedup`); riêng hàm này không biết lần gõ có chữ không.
         text: None,
+    }
+}
+
+/// Các trường của một `WindowEvent::KeyboardInput` mà engine dùng (`KeyEvent` không dựng được ngoài winit).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KeyInput<'a> {
+    pub(crate) state: ElementState,
+    pub(crate) logical_key: &'a WinitKey,
+    pub(crate) physical_key: WinitPhysical,
+    pub(crate) text: Option<&'a str>,
+    pub(crate) repeat: bool,
+    pub(crate) is_synthetic: bool,
+}
+
+/// Các phím người dùng đã nhấn ở cửa sổ khác và còn giữ lúc cửa sổ nhận focus. winit báo chúng bằng một lần
+/// NHẤN giả (Windows, X11); chúng không phải phím hay chữ gửi cho app, nên lần nhấn giả và mọi lần lặp thật
+/// sau đó bị bỏ tới khi phím được nhả. Lần nhả (kể cả nhả giả lúc mất focus) luôn được phát, nếu không phím
+/// nhấn trong app sẽ kẹt. Modifier không phụ thuộc vào đây: nó đến từ `ModifiersChanged`.
+///
+/// Phím được so theo phím vật lý. Trên Windows, winit 0.30 báo giả Enter bàn số và cụm mũi tên/Home/End/
+/// PageUp/PageDown/Insert/Delete bằng phím vật lý khác (Enter chính, phím bàn số), nên lần lặp thật của các
+/// phím này không khớp và vẫn được phát.
+#[derive(Debug)]
+pub(crate) struct HeldKeys {
+    keys: Vec<WinitPhysical>,
+    /// Lần lặp thật đầu tiên của phím giữ từ trước có mang `repeat = true` không. Windows có, nên ở đó lần
+    /// nhấn `repeat = false` chắc chắn là lần nhấn mới. X11 thì không (winit 0.30, `xinput2` đặt lại
+    /// `held_key_press` lúc mất focus), nên ở đó mọi lần nhấn trước lần nhả đều coi là lặp.
+    first_repeat_is_flagged: bool,
+}
+
+impl HeldKeys {
+    pub(crate) fn new(first_repeat_is_flagged: bool) -> Self {
+        Self {
+            keys: Vec::new(),
+            first_repeat_is_flagged,
+        }
+    }
+
+    /// Theo cách nền tảng đang chạy báo lần lặp đầu tiên.
+    pub(crate) fn for_platform() -> Self {
+        Self::new(cfg!(windows))
+    }
+
+    /// Ghi nhận `input`; `true` nếu nó thuộc phím giữ từ trước nên không được phát.
+    fn swallows(&mut self, input: &KeyInput<'_>) -> bool {
+        let key = input.physical_key;
+        let held = self.keys.contains(&key);
+        match input.state {
+            ElementState::Pressed if input.is_synthetic => {
+                if !held {
+                    self.keys.push(key);
+                }
+                true
+            }
+            ElementState::Pressed if held && (input.repeat || !self.first_repeat_is_flagged) => {
+                true
+            }
+            // Lần nhả, hoặc lần nhấn mới thật: phím không còn là phím giữ từ trước.
+            _ => {
+                self.keys.retain(|held| *held != key);
+                false
+            }
+        }
+    }
+
+    /// Quên mọi phím: cửa sổ mất focus, hoặc IME đang nhận phím nên lần nhả có thể không tới.
+    pub(crate) fn clear(&mut self) {
+        self.keys.clear();
     }
 }
 
@@ -102,16 +173,25 @@ pub(crate) fn map_key_event(
 /// `Key`, rồi `TextInput` nếu lần gõ sinh văn bản chưa trùng với IME. `Key::text` là đúng chuỗi của
 /// `TextInput` đó (sau `TextDedup`), `None` nếu không có: đó là nguồn của `TextInput` mà app đọc.
 /// Nhánh `KeyboardInput` của `Runner::window_event` chỉ chuyển các trường vào đây, nên test hàm này
-/// phủ cả việc phím vật lý đi thẳng từ winit (không đoán lại từ phím logic).
+/// phủ cả việc phím vật lý đi thẳng từ winit (không đoán lại từ phím logic). `None`: phím giữ từ trước khi
+/// cửa sổ nhận focus, không phát gì (xem [`HeldKeys`]).
 pub(crate) fn keyboard_events(
-    state: ElementState,
-    logical_key: &WinitKey,
-    physical_key: WinitPhysical,
-    text: Option<&str>,
-    repeat: bool,
+    input: KeyInput<'_>,
     modifiers: Modifiers,
     dedup: &mut TextDedup,
-) -> (PlatformEvent, Option<PlatformEvent>) {
+    held: &mut HeldKeys,
+) -> Option<(PlatformEvent, Option<PlatformEvent>)> {
+    if held.swallows(&input) {
+        return None;
+    }
+    let KeyInput {
+        state,
+        logical_key,
+        physical_key,
+        text,
+        repeat,
+        is_synthetic: _,
+    } = input;
     let mapped = map_state(state);
     let text = (mapped == ButtonState::Pressed)
         .then(|| key_text(text, modifiers))
@@ -121,13 +201,13 @@ pub(crate) fn keyboard_events(
         dedup.key_released();
     }
     let key = map_key_event(state, logical_key, physical_key, repeat, modifiers);
-    match text {
+    Some(match text {
         Some(text) => (
             key.with_text(text.clone()),
             Some(PlatformEvent::TextInput(text)),
         ),
         None => (key, None),
-    }
+    })
 }
 
 pub(crate) fn map_key(key: &WinitKey) -> Key {
@@ -430,6 +510,8 @@ pub(crate) fn map_cursor(icon: CursorIcon) -> WinitCursor {
         CursorIcon::Default => WinitCursor::Default,
         CursorIcon::Pointer => WinitCursor::Pointer,
         CursorIcon::Text => WinitCursor::Text,
+        CursorIcon::ColResize => WinitCursor::ColResize,
+        CursorIcon::RowResize => WinitCursor::RowResize,
     }
 }
 
@@ -500,6 +582,118 @@ mod tests {
                 logo: false
             }
         );
+    }
+
+    /// Một `KeyboardInput` qua `keyboard_events`; trả tên các sự kiện app nhận.
+    fn typed(
+        held: &mut HeldKeys,
+        code: KeyCode,
+        state: ElementState,
+        repeat: bool,
+        is_synthetic: bool,
+    ) -> &'static str {
+        let input = KeyInput {
+            state,
+            logical_key: &WinitKey::Character("a".into()),
+            physical_key: WinitPhysical::Code(code),
+            text: (state == ElementState::Pressed).then_some("a"),
+            repeat,
+            is_synthetic,
+        };
+        let mut dedup = TextDedup::default();
+        match keyboard_events(input, Modifiers::default(), &mut dedup, held) {
+            None => "không",
+            Some((_, None)) => "Key",
+            Some((_, Some(_))) => "Key+Text",
+        }
+    }
+
+    const DOWN: ElementState = ElementState::Pressed;
+    const UP: ElementState = ElementState::Released;
+
+    #[test]
+    fn a_release_is_never_a_repeat() {
+        // winit 0.30 trên Windows tính `repeat` từ hai bit của `lParam`, cả cho `WM_KEYUP` (issue #346).
+        let input = KeyInput {
+            state: UP,
+            logical_key: &WinitKey::Character("a".into()),
+            physical_key: WinitPhysical::Code(KeyCode::KeyA),
+            text: None,
+            repeat: true,
+            is_synthetic: false,
+        };
+        let mut dedup = TextDedup::default();
+        let mut held = HeldKeys::new(true);
+        let (event, text) =
+            keyboard_events(input, Modifiers::default(), &mut dedup, &mut held).expect("lần nhả");
+        assert!(
+            matches!(
+                event,
+                PlatformEvent::Key {
+                    state: ButtonState::Released,
+                    repeat: false,
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+        assert_eq!(text, None);
+    }
+
+    #[test]
+    fn only_the_synthetic_press_is_dropped() {
+        for flagged in [true, false] {
+            let mut held = HeldKeys::new(flagged);
+            let a = KeyCode::KeyA;
+            assert_eq!(typed(&mut held, a, DOWN, false, false), "Key+Text");
+            assert_eq!(typed(&mut held, a, DOWN, true, false), "Key+Text");
+            assert_eq!(
+                typed(&mut held, a, UP, false, true),
+                "Key",
+                "bỏ lần nhả giả thì phím kẹt sau khi mất focus"
+            );
+            assert_eq!(
+                typed(&mut held, a, DOWN, false, true),
+                "không",
+                "phím giữ từ cửa sổ khác không phải phím của app"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_held_before_focus_types_nothing_until_it_is_released() {
+        // X11 (`flagged = false`): lần lặp thật đầu tiên mang `repeat = false` (issue #245).
+        for flagged in [true, false] {
+            let mut held = HeldKeys::new(flagged);
+            let a = KeyCode::KeyA;
+            assert_eq!(typed(&mut held, a, DOWN, false, true), "không");
+            assert_eq!(
+                typed(&mut held, a, DOWN, flagged, false),
+                "không",
+                "lần lặp thật đầu tiên, flagged = {flagged}"
+            );
+            assert_eq!(typed(&mut held, a, DOWN, true, false), "không");
+            // Phím khác vẫn gõ được trong lúc đó.
+            assert_eq!(
+                typed(&mut held, KeyCode::KeyB, DOWN, false, false),
+                "Key+Text"
+            );
+            assert_eq!(typed(&mut held, a, DOWN, true, false), "không");
+            assert_eq!(typed(&mut held, a, UP, false, false), "Key");
+            assert_eq!(typed(&mut held, a, DOWN, false, false), "Key+Text");
+            assert_eq!(typed(&mut held, a, DOWN, true, false), "Key+Text");
+        }
+    }
+
+    #[test]
+    fn an_unflagged_press_is_a_new_press_where_repeats_are_always_flagged() {
+        // Windows: lần nhả có thể không khớp phím vật lý của lần nhấn giả (Enter bàn số, cụm mũi tên/Home/End/
+        // PageUp/PageDown/Insert/Delete), nên phím còn ghi là giữ. Lần nhấn mới (`repeat = false`) vẫn phải tới app, và các lần lặp của nó cũng vậy.
+        let mut held = HeldKeys::new(true);
+        let enter = KeyCode::Enter;
+        assert_eq!(typed(&mut held, enter, DOWN, false, true), "không");
+        assert_eq!(typed(&mut held, enter, DOWN, false, false), "Key+Text");
+        assert_eq!(typed(&mut held, enter, DOWN, true, false), "Key+Text");
     }
 
     #[test]
@@ -1000,7 +1194,14 @@ mod tests {
 
     #[test]
     fn cursor_maps() {
-        assert_eq!(map_cursor(CursorIcon::Text), WinitCursor::Text);
-        assert_eq!(map_cursor(CursorIcon::Default), WinitCursor::Default);
+        for (icon, expected) in [
+            (CursorIcon::Default, WinitCursor::Default),
+            (CursorIcon::Pointer, WinitCursor::Pointer),
+            (CursorIcon::Text, WinitCursor::Text),
+            (CursorIcon::ColResize, WinitCursor::ColResize),
+            (CursorIcon::RowResize, WinitCursor::RowResize),
+        ] {
+            assert_eq!(map_cursor(icon), expected, "{icon:?}");
+        }
     }
 }

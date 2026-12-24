@@ -157,6 +157,11 @@ pub struct Diagnostics {
     /// khung tiếp (có giới hạn) để vẽ nó; không phải lỗi, không cộng `over_budget`. Chỉ cửa sổ và headless
     /// đặt công tối đa mỗi khung; `OffscreenRenderer::render` không hoãn path nên luôn 0 ở đó.
     pub paths_deferred: u64,
+    /// Ảnh (`Primitive::Image`) nhìn thấy được mà không vẽ, mỗi lần vẽ đếm một: texture đã huỷ, của bộ vẽ khác hay
+    /// `Failed`, vùng nguồn rỗng sau khi kẹp vào texture (ba ca này không phải lỗi, offscreen vẫn `Ok`), hoặc thiếu
+    /// ngân sách (cộng `over_budget`, offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng, opacity 0, ngoài clip hay
+    /// ngoài đích) thì KHÔNG đếm.
+    pub images_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -185,8 +190,17 @@ pub struct ResourceStats {
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
     /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4`/`Msaa::Auto` + render target bền vững `R` nếu
-    /// đang giữ).
+    /// đang giữ + texture của ứng dụng). Gồm cả `texture_bytes` và `pending_release_bytes`.
     pub gpu_bytes_held: u64,
+    /// **Experimental.** Số texture của ứng dụng chưa huỷ, kể cả texture `Pending` và `Failed`.
+    pub textures: u64,
+    /// **Experimental.** Byte GPU của các texture đếm ở `textures`. Không gồm texture đã huỷ (xem
+    /// `pending_release_bytes`). Đã gồm trong `gpu_bytes_held`.
+    pub texture_bytes: u64,
+    /// **Experimental.** Byte của tài nguyên đã huỷ mà engine chưa trả về ngân sách: GPU chưa xong, hoặc đã xong nhưng engine
+    /// chưa xử lý (việc đó xảy ra ở một lần vẽ sau; đọc số liệu không làm số này đổi). Hiện chỉ gồm texture của ứng
+    /// dụng. Không chồng với `texture_bytes`; đã gồm trong `gpu_bytes_held`.
+    pub pending_release_bytes: u64,
     /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong
     /// `gpu_bytes_held`. `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (ADR 0017 QĐ-9).
     pub scene_target_bytes: u64,
@@ -198,6 +212,83 @@ pub struct ResourceStats {
     pub scene_copies: u64,
     /// Tổng số lần vẽ đi đường thẳng vì không cấp được `R` (`DirectReason::NoBudget`) từ đầu.
     pub direct_no_budget_frames: u64,
+}
+
+impl ResourceStats {
+    /// Số liệu của bộ vẽ này nối tiếp bộ vẽ trước ở cùng cửa sổ: bộ đếm cộng thêm `earlier`, để ứng dụng lấy hiệu số không
+    /// bị âm khi GPU được tạo lại; số đang giữ là của riêng bộ vẽ này.
+    pub(crate) fn continuing(self, earlier: &Self) -> Self {
+        // Liệt kê đủ trường, không `..`: thêm trường mà quên quyết định nó cộng dồn hay không thì không biên dịch.
+        let Self {
+            glyph_cache_entries: _,
+            viewport_textures: _,
+            viewport_textures_created,
+            buffers_created,
+            diagnostics,
+            gpu_bytes_held: _,
+            textures: _,
+            texture_bytes: _,
+            pending_release_bytes: _,
+            scene_target_bytes: _,
+            scene_targets_created,
+            scene_seeds,
+            scene_copies,
+            direct_no_budget_frames,
+        } = *earlier;
+        Self {
+            viewport_textures_created: self.viewport_textures_created + viewport_textures_created,
+            buffers_created: self.buffers_created + buffers_created,
+            diagnostics: self.diagnostics.continuing(&diagnostics),
+            scene_targets_created: self.scene_targets_created + scene_targets_created,
+            scene_seeds: self.scene_seeds + scene_seeds,
+            scene_copies: self.scene_copies + scene_copies,
+            direct_no_budget_frames: self.direct_no_budget_frames + direct_no_budget_frames,
+            ..self
+        }
+    }
+}
+
+impl Diagnostics {
+    /// Như [`ResourceStats::continuing`]; mọi trường ở đây đều là bộ đếm.
+    fn continuing(self, earlier: &Self) -> Self {
+        let Self {
+            glyphs_dropped,
+            texts_skipped,
+            glyphs_unsupported,
+            viewports_skipped,
+            rects_dropped,
+            over_budget,
+            nested_too_deep,
+            effects_skipped,
+            effects_degraded,
+            paths_dropped,
+            paths_deferred,
+            images_skipped,
+        } = *earlier;
+        Self {
+            glyphs_dropped: self.glyphs_dropped + glyphs_dropped,
+            texts_skipped: self.texts_skipped + texts_skipped,
+            glyphs_unsupported: self.glyphs_unsupported + glyphs_unsupported,
+            viewports_skipped: self.viewports_skipped + viewports_skipped,
+            rects_dropped: self.rects_dropped + rects_dropped,
+            over_budget: self.over_budget + over_budget,
+            nested_too_deep: self.nested_too_deep + nested_too_deep,
+            effects_skipped: self.effects_skipped + effects_skipped,
+            effects_degraded: self.effects_degraded + effects_degraded,
+            paths_dropped: self.paths_dropped + paths_dropped,
+            paths_deferred: self.paths_deferred + paths_deferred,
+            images_skipped: self.images_skipped + images_skipped,
+        }
+    }
+}
+
+/// Phần của một bộ vẽ được chép sang bộ vẽ thay nó khi GPU mất. Mọi thứ khác dựng lại từ đầu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Handover {
+    /// Ngân sách ứng dụng đã đặt.
+    pub(crate) budget: ResourceBudget,
+    /// Số liệu lúc thả; chỉ các bộ đếm được dùng tiếp ([`ResourceStats::continuing`]).
+    pub(crate) counters: ResourceStats,
 }
 
 /// ƯỚC TÍNH byte của texture surface: `width × height × bytes_per_pixel × images`, với `images` =
@@ -214,31 +305,60 @@ pub(crate) fn surface_bytes_estimate(
         .checked_mul(u64::from(images))
 }
 
-/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, engine không tạo lại) và số lỗi
+/// Phần của [`GpuHealth`] sau khoá.
+#[derive(Default)]
+struct Loss {
+    /// Lý do mất device.
+    reason: Option<String>,
+    /// Lời báo chưa dùng ([`GpuHealth::on_lost`]).
+    notify: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, `platform::gpu_slot` thay bộ vẽ) và số lỗi
 /// không bị scope bắt (lưới an toàn bất đồng bộ; không biết thuộc khung nào). Chia sẻ qua `Arc` với các
 /// callback của wgpu (chạy ở luồng khác).
 ///
 /// Mất device có hai trường: cờ nguyên tử `is_lost` (đọc mỗi khung, một lần đọc `Acquire`, không khoá, không cấp
 /// phát) và lý do (sau `Mutex`, chỉ đọc khi cờ đã bật). Cờ bật SAU khi lý do đã ghi (`Release`), nên thấy cờ là
 /// thấy lý do.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct GpuHealth {
-    lost: std::sync::Mutex<Option<String>>,
+    lost: std::sync::Mutex<Loss>,
     is_lost: std::sync::atomic::AtomicBool,
     uncaptured: std::sync::atomic::AtomicU64,
 }
 
 impl GpuHealth {
-    /// Ghi nhận mất device; lần đầu thắng (lý do gốc).
-    pub(crate) fn record_lost(&self, message: &str) {
-        let mut lost = self
-            .lost
+    fn loss(&self) -> std::sync::MutexGuard<'_, Loss> {
+        self.lost
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        lost.get_or_insert_with(|| message.to_owned());
-        drop(lost);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ghi nhận mất device; lần đầu thắng (lý do gốc) và chạy lời báo của `on_lost`.
+    pub(crate) fn record_lost(&self, message: &str) {
+        let mut loss = self.loss();
+        loss.reason.get_or_insert_with(|| message.to_owned());
+        let notify = loss.notify.take();
+        // Bật cờ khi còn giữ khoá: `on_lost` thấy lý do thì bên được báo cũng thấy cờ.
         self.is_lost
             .store(true, std::sync::atomic::Ordering::Release);
+        drop(loss);
+        if let Some(notify) = notify {
+            notify();
+        }
+    }
+
+    /// Đăng ký `notify`: chạy đúng một lần khi device mất, trên luồng ghi nhận nó; device đã mất thì chạy ngay. Chỉ giữ
+    /// lời báo đăng ký sau cùng.
+    pub(crate) fn on_lost(&self, notify: impl FnOnce() + Send + 'static) {
+        let mut loss = self.loss();
+        if loss.reason.is_none() {
+            loss.notify = Some(Box::new(notify));
+            return;
+        }
+        drop(loss);
+        notify();
     }
 
     /// Device đã mất chưa: một lần đọc nguyên tử, không khoá, không cấp phát (gọi được mỗi khung).
@@ -251,10 +371,7 @@ impl GpuHealth {
         if !self.is_lost() {
             return None;
         }
-        self.lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.loss().reason.clone()
     }
 
     /// Đếm một lỗi lọt ra ngoài mọi error scope và ghi ra stderr.
@@ -545,6 +662,54 @@ mod tests {
         assert_eq!(a.diagnostics.over_budget, 3);
     }
 
+    /// Mọi trường mang giá trị khác nhau, để trường nào chép nhầm cũng lộ.
+    #[test]
+    fn counters_continue_and_held_amounts_do_not() {
+        let stats = |k: u64| ResourceStats {
+            glyph_cache_entries: k as usize,
+            viewport_textures: 2 * k as usize,
+            viewport_textures_created: 3 * k,
+            buffers_created: 4 * k,
+            diagnostics: Diagnostics {
+                glyphs_dropped: 5 * k,
+                texts_skipped: 6 * k,
+                glyphs_unsupported: 7 * k,
+                viewports_skipped: 8 * k,
+                rects_dropped: 9 * k,
+                over_budget: 10 * k,
+                nested_too_deep: 11 * k,
+                effects_skipped: 12 * k,
+                effects_degraded: 13 * k,
+                paths_dropped: 14 * k,
+                paths_deferred: 15 * k,
+                images_skipped: 22 * k,
+            },
+            gpu_bytes_held: 16 * k,
+            scene_target_bytes: 17 * k,
+            scene_targets_created: 18 * k,
+            scene_seeds: 19 * k,
+            scene_copies: 20 * k,
+            direct_no_budget_frames: 21 * k,
+            textures: 23 * k,
+            texture_bytes: 24 * k,
+            pending_release_bytes: 25 * k,
+        };
+        let now = stats(1);
+        assert_eq!(
+            now.continuing(&stats(100)),
+            ResourceStats {
+                glyph_cache_entries: now.glyph_cache_entries,
+                viewport_textures: now.viewport_textures,
+                gpu_bytes_held: now.gpu_bytes_held,
+                textures: now.textures,
+                texture_bytes: now.texture_bytes,
+                pending_release_bytes: now.pending_release_bytes,
+                scene_target_bytes: now.scene_target_bytes,
+                ..stats(101)
+            }
+        );
+    }
+
     #[test]
     fn surface_estimate_is_width_height_bpp_times_images() {
         assert_eq!(
@@ -574,6 +739,28 @@ mod tests {
         // Cùng truy vấn với `gpu_held` đã gồm surface do Gpu cộng vào; ở đây kiểm Accounting giữ giá trị.
         assert_eq!(a.surface_bytes, 400);
         assert_eq!(a.headroom_split(400, 0), (600, 1000));
+    }
+
+    /// W-10: lời báo mất device chạy đúng một lần, kể cả khi device mất trước lúc đăng ký.
+    #[test]
+    fn losing_the_device_notifies_once_whatever_the_order() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        for lost_first in [false, true] {
+            let h = GpuHealth::default();
+            let calls = Arc::new(AtomicU32::new(0));
+            let counter = Arc::clone(&calls);
+            if lost_first {
+                h.record_lost("driver reset");
+            }
+            h.on_lost(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            });
+            assert_eq!(calls.load(Ordering::Relaxed), u32::from(lost_first));
+            h.record_lost("driver reset");
+            h.record_lost("second");
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "lost_first={lost_first}");
+        }
     }
 
     #[test]

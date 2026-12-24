@@ -8,24 +8,30 @@
 //! Cần bơm input vào app (phím, chuột, văn bản) thì dựng [`InputScript`] và chạy bằng
 //! [`HeadlessRunner`]; [`run`] giữ nguyên cho trường hợp không có kịch bản.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod resource_tests;
+mod resources;
+
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use self::resources::{HeadlessResources, scripted_loss};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::graphics::msaa::Msaa;
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
-use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{
     ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup, key_text_allowed,
 };
 use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
+use crate::runtime::resources::TextureTurns;
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, ManualClock, SystemClock};
@@ -68,7 +74,7 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`/`TextureStatus`
     /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
@@ -402,6 +408,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
         | PlatformEvent::FocusChanged(_)
+        | PlatformEvent::MaximizedChanged(_)
         // Không có cửa sổ nên không có nguồn áp lực: kịch bản đưa vào, driver áp mức vào sổ trước.
         | PlatformEvent::MemoryPressure(_) => None,
         PlatformEvent::RedrawRequested => Some("RedrawRequested"),
@@ -409,6 +416,9 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         PlatformEvent::Timer(_) => Some("Timer"),
         PlatformEvent::Frame(_) => Some("Frame"),
         PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
+        PlatformEvent::TextureStatus { .. } => Some("TextureStatus"),
+        PlatformEvent::GpuRestored => Some("GpuRestored"),
+        PlatformEvent::GpuUnavailable(_) => Some("GpuUnavailable"),
     }
 }
 
@@ -468,13 +478,14 @@ impl InputScript {
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer`, `Frame` và `ClipboardText`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// `Timer`, `Frame`, `ClipboardText`, `TextureStatus`, `GpuRestored` và `GpuUnavailable` (giả lập mất GPU:
+    /// [`with_gpu_loss`](Self::with_gpu_loss)); các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
     /// trả lỗi này với `Key` có `text` mà bộ lọc chữ của đường cửa sổ không bao giờ cho qua (cùng
     /// một hàm cho hai đường): `text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển, hay phím tắt (Ctrl
-    /// không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được) (xem [`PlatformEvent::with_text`]).
+    /// không kèm Alt, Alt không kèm Ctrl trừ trên macOS, hoặc Logo; Ctrl+Alt là AltGr nên được) (xem [`PlatformEvent::with_text`]).
     /// Quy tắc nối nhiều sự kiện (`TextInput` theo sau `Key` có `text`, commit bị khử trùng) không
     /// kiểm ở đây vì sự kiện có thể được thêm theo bất kỳ thứ tự nào; [`HeadlessRunner::run`] kiểm
     /// cả kịch bản (mục "Văn bản" ở [`InputScript`]).
@@ -512,7 +523,7 @@ impl InputScript {
             // Không đưa chuỗi vào lỗi (có thể lớn); trạng thái và phím bổ trợ là đủ để tìm.
             return Err(Error::InvalidEvent(format!(
                 "Key text is only set on a press, non-empty, without control characters and \
-                 not on a shortcut (Ctrl without Alt, or Logo) (got a {state:?} key with \
+                 not on a shortcut (Ctrl without Alt, Alt without Ctrl except on macOS, or Logo) (got a {state:?} key with \
                  {modifiers:?} and a {}-byte text)",
                 text.len()
             )));
@@ -699,6 +710,54 @@ impl InputScript {
         Ok(self)
     }
 
+    /// **Experimental.** GPU mất tại mốc `at` rồi có lại ngay: để kiểm ứng dụng nạp lại texture khi nhận
+    /// [`PlatformEvent::GpuRestored`]. API này có thể đổi hoặc bị bỏ.
+    ///
+    /// Ứng dụng nhận đúng chuỗi sự kiện của cửa sổ, trong cùng một bước:
+    ///
+    /// 1. `Frame(GpuError(Error::DeviceLost(..)))`. Từ đây các lời gọi texture trả [`Error::DeviceLost`].
+    /// 2. `TextureStatus` của các texture còn chờ kết quả.
+    /// 3. `GpuRestored`. Mọi tay cầm cũ là [`Error::InvalidHandle`]; ngân sách và các bộ đếm cộng dồn giữ nguyên.
+    /// 4. Một `RedrawRequested`, sau các việc khác đã đến hạn.
+    ///
+    /// Ứng dụng gọi `exit` ở bước nào thì các bước sau không xảy ra. Trong kịch bản đây là một sự kiện; mỗi sự kiện ứng dụng nhận
+    /// vẫn tính vào [`HeadlessConfig::max_events`].
+    ///
+    /// Khác cửa sổ: phục hồi luôn được ở lần đầu, nên không có khoảng chờ giữa bước 2 và 3, không giới hạn số lần mất, và
+    /// `GpuUnavailable` không bao giờ tới. Không tạo lại được bộ vẽ thì [`HeadlessRunner::run`] trả lỗi đó. Ứng dụng chưa vẽ và chưa
+    /// tạo texture nào vẫn nhận các sự kiện trên mà không cần adapter. Đây là giả lập: driver và thiết bị thật không bị động tới, và
+    /// GPU mất thật trong headless vẫn làm `run` trả [`Error::DeviceLost`].
+    ///
+    /// Trả [`Error::Budget`] nếu kịch bản đã đủ [`MAX_SCRIPT_EVENTS`] sự kiện.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer;
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if event == PlatformEvent::GpuRestored {
+    ///             // Nạp lại texture ở đây.
+    ///             ctx.exit();
+    ///         }
+    ///     }
+    /// }
+    ///
+    /// let config = HeadlessConfig::new(Size::new(64.0, 48.0)).with_time(TimeMode::Virtual);
+    /// let script = InputScript::new().with_gpu_loss(Duration::from_millis(10)).unwrap();
+    /// // Nhánh `Err` (máy không có font hệ thống) vẫn hợp lệ ở đây.
+    /// let _ = HeadlessRunner::new(config).with_script(script).run(Viewer, |_image| {});
+    /// ```
+    pub fn with_gpu_loss(mut self, at: Duration) -> Result<Self, Error> {
+        // `push` từ chối mọi `Frame`, nên `Frame` trong kịch bản chỉ có thể là lần mất này (`Driver::step`).
+        let lost = PlatformEvent::Frame(FrameOutcome::GpuError(scripted_loss()));
+        self.insert(at, lost, false)?;
+        Ok(self)
+    }
+
     /// Kiểm các quy tắc văn bản (a), (b), (d) của mục "Văn bản" ở [`InputScript`] trên toàn kịch
     /// bản; (c) đã kiểm ở [`push`](Self::push). Không sửa kịch bản. Lỗi nêu vị trí sự kiện (đếm từ
     /// 0 theo thứ tự phát), không chứa văn bản.
@@ -834,7 +893,7 @@ impl InputScript {
 ///
 /// # Thứ tự phát
 ///
-/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, khung `RedrawRequested`) có một **mốc**
+/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, lượt phát texture, khung `RedrawRequested`) có một **mốc**
 /// và một **dấu tạo**. Mỗi bước, driver đọc lại đồng hồ và mọi nguồn rồi phát đúng MỘT việc: việc
 /// có cặp `(mốc, dấu tạo)` nhỏ nhất trong các việc có mốc `<= bây giờ` và `<= duration`. Thứ tự này
 /// giữ cả khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn
@@ -868,6 +927,11 @@ impl InputScript {
 ///   việc đang chờ: nó được phát ngay sau callback đã xin, trong cùng bước, trừ khi callback đó gọi
 ///   `exit`. Clipboard là bộ nhớ của lần chạy (bắt đầu rỗng), không chạm clipboard của hệ thống; luôn
 ///   coi là có focus, cổng cử chỉ vẫn áp (chỉ `Key`/`PointerButton` của kịch bản được đọc).
+///
+/// - Texture: callback để lại thao tác texture chưa báo thì hẹn một **lượt phát** `PlatformEvent::TextureStatus`, có mốc
+///   là lúc callback đó bắt đầu và dấu tạo là lúc nó trả về (trước khung mà chính nó xin). Mỗi sự kiện của lượt là một bước.
+///   Thao tác mà callback gửi trong lúc nhận sự kiện của lượt thuộc lượt sau, nên ứng dụng cập nhật texture ở mỗi sự kiện
+///   không chặn các việc cùng mốc khác. Không cần vẽ khung nào.
 ///
 /// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
 /// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
@@ -959,8 +1023,8 @@ impl HeadlessRunner {
 }
 
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
-/// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên) và đưa cho
-/// `on_frame`. App chỉ không bao giờ vẽ thì không cần adapter GPU.
+/// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên hoặc ở lần tạo texture đầu tiên) và đưa cho
+/// `on_frame`. App không bao giờ vẽ và không tạo texture thì không cần adapter GPU.
 ///
 /// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(
@@ -1057,13 +1121,18 @@ fn drive_with_clipboard(
         text,
         memory,
         clipboard,
-        renderer: None,
-        budget: None,
+        resources: HeadlessResources::new(
+            OffscreenConfig::new()
+                .with_prefer_software(config.prefer_software)
+                .with_msaa(config.msaa),
+        ),
         profiler: FrameProfiler::default(),
         state: LoopState::default(),
         timers: Timers::default(),
         frame: None,
         woken: None,
+        turn: None,
+        next_turn: None,
         created: 0,
         events: 0,
     };
@@ -1114,6 +1183,8 @@ enum Source {
     Script,
     Timer,
     Woken,
+    /// Một sự kiện của lượt phát texture.
+    Texture,
     Frame,
 }
 
@@ -1133,9 +1204,8 @@ struct Driver<'p, A, F, P, C> {
     memory: MemoryLedger,
     /// Clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng); không bao giờ chạm clipboard của hệ thống.
     clipboard: C,
-    renderer: Option<OffscreenRenderer>,
-    /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
-    budget: Option<ResourceBudget>,
+    /// Bộ vẽ (tạo lười), cấu hình và ngân sách của nó; `Context` mượn nó cho các lời gọi texture.
+    resources: HeadlessResources,
     /// Id khung và `FrameStats` (ADR 0017 QĐ-14.1): mỗi `RedrawRequested` là một lần thử, như cửa sổ.
     profiler: FrameProfiler,
     state: LoopState,
@@ -1144,7 +1214,11 @@ struct Driver<'p, A, F, P, C> {
     frame: Option<Pending>,
     /// `Woken` đang chờ (nhiều `Proxy::wake` gộp thành một).
     woken: Option<Pending>,
-    /// Số khung và `Woken` đã tạo: phần `local` của [`Stamp`].
+    /// Lượt phát texture đang chạy và mốc báo cáo của nó.
+    turn: Option<(Pending, u64)>,
+    /// Lượt phát kế tiếp: callback đầu tiên để lại việc sau lượt đang chạy tạo nó.
+    next_turn: Option<Pending>,
+    /// Số khung, `Woken` và lượt phát đã tạo: phần `local` của [`Stamp`].
     created: u64,
     /// Số sự kiện đã phát (so với `config.max_events`).
     events: u64,
@@ -1190,12 +1264,21 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         );
         ctx.frame_stats = frame_stats;
         ctx.frame_attempt = attempt;
-        // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
-        if let Some(renderer) = &self.renderer {
+        // Số liệu thật của bộ vẽ offscreen (0 khi chưa có: bộ vẽ tạo lười).
+        if let Some(renderer) = &self.resources.renderer {
             ctx.stats = renderer.resource_stats();
         }
+        self.resources.set_profile_level(self.profiler.level());
+        ctx.resources = Some(&mut self.resources);
         self.app.event(event, &mut ctx);
         let mut commands = ctx.into_commands();
+        // Bộ vẽ vừa tạo trong callback vào sổ của runner trước mọi việc khác (H2).
+        self.resources.attach_memory(&self.memory)?;
+        // Thao tác texture chưa báo: hẹn lượt phát, trừ phần mà lượt đang chạy sẽ phát.
+        let covered = self.turn.map_or(0, |(_, until)| until);
+        if self.next_turn.is_none() && self.resources.has_work(covered) {
+            self.next_turn = Some(self.pending(now));
+        }
         // Headless luôn coi là có focus (ADR 0016 QĐ-8); cổng cử chỉ vẫn áp theo loại sự kiện. App đã gọi
         // `exit` thì vẫn ghi nhưng không đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích.
         let clipboard_reply = apply_clipboard(
@@ -1206,10 +1289,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             true,
         );
         if let Some(budget) = commands.budget {
-            self.budget = Some(budget);
-            if let Some(renderer) = &mut self.renderer {
-                renderer.set_budget(budget);
-            }
+            self.resources.set_budget(budget);
         }
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
@@ -1248,6 +1328,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         // Khung vừa vẽ có path bị hoãn và van còn cho xin (WP-PATH I-P11): tự xin khung kế tiếp, như cửa sổ.
         let path_frame = settled_draw
             && self
+                .resources
                 .renderer
                 .as_ref()
                 .is_some_and(OffscreenRenderer::wants_path_frame);
@@ -1300,27 +1381,16 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         };
         // Nguồn thời gian của vòng lặp (ảo ở `TimeMode::Virtual`) cũng là đồng hồ của pool target (WP-RT1 3.2).
         let pacer = self.pacer;
-        let renderer = match &mut self.renderer {
-            Some(renderer) => renderer,
-            none => {
-                let config = OffscreenConfig::new()
-                    .with_prefer_software(self.config.prefer_software)
-                    .with_profile_level(self.profiler.level())
-                    .with_msaa(self.config.msaa);
-                let mut created = match OffscreenRenderer::new(config) {
-                    Ok(created) => created,
-                    Err(e) => return (Err(e), FrameWork::default()),
-                };
-                if let Some(budget) = self.budget {
-                    created.set_budget(budget);
-                }
-                // Headless chạy như cửa sổ: path quá công của khung được hoãn và tự xin khung sau (WP-PATH 3.5).
-                created.use_window_path_budget();
-                if let Err(e) = created.attach_memory(&self.memory) {
-                    return (Err(e), FrameWork::default());
-                }
-                none.insert(created)
-            }
+        let ready = self
+            .resources
+            .renderer_or_create()
+            .map(drop)
+            .and_then(|()| self.resources.attach_memory(&self.memory));
+        if let Err(e) = ready {
+            return (Err(e), FrameWork::default());
+        }
+        let Some(renderer) = &mut self.resources.renderer else {
+            return (Ok(None), FrameWork::default());
         };
         let list = commands.list.take().unwrap_or_default();
         let (result, work) = renderer.render_attempt(
@@ -1344,7 +1414,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
     fn fit_engine_caches(&mut self) {
         self.text.fit_memory();
         let pacer = self.pacer;
-        if let Some(renderer) = &mut self.renderer {
+        if let Some(renderer) = &mut self.resources.renderer {
             renderer.fit_memory(|| pacer.now());
         }
     }
@@ -1383,7 +1453,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         }
     }
 
-    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả bốn nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
+    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả năm nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
     /// nguồn mỗi lần gọi, nên thấy cả việc callback trước vừa tạo.
     fn next(&mut self) -> Option<(Instant, Source)> {
         let script = self
@@ -1395,8 +1465,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             .peek()
             .map(|(at, seq)| (at, Stamp::timer(seq), Source::Timer));
         let woken = self.woken.map(|w| (w.mark, w.stamp, Source::Woken));
+        let turn = self.turn.map(|(turn, _)| turn).or(self.next_turn);
+        let texture = turn.map(|t| (t.mark, t.stamp, Source::Texture));
         let frame = self.frame.map(|f| (f.mark, f.stamp, Source::Frame));
-        [script, timer, woken, frame]
+        [script, timer, woken, texture, frame]
             .into_iter()
             .flatten()
             .min_by_key(|(mark, stamp, _)| (*mark, *stamp))
@@ -1414,6 +1486,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 if let PlatformEvent::Resized { size, scale_factor } = &event {
                     self.size = *size;
                     self.scale_factor = *scale_factor;
+                }
+                if matches!(event, PlatformEvent::Frame(_)) {
+                    return self.lose_gpu(event);
                 }
                 // Chữ của phím (`InputScript::check_text` bảo đảm `TextInput` đứng ngay sau, cùng
                 // mốc): như đường cửa sổ (`dispatch_in_order`), phát trong CÙNG bước, nên không hẹn
@@ -1453,12 +1528,55 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                 self.woken = None;
                 self.deliver(PlatformEvent::Woken)
             }
+            Source::Texture => {
+                let until = match (self.turn, self.next_turn) {
+                    (Some((_, until)), _) => until,
+                    (None, Some(pending)) => {
+                        self.next_turn = None;
+                        let until = self.resources.open_turn();
+                        self.turn = Some((pending, until));
+                        until
+                    }
+                    (None, None) => return Ok(false),
+                };
+                if let Some(event) = self.resources.next_event(until) {
+                    return self.deliver(event);
+                }
+                self.turn = None;
+                Ok(false)
+            }
             Source::Frame => {
                 // Gỡ trước khi phát: khung xin trong chính `RedrawRequested` là một khung mới.
                 self.frame = None;
                 self.deliver(PlatformEvent::RedrawRequested)
             }
         }
+    }
+
+    /// Mất GPU theo kịch bản rồi có lại, theo thứ tự của cửa sổ (`serve_gpu`, `platform/gpu_slot.rs`). `lost` là sự kiện báo mất.
+    fn lose_gpu(&mut self, lost: PlatformEvent) -> Result<bool, Error> {
+        self.resources.lose();
+        if self.deliver(lost)? {
+            return Ok(true);
+        }
+        // Kết quả texture còn chờ phải tới ứng dụng trước khi kho texture bị thả cùng bộ vẽ.
+        let until = self.resources.open_turn();
+        while let Some(event) = self.resources.next_event(until) {
+            if self.deliver(event)? {
+                return Ok(true);
+            }
+        }
+        // Lượt phát đang dở là của bộ vẽ cũ.
+        self.turn = None;
+        self.next_turn = None;
+        self.resources.restore()?;
+        self.resources.attach_memory(&self.memory)?;
+        if self.deliver(PlatformEvent::GpuRestored)? {
+            return Ok(true);
+        }
+        let now = self.pacer.now();
+        self.request_frame(now);
+        Ok(false)
     }
 
     /// Vòng phát duy nhất. Mỗi bước: nhận yêu cầu `Proxy`, đọc lại đồng hồ, chọn việc kế tiếp theo
@@ -2709,6 +2827,22 @@ mod tests {
         assert_eq!(script.len(), 4);
     }
 
+    /// T51 của `changes/WP-T3.md`.
+    #[test]
+    fn script_rejects_texture_status_events() {
+        let event = PlatformEvent::TextureStatus {
+            texture: crate::graphics::texture::TextureHandle::fake(0),
+            status: crate::graphics::texture::TextureStatus::Ready,
+        };
+        let mut script = InputScript::new();
+        let refused = script.push(Duration::ZERO, event);
+        assert!(
+            matches!(&refused, Err(Error::InvalidEvent(m)) if m.starts_with("TextureStatus")),
+            "{refused:?}"
+        );
+        assert!(script.is_empty());
+    }
+
     #[test]
     fn type_text_expands_to_key_text_key_in_window_order() {
         let script = InputScript::new().type_text(ms(10), "ấ ", ms(4)).unwrap();
@@ -2819,6 +2953,12 @@ mod tests {
                     None
                 );
             }
+        }
+        // Alt một mình là phím tắt, trừ macOS (Option gõ ký tự).
+        let alt = Modifiers { alt: true, ..none };
+        for modifiers in [alt, Modifiers { shift: true, ..alt }] {
+            let r = InputScript::new().with(Duration::ZERO, with(modifiers, "f"));
+            assert_eq!(r.is_ok(), cfg!(target_os = "macos"), "{modifiers:?}: {r:?}");
         }
         // Ctrl+Alt là AltGr: chữ được giữ, như đường cửa sổ.
         InputScript::new()

@@ -4,9 +4,10 @@
 #[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
-use crate::graphics::texture::{ImageSampling, TextureHandle};
+use crate::display_list::ImageSampling;
+use crate::graphics::texture::TextureHandle;
 
-use super::clip::PixelRect;
+use super::clip::{ClipSetId, ClipState, PixelRect};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchKind {
@@ -23,19 +24,19 @@ pub(super) enum BatchKind {
     /// Lưới path (pipeline `path`, WP-PATH): `count` là số **chỉ số** (không phải instance), `first` là chỉ số đầu
     /// trong buffer chỉ số của lớp; vẽ bằng `draw_indexed`.
     Path,
-    /// Quad ảnh (instance 64 B của `gpu/image.rs`). Mang texture và cách lấy mẫu, nên phép so `kind` trong
-    /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả hai trùng (WP-IMG, B1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "WP-IMG i1: `Primitive::Image` dựng lượt này từ i2, bước gỡ dòng này"
-        )
-    )]
+    /// Quad ảnh (instance 64 B của `gpu/image.rs`). `source` là vị trí của texture và cách lấy mẫu trong bảng nguồn
+    /// ảnh của [`BatchPlan`], không mang thẳng chúng: `Batch` của mọi loại lượt khác không phải to theo (issue #318).
+    /// Đẩy bằng [`BatchPlan::push_image`].
     Image {
-        texture: TextureHandle,
-        sampling: ImageSampling,
+        source: u32,
     },
+}
+
+/// Texture và cách lấy mẫu của một lượt ảnh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ImageSource {
+    pub(super) texture: TextureHandle,
+    pub(super) sampling: ImageSampling,
 }
 
 /// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
@@ -46,6 +47,8 @@ pub(super) struct Batch {
     pub(super) first: u32,
     pub(super) count: u32,
     pub(super) scissor: PixelRect,
+    /// Tập clip bo góc của lượt (WP-CLIP).
+    pub(super) clip: ClipSetId,
 }
 
 /// Gộp các lệnh liên tiếp cùng loại và cùng clip thành lượt vẽ, giữ đúng thứ tự xếp lớp của display
@@ -61,6 +64,8 @@ pub(super) struct BatchPlan {
     viewports: u32,
     path_indices: u32,
     images: u32,
+    /// Nguồn của các lượt ảnh, theo thứ tự vẽ; hai mục liền nhau luôn khác nhau.
+    image_sources: Vec<ImageSource>,
 }
 
 impl BatchPlan {
@@ -69,7 +74,22 @@ impl BatchPlan {
         self.path_indices > 0
     }
 
-    pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
+    /// Thêm một quad ảnh. Ảnh cùng nguồn với ảnh liền trước dùng lại mục của nó, nên phép so `kind` trong
+    /// [`BatchPlan::push`] chỉ gộp ảnh với lượt ngay trước khi cả texture lẫn cách lấy mẫu trùng (WP-IMG, B1).
+    pub(super) fn push_image(&mut self, source: ImageSource, clip: ClipState) {
+        if self.image_sources.last() != Some(&source) {
+            self.image_sources.push(source);
+        }
+        let source = self.image_sources.len() as u32 - 1;
+        self.push(BatchKind::Image { source }, 1, clip);
+    }
+
+    /// Nguồn của lượt `BatchKind::Image { source }`.
+    pub(super) fn image_source(&self, source: u32) -> Option<ImageSource> {
+        self.image_sources.get(source as usize).copied()
+    }
+
+    pub(super) fn push(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
         if count == 0 {
             return;
         }
@@ -87,7 +107,10 @@ impl BatchPlan {
         *total += count;
         match self.batches.last_mut() {
             Some(last)
-                if last.kind == kind && last.scissor == scissor && kind != BatchKind::Viewport =>
+                if last.kind == kind
+                    && last.scissor == clip.scissor
+                    && last.clip == clip.set
+                    && kind != BatchKind::Viewport =>
             {
                 last.count += count;
             }
@@ -95,7 +118,8 @@ impl BatchPlan {
                 kind,
                 first,
                 count,
-                scissor,
+                scissor: clip.scissor,
+                clip: clip.set,
             }),
         }
     }
@@ -212,7 +236,7 @@ impl InstanceBuffers {
 mod tests {
     use super::*;
 
-    const FULL: PixelRect = PixelRect::new(0, 0, 100, 100);
+    const FULL: ClipState = ClipState::scissor_only(PixelRect::new(0, 0, 100, 100));
 
     #[test]
     fn split_range_follows_chunk_boundaries() {
@@ -250,7 +274,7 @@ mod tests {
 
     #[test]
     fn batch_plan_splits_on_clip_change_and_merges_same_clip() {
-        let inner = PixelRect::new(10, 10, 20, 20);
+        let inner = ClipState::scissor_only(PixelRect::new(10, 10, 20, 20));
         let mut plan = BatchPlan::default();
         plan.push(BatchKind::Rect, 1, FULL);
         plan.push(BatchKind::Rect, 1, inner);
@@ -259,9 +283,42 @@ mod tests {
         let got: Vec<_> = plan
             .batches
             .iter()
-            .map(|b| (b.first, b.count, b.scissor == inner))
+            .map(|b| (b.first, b.count, b.scissor == inner.scissor))
             .collect();
         assert_eq!(got, [(0, 1, false), (1, 2, true), (3, 1, false)]);
+    }
+
+    /// T04: cùng scissor khác tập thì tách; hai nhóm liền nhau cùng tập thì gộp.
+    #[test]
+    fn clip_sets_split_and_merge_batches() {
+        use crate::gpu::clip::rounded::{ClipPx, ClipRecords, ClipSet};
+        let mut records = ClipRecords::default();
+        let mut group = |r: f32| {
+            let shape = ClipPx {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0,
+                r,
+            };
+            let (scissor, set) = ClipSet::default()
+                .enter_rounded(FULL.scissor, shape)
+                .expect("giao");
+            let set = records.push(set, u64::MAX).expect("trong giới hạn");
+            ClipState { scissor, set }
+        };
+        let groups = [group(4.0), group(4.0), group(8.0)];
+        assert!(groups.iter().all(|g| g.scissor == FULL.scissor));
+        let mut plan = BatchPlan::default();
+        for clip in [FULL, groups[0], groups[1], groups[2], FULL] {
+            plan.push(BatchKind::Rect, 1, clip);
+        }
+        let got: Vec<_> = plan.batches.iter().map(|b| (b.count, b.clip)).collect();
+        let none = ClipSetId::NONE;
+        assert_eq!(
+            got,
+            [(1, none), (2, groups[0].set), (1, groups[2].set), (1, none)]
+        );
     }
 
     #[test]
@@ -273,21 +330,77 @@ mod tests {
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
     }
 
+    /// Mọi lượt trả giá cho cỡ của `Batch` (issue #318): dữ liệu riêng của một loại lượt để ở bảng phụ.
+    #[test]
+    fn a_batch_stays_small() {
+        assert!(size_of::<Batch>() <= 56, "{} byte", size_of::<Batch>());
+    }
+
+    /// Một lệnh của test ảnh, với nguồn ảnh đã tra khỏi bảng phụ.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Command {
+        Plain(BatchKind),
+        Image(ImageSource),
+    }
+
+    impl Command {
+        fn push(self, plan: &mut BatchPlan, clip: ClipState) {
+            match self {
+                Self::Plain(kind) => plan.push(kind, 1, clip),
+                Self::Image(source) => plan.push_image(source, clip),
+            }
+        }
+
+        fn of(plan: &BatchPlan, batch: &Batch) -> Self {
+            match batch.kind {
+                BatchKind::Image { source } => {
+                    Self::Image(plan.image_source(source).expect("nguồn có trong bảng"))
+                }
+                kind => Self::Plain(kind),
+            }
+        }
+    }
+
+    /// B1 với ô của kho được dùng lại: cùng `index`, khác `generation` là hai texture, không gộp.
+    #[test]
+    fn image_batches_split_on_a_reused_slot() {
+        let image = |generation| {
+            Command::Image(ImageSource {
+                texture: TextureHandle::fake_generation(3, generation),
+                sampling: ImageSampling::Linear,
+            })
+        };
+        let mut plan = BatchPlan::default();
+        for generation in [0, 0, 1, 1, 1, 0] {
+            image(generation).push(&mut plan, FULL);
+        }
+        let got: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (Command::of(&plan, b), b.first, b.count))
+            .collect();
+        assert_eq!(got, [(image(0), 0, 2), (image(1), 2, 3), (image(0), 5, 1)]);
+    }
+
     /// B1: mọi dãy tới 4 lệnh trên 10 khoá, so với phép nhóm hiển nhiên (`check_batches` của
     /// `changes/WP-IMG-model/model.py`).
     #[test]
     fn image_batches_merge_only_equal_neighbours() {
-        let inner = PixelRect::new(10, 10, 20, 20);
-        let mut keys = vec![(BatchKind::Rect, FULL), (BatchKind::Viewport, FULL)];
+        let inner = ClipState::scissor_only(PixelRect::new(10, 10, 20, 20));
+        let viewport = Command::Plain(BatchKind::Viewport);
+        let mut keys = vec![(Command::Plain(BatchKind::Rect), FULL), (viewport, FULL)];
         for texture in [TextureHandle::fake(0), TextureHandle::fake(1)] {
             for sampling in [ImageSampling::Linear, ImageSampling::Nearest] {
                 for scissor in [FULL, inner] {
-                    keys.push((BatchKind::Image { texture, sampling }, scissor));
+                    keys.push((Command::Image(ImageSource { texture, sampling }), scissor));
                 }
             }
         }
         // Loại của lệnh: mỗi loại có buffer instance, tức dãy chỉ số, riêng.
-        let class = |kind: BatchKind| std::mem::discriminant(&kind);
+        let class = |command: Command| match command {
+            Command::Plain(kind) => Some(std::mem::discriminant(&kind)),
+            Command::Image(_) => None,
+        };
         let mut sequences = 0;
         for len in 0..=4_u32 {
             for code in 0..keys.len().pow(len) {
@@ -295,27 +408,31 @@ mod tests {
                     .map(|i| keys[code / keys.len().pow(i) % keys.len()])
                     .collect();
                 let mut plan = BatchPlan::default();
-                for &(kind, scissor) in &commands {
-                    plan.push(kind, 1, scissor);
+                for &(command, scissor) in &commands {
+                    command.push(&mut plan, scissor);
                 }
                 // Trải các lượt ra từng instance: đúng dãy lệnh, và instance thứ mấy của loại đó.
                 let drawn: Vec<_> = plan
                     .batches
                     .iter()
-                    .flat_map(|b| (b.first..b.first + b.count).map(|i| (b.kind, b.scissor, i)))
+                    .flat_map(|b| {
+                        let command = Command::of(&plan, b);
+                        (b.first..b.first + b.count).map(move |i| (command, b.scissor, i))
+                    })
                     .collect();
                 let ordered: Vec<_> = commands
                     .iter()
                     .enumerate()
-                    .map(|(at, &(kind, scissor))| {
-                        let before = commands[..at].iter().filter(|c| class(c.0) == class(kind));
-                        (kind, scissor, before.count() as u32)
+                    .map(|(at, &(command, scissor))| {
+                        let same = |c: &&(Command, ClipState)| class(c.0) == class(command);
+                        let before = commands[..at].iter().filter(same).count();
+                        (command, scissor.scissor, before as u32)
                     })
                     .collect();
                 assert_eq!(drawn, ordered);
                 let breaks = commands
                     .windows(2)
-                    .filter(|w| w[0] != w[1] || w[0].0 == BatchKind::Viewport)
+                    .filter(|w| w[0] != w[1] || w[0].0 == viewport)
                     .count();
                 let runs = breaks + usize::from(!commands.is_empty());
                 assert_eq!(plan.batches.len(), runs, "{commands:?}");

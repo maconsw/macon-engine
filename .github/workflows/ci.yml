@@ -26,6 +26,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
+      # Điều kiện Desktop Beta (issue #289): rustdoc không cảnh báo. Chạy ở cả hai hệ điều hành vì có mã theo cfg.
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ADR 0018 E-W0 (chủ dự án duyệt 2026-12-14, issue #115): engine phải BIÊN DỊCH sạch cho web. Chỉ kiểm biên dịch,
   # không chạy gì trên trình duyệt (smoke test trình duyệt là E-W1, cần duyệt riêng). RUSTFLAGS -D warnings: cảnh báo
@@ -42,6 +46,25 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
       - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
+
+  # Issue #323 (changes/WP-MOBILE.md M3): engine phải BIÊN DỊCH sạch cho Android và iOS. Chỉ `cargo check`: không link
+  # (không cần NDK hay Xcode, nên iOS chạy được trên ubuntu), không chạy gì trên thiết bị hay giả lập.
+  mobile:
+    name: mobile compile check (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, aarch64-apple-ios]
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo check -p macon-engine --target ${{ matrix.target }} --locked
+      - run: cargo check -p macon-engine --tests --target ${{ matrix.target }} --locked
 
   deny:
     name: cargo-deny
@@ -94,6 +117,7 @@ jobs:
         resource_snapshot
         offscreen
         limits
+        texture_context
         lifecycle
         headless
         headless_script
@@ -111,6 +135,7 @@ jobs:
         clip
         text_color
         alpha_pixels
+        image
     steps:
       - uses: actions/checkout@v4
       - run: rustup show

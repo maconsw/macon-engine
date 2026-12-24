@@ -28,6 +28,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::resource::Accounting;
+use crate::runtime::loop_state::Refusal;
 use crate::text::TextSystem;
 
 /// Pass chia alpha cộng đích trung gian (tạo lười, thả khi bề mặt đổi cỡ).
@@ -178,7 +179,9 @@ impl PostMultipliedOutput {
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
     /// có attachment nhiều mẫu rảnh (khung trước, `Msaa::X4`): thả chúng rồi kiểm lại (WP-MSAA 3.6, 3.7); ô rảnh khác
-    /// của pool giữ nguyên, như `Msaa::Off`. `None` nếu vẫn không vừa trần: không cấp phát gì.
+    /// của pool giữ nguyên, như `Msaa::Off`. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
+    /// (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa về (issue #281). `None` nếu
+    /// vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
         if let Some((texture, view)) = &self.staging
             && (texture.width(), texture.height()) == size
@@ -193,7 +196,10 @@ impl PostMultipliedOutput {
         };
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
         if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
-            return None;
+            gpu.textures.submit_release(&gpu.core.queue);
+            if over(gpu) {
+                return None;
+            }
         }
         #[cfg(test)]
         {
@@ -221,6 +227,20 @@ impl PostMultipliedOutput {
         gpu.acct.staging_bytes = bytes;
         debug_assert_eq!(gpu.acct.staging_bytes, self.held_bytes(), "sổ lệch texture");
         Some(view)
+    }
+
+    /// Khung cỡ `size` vừa bị từ chối (`draw` trả `None`) vì sao. `ForGood` là lỗi cứng: vẫn không vừa trần kể cả khi byte
+    /// của texture đã huỷ về hết. `WaitsForGpu` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
+    /// được tính vào giới hạn lỗi liên tiếp làm vòng `Continuous` dừng (issue #281).
+    pub(super) fn refusal(&self, gpu: &Gpu, size: (u32, u32)) -> Refusal {
+        let pending = gpu.textures.pending_release();
+        let held = gpu.gpu_bytes_held().saturating_sub(pending);
+        let bytes = staging_bytes(self.bytes_per_pixel, size);
+        if gpu.acct.gpu_over_budget(held.saturating_add(bytes)) {
+            Refusal::ForGood
+        } else {
+            Refusal::WaitsForGpu
+        }
     }
 
     /// Một khung lên texture bề mặt `target` cỡ `size`: vẽ `list` (premultiplied) vào đích trung gian cùng

@@ -1,13 +1,16 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
+use crate::error::Error;
 use crate::geometry::{Point, Size};
 use crate::graphics::msaa::Msaa;
+use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
 use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
+use crate::runtime::window::WindowFrame;
 
 /// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
 /// ở ranh giới ký tự): điều kiện hợp đồng của [`PlatformEvent::ImePreedit`].
@@ -50,6 +53,8 @@ pub struct WindowConfig {
     pub size: Size,
     /// Số mẫu mỗi pixel khi vẽ cửa sổ. Mặc định `Msaa::Off`. Xem [`WindowConfig::with_msaa`].
     pub msaa: Msaa,
+    /// Ai vẽ khung cửa sổ. Mặc định `WindowFrame::System`. Xem [`WindowConfig::with_frame`].
+    pub frame: WindowFrame,
 }
 
 impl WindowConfig {
@@ -70,6 +75,7 @@ impl WindowConfig {
             title: title.into(),
             size,
             msaa: Msaa::Off,
+            frame: WindowFrame::System,
         }
     }
 
@@ -104,6 +110,22 @@ impl WindowConfig {
     #[must_use]
     pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
         self.msaa = msaa;
+        self
+    }
+
+    /// Chọn ai vẽ khung cửa sổ (xem [`WindowFrame`]). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::{WindowConfig, WindowFrame};
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0));
+    /// assert_eq!(config.frame, WindowFrame::System);
+    /// assert_eq!(config.with_frame(WindowFrame::Custom).frame, WindowFrame::Custom);
+    /// ```
+    #[must_use]
+    pub const fn with_frame(mut self, frame: WindowFrame) -> Self {
+        self.frame = frame;
         self
     }
 }
@@ -197,6 +219,11 @@ pub enum PlatformEvent {
     /// Ghép lần nhấn với lần nhả bằng `physical`, KHÔNG bằng `key`: phím logic của lần nhả có thể
     /// khác lần nhấn (nhấn Shift+1 ra `"!"`, thả Shift rồi nhả 1 ra `"1"`).
     ///
+    /// App có thể nhận lần NHẢ mà không có lần nhấn trước đó: phím đã được nhấn ở cửa sổ khác và còn giữ lúc
+    /// cửa sổ nhận focus thì lần nhấn và các lần lặp của nó không được phát (trừ lần lặp của vài phím trên
+    /// Windows: Enter bàn số, cụm mũi tên/Home/End/PageUp/PageDown/Insert/Delete), còn lần nhả vẫn được phát.
+    /// Đừng coi lần nhả là dấu hiệu phím vừa được nhấn trong app.
+    ///
     /// Nguồn của [`TextInput`](PlatformEvent::TextInput) đọc từ `text` (xem trường đó).
     ///
     /// ```compile_fail,E0639
@@ -221,7 +248,8 @@ pub enum PlatformEvent {
         physical: PhysicalKey,
         /// Nhấn hay nhả.
         state: ButtonState,
-        /// Sự kiện do giữ phím lặp lại.
+        /// Sự kiện do giữ phím lặp lại. Trên đường cửa sổ, lần nhả luôn là `false`; sự kiện
+        /// tổng hợp giữ nguyên giá trị người dựng truyền vào.
         repeat: bool,
         /// Phím bổ trợ đang giữ.
         modifiers: Modifiers,
@@ -232,7 +260,7 @@ pub enum PlatformEvent {
         ///   `ClipboardText` của chính sự kiện này có thể chen giữa; app gọi `exit` khi nhận sự
         ///   kiện này (hay phản hồi đó) thì `TextInput` không được phát.
         /// - `None`: không có `TextInput` nào thuộc lần nhấn này. Gồm lần nhả (luôn `None`), phím
-        ///   không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`...), phím mà IME đang xử lý (trên
+        ///   không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`, `Alt+F` trừ trên macOS...), phím mà IME đang xử lý (trên
         ///   Windows là `Key::Unidentified`, `VK_PROCESSKEY`), và phím có chữ trùng một commit
         ///   IME vừa tới (chữ đó đã tới dưới dạng `TextInput` độc lập, engine không phát lại).
         ///
@@ -332,6 +360,9 @@ pub enum PlatformEvent {
     /// kết quả khác `Success { presented: true }` (tránh nhiễu mỗi khung). Sự kiện này KHÔNG tự gây khung
     /// mới: lệnh vẽ trong lúc xử lý nó chỉ hẹn một `RedrawRequested`; đừng vẽ lại vô điều kiện mỗi lần
     /// nhận `Frame` (sẽ thành vòng lặp của chính ứng dụng).
+    ///
+    /// Khung chỉ chờ GPU trả byte của texture đã huỷ thì engine tự thử lại: `ResourceExhausted` phát một lần, các lần thử lại
+    /// cũng phải chờ như vậy không phát thêm.
     Frame(FrameOutcome),
     /// Mức áp lực bộ nhớ đổi (ADR 0017 QĐ-12). Engine đã hạ/nâng hạn mức của sổ cái
     /// (`Context::memory_stats`) và đã cho cache của chính nó (chữ, pool viewport) đuổi về dưới hạn
@@ -347,6 +378,88 @@ pub enum PlatformEvent {
     /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
     /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
     ClipboardText(Result<String, ClipboardError>),
+    /// Cửa sổ vừa được phóng to (`true`) hoặc thôi phóng to (`false`). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Cửa sổ mở ra coi như `false`; sự kiện chỉ phát khi giá trị đổi, ngay trước `Resized` của lần đổi cỡ đó.
+    /// Trên X11 hệ thống có thể cập nhật trễ, khi đó sự kiện đến trước `RedrawRequested` kế tiếp. Thu nhỏ rồi mở
+    /// lại một cửa sổ đang phóng to không phát gì. Headless: chỉ có khi kịch bản đưa vào.
+    MaximizedChanged(bool),
+    /// Các thao tác GPU đang chờ của một texture đã có kết quả: texture thành `Ready` hoặc `Failed`.
+    ///
+    /// Engine phát sau khi `App::event` đã trả về, không cần ứng dụng vẽ khung nào. Mỗi texture có tối đa một sự kiện mỗi
+    /// lượt phát, nên nhiều lần cập nhật liên tiếp gộp thành một. Khung vẽ ngay sau `App::event` có thể dùng trạng thái mới
+    /// trước khi sự kiện tới. Thứ tự giữa các texture không phải là hợp đồng.
+    ///
+    /// Không phát cho texture đã huỷ, và không phát gì sau `exit`. Mất device không sinh sự kiện cho texture đã `Ready`: nó
+    /// báo qua [`Frame`](PlatformEvent::Frame) hoặc qua lỗi của lời gọi. Kết quả có từ trước lúc mất device vẫn được phát,
+    /// nên `Ready` có thể tới sau khi khung đã báo mất device. Sự kiện này không tự xin khung: cần hiện kết quả thì gọi
+    /// [`Context::request_redraw`].
+    ///
+    /// Trên Windows, trong lúc người dùng giữ thanh tiêu đề, kéo đổi cỡ hay mở menu hệ thống, sự kiện chờ tới khi thao tác
+    /// đó kết thúc.
+    ///
+    /// Do engine sở hữu: không đưa được vào kịch bản headless.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::texture::TextureStatus;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer;
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::TextureStatus { texture, status } = event {
+    ///             match status {
+    ///                 TextureStatus::Ready => ctx.request_redraw(),
+    ///                 TextureStatus::Failed(why) => eprintln!("{texture:?} hỏng: {why:?}"),
+    ///                 _ => {}
+    ///             }
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    TextureStatus {
+        /// Texture vừa đổi trạng thái; còn sống lúc phát.
+        texture: TextureHandle,
+        /// Trạng thái lúc phát, không bao giờ là `Pending`.
+        status: TextureStatus,
+    },
+    /// Engine đã tạo lại GPU của cửa sổ sau khi mất (driver khởi động lại, card bị rút). Tạo lại texture ngay ở đây.
+    ///
+    /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
+    /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
+    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
+    /// lại `Context::max_texture_dimension`.
+    ///
+    /// Engine tự xin một khung ngay sau sự kiện này. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa được vào kịch bản
+    /// headless.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer {
+    ///     photo: DecodedImage,
+    ///     texture: Option<TextureHandle>,
+    /// }
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::GpuRestored => self.texture = ctx.create_texture(&self.photo).ok(),
+    ///             PlatformEvent::GpuUnavailable(why) => eprintln!("không vẽ được nữa: {why}"),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    GpuRestored,
+    /// Engine đã thôi tự thử tạo lại GPU của cửa sổ, kèm lỗi của lần thử cuối (hoặc lý do mất, nếu GPU mất quá dày). Cửa sổ
+    /// còn sống và ứng dụng vẫn nhận sự kiện, nhưng không vẽ được: nên lưu dữ liệu và báo người dùng.
+    ///
+    /// Chưa chắc là trạng thái cuối: engine thử thêm đúng một lần mỗi khi cửa sổ nhận focus hoặc hiện lại; được thì phát
+    /// [`GpuRestored`](PlatformEvent::GpuRestored), hỏng thì không phát gì. Chỉ cửa sổ phát nó. Do engine sở hữu: không đưa
+    /// được vào kịch bản headless.
+    GpuUnavailable(Error),
 }
 
 impl PlatformEvent {
@@ -448,7 +561,8 @@ impl PlatformEvent {
     /// cho sự kiện tổng hợp (test, kịch bản headless). Sự kiện không phải `Key` được trả nguyên.
     ///
     /// Engine chỉ đặt `text` ở lần nhấn, với chuỗi không rỗng, không có ký tự điều khiển và không
-    /// phải phím tắt (Ctrl không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được), và luôn phát
+    /// phải phím tắt (Ctrl không kèm Alt, Alt không kèm Ctrl trừ trên macOS, hoặc Logo; Ctrl+Alt là
+    /// AltGr nên được), và luôn phát
     /// `TextInput` cùng chuỗi ngay sau. Kịch bản headless từ chối `Key` vi phạm phần đầu ngay ở
     /// `InputScript::push` (cùng bộ lọc với đường cửa sổ), và khi chạy từ chối lần nhấn có `text`
     /// mà không có `TextInput(text)` cùng mốc đứng liền sau; người dựng kịch bản bằng tay phải tự

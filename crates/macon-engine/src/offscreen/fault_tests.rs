@@ -8,7 +8,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::msaa_budget_tests::{BACKGROUND, SIZE, rects, renderer};
 use super::path_tests::{polygon, pt};
 use super::*;
-use crate::display_list::{PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use crate::display_list::{
+    ClipGroup, ClipShape, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+};
 use crate::geometry::{Point, Rect};
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::gpu::{MSAA_SAMPLES, RETRY_AFTER_FRAMES};
@@ -27,12 +29,13 @@ const FAULTS: [FrameFault; 3] = [
 ];
 
 /// Chặng có ở mọi cấu hình.
-const COMMON: [Stage; 9] = [
+const COMMON: [Stage; 10] = [
     Stage::Target,
     Stage::Viewport,
     Stage::ColorAtlas,
     Stage::Instances,
     Stage::Paint,
+    Stage::Clip,
     Stage::Path,
     Stage::Mapping,
     Stage::Submit,
@@ -97,6 +100,16 @@ fn scene_with(viewport: Option<Size>, emoji: bool) -> DisplayList {
         )
         .with_paint(ramp),
     );
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(110.0, 2.0), Size::new(16.0, 12.0)),
+        Color::rgb(0.2, 0.9, 0.4),
+    ));
+    let shape = ClipShape::rounded_rect(
+        Rect::new(Point::new(110.0, 2.0), Size::new(16.0, 12.0)),
+        5.0,
+    );
+    list.push_clip(ClipGroup::new(shape, content).expect("clip"));
     if let Some(size) = viewport {
         let mut content = DisplayList::new();
         content.push_rect(RectPrimitive::new(
@@ -202,7 +215,7 @@ fn expect_error(result: Result<Image, Error>, fault: FrameFault) -> Result<(), S
     let ok = match (&result, fault) {
         (Err(Error::Budget(m)), FrameFault::OutOfMemory) => m.starts_with("GPU out of memory"),
         (Err(Error::Device(m)), FrameFault::Validation) => m.starts_with("GPU validation error"),
-        (Err(Error::Device(m)), FrameFault::Lost) => m.starts_with("thiết bị GPU đã mất"),
+        (Err(Error::DeviceLost(m)), FrameFault::Lost) => m.starts_with("Destroyed"),
         _ => false,
     };
     check(ok, || {

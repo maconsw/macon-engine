@@ -150,13 +150,14 @@ UNGROUPED = "Chưa xếp nhóm"
 # bộ sinh dừng (`GroupError`, thoát 1, cả khi `--check`): sửa bảng cùng lúc với thêm/bỏ tệp.
 FILE_GROUPS = {
     "gpu": (
-        ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "lock", "scope")),
-        ("Bề mặt cửa sổ và kết quả khung", ("surface", "recovery", "frame", "unpremultiply")),
+        ("Ngữ cảnh thiết bị, khoá vòng đời, error scope", ("context", "backend", "lock", "scope")),
+        ("Bề mặt cửa sổ và kết quả khung", ("surface", "service", "recovery", "frame", "unpremultiply")),
         ("Dựng một khung: instance, lượt vẽ, clip, kích thước đích", ("draw", "batch", "instance", "image", "clip", "target")),
         ("Kế hoạch khung (`FramePlan`)", ("plan",)),
         ("Pipeline", ("pipeline", "pipeline_tests")),
         ("Gradient và bóng", ("paint", "shadow")),
         ("Path", ("path",)),
+        ("Cảnh 3D (chỉ biên dịch trong test tới khi mở API)", ("meshes", "scene3d")),
         ("Chữ (atlas glyph)", ("text_render",)),
         ("Pool target và MSAA", (
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
@@ -165,11 +166,11 @@ FILE_GROUPS = {
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
         ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
-            "blur_plan", "effect_bounds",
+            "blur_plan", "effect_bounds", "effect_passes", "effect_plan",
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
-        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe", "window_fault_tests")),
+        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe", "window_fault_tests", "window_recovery_tests", "window_texture_tests", "service_tests")),
     ),
 }
 

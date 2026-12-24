@@ -6,7 +6,7 @@
 //! Hình `S` = `rect × scale`, bán kính `r` = bán kính đã kẹp × scale. Bóng đã kẹp (`BoxShadow::effective`):
 //! `d` = offset × scale, `σ` = sigma × scale, `s` = spread × scale, màu đổi sang tuyến tính premultiplied.
 //! - Bóng ngoài: hình bóng `T` = `S` dịch `d`, nới `s` mỗi cạnh, bán kính `max(0, r + s)`; giá trị
-//!   `màu · B_T(p) · (1 − M_S(p))`.
+//!   `màu · B_T(p) · (1 − M_S(p))`; hình rỗng có `M_S = 0` (issue #262).
 //! - Bóng trong: lỗ `H` = `S` co `s` mỗi cạnh, bán kính `max(0, r − s)`, dịch `d`; giá trị
 //!   `màu · K(p) · (1 − B_H(p))`, `K` là độ phủ bên trong viền (`inner_cover` của `rect.wgsl`; không viền thì
 //!   là độ phủ `M_S` của hình). Lỗ rỗng ⇒ `B_H = 0`.
@@ -347,7 +347,7 @@ impl ShadowState {
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
         let format = self.format;
         self.pipelines.ensure(samples, |samples| {
-            super::pipeline::create_shadow_pipeline(device, format, samples)
+            super::pipeline::create_shadow_pipeline(device, format, samples, None)
         });
     }
 

@@ -25,7 +25,7 @@ Geometry is in dp (device-independent pixels); the renderer multiplies dp by the
 
 ## Status
 
-Developer Preview (`0.1.0-alpha.1`). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
+Preparing the Desktop Beta (`0.1.0-beta.1`): it has not been released, and some of its criteria are not met yet ([status table](docs/RELEASE_ALPHA_BETA.md), in Vietnamese). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
 
 ## Requirements
 
@@ -141,7 +141,7 @@ Run the headless example that CI runs (software adapter, compares each frame wit
 cargo run -p macon-engine --example runtime_headless -- --software --check
 ```
 
-Limits to know about: rectangles can be filled with linear or radial gradients (`RectPrimitive::with_paint`), and paths are drawn through the display list (`PathPrimitive::fill` or `PathPrimitive::stroke`, then `DisplayList::push_path`), but image decoding in the `graphics` module is CPU-side only for now and is not part of the display list, so decoded images cannot be drawn yet. See [`docs/SDK.md`](docs/SDK.md) for the full list.
+Limits to know about: rectangles can be filled with linear or radial gradients (`RectPrimitive::with_paint`), and paths are drawn through the display list (`PathPrimitive::fill` or `PathPrimitive::stroke`, then `DisplayList::push_path`), and images are drawn from application textures (`create_texture`, then `ImagePrimitive` and `DisplayList::push_image`; only PNG decoding is provided). See [`docs/SDK.md`](docs/SDK.md) for the full list.
 
 ## Documentation
 

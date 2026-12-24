@@ -10,12 +10,29 @@ pub(crate) struct ScopeErrors {
     pub(crate) validation: Option<String>,
 }
 
+impl ScopeErrors {
+    /// Lỗi của bước này rồi của bước `later`: hết bộ nhớ ở bước nào cũng tính, lỗi validation giữ cái đầu tiên.
+    pub(crate) fn then(self, later: Self) -> Self {
+        Self {
+            out_of_memory: self.out_of_memory || later.out_of_memory,
+            validation: self.validation.or(later.validation),
+        }
+    }
+}
+
 /// Chạy `f` giữa hai error scope (validation, hết bộ nhớ) rồi gom lỗi. Mọi thứ `f` gọi trên `device` đều
-/// được bao; KHÔNG đưa `present` vào `f`.
+/// được bao. Khung của cửa sổ không đưa `present` vào `f`: nó có scope riêng (`surface::present_checked`).
+///
+/// Trên web không chặn luồng để chờ kết quả được: `f` chạy không có scope và `ScopeErrors` luôn sạch. Lỗi của `f` tới sau
+/// qua callback lỗi của device (`GpuHealth`) và được tính vào khung kế tiếp (`surface::late_errors`). Quy lỗi về đúng
+/// khung là việc của E-W1b (ADR 0018 QĐ-9).
 pub(crate) fn with_frame_scopes<T>(
     device: &wgpu::Device,
     f: impl FnOnce() -> T,
 ) -> (T, ScopeErrors) {
+    if cfg!(target_arch = "wasm32") {
+        return (f(), ScopeErrors::default());
+    }
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let value = f();
@@ -28,6 +45,24 @@ pub(crate) fn with_frame_scopes<T>(
             validation,
         },
     )
+}
+
+/// Như `with_frame_scopes` nhưng chờ kết quả bằng `await`, nên dùng được trên web. Hai `pop` được gọi liền nhau, trước lần
+/// chờ đầu tiên: việc khác của device chạy trong lúc chờ không lọt vào scope (ADR 0018 QĐ-9 mục 1).
+pub(crate) async fn frame_scopes_async<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> (T, ScopeErrors) {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let value = f();
+    let memory = memory.pop();
+    let validation = validation.pop();
+    let errors = ScopeErrors {
+        out_of_memory: memory.await.is_some(),
+        validation: validation.await.map(|e| e.to_string()),
+    };
+    (value, errors)
 }
 
 #[cfg(test)]

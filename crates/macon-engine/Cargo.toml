@@ -11,6 +11,16 @@ exclude = ["tests/"]
 [lints]
 workspace = true
 
+# `test = true`: test đơn vị của `soak_window` (tiêu chí đạt/trượt) chạy trong `cargo test --workspace`.
+[[example]]
+name = "soak_window"
+test = true
+
+# `test = true`: test hàm thuần (xoay, chiếu, bỏ mặt khuất, ánh sáng) của `cube` chạy trong `cargo test --workspace`.
+[[example]]
+name = "cube"
+test = true
+
 [dependencies]
 cosmic-text = "0.19"
 # Trực tiếp chỉ để `match` kiểu thật trên `swash::scale::Source` (cosmic-text không re-export); cùng bản 0.2.x mà cosmic-text kéo.
@@ -23,11 +33,25 @@ wgpu = "31.0.1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
 lyon_tessellation = "1"
 
-# Chỉ native (ADR 0018 E-W0): `arboard` không có nền wasm32; trên wasm32 clipboard là stub `Unavailable`.
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[dev-dependencies]
+# Toán 3D (`graphics/scene3d`, ADR 0020): module chỉ biên dịch trong test nên chưa vào `[dependencies]`. Không kéo gói
+# nào khác.
+glam = { version = "0.34.4", default-features = false, features = ["std", "f64"] }
+# Đọc mô hình `.glb` (`graphics/scene3d/gltf_load`), cùng lý do chỉ ở đây. Tắt `import`: nó kéo `image`, `base64`,
+# `urlencoding`; bộ đọc tự đọc dữ liệu từ khối BIN.
+gltf = { version = "1.4.1", default-features = false }
+
+# Chỉ desktop (ADR 0018 E-W0, changes/WP-MOBILE.md M2): `arboard` không có nền wasm32, Android (không biên dịch được)
+# hay iOS; trên ba đích này clipboard là stub `Unavailable`.
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # Clipboard văn bản (ADR 0016 QĐ-9, phương án A). Tắt `image-data` (kéo `image`); KHÔNG bật `wayland-data-control`.
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
+
+# Chỉ Android (WP-MOBILE M1): winit bắt chọn một loại Activity, thiếu thì `android-activity` dừng bằng `compile_error!`.
+# NativeActivity không cần Java hay Kotlin. Cargo gộp feature này với khai báo `winit` ở trên.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["android-native-activity"] }
 
 # Chỉ wasm32 (ADR 0018 QĐ-2): `crate::time::Instant` là `web_time::Instant` (std `Instant::now()` panic trên
 # wasm32-unknown-unknown; `winit` nền web nhận kiểu này). Cùng bản 1.x mà `winit` đã kéo trên web (MIT OR Apache-2.0).

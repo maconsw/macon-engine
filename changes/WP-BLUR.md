@@ -18,7 +18,7 @@ ca lỗi X2 mà WP-LAYER đã hoãn), `Effect::Blur{σ}` và `Effect::DropShadow
 **Trạng thái (2026-12-22): đang triển khai; mọi câu hỏi 8.2 đã quyết (Q-B3, Q-B7, Q-B11, Q-B15 chủ dự án 2026-12-20; Q-B1, Q-B2, Q-B4–Q-B6,
 Q-B8–Q-B10, Q-B12–Q-B14 PM quyết 2026-12-20 theo khuyến nghị).
 Mã đã merge (2026-12-22): bl1 (PR #200, tham chiếu CPU, chỉ test), bl2 (PR #198, hàm thuần, `blur_plan` chưa nối vào bộ
-vẽ); chưa có API `Effect`, chưa vẽ blur.** Điều kiện bắt đầu implementation:
+vẽ), bl3 và bl4 (PR #324, 11.3): `Effect` còn `pub(crate)`, chưa vẽ blur. bl5 trở đi chờ `L-b4` merge (11.4).** Điều kiện bắt đầu implementation:
 5.1; giao việc: 5.2. Khi viết kế hoạch, WP-LAYER mới có mã tới `L-b2` (PR #183, #185); các bước khác của nó là kế hoạch, nên mọi phụ thuộc
 ở đây là vào **bước kế hoạch** của WP-LAYER, ghi `L-b0`..`L-b13` (`changes/WP-LAYER.md` mục 5); bước của kế hoạch này
 ghi `bl0`..`bl14`. Khi viết kế hoạch chưa chạy cargo nào (chỉ tài liệu).
@@ -694,7 +694,7 @@ gọi hàm nào của `gpu/`. Bốn phần:
   trong `1e-12`. Đây **không** phải Gaussian liên tục của pixel hộp (khác rõ ở σ < 1 px); Q4 đọc theo nghĩa rời rạc này
   (8.3).
 - **(b) Thuật toán:** đúng P-B ở `f64`: Down hộp, nhân `⌈4σ'⌉` chuẩn hoá (tính **lại** trong `blur_ref`, không dùng
-  `blur_plan::kernel_weights`; test so hai bản ≤ 1e-7 là `blur_ref_kernel_independent_matches_plan`, **chưa có**: `bl1` (PR #200) đã merge nhưng test này chưa được viết; phải viết và chạy trước `bl3`, xem 11.1 ghi chú 4), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
+  `blur_plan::kernel_weights`; test so hai bản ≤ 1e-7 là `blur_ref_kernel_independent_matches_plan`, viết cùng `bl3`/`bl4`, xem 11.3), Up song tuyến, Merge, mặt nạ theo định nghĩa `src` của
   3.5 (`M(q)` nhân vào từng texel ở bước đầu, trước trung bình, chập và nội suy; nguồn bóng là `α(src)`), đọc ngoài `T` = 0.
 - **(c) Khoảng:** như (b) nhưng mỗi lần ghi target 8 bit sinh `[lo, hi]` theo `EPS_Q` (mở rộng `layer_ref` của `L-b1`:
   dùng chung hàm lượng tử khoảng, một định nghĩa).
@@ -906,8 +906,7 @@ quả nếu không" giữ chữ lúc hỏi (trừ chỗ trỏ "N-10" của Q-B15
   `L-b5` không làm đổi mã 8 bit của pixel kỳ vọng bằng nền; `L-b5` chưa có mã.
 - Tên và móc WP-LAYER (`kiểm`, `DENY_LAYER_TARGETS`, `layer_budget_fallbacks`, `content_bounds`, `decide`, `EPS_Q`,
   `L-b11` hạ tầng ngẫu nhiên): là kế hoạch, chưa có mã (C-B19; lúc đó `main` mới có `L-b2`). Chỗ dự trữ `effects` của `L-b2` có
-  trên `main` (`display_list/layer.rs`: `Option<Arc<[EffectSlot]>>`); kiểu lưu của `bl3` (3.1) chưa đối chiếu với nó
-  (`bl0`).
+  trên `main` (`display_list/layer.rs`: `Option<Arc<[EffectSlot]>>`); `bl3` thay bằng `Option<Arc<[Effect]>>` (11.3).
 - Giới hạn hiệu lực bằng `Limits::default()`: suy ra từ mã (2.1), chưa in `device.limits()` trên llvmpipe home1 và adapter
   CI windows (`bl0`). Alignment thật của adapter và của trình duyệt (web) chưa đọc; kế hoạch không dựa vào chúng (R-B10).
 - Bố trí U-B (`SIZE` 624, offset từng trường, A.7 (1)) tính theo luật WGSL, chưa qua naga/wgpu: kiểm ở `bl5`
@@ -1066,7 +1065,7 @@ Chỉ đạo 2026-12-20: không bỏ nợ sau merge. Khoản chưa có issue đ�
    `±2^14` px) tính tích trong `f64`, kẹp, rồi đổi `f32` một lần: biên và bước vẽ (bl6) phải dùng **cùng** giá trị
    `f32` này, vì `⌈r ∓ dx⌉` tính trên tích chính xác có thể nhỏ hơn 1 so với trên `dx` đã làm tròn `f32` mà GPU dùng.
 4. **`blur_ref_kernel_independent_matches_plan`** (hàng `bl1`, "chạy ở `bl2`") chưa chạy: `graphics/blur_ref.rs` chưa
-   có (khi viết ghi chú này bl1 chưa merge; 2026-12-22: bl1 đã merge, test vẫn chưa viết, phải viết trước bl3). Test đó thuộc PR merge sau trong hai PR `bl1`, `bl2`. Thay thế tạm trong `bl2`:
+   có (khi viết ghi chú này bl1 chưa merge; 2026-12-23: đã viết, cùng PR bl3/bl4, 11.3). Test đó thuộc PR merge sau trong hai PR `bl1`, `bl2`. Thay thế tạm trong `bl2`:
    `blur_kernel_weights_sum_symmetric` so tỉ số `w_j / w_0` với `exp(−j²/(2σ'²))` tính độc lập và phương sai nhân.
 5. **A.1 (3) bằng PRNG Rust.** `dropshadow_insets_cover_footprint` dùng xorshift64* seed cố định (không chép được
    `random.Random` của Python), scale 1, 2, 4 với tham số chọn để σ px `n/16`, offset px `m/8` chính xác; số tổ hợp khác
@@ -1553,6 +1552,61 @@ cận, bộ nhớ), mọi mô hình và mọi phép so của test suy ra từ đ
   biết của llvmpipe ở 4 mẫu, có probe chạy trong cùng lượt, không phải hỏng), `python3 tools/check_boundaries.py` (OK);
   dòng cuối nguyên văn `REMOTE_EXIT=0`. Cục bộ: `cargo fmt --check`, `generate_codemap.py` rồi `--check`,
   `check_user_docs.py`, `check_boundaries.py` OK. Không chạy job `wasm` (chỉ đổi mã `cfg(test)`).
+
+### 11.3 bl3, bl4: danh sách hiệu ứng `pub(crate)` và kế hoạch khung
+
+**Phạm vi.** bl3: `Effect`, `Blur`, `DropShadow`, `EffectKind`, `check_chain` (`graphics/effect.rs`), `with_effects`,
+`effects()` (`display_list/layer.rs`). bl4: `gpu/effect_plan.rs` (`E*`, `T`, thang H-B), `gpu/effect_passes.rs` (pass
+P-B), `SKD_fx` và `F` trong `gpu/layer_decide.rs`, gốc neo và biên lớp con nở trong `gpu/layer_bounds.rs`,
+`TargetKind::EffectTransient`, `PassGroup::Effect`, `PassWork::Effect`. Không mục nào công khai; bộ vẽ chưa lập pass
+hiệu ứng nào.
+
+**Đối chiếu với `main` ở `1badfca` (C-B19).**
+
+1. Điều kiện 5.1 (4) đạt: ADR 0019 trên `main` đã có sửa 11 (màu `DropShadow` không hữu hạn bị từ chối, Q-B15).
+2. WP-LAYER trên `main` mới tới `L-b3`, đủ cho bl3 và bl4. `kiểm` của `L-b7` chưa có: `plan_effects` nhận một hàm kiểm
+   `Demand` hai phần (target và uniform), người gọi nối sau.
+3. Kiểu lưu (3.1): `Option<Arc<[Effect]>>` thay `Option<Arc<[EffectSlot]>>`, cùng cỡ con trỏ, nên `size_of::<Primitive>()`
+   không đổi (suy ra từ kiểu, không đo).
+4. `EffectPass` khác phác thảo 3.5: nguồn nằm ở `PassDesc::reads` (`validate` dùng chung một danh sách), thêm `step` và
+   `divisor`.
+5. `LayerShape` không còn `Copy` (#243) và `Primitive::Image` (WP-IMG) không đụng thiết kế. Biên của ảnh trong lớp có
+   hiệu ứng: test `effect_layer_bounds_include_images`.
+
+**Test.** Đủ tên của hai hàng `bl3`, `bl4` ở mục 5. `blur_ref_kernel_independent_matches_plan` (nợ của bl1, 11.1 ghi chú
+4) nằm ở `gpu/blur_plan/tests.rs`: mọi σ px bội 1/16 từ 0,25 tới 256, bốn bậc `d`, cùng `K`, lệch không quá 1e-7.
+100.000 ca CPU của 6.4 là `effect_random_cpu_plan_100k` (`bl12`), chưa có; bl4 có 20.000 ca cho `E*`, lề, `T` và 20.000
+ca cho thang.
+
+**A/B (I-B1, 6.3).** home1, llvmpipe, một cổng, hai cây tuần tự: `main` `1badfca` và nhánh `4ed30f4`, cả hai vá bằng
+`changes/WP-CLIP-baseline/probe.py` trên bản sao dùng một lần. `rt1_ab --ignored` ghi 164 tệp mỗi cây (81 `.rgba`, 1
+`.err`, 82 `.stats`), **164/164 sha256 bằng nhau**. `main` chưa vẽ lớp nên không có cảnh lớp để so.
+`ResourceStats::diagnostics` không ghi ở lượt này (bản vá không có); bl3 và bl4 không đổi mã đếm.
+
+**Gate** (home1, mã ở `4ed30f4`): fmt, clippy, doc, `cargo test --workspace --locked -- --skip offscreen_` (lib 1.580 qua,
+0 hỏng) và `check_boundaries.py`, `REMOTE_EXIT=0`. Các test tên chứa `offscreen_` để CI của PR chạy.
+
+### 11.4 Sau bl4: việc của #325 không chờ bộ vẽ lớp
+
+**Bước kế tiếp bị chặn (kiểm 2026-12-23, `main` ở `cc482810`).** bl5 cần `L-b4` (mục 5). `main` chưa có bộ vẽ lớp:
+không có `gpu/draw/layer.rs`, `Gpu::draw` bỏ qua cả khối lớp. Mã bl5, bl6 đã viết (`50adc29f`, `600f0c3a`, nhánh
+`feat/wp-blur-bl5-next`) dựng trên nhánh `feat/wp-layer-b4-next` và sửa chính tệp đó, nên không cherry-pick riêng được.
+bl6 cần thêm `L-b5`; bl7 cần `L-b7`; bl8 cần `L-b6`; các bước sau đứng sau chúng.
+
+**#325, từng mục:**
+
+| Mục | Trạng thái |
+|---|---|
+| `with_effects` cắt danh sách bằng `take(5)` | Xong. `collect_chain` (`graphics/effect.rs`) đọc tối đa 7 phần tử; danh sách hợp lệ dài nhất là 6 (bốn bộ lọc, `Backdrop`, `Refraction`), dài hơn luôn trái luật đếm. Test `collect_chain_never_drops_entries_silently` |
+| `allow(dead_code)` và comment cũ | Một phần: bỏ ở các mục bl4 đã dùng (`blur_plan`, `effect_bounds`, `PassWork::Effect`, `PassGroup::Effect`). Phần còn lại chờ bộ vẽ gọi (bl5) hoặc công khai (bl9) |
+| Nhánh `PassWork::Effect` trong `draw.rs` | Chờ bl5. Hiện chưa nơi nào ngoài test lập pass hiệu ứng, nên bản phát hành chưa bỏ pass nào |
+| Chi phí `effect_anchor` | Chờ bl5: chưa có khung nào gọi. Lớp không hình chạy thêm một lượt `content_bounds` trên toàn nội dung, nên cần đo cảnh này |
+| Chạy lại A/B | Chờ bl5 (6.3) |
+
+**#181:** `Effect`, `with_effects` có ở mức `pub(crate)` (bl3). Ca X2 "5 bộ lọc nội dung" chạy qua `with_effects`
+(`with_effects_errors`); 2 `Backdrop`, 2 `Refraction`, `Refraction` không `Backdrop`, `Backdrop` không hình chạy qua
+`check_chain` theo thẻ, vì `Effect` chưa có hai biến thể đó (WP-BACKDROP, WP-REFRACT). Còn lại: công khai API (bl9); hàng
+X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần chủ dự án.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 

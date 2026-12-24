@@ -1,0 +1,335 @@
+//! Kho lưới 3D của ứng dụng (ADR 0020 QĐ-4): buffer đỉnh và buffer chỉ số sống qua khung, byte qua sổ `ResourceLedger` của
+//! chính kho (`ResourceKind::AppMesh`). Cùng hợp đồng với kho texture (`textures`), trừ các điểm sau:
+//!
+//! - Lưới bất biến: không có cập nhật, không có damage, không có hàng báo cáo. Trạng thái chỉ để đọc.
+//! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên không có trạng thái chờ. Web không đọc
+//!   được scope đồng bộ: trạng thái chờ phải thêm khi 3D chạy ở đó.
+//! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
+//!
+//! Chỉ biên dịch trong test tới khi mở API (bước 8): chưa nối vào `Gpu`, người gọi đưa phần ngân sách còn lại vào `create`.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use crate::error::Error;
+use crate::graphics::scene3d::{INDEX_BYTES, MeshData, VERTEX_BYTES};
+use crate::resource::ledger::{
+    NoPins, ReserveRequest, ResourceId, ResourceKind, ResourceLedger, Retention,
+};
+use crate::resource::table::{RawHandle, ResourceTable, next_renderer_id};
+use crate::resource::{GpuHealth, ResourceBudget};
+
+use super::scope::with_frame_scopes;
+use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
+
+#[cfg(test)]
+mod tests;
+
+/// Cỡ một lần ghi vào hàng đợi, cũng là byte CPU tạm tối đa của một lần tạo. Chia hết cho 4 (`COPY_BUFFER_ALIGNMENT`).
+const UPLOAD_CHUNK: usize = 1 << 20;
+
+/// Tay cầm tới một lưới của kho. Huỷ tường minh; thả tay cầm không huỷ gì.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MeshHandle(RawHandle);
+
+/// Vì sao GPU không nhận lưới.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshFailure {
+    OutOfMemory,
+    Validation,
+}
+
+/// Trạng thái của lưới còn sống.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MeshStatus {
+    Ready,
+    /// Không vẽ được; vẫn tính byte tới khi huỷ.
+    Failed(MeshFailure),
+}
+
+/// Phần GPU của một lưới.
+pub(super) struct GpuMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    count: u32,
+}
+
+impl GpuMesh {
+    fn make(device: &wgpu::Device, queue: &wgpu::Queue, mesh: &MeshData) -> Self {
+        let buffer = |label, size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (vertex_bytes, index_bytes) = buffer_bytes(mesh);
+        let vertices = buffer("mesh vertices", vertex_bytes, wgpu::BufferUsages::VERTEX);
+        let indices = buffer("mesh indices", index_bytes, wgpu::BufferUsages::INDEX);
+        for_each_chunk(vertex_words(mesh), |at, bytes| {
+            queue.write_buffer(&vertices, at, bytes);
+        });
+        for_each_chunk(index_words(mesh), |at, bytes| {
+            queue.write_buffer(&indices, at, bytes);
+        });
+        Self {
+            vertices,
+            indices,
+            // `MeshData` chặn 2²² tam giác, nên số chỉ số vừa `u32`.
+            count: 3 * mesh.triangles().len() as u32,
+        }
+    }
+
+    /// Buffer đỉnh: vị trí `f32×3`, pháp tuyến `f32×3`.
+    pub(super) fn vertices(&self) -> &wgpu::Buffer {
+        &self.vertices
+    }
+
+    /// Buffer chỉ số `u32`.
+    pub(super) fn indices(&self) -> &wgpu::Buffer {
+        &self.indices
+    }
+
+    pub(super) fn index_count(&self) -> u32 {
+        self.count
+    }
+}
+
+struct MeshEntry {
+    gpu: GpuMesh,
+    id: ResourceId,
+    status: MeshStatus,
+}
+
+/// Kho lưới của một bộ vẽ.
+pub(super) struct MeshStore {
+    table: ResourceTable<MeshEntry>,
+    ledger: ResourceLedger,
+    health: Arc<GpuHealth>,
+    /// Đã báo mất device cho sổ.
+    lost_noted: bool,
+    marks: SubmitMarks,
+    /// `max_buffer_size` của device.
+    max_buffer: u64,
+}
+
+impl MeshStore {
+    /// Kho rỗng của `device`, theo dõi `health` của nó.
+    pub(super) fn new(device: &wgpu::Device, health: Arc<GpuHealth>) -> Self {
+        Self {
+            table: ResourceTable::new(next_renderer_id()),
+            ledger: ResourceLedger::new(ResourceBudget::default()),
+            health,
+            lost_noted: false,
+            marks: SubmitMarks::default(),
+            max_buffer: device.limits().max_buffer_size,
+        }
+    }
+
+    /// Byte GPU: lưới còn sống và lưới đã huỷ mà GPU có thể chưa xong.
+    pub(super) fn bytes(&self) -> u64 {
+        self.ledger.used()
+    }
+
+    /// Tạo lưới. `budget`: phần ngân sách của bộ vẽ chưa dùng bởi tài nguyên khác. Lỗi CPU (ngân sách, giới hạn buffer,
+    /// mất device) trả `Err` và không đổi gì, trừ byte chờ mà GPU đã xong được trả về sổ; lỗi GPU thành
+    /// [`MeshStatus::Failed`].
+    ///
+    /// Thiếu chỗ thì hỏi tiến độ GPU không chờ; vẫn thiếu mà byte của lưới đã huỷ bù đủ thì chờ GPU một lần, có hạn.
+    pub(super) fn create(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        budget: ResourceBudget,
+        mesh: &MeshData,
+    ) -> Result<MeshHandle, Error> {
+        self.check_health()?;
+        self.ledger.set_budget(budget);
+        self.ledger.apply_budget();
+        let (vertices, indices) = buffer_bytes(mesh);
+        let largest = vertices.max(indices);
+        if largest > self.max_buffer {
+            return Err(Error::Budget(format!(
+                "a mesh buffer of {largest} bytes exceeds the device limit of {} bytes",
+                self.max_buffer
+            )));
+        }
+        let bytes = mesh.gpu_bytes();
+        if self.marks.over_cap(bytes) || !self.fits(self.ledger.used(), bytes) {
+            if self.marks.waiting(&self.ledger) {
+                poll_checked(device, &self.health, wgpu::PollType::Poll)?;
+            }
+            self.drain_progress();
+            self.check_health()?;
+        }
+        let pending = self.ledger.pending_release();
+        if pending > 0
+            && !self.fits(self.ledger.used(), bytes)
+            && self.fits(self.ledger.used() - pending, bytes)
+        {
+            wait_idle(device, queue, &self.health)?;
+            self.gpu_idle();
+        }
+        self.try_create(device, queue, mesh)
+    }
+
+    /// `bytes` byte nữa có vừa ngân sách của sổ khi đang dùng `used` không.
+    fn fits(&self, used: u64, bytes: u64) -> bool {
+        used.checked_add(bytes)
+            .is_some_and(|total| total <= self.ledger.budget().max_gpu_bytes)
+    }
+
+    fn try_create(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mesh: &MeshData,
+    ) -> Result<MeshHandle, Error> {
+        let bytes = mesh.gpu_bytes();
+        // Mọi bước có thể lỗi đứng trước khi có buffer: ô trong bảng, byte trong sổ, chỗ cho upload.
+        let slot = self
+            .table
+            .reserve_guarded()
+            .map_err(|_| Error::Budget("too many meshes".into()))?;
+        let kind = ResourceKind::AppMesh;
+        let request = ReserveRequest::new(kind, Retention::Explicit, bytes)
+            .with_cpu_scratch(bytes.min(UPLOAD_CHUNK as u64));
+        let grant = self
+            .ledger
+            .try_reserve(request, &NoPins)
+            .map_err(|refusal| refusal.to_error(kind, bytes))?;
+        if make_room_for_upload(device, queue, &self.health, &self.marks, bytes)? {
+            let mark = self.marks.issue();
+            self.marks.finish(mark, &mut self.ledger);
+        }
+        let (gpu, errors) = with_frame_scopes(device, || GpuMesh::make(device, queue, mesh));
+        let held = grant.object_created();
+        self.marks.add_upload(bytes);
+        let status = if errors.out_of_memory {
+            MeshStatus::Failed(MeshFailure::OutOfMemory)
+        } else if errors.validation.is_some() {
+            MeshStatus::Failed(MeshFailure::Validation)
+        } else {
+            MeshStatus::Ready
+        };
+        Ok(MeshHandle(slot.insert(MeshEntry {
+            gpu,
+            id: held.commit(),
+            status,
+        })))
+    }
+
+    /// Trạng thái của `mesh`; mất device ⇒ `Error::DeviceLost`, kể cả với tay cầm chết (như texture).
+    pub(super) fn status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        if let Some(message) = self.health.lost_message() {
+            return Err(lost(&message));
+        }
+        Ok(self.table.get(mesh.0)?.status)
+    }
+
+    /// Buffer của `mesh` nếu vẽ được: tay cầm sống, của kho này, GPU đã nhận, device còn.
+    pub(super) fn drawable(&self, mesh: MeshHandle) -> Option<&GpuMesh> {
+        if self.health.is_lost() {
+            return None;
+        }
+        let entry = self.table.get(mesh.0).ok()?;
+        (entry.status == MeshStatus::Ready).then_some(&entry.gpu)
+    }
+
+    /// Huỷ `mesh` ở mọi trạng thái, kể cả sau mất device. Tay cầm chết ngay; byte về sổ khi GPU xong submit kế tiếp, hoặc
+    /// ngay nếu device đã mất.
+    pub(super) fn destroy(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        let id = self.table.get(mesh.0)?.id;
+        let ticket = self.ledger.begin_release(id, self.marks.next())?;
+        drop(self.table.remove(mesh.0)?);
+        self.ledger
+            .confirm_released(ticket)
+            .map_err(|rejected| rejected.error)?;
+        if self.health.is_lost() {
+            self.note_lost();
+            self.ledger.maintain();
+        }
+        Ok(())
+    }
+
+    /// Khung vừa được submit: cấp mốc, và nếu còn byte chờ thì để GPU báo mốc khi xong.
+    pub(super) fn note_submit(&mut self, queue: &wgpu::Queue) {
+        let mark = self.marks.issue();
+        if self.health.is_lost() || !self.marks.waiting(&self.ledger) {
+            return;
+        }
+        let cell = self.marks.cell();
+        queue.on_submitted_work_done(move || {
+            cell.fetch_max(mark, Ordering::Release);
+        });
+    }
+
+    /// Trả về sổ mọi byte mà GPU đã báo xong. Không gọi wgpu.
+    pub(super) fn drain_progress(&mut self) {
+        if self.health.is_lost() {
+            self.note_lost();
+        } else {
+            self.marks.drain(&mut self.ledger);
+        }
+    }
+
+    /// Vừa chờ xong một submit của chính kho: mọi việc trước nó đã xong.
+    fn gpu_idle(&mut self) {
+        let mark = self.marks.issue();
+        self.marks.finish(mark, &mut self.ledger);
+    }
+
+    fn check_health(&mut self) -> Result<(), Error> {
+        match self.health.lost_message() {
+            None => Ok(()),
+            Some(message) => {
+                self.note_lost();
+                Err(lost(&message))
+            }
+        }
+    }
+
+    fn note_lost(&mut self) {
+        if !self.lost_noted {
+            self.lost_noted = true;
+            self.marks.device_lost();
+            self.ledger.device_lost();
+        }
+    }
+}
+
+/// Byte của buffer đỉnh và buffer chỉ số.
+fn buffer_bytes(mesh: &MeshData) -> (u64, u64) {
+    let vertices = mesh.positions().len() as u64 * VERTEX_BYTES;
+    (vertices, mesh.triangles().len() as u64 * 3 * INDEX_BYTES)
+}
+
+/// Từ 4 byte của buffer đỉnh: vị trí rồi pháp tuyến của từng đỉnh.
+fn vertex_words(mesh: &MeshData) -> impl Iterator<Item = [u8; 4]> + '_ {
+    let vertices = mesh.positions().iter().zip(mesh.normals());
+    vertices.flat_map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]].map(f32::to_le_bytes))
+}
+
+/// Từ 4 byte của buffer chỉ số.
+fn index_words(mesh: &MeshData) -> impl Iterator<Item = [u8; 4]> + '_ {
+    let indices = mesh.triangles().iter().flatten();
+    indices.map(|i| i.to_le_bytes())
+}
+
+/// Gom `words` thành khối tối đa [`UPLOAD_CHUNK`] byte và gọi `write(vị trí, khối)` lần lượt.
+fn for_each_chunk(words: impl Iterator<Item = [u8; 4]>, mut write: impl FnMut(u64, &[u8])) {
+    let mut chunk = Vec::with_capacity(UPLOAD_CHUNK);
+    let mut at = 0;
+    for word in words {
+        chunk.extend_from_slice(&word);
+        if chunk.len() == UPLOAD_CHUNK {
+            write(at, &chunk);
+            at += chunk.len() as u64;
+            chunk.clear();
+        }
+    }
+    if !chunk.is_empty() {
+        write(at, &chunk);
+    }
+}

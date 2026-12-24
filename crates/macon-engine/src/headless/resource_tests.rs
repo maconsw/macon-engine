@@ -1,0 +1,997 @@
+//! T31–T49 của `changes/WP-T3.md`: bộ vẽ tạo lười của headless, thứ tự ngân sách so với lời gọi texture, và lượt phát
+//! `PlatformEvent::TextureStatus`; T56, số đo qua API công khai.
+
+use std::time::Duration;
+
+use super::resources::{CREATIONS, HeadlessResources, NO_ADAPTER};
+use super::{HeadlessConfig, InputScript, TimeMode, VirtualPacer, drive_with};
+use crate::display_list::{DisplayList, RectPrimitive};
+use crate::error::Error;
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::image::DecodedImage;
+use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
+use crate::offscreen::{Fault, FaultPoint, OffscreenConfig, OffscreenRenderer, arm_fault};
+use crate::resource::ResourceBudget;
+use crate::runtime::conformance;
+use crate::runtime::context::Context;
+use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::frame::FrameOutcome;
+use crate::runtime::resources::tests::{foreign_handle, pixel, with_context};
+use crate::runtime::resources::{TextureTurns, texture_turn};
+use crate::text::TextSystem;
+use crate::time::{Instant, ManualClock};
+
+fn software() -> OffscreenConfig {
+    OffscreenConfig::new().with_prefer_software(true)
+}
+
+/// Bộ vẽ phần mềm độc lập; `None` (in `SKIPPED`) nếu máy không có adapter, trừ khi `MACON_REQUIRE_GPU`.
+fn standalone() -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(software()) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            println!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Gọi `f(bước, ctx)` ở mỗi sự kiện, trừ khung và `TextureStatus`: bước 0 là `Resized` đầu, sau đó mỗi bước một hẹn giờ; `last` là bước cuối.
+struct Steps<F> {
+    step: usize,
+    last: usize,
+    f: F,
+}
+
+impl<F: FnMut(usize, &mut Context)> App for &mut Steps<F> {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        if event == PlatformEvent::RedrawRequested {
+            ctx.clear(Color::BLACK);
+            return;
+        }
+        if matches!(event, PlatformEvent::TextureStatus { .. }) {
+            return;
+        }
+        (self.f)(self.step, ctx);
+        if self.step == self.last {
+            ctx.exit();
+        } else {
+            ctx.set_timer_after(Duration::from_millis(50))
+                .expect("timer");
+        }
+        self.step += 1;
+    }
+}
+
+/// Chạy tới hết bước `last`; trả (số khung vẽ được, số lần thử tạo bộ vẽ).
+fn run_steps(last: usize, f: impl FnMut(usize, &mut Context)) -> (u32, u32) {
+    let mut config = HeadlessConfig::new(Size::new(8.0, 8.0));
+    config.time = TimeMode::Virtual;
+    config.prefer_software = true;
+    config.duration = Some(Duration::from_secs(10));
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let mut frames = 0;
+    let mut app = Steps { step: 0, last, f };
+    drive_with(
+        config,
+        InputScript::new(),
+        &mut app,
+        |_| frames += 1,
+        &VirtualPacer(ManualClock::new()),
+        || Ok(TextSystem::deterministic()),
+    )
+    .expect("the run ends normally");
+    assert_eq!(app.step, last + 1, "mọi bước đã chạy");
+    (frames, CREATIONS.with(std::cell::Cell::get) - created)
+}
+
+fn create(ctx: &mut Context) -> Result<TextureHandle, Error> {
+    ctx.service()?.create_texture(&pixel())
+}
+
+fn status(ctx: &mut Context, texture: TextureHandle) -> Result<TextureStatus, Error> {
+    ctx.service()?.texture_status(texture)
+}
+
+/// T31 (V8, H1, hàng H0 của hai hàm tạo).
+#[test]
+fn headless_first_resource_call_creates_the_renderer() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    let Some(empty) = standalone() else { return };
+    for (blocking, want) in [
+        (false, TextureStatus::Pending),
+        (true, TextureStatus::Ready),
+    ] {
+        // Các cột số của hợp đồng: so với một bộ vẽ mới chưa có texture nào.
+        let mut resources = HeadlessResources::new(software());
+        let texture = with_context(Some(&mut resources), |ctx| {
+            let service = ctx.service().expect("headless always has one");
+            if blocking {
+                service.create_texture_blocking(&pixel())
+            } else {
+                service.create_texture(&pixel())
+            }
+        })
+        .expect("created");
+        let renderer = resources.renderer.as_mut().expect("created lazily");
+        let change = renderer
+            .observe_texture(texture)
+            .since(empty.observe_texture(texture).before_create());
+        assert_eq!(change, (Some(1), 1, 4, 0, false, 0));
+        assert_eq!(renderer.texture_status(texture), Ok(want));
+        let reports = renderer.flush_resources();
+        assert_eq!(reports, Ok(vec![(texture, TextureStatus::Ready)]));
+    }
+
+    // Qua `App::event`: lỗi tạo không dính lại, bộ vẽ dùng chung cho mọi sự kiện sau, không cần vẽ khung nào.
+    NO_ADAPTER.with(|n| n.set(1));
+    let mut texture = None;
+    let ran = run_steps(1, |step, ctx| {
+        if step == 0 {
+            assert_eq!(ctx.resource_stats().gpu_bytes_held, 0);
+            let refused = create(ctx);
+            assert!(matches!(refused, Err(Error::NoAdapter(_))), "{refused:?}");
+            texture = Some(create(ctx).expect("the second attempt succeeds"));
+        }
+        let texture = texture.expect("created at step 0");
+        // Lượt phát giữa hai bước đã phân giải lần tạo.
+        let want = if step == 0 {
+            TextureStatus::Pending
+        } else {
+            TextureStatus::Ready
+        };
+        assert_eq!(status(ctx, texture), Ok(want));
+        if step == 1 {
+            assert!(ctx.resource_stats().gpu_bytes_held >= 4);
+            let service = ctx.service().expect("service");
+            assert!(service.max_texture_dimension().is_some());
+            service.destroy_texture(texture).expect("live");
+        }
+    });
+    assert_eq!(ran, (0, 2), "một lần hỏng, một lần được");
+}
+
+/// T32 (V8, H1, hàng H0 của các lời gọi khác).
+#[test]
+fn headless_queries_do_not_create_the_renderer() {
+    let ran = run_steps(1, |_, ctx| {
+        let (img, texture) = (pixel(), foreign_handle());
+        let service = ctx.service().expect("headless always has one");
+        let results = [
+            service.update_texture(texture, (0, 0), &img),
+            service.update_texture_blocking(texture, (0, 0), &img),
+            service.destroy_texture(texture),
+            service.texture_info(texture).map(drop),
+            service.texture_status(texture).map(drop),
+        ];
+        for (i, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(Error::InvalidHandle(_))),
+                "{i}: {result:?}"
+            );
+        }
+        assert_eq!(service.max_texture_dimension(), None);
+        assert_eq!(ctx.resource_stats().gpu_bytes_held, 0);
+    });
+    assert_eq!(ran, (0, 0));
+}
+
+/// T33 (V8, H1): thiếu adapter là lỗi của chính lời gọi, không dừng lần chạy, và lần sau thử lại.
+#[test]
+fn headless_create_reports_a_missing_adapter() {
+    NO_ADAPTER.with(|n| n.set(4));
+    let ran = run_steps(1, |_, ctx| {
+        let first = create(ctx).map(drop);
+        let service = ctx.service().expect("headless always has one");
+        let second = service.create_texture_blocking(&pixel()).map(drop);
+        for result in [first, second] {
+            assert!(matches!(result, Err(Error::NoAdapter(_))), "{result:?}");
+        }
+    });
+    assert_eq!(ran, (0, 4));
+}
+
+/// T34 (H2): bộ vẽ tạo trong `App::event` có đúng các cache trong sổ của runner như bộ vẽ tạo ở khung đầu, và khung sau
+/// dùng lại chính nó.
+#[test]
+fn headless_lazy_renderer_joins_the_runner_ledger() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let caches = |ctx: &Context| {
+        let mut names: Vec<_> = ctx
+            .memory_stats()
+            .caches
+            .iter()
+            .map(|c| (c.name, c.instance))
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    let mut lazy = Vec::new();
+    let ran = run_steps(2, |step, ctx| {
+        if step == 0 {
+            create(ctx).expect("created");
+        }
+        lazy.push(caches(ctx));
+        if step == 1 {
+            ctx.draw(DisplayList::new());
+        }
+    });
+    assert_eq!(ran, (1, 1), "khung vẽ bằng chính bộ vẽ đã tạo");
+    let mut drawn = Vec::new();
+    let ran = run_steps(1, |step, ctx| {
+        drawn.push(caches(ctx));
+        if step == 0 {
+            ctx.draw(DisplayList::new());
+        }
+    });
+    assert_eq!(ran, (1, 1));
+    let names = |list: &[(&'static str, u64)]| list.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert!(
+        lazy[1].len() > lazy[0].len(),
+        "sự kiện kế tiếp đã thấy cache"
+    );
+    assert_eq!(names(&lazy[1]), names(&drawn[1]));
+    assert_eq!(lazy[2], lazy[1], "vẽ khung không đăng ký lại");
+}
+
+const TIGHT: ResourceBudget = ResourceBudget {
+    max_gpu_bytes: 1,
+    max_cpu_bytes: 1 << 20,
+};
+
+fn accepted(ctx: &mut Context) -> bool {
+    match create(ctx) {
+        Ok(_) => true,
+        Err(Error::Budget(_)) => false,
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// T35 (V7a).
+#[test]
+fn budget_raise_takes_effect_in_the_next_event() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut seen = Vec::new();
+    run_steps(2, |step, ctx| {
+        if step == 0 {
+            seen.push(accepted(ctx));
+            ctx.set_budget(TIGHT);
+        } else {
+            seen.push(accepted(ctx));
+            ctx.set_budget(ResourceBudget::default());
+            seen.push(accepted(ctx));
+        }
+    });
+    assert_eq!(seen, [true, false, false, true, true]);
+}
+
+/// T36 (V7b).
+#[test]
+fn budget_cut_takes_effect_in_the_next_event() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut seen = Vec::new();
+    let mut first = None;
+    run_steps(1, |step, ctx| {
+        if step == 0 {
+            first = Some(create(ctx).expect("created"));
+            ctx.set_budget(TIGHT);
+        }
+        seen.push(accepted(ctx));
+        // Texture đã có không bị thu hồi khi ngân sách giảm: lượt phát giữa hai bước vẫn đưa nó tới `Ready`.
+        let first = first.expect("created at step 0");
+        let expected = [TextureStatus::Pending, TextureStatus::Ready][step];
+        assert_eq!(status(ctx, first), Ok(expected));
+    });
+    assert_eq!(seen, [true, false]);
+}
+
+/// T37 (V7c): gọi `set_budget` trước hay sau `create` trong cùng một sự kiện cho cùng kết quả.
+#[test]
+fn budget_call_order_inside_an_event_is_irrelevant() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let run = |budget_first: bool| {
+        let mut seen = Vec::new();
+        run_steps(3, |step, ctx| {
+            let budget = [
+                ResourceBudget::default(),
+                TIGHT,
+                ResourceBudget::default(),
+                TIGHT,
+            ][step];
+            if budget_first {
+                ctx.set_budget(budget);
+            }
+            seen.push(accepted(ctx));
+            if !budget_first {
+                ctx.set_budget(budget);
+            }
+        });
+        seen
+    };
+    assert_eq!(run(true), [true, true, false, true]);
+    assert_eq!(run(false), run(true));
+}
+
+/// T38 (V7d): các luật trên giữ cả khi chính lời gọi đó tạo bộ vẽ.
+#[test]
+fn budget_order_holds_before_the_lazy_renderer() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    // Đặt trong cùng sự kiện: chưa có hiệu lực, dù bộ vẽ được tạo sau lời gọi `set_budget`.
+    let mut seen = Vec::new();
+    let ran = run_steps(1, |step, ctx| {
+        if step == 0 {
+            ctx.set_budget(TIGHT);
+        }
+        seen.push(accepted(ctx));
+    });
+    assert_eq!((seen, ran), (vec![true, false], (0, 1)));
+    // Đặt ở sự kiện trước, khi chưa có bộ vẽ: áp cho bộ vẽ lúc nó được tạo.
+    let mut seen = Vec::new();
+    let ran = run_steps(2, |step, ctx| match step {
+        0 => ctx.set_budget(TIGHT),
+        1 => {
+            seen.push(accepted(ctx));
+            ctx.set_budget(ResourceBudget::default());
+        }
+        _ => seen.push(accepted(ctx)),
+    });
+    assert_eq!((seen, ran), (vec![false, true], (0, 1)));
+}
+
+/// Số đo P2 của `changes/WP-T3.md` (không phải cổng CI, cần máy rảnh), qua `Context::service`.
+/// `cargo test --release -p macon-engine --lib texture_service_overhead_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn texture_service_overhead_timing() {
+    texture_overhead("texture_service_overhead", |ctx, img| {
+        let texture = ctx.service().and_then(|s| s.create_texture(img));
+        ctx.service()
+            .and_then(|s| s.destroy_texture(texture.expect("create")))
+            .expect("destroy");
+    });
+}
+
+/// T56, số đo P2 của `changes/WP-T3.md`, qua API công khai của `Context`.
+/// `cargo test --release -p macon-engine --lib public_texture_call_overhead_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn public_texture_call_overhead_timing() {
+    texture_overhead("public_texture_call_overhead", |ctx, img| {
+        let texture = ctx.create_texture(img).expect("create");
+        ctx.destroy_texture(texture).expect("destroy");
+    });
+}
+
+/// Tạo rồi huỷ một ảnh 1×1: A gọi thẳng `OffscreenRenderer`, B là `call`, trên cùng một bộ vẽ. Mỗi cặp là ABBA; in trung vị
+/// các hiệu B − A và khoảng tin cậy 95 % theo thứ hạng.
+fn texture_overhead(name: &str, call: impl Fn(&mut Context, &DecodedImage)) {
+    const CALLS: u32 = 64;
+    const PAIRS: usize = 401;
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let img = pixel();
+    let mut resources = HeadlessResources::new(software());
+    println!(
+        "adapter: {}",
+        resources
+            .renderer_or_create()
+            .expect("renderer")
+            .adapter_name()
+    );
+    let per_call = |start: Instant| start.elapsed().as_secs_f64() * 1e6 / f64::from(CALLS);
+    let settle = |resources: &mut HeadlessResources| {
+        // Khung giữa hai mẫu (không tính giờ) để byte về.
+        let renderer = resources.renderer_or_create().expect("renderer");
+        renderer
+            .render(
+                &DisplayList::new(),
+                Size::new(8.0, 8.0),
+                1.0,
+                Color::BLACK,
+                None,
+            )
+            .expect("frame");
+    };
+    let direct = |resources: &mut HeadlessResources| {
+        let renderer = resources.renderer_or_create().expect("renderer");
+        let start = Instant::now();
+        for _ in 0..CALLS {
+            let texture = renderer.create_texture(&img).expect("create");
+            renderer.destroy_texture(texture).expect("destroy");
+        }
+        let us = per_call(start);
+        settle(resources);
+        us
+    };
+    let through = |resources: &mut HeadlessResources| {
+        let us = with_context(Some(&mut *resources), |ctx| {
+            let start = Instant::now();
+            for _ in 0..CALLS {
+                call(ctx, &img);
+            }
+            per_call(start)
+        });
+        settle(resources);
+        us
+    };
+    let mut pair = || {
+        let a1 = direct(&mut resources);
+        let b1 = through(&mut resources);
+        let b2 = through(&mut resources);
+        let a2 = direct(&mut resources);
+        (a1.midpoint(a2), b1.midpoint(b2))
+    };
+    for _ in 0..10 {
+        pair();
+    }
+    let samples: Vec<(f64, f64)> = (0..PAIRS).map(|_| pair()).collect();
+    let sorted = |f: fn(&(f64, f64)) -> f64| {
+        let mut v: Vec<f64> = samples.iter().map(f).collect();
+        v.sort_by(f64::total_cmp);
+        v
+    };
+    let (a, b, diff) = (sorted(|s| s.0), sorted(|s| s.1), sorted(|s| s.1 - s.0));
+    // Hạng của khoảng tin cậy 95 % cho trung vị của 401 mẫu: 200 ± 1,96·√401/2.
+    let (low, high) = (diff[180], diff[220]);
+    println!(
+        "{name}: direct p50 {:.3} us, context p50 {:.3} us, median difference {:.3} us, \
+         95% CI [{low:.3}, {high:.3}] us ({PAIRS} ABBA pairs)",
+        a[PAIRS / 2],
+        b[PAIRS / 2],
+        diff[PAIRS / 2],
+    );
+}
+
+/// Chạy `f` ở mọi sự kiện, đồng hồ ảo, tới hết một giây hoặc `max_events`; trả (kết quả, sự kiện đã nhận, số khung vẽ được).
+fn run_events(
+    max_events: u64,
+    f: impl FnMut(&PlatformEvent, &mut Context),
+) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
+    run_script(InputScript::new(), max_events, f)
+}
+
+/// Như [`run_events`], kèm kịch bản.
+fn run_script(
+    script: InputScript,
+    max_events: u64,
+    f: impl FnMut(&PlatformEvent, &mut Context),
+) -> (Result<(), Error>, Vec<PlatformEvent>, u32) {
+    struct Logged<F>(Vec<PlatformEvent>, F);
+    impl<F: FnMut(&PlatformEvent, &mut Context)> App for &mut Logged<F> {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            (self.1)(&event, ctx);
+            self.0.push(event);
+        }
+    }
+    let config = HeadlessConfig::new(Size::new(8.0, 8.0))
+        .with_time(TimeMode::Virtual)
+        .with_prefer_software(true)
+        .with_duration(Some(Duration::from_secs(1)))
+        .with_max_events(max_events);
+    let mut app = Logged(Vec::new(), f);
+    let mut frames = 0;
+    let ran = drive_with(
+        config,
+        script,
+        &mut app,
+        |_| frames += 1,
+        &VirtualPacer(ManualClock::new()),
+        || Ok(TextSystem::deterministic()),
+    );
+    (ran, app.0, frames)
+}
+
+/// Các sự kiện texture trong `events`.
+fn statuses(events: &[PlatformEvent]) -> Vec<(TextureHandle, TextureStatus)> {
+    let status = |event: &PlatformEvent| match event {
+        PlatformEvent::TextureStatus { texture, status } => Some((*texture, *status)),
+        _ => None,
+    };
+    events.iter().filter_map(status).collect()
+}
+
+/// Tên ngắn của từng sự kiện, theo thứ tự.
+fn kinds(events: &[PlatformEvent]) -> Vec<&'static str> {
+    let kind = |event: &PlatformEvent| match event {
+        PlatformEvent::Resized { .. } => "Resized",
+        PlatformEvent::Timer(_) => "Timer",
+        PlatformEvent::TextureStatus { .. } => "Texture",
+        PlatformEvent::RedrawRequested => "Redraw",
+        PlatformEvent::Frame(FrameOutcome::GpuError(Error::DeviceLost(_))) => "Lost",
+        PlatformEvent::GpuRestored => "Restored",
+        other => panic!("{other:?}"),
+    };
+    events.iter().map(kind).collect()
+}
+
+fn update(ctx: &mut Context, texture: TextureHandle) {
+    let service = ctx.service().expect("a renderer");
+    service
+        .update_texture(texture, (0, 0), &pixel())
+        .expect("accepted");
+}
+
+const FAILED: TextureStatus = TextureStatus::Failed(TextureFailure::Validation);
+
+/// T40 (V15, E1): mỗi lần chuyển một sự kiện, gộp các cập nhật của cùng một callback; đọc trạng thái không sinh sự kiện.
+#[test]
+fn headless_sends_one_event_per_transition() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut texture = None;
+    let mut step = 0;
+    let (ran, events, _) = run_events(1_000, |event, ctx| {
+        if let PlatformEvent::TextureStatus { texture, status } = event {
+            assert_eq!(self::status(ctx, *texture), Ok(*status), "lúc phát");
+            return;
+        }
+        match step {
+            0 => {
+                let made = create(ctx).expect("created");
+                update(ctx, made);
+                update(ctx, made);
+                assert_eq!(status(ctx, made), Ok(TextureStatus::Pending));
+                texture = Some(made);
+            }
+            1 => update(ctx, texture.expect("made")),
+            2 => assert_eq!(
+                status(ctx, texture.expect("made")),
+                Ok(TextureStatus::Ready)
+            ),
+            3 => {
+                arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+                update(ctx, texture.expect("made"));
+            }
+            4 => assert_eq!(status(ctx, texture.expect("made")), Ok(FAILED)),
+            _ => return,
+        }
+        step += 1;
+        ctx.set_timer_after(Duration::from_millis(10))
+            .expect("timer");
+    });
+    ran.expect("the run ends normally");
+    let texture = texture.expect("made");
+    let ready = (texture, TextureStatus::Ready);
+    assert_eq!(statuses(&events), [ready, ready, (texture, FAILED)]);
+}
+
+/// T41 (V8, E3).
+#[test]
+fn headless_app_that_never_draws_gets_its_event() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut made = None;
+    let (ran, events, frames) = run_events(1_000, |event, ctx| {
+        if matches!(event, PlatformEvent::Resized { .. }) {
+            made = Some(create(ctx).expect("created"));
+        }
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Texture"]);
+    let made = made.expect("made");
+    assert_eq!(statuses(&events), [(made, TextureStatus::Ready)]);
+    assert_eq!(frames, 0);
+}
+
+/// T42 (V15, E2): huỷ khi còn chờ, và huỷ khi báo cáo đã ở trong lượt đang phát.
+#[test]
+fn destroy_while_pending_sends_no_event() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut live = Vec::new();
+    let (ran, events, _) = run_events(1_000, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            let gone = create(ctx).expect("created");
+            ctx.service()
+                .expect("a renderer")
+                .destroy_texture(gone)
+                .expect("live");
+            live = (0..2).map(|_| create(ctx).expect("created")).collect();
+        }
+        PlatformEvent::TextureStatus { texture, .. } => {
+            live.retain(|t| t != texture);
+            for other in live.drain(..) {
+                let service = ctx.service().expect("a renderer");
+                service.destroy_texture(other).expect("live");
+            }
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Texture"]);
+}
+
+/// T43 (E4): cập nhật ở mỗi sự kiện sinh lượt mới, không kéo dài lượt đang phát: việc cùng mốc vẫn chen được vào. Cập nhật
+/// mãi thì chạm `max_events`, không treo.
+#[test]
+fn handler_that_updates_does_not_starve_the_loop() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, frames) = run_events(20, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            create(ctx).expect("created");
+            ctx.request_redraw();
+        }
+        PlatformEvent::TextureStatus { texture, .. } => {
+            update(ctx, *texture);
+            ctx.set_timer_after(Duration::ZERO).expect("timer");
+        }
+        PlatformEvent::RedrawRequested => ctx.clear(Color::BLACK),
+        _ => {}
+    });
+    assert!(matches!(ran, Err(Error::Budget(_))), "{ran:?}");
+    assert_eq!(events.len(), 20);
+    assert_eq!(
+        kinds(&events)[..7],
+        [
+            "Resized", "Texture", "Redraw", "Timer", "Texture", "Timer", "Texture"
+        ]
+    );
+    assert_eq!(frames, 1);
+}
+
+/// T44 (E1, E4), ví dụ ở mục 4.2: callback của texture thứ nhất đổi texture chưa phát thì sự kiện của nó, trong chính lượt
+/// này, mang trạng thái mới; đổi texture đã phát thì sự kiện mới để lượt sau.
+#[test]
+fn handler_that_settles_another_texture_sends_its_new_status() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut made = Vec::new();
+    let mut seen = Vec::new();
+    let (ran, events, _) = run_events(1_000, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            made = (0..2).map(|_| create(ctx).expect("created")).collect();
+        }
+        PlatformEvent::TextureStatus { texture, .. } => {
+            seen.push(*texture);
+            let service = ctx.service().expect("a renderer");
+            if seen.len() == 1 {
+                let other = made.iter().find(|t| *t != texture).expect("two textures");
+                arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+                let updated = service.update_texture_blocking(*other, (0, 0), &pixel());
+                assert!(matches!(updated, Err(Error::Device(_))), "{updated:?}");
+                ctx.set_timer_after(Duration::ZERO).expect("timer");
+            } else if seen.len() == 2 {
+                service
+                    .update_texture_blocking(seen[0], (0, 0), &pixel())
+                    .expect("updated");
+            }
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        ["Resized", "Texture", "Texture", "Timer", "Texture"]
+    );
+    let (first, other) = (seen[0], seen[1]);
+    assert_ne!(first, other);
+    let ready = (first, TextureStatus::Ready);
+    assert_eq!(statuses(&events), [ready, (other, FAILED), ready]);
+}
+
+/// T45 (H1, E2), hai trạng thái N và H0: lượt phát không có bộ vẽ không phát gì và không tạo bộ vẽ.
+#[test]
+fn turn_without_a_renderer_sends_nothing() {
+    fn none(_: &mut ()) -> Option<&mut dyn TextureTurns> {
+        None
+    }
+    fn turns(resources: &mut HeadlessResources) -> Option<&mut dyn TextureTurns> {
+        Some(resources)
+    }
+    let created = CREATIONS.with(std::cell::Cell::get);
+    assert!(!texture_turn(&mut (), none, |(), event| panic!(
+        "{event:?}"
+    )));
+    let mut resources = HeadlessResources::new(software());
+    let again = texture_turn(&mut resources, turns, |_, event| panic!("{event:?}"));
+    assert!(!again && resources.renderer.is_none());
+    let gone = foreign_handle();
+    with_context(Some(&mut resources), |ctx| {
+        assert!(matches!(status(ctx, gone), Err(Error::InvalidHandle(_))));
+    });
+    let (ran, events, frames) = run_events(1_000, |_, _| {});
+    ran.expect("the run ends normally");
+    assert_eq!((kinds(&events), frames), (vec!["Resized"], 0));
+    assert_eq!(CREATIONS.with(std::cell::Cell::get), created);
+}
+
+/// T47 (E3): lượt phát xếp theo mốc của callback và dấu tạo lúc callback trả về: sau hẹn mà callback đặt cùng mốc, trước
+/// khung nó xin, trước hẹn có mốc muộn hơn. Khung vẽ trước lượt phát không nuốt sự kiện.
+#[test]
+fn texture_event_order_with_timers_and_frames() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, frames) = run_events(1_000, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            ctx.set_timer_after(Duration::from_millis(1))
+                .expect("timer");
+            create(ctx).expect("created");
+            ctx.request_redraw();
+            ctx.set_timer_after(Duration::ZERO).expect("timer");
+        }
+        PlatformEvent::RedrawRequested => {
+            let drawn = create(ctx).expect("created");
+            assert_eq!(status(ctx, drawn), Ok(TextureStatus::Pending));
+            ctx.clear(Color::BLACK);
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        ["Resized", "Timer", "Texture", "Redraw", "Texture", "Timer"]
+    );
+    assert_eq!(frames, 1);
+}
+
+/// T48 (V16, E5): `Ready` không tự xin khung. Revision và damage: `window_turn_matches_the_contract`.
+#[test]
+fn ready_event_requests_no_frame() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let (ran, events, frames) = run_events(1_000, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => ctx.request_redraw(),
+        PlatformEvent::RedrawRequested => {
+            ctx.clear(Color::BLACK);
+            create(ctx).expect("created");
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Redraw", "Texture"]);
+    assert_eq!(frames, 1);
+}
+
+/// T49 (V15, L1): mất device giữa một lần tạo. Texture còn chờ báo `Failed(DeviceLost)` đúng một lần, texture đã `Ready`
+/// không có sự kiện mới, và vòng lặp không quay mãi. Hàng L, LP, LD của bảng 3.3: `window_turn_matches_the_contract`.
+#[test]
+fn device_loss_reports_pending_textures_once() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut pending = Vec::new();
+    let mut ready = None;
+    let (ran, events, _) = run_events(1_000, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            ready = Some(create(ctx).expect("created"));
+            ctx.set_timer_after(Duration::from_millis(10))
+                .expect("timer");
+        }
+        PlatformEvent::Timer(_) if pending.is_empty() => {
+            pending.push(create(ctx).expect("created"));
+            arm_fault(FaultPoint::ApplyAfterWrite, Fault::DeviceLost);
+            // Mất device trong chính lời gọi: lần cập nhật đã được nhận hay bị từ chối đều hợp lệ, lần tạo thì còn chờ.
+            let service = ctx.service().expect("a renderer");
+            let _ = service.update_texture(pending[0], (0, 0), &pixel());
+            assert!(matches!(create(ctx), Err(Error::DeviceLost(_))));
+            ctx.set_timer_after(Duration::from_millis(10))
+                .expect("timer");
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    let lost = TextureStatus::Failed(TextureFailure::DeviceLost);
+    let ready = ready.expect("made");
+    assert_eq!(
+        statuses(&events),
+        [(ready, TextureStatus::Ready), (pending[0], lost)]
+    );
+    assert_eq!(
+        kinds(&events),
+        ["Resized", "Texture", "Timer", "Texture", "Timer"]
+    );
+}
+
+/// Phần headless của T50: cùng ứng dụng, cùng chuỗi sự kiện như vòng lặp cửa sổ mô phỏng.
+#[test]
+fn headless_sends_the_conformance_texture_events() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut app = conformance::TextureApp::default();
+    let (ran, _, _) = run_events(1_000, |event, ctx| app.event(event.clone(), ctx));
+    ran.expect("the run ends normally");
+    assert_eq!(app.log, conformance::expected_textures());
+}
+
+fn losses(at_ms: &[u64]) -> InputScript {
+    at_ms.iter().fold(InputScript::new(), |script, at| {
+        script
+            .with_gpu_loss(Duration::from_millis(*at))
+            .expect("room")
+    })
+}
+
+/// Issue #299: chưa có bộ vẽ thì ứng dụng vẫn nhận đúng chuỗi sự kiện của cửa sổ, và không có adapter nào được hỏi tới.
+#[test]
+fn a_scripted_gpu_loss_without_a_renderer_needs_no_adapter() {
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let mut during = None;
+    let (ran, events, frames) = run_script(losses(&[10]), 100, |event, ctx| {
+        if matches!(event, PlatformEvent::Frame(_)) {
+            during = Some(create(ctx));
+        }
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Lost", "Restored", "Redraw"]);
+    assert_eq!(frames, 0);
+    assert!(
+        matches!(during, Some(Err(Error::DeviceLost(_)))),
+        "{during:?}"
+    );
+    assert_eq!(CREATIONS.with(std::cell::Cell::get), created);
+}
+
+/// Issue #299: texture chết cùng bộ vẽ, kết quả còn chờ tới trước `GpuRestored`, và ứng dụng nạp lại được ngay trong sự kiện đó.
+#[test]
+fn a_scripted_gpu_loss_kills_textures_until_the_app_reloads_them() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut old = None;
+    let mut new = None;
+    let (ran, events, frames) = run_script(losses(&[20]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            ctx.set_timer_after(Duration::from_millis(20))
+                .expect("timer");
+            old = Some(create(ctx).expect("created"));
+        }
+        PlatformEvent::RedrawRequested => ctx.draw(DisplayList::new()),
+        PlatformEvent::Frame(_) => {
+            assert!(matches!(create(ctx), Err(Error::DeviceLost(_))));
+        }
+        PlatformEvent::GpuRestored => {
+            let old = old.expect("made");
+            assert!(matches!(status(ctx, old), Err(Error::InvalidHandle(_))));
+            new = Some(create(ctx).expect("the new GPU works"));
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(
+        kinds(&events),
+        [
+            "Resized", "Texture", "Lost", "Restored", "Timer", "Texture", "Redraw"
+        ]
+    );
+    assert_eq!(frames, 1);
+    let ready = |t: Option<TextureHandle>| (t.expect("made"), TextureStatus::Ready);
+    assert_eq!(statuses(&events), [ready(old), ready(new)]);
+}
+
+/// Issue #299: mất nhiều lần, mỗi lần một bộ vẽ mới; cache của bộ vẽ cũ rời sổ của runner. App thoát giữa chừng thì không có
+/// bộ vẽ mới.
+#[test]
+fn scripted_gpu_losses_repeat_and_stop_when_the_app_exits() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut caches = Vec::new();
+    let mut buffers = Vec::new();
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, frames) =
+        run_script(
+            losses(&[10, 20, 30, 40, 50]),
+            100,
+            |event, ctx| match event {
+                PlatformEvent::RedrawRequested => {
+                    let mut list = DisplayList::new();
+                    let rect = Rect::new(Point::new(1.0, 1.0), Size::new(4.0, 4.0));
+                    list.push_rect(RectPrimitive::new(rect, Color::WHITE));
+                    ctx.draw(list);
+                }
+                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::Frame(_) => caches.push(ctx.memory_stats().caches.len()),
+                PlatformEvent::GpuRestored => buffers.push(ctx.resource_stats().buffers_created),
+                _ => {}
+            },
+        );
+    ran.expect("the run ends normally");
+    assert_eq!(events.len(), 2 + 5 * 3);
+    assert_eq!(frames, 6);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 6);
+    assert!(caches.iter().all(|n| *n == caches[0]), "{caches:?}");
+    // Bộ đếm nối tiếp qua các bộ vẽ: mỗi khung cộng thêm.
+    assert!(buffers[0] > 0, "{buffers:?}");
+    assert!(buffers.is_sorted_by(|a, b| a < b), "{buffers:?}");
+
+    let created = CREATIONS.with(std::cell::Cell::get);
+    let (ran, events, _) = run_script(losses(&[10]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            create(ctx).expect("created");
+        }
+        PlatformEvent::Frame(_) => ctx.exit(),
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(kinds(&events), ["Resized", "Texture", "Lost"]);
+    assert_eq!(CREATIONS.with(std::cell::Cell::get) - created, 1);
+}
+
+/// Issue #299: texture còn chờ kết quả lúc GPU mất được báo hỏng đúng một lần, giữa lúc báo mất và `GpuRestored`.
+#[test]
+fn a_scripted_gpu_loss_reports_pending_textures_before_the_new_gpu() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let at = Duration::from_millis(10);
+    // Cùng mốc: lần mất đi trước lượt phát của texture vừa tạo.
+    let script = InputScript::new()
+        .with(at, PlatformEvent::FocusChanged(true))
+        .and_then(|script| script.with_gpu_loss(at))
+        .expect("room");
+    let mut pending = None;
+    let (ran, events, _) = run_script(script, 100, |event, ctx| {
+        if matches!(event, PlatformEvent::FocusChanged(_)) {
+            pending = Some(create(ctx).expect("created"));
+        }
+    });
+    ran.expect("the run ends normally");
+    let lost = TextureStatus::Failed(TextureFailure::DeviceLost);
+    assert_eq!(statuses(&events), [(pending.expect("made"), lost)]);
+    assert_eq!(
+        kinds(&events[2..]),
+        ["Lost", "Texture", "Restored", "Redraw"]
+    );
+}
+
+/// Issue #299: ngân sách ứng dụng đã đặt áp cho bộ vẽ mới trước khi nó nhận `GpuRestored`.
+#[test]
+fn a_scripted_gpu_loss_keeps_the_budget() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut checked = false;
+    let (ran, _, _) = run_script(losses(&[10]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            create(ctx).expect("created");
+            ctx.set_budget(TIGHT);
+        }
+        PlatformEvent::GpuRestored => {
+            assert!(!accepted(ctx), "ngân sách mặc định thì nhận");
+            checked = true;
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert!(checked);
+}

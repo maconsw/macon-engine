@@ -128,21 +128,24 @@ def run_mutant(index):
     return judge(name, module.ERRORS, want)
 
 
+ENTER = "`DamageTracker::enter` (`damage.rs`)"
+
+
 def run_anchors(_):
     """Đột biến phía tài liệu và phép nhận khai báo."""
     problems = []
     plan = load().PLAN.read_text(encoding="utf-8")
-    good = "`DamageTracker::enter` (`damage.rs:484`)"
+    if plan.count(ENTER) != 1:
+        return "kế hoạch không còn đúng một neo `DamageTracker::enter`"
+    good = ENTER
     cases = [
-        ("neo lệch một dòng", good.replace("484", "485"), "neo lệch"),
-        ("neo quá cuối tệp", good.replace("484", "999999"), "neo lệch"),
+        ("neo ghim số dòng", good.replace("damage.rs", "damage.rs:524"), "ghim số dòng"),
+        ("neo sai tên", good.replace("::enter", "::entered"), "neo lệch"),
         ("neo sai kiểu chứa", good.replace("DamageTracker", "Diff"), "neo lệch"),
         ("neo tới tệp không có", good.replace("damage.rs", "missing.rs"), "neo lệch"),
-        ("neo sai dạng", "(`DamageTracker::enter`, `damage.rs:484`)", "không ở dạng"),
+        ("neo sai dạng", "(`DamageTracker::enter`, `damage.rs:524`)", "ghim số dòng"),
         ("neo bị xoá", "", "khác dự kiến"),
     ]
-    if plan.count(good) != 1:
-        return f"kế hoạch không còn đúng một neo {good}"
     for name, new, want in cases:
         module = load()
         module.check_anchors(plan.replace(good, new))
@@ -150,6 +153,7 @@ def run_anchors(_):
     declares = load().declares
     for source, name, want in (
         ("fn enter(", "enter", True),
+        ("\n\n\nfn enter(", "enter", True),
         ("    pub(crate) used: u64,", "used", True),
         ("fn reenter(", "enter", False),
         ("fn enter_all(", "enter", False),
@@ -168,9 +172,7 @@ def run_anchors(_):
         ("impl A {\n}\nimpl B {\n    fn enter() {}", "A::enter", False),
         ("impl A {\n    fn f() {\n        fn enter() {}", "A::enter", False),
     ):
-        lines = source.split("\n")
-        number = next((i + 1 for i, line in enumerate(lines) if "enter" in line or "used" in line), 0)
-        if declares(lines, number, name) != want:
+        if declares(source.split("\n"), name) != want:
             problems.append(f"nhận khai báo sai: {source!r} {name}")
     return "; ".join(p for p in problems if p) or None
 
@@ -179,7 +181,7 @@ def run_main(_):
     """`--write` chỉ ghi khi mọi thứ đạt; `--check` không bao giờ ghi. `report` được thay để chạy nhanh."""
     problems = []
     original = load().PLAN.read_bytes()
-    broken = original.replace(b"damage.rs:484", b"damage.rs:485")
+    broken = original.replace(ENTER.encode(), ENTER.replace("damage.rs", "missing.rs").encode())
     unblocked = original.replace(b"<!-- gen:model -->", b"")
     cases = [
         ("ghi khi mô hình lỗi", original, ["--write"], True, 1, False),

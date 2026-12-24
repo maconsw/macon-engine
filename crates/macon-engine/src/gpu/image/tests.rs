@@ -2,10 +2,12 @@
 //! đúng, như `sampling` của `changes/WP-IMG-model/model.py`.
 
 use super::*;
+use crate::display_list::ImagePrimitive;
 use crate::geometry::{Point, Size};
 use crate::gpu::target::viewport_placement;
+use crate::graphics::texture::TextureHandle;
 
-/// Độ dời của `Nearest`; shader ở i2 phải dùng đúng số này.
+/// Độ dời của `Nearest`; `the_shader_uses_the_same_nearest_bias` buộc `image.wgsl` dùng đúng số này.
 const NEAREST_BIAS: f32 = 1.0 / 256.0;
 /// Bề rộng đích vẽ của các ca lấy mẫu.
 const TARGET: i64 = 1920;
@@ -381,4 +383,94 @@ fn cutting_the_image_quad_keeps_its_texels() {
     };
     let at = |cut| axis.nearest(axis.texel(cut, 1537), NEAREST_BIAS);
     assert_eq!((at(150) - at(746)).abs(), 1);
+}
+
+/// Độ dời trong `image.wgsl` bằng [`NEAREST_BIAS`] từng bit, và `fs_image` dùng nó đúng như [`Axis::nearest`]. Chỉ đọc văn
+/// bản shader; `offscreen::image_tests::nearest_bias_is_one_part_in_256` kiểm trên GPU.
+#[test]
+fn the_shader_uses_the_same_nearest_bias() {
+    let source: Vec<&str> = include_str!("../image.wgsl")
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or("").trim())
+        .collect();
+    let declared: Vec<f32> = source
+        .iter()
+        .filter_map(|line| line.strip_prefix("const NEAREST_BIAS: f32 = "))
+        .map(|value| value.trim_end_matches(';').parse().expect("số f32"))
+        .collect();
+    assert_eq!(declared, [NEAREST_BIAS]);
+    let uses: Vec<&str> = source
+        .iter()
+        .copied()
+        .filter(|line| line.contains("NEAREST_BIAS") && !line.starts_with("const "))
+        .collect();
+    assert_eq!(uses, ["t = floor(t + NEAREST_BIAS) + 0.5;"]);
+}
+
+/// S5: `with_opacity` kẹp, trường gán thẳng thì bộ vẽ kẹp lúc vẽ; các hàm dựng khác đặt đúng trường của mình.
+#[test]
+fn image_builders_follow_the_contract() {
+    let area = rect(1.0, 2.0, 3.0, 4.0);
+    let plain = ImagePrimitive::new(TextureHandle::fake(0), area);
+    assert_eq!(
+        (plain.texture, plain.rect, plain.source),
+        (TextureHandle::fake(0), area, None)
+    );
+    assert_eq!(
+        (plain.sampling, plain.opacity),
+        (ImageSampling::Linear, 1.0)
+    );
+    let source = PixelRegion {
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+    };
+    let built = plain
+        .with_source(source)
+        .with_sampling(ImageSampling::Nearest);
+    let mut expected = plain;
+    expected.source = Some(source);
+    expected.sampling = ImageSampling::Nearest;
+    assert_eq!(built, expected);
+    for (set, want) in [
+        (0.0, 0.0),
+        (0.25, 0.25),
+        (1.0, 1.0),
+        (-0.5, 0.0),
+        (1.5, 1.0),
+        (f32::INFINITY, 1.0),
+        (f32::NEG_INFINITY, 0.0),
+        (f32::NAN, 0.0),
+    ] {
+        assert_eq!(plain.with_opacity(set).opacity, want, "with_opacity({set})");
+        let mut assigned = plain;
+        assigned.opacity = set;
+        assert_eq!(assigned.effective_opacity(), want, "opacity = {set}");
+    }
+}
+
+/// Biên lớp của ảnh là đích của nó cắt theo clip; ảnh không vẽ gì thì không góp.
+#[test]
+fn layer_bounds_cover_the_image_quad() {
+    use crate::display_list::{ClipGroup, ClipShape, DisplayList};
+    use crate::gpu::layer_bounds::content_bounds;
+
+    let target = PixelRect::new(0, 0, 100, 100);
+    let bounds = |image: ImagePrimitive| {
+        let mut content = DisplayList::new();
+        content.push_image(image);
+        let clip = ClipShape::Rect(rect(0.0, 0.0, 20.0, 60.0));
+        let mut list = DisplayList::new();
+        list.push_clip(ClipGroup::new(clip, content).expect("clip"));
+        content_bounds(&list, 1.5, target.pixel_box(), None).proven
+    };
+    let image = ImagePrimitive::new(TextureHandle::fake(0), rect(4.3, 5.0, 40.0, 7.1));
+    let clip = PixelRect::new(0, 0, 30, 90);
+    let quad = ImageQuad::place(&image.rect, 1.5, clip).expect("nhìn thấy");
+    assert_eq!(bounds(image), Some(quad.visible()));
+    assert_eq!(bounds(image.with_opacity(0.0)), None);
+    for hidden in [rect(4.0, 5.0, 0.0, 7.0), rect(f32::NAN, 5.0, 9.0, 7.0)] {
+        assert_eq!(bounds(ImagePrimitive::new(image.texture, hidden)), None);
+    }
 }

@@ -7,7 +7,8 @@
 
 use super::clip::PixelRect;
 use super::targets::book::{
-    FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
+    FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind,
+    TargetOwner, TargetUsage,
 };
 
 #[cfg(test)]
@@ -53,13 +54,43 @@ pub(crate) enum Store {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LayerIndex(pub(crate) u32);
 
-/// Việc của pass. WP sau thêm `Downsample`, `Blur`, `Composite` (C-8).
+/// Loại pass hiệu ứng của một lớp (bảng P-B, `changes/WP-BLUR.md` 3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EffectPassKind {
+    /// Trung bình hộp `d × d` xuống mức `d`.
+    Down,
+    /// Nhân Gaussian theo trục x.
+    H,
+    /// Nhân Gaussian theo trục y.
+    V,
+    /// Song tuyến từ mức `d` lên cỡ `T`.
+    Up,
+    /// Ảnh hiện tại trên bóng đã tô màu và dịch.
+    Merge,
+}
+
+/// Một pass hiệu ứng: một tam giác phủ cả đích, 1 mẫu. Nguồn nằm ở `PassDesc::reads` theo thứ tự lấy mẫu: ảnh nguồn,
+/// rồi ảnh bóng (chỉ `Merge`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EffectPass {
+    pub(crate) kind: EffectPassKind,
+    /// Chỉ số bước trong chuỗi hiệu dụng `E*` của lớp.
+    pub(crate) step: u32,
+    /// Bậc `d` của bước.
+    pub(crate) divisor: u32,
+    /// Ô uniform trong khung, đánh liên tiếp theo thứ tự pass (3.7).
+    pub(crate) uniform_slot: u32,
+}
+
+/// Việc của pass (C-8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PassWork {
     /// Vẽ một lớp đã dựng vào `target` (render pass).
     Draw(LayerIndex),
     /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
     Copy { src: TargetRef, rect: PixelRect },
+    /// Pass hiệu ứng của một lớp (render pass). Bộ vẽ chưa encode (WP-BLUR bl5).
+    Effect(EffectPass),
 }
 
 /// Nhóm timestamp của pass (QĐ-12, 3.7). WP sau thêm `Blur`, `Composite`, ...
@@ -73,11 +104,13 @@ pub(crate) enum PassGroup {
     /// Pass vẽ nội dung của một lớp vào target của nó (WP-LAYER 3.5): tách khỏi `Viewport` để thời gian của hai loại
     /// không trộn.
     Layer,
+    /// Pass hiệu ứng của lớp (WP-BLUR 3.5). Bộ vẽ chưa encode (bl5).
+    Effect,
 }
 
 impl PassGroup {
     /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = 3;
+    pub(crate) const COUNT: usize = 4;
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {
@@ -85,6 +118,7 @@ impl PassGroup {
             Self::Scene => 0,
             Self::Viewport => 1,
             Self::Layer => 2,
+            Self::Effect => 3,
         }
     }
 }
@@ -96,6 +130,9 @@ pub(crate) struct PassDesc {
     pub(crate) load: Load,
     pub(crate) store: Store,
     pub(crate) resolve_to: Option<TargetRef>,
+    /// Depth của pass 3D (K14, ADR 0020 QĐ-3): luôn xoá về 0 đầu pass và bỏ sau pass, nên không có thao tác nạp/lưu
+    /// riêng và không bao giờ có nội dung để đọc. `None` ở mọi pass 2D.
+    pub(crate) depth: Option<TargetRef>,
     pub(crate) region: PixelRect,
     /// Target lấy mẫu qua bind group (K9). Pass không đọc gì: `Vec::new()`, không cấp phát (C-6).
     pub(crate) reads: Vec<TargetRef>,
@@ -122,15 +159,16 @@ impl PassDesc {
     fn sources(&self) -> impl Iterator<Item = TargetRef> + '_ {
         let copy = match self.work {
             PassWork::Copy { src, .. } => Some(src),
-            PassWork::Draw(_) => None,
+            PassWork::Draw(_) | PassWork::Effect(_) => None,
         };
         self.reads.iter().copied().chain(copy)
     }
 
-    /// Mọi target pass dùng: đích, đích resolve, nguồn.
+    /// Mọi target pass dùng: đích, đích resolve, depth, nguồn.
     fn refs(&self) -> impl Iterator<Item = TargetRef> + '_ {
         std::iter::once(self.target)
             .chain(self.resolve_to)
+            .chain(self.depth)
             .chain(self.sources())
     }
 }
@@ -253,7 +291,7 @@ pub(crate) enum PlanErrorKind {
     /// K9: target lấy mẫu thiếu `SAMPLED`.
     NotSampled,
     /// K10: target tạm khai mà không được dùng: 1 mẫu thì không được ghi hoặc không được đọc; nhiều mẫu thì
-    /// không pass nào resolve từ nó.
+    /// không pass nào resolve từ nó; depth thì không pass nào gắn nó.
     UnusedTransient,
     /// K11: ô chết, không `InUse`, không bị pin, sai mô tả, hoặc chủ bền không có ô.
     DeadTarget,
@@ -261,6 +299,9 @@ pub(crate) enum PlanErrorKind {
     /// `Discard` hay không resolve. Chép từ/vào nó là K8; `Load` trên attachment tạm (không bao giờ có nội
     /// dung vì `Discard`) là K4.
     MultisampleMisuse,
+    /// K14 (ADR 0020 QĐ-3): depth trên pass không phải `Draw`; hoặc target depth không phải `Depth32Float`, khác cỡ hay
+    /// số mẫu của đích vẽ, hay có usage khác `ATTACHMENT`.
+    DepthMismatch,
 }
 
 /// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
@@ -411,6 +452,7 @@ impl FramePlan {
             load: Load::Clear(node.clear),
             store: Store::Store,
             resolve_to: None,
+            depth: None,
             region: PixelRect::full(node.desc.size),
             reads,
             work: PassWork::Draw(layer),
@@ -541,6 +583,7 @@ impl FramePlan {
                 load,
                 store: Store::Store,
                 resolve_to: None,
+                depth: None,
                 region,
                 reads,
                 work: PassWork::Draw(layer),
@@ -562,6 +605,7 @@ impl FramePlan {
             load: Load::Load,
             store: Store::Store,
             resolve_to: None,
+            depth: None,
             region: full,
             reads: Vec::new(),
             work: PassWork::Copy {
@@ -572,8 +616,8 @@ impl FramePlan {
         });
     }
 
-    /// Kiểm K1–K11 và K13 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
-    /// K4, K6, K7, K13 (thao tác), K8, K9; K10 sau pass cuối. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
+    /// Kiểm K1–K11, K13 và K14 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
+    /// K4, K6, K7, K13 (thao tác), K14, K8, K9; K10 sau pass cuối. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
     /// mẫu attachment đứng trước K2 (attachment không bao giờ có nội dung nên K2 sẽ che nó), thao tác đứng sau
     /// K6/K7 (resolve và pipeline sai được báo bằng luật của chúng). Trả lỗi đầu tiên, hoặc khoảng sống khi
     /// hợp lệ.
@@ -587,7 +631,7 @@ impl FramePlan {
         };
         let mut written = vec![false; n];
         let mut read = vec![false; n];
-        // Target nhiều mẫu đã được resolve (K10 của target nhiều mẫu).
+        // Target nhiều mẫu đã được resolve, hoặc depth đã được gắn vào một pass (K10 của hai loại không bao giờ được đọc).
         let mut resolved = vec![false; n];
         let mut first = vec![usize::MAX; n];
         let mut last = vec![0; n];
@@ -616,10 +660,11 @@ impl FramePlan {
             // K3, theo ô vật lý: hai id trỏ cùng một ô là cùng một target (phòng thủ sau K12 của `declare`).
             let writes = self.physical(pass.target);
             let resolves = pass.resolve_to.map(|r| self.physical(r));
+            let depth = pass.depth.map(|r| self.physical(r));
             if pass
                 .sources()
                 .map(|r| self.physical(r))
-                .any(|r| r == writes || Some(r) == resolves)
+                .any(|r| r == writes || Some(r) == resolves || Some(r) == depth)
             {
                 return fail(PlanErrorKind::ReadWriteSame);
             }
@@ -635,7 +680,8 @@ impl FramePlan {
             if pass.sources().any(|r| !content.has(r)) {
                 return fail(PlanErrorKind::ReadBeforeWrite);
             }
-            let is_draw = matches!(pass.work, PassWork::Draw(_));
+            // Render pass: `Draw` và pass hiệu ứng, cùng luật.
+            let is_draw = !matches!(pass.work, PassWork::Copy { .. });
             // K4
             if is_draw && pass.load == Load::Load && !content.has(pass.target) {
                 return fail(PlanErrorKind::LoadWithoutContent);
@@ -683,6 +729,22 @@ impl FramePlan {
             {
                 return fail(PlanErrorKind::MultisampleMisuse);
             }
+            // K14
+            if let Some(depth) = pass.depth {
+                let ok = matches!(pass.work, PassWork::Draw(_))
+                    && self.desc(depth, env).is_some_and(|d| {
+                        d.format == TargetFormat::Depth32Float
+                            && d.size == target.size
+                            && d.samples == target.samples
+                            && d.usage == TargetUsage::ATTACHMENT
+                    });
+                if !ok {
+                    return fail(PlanErrorKind::DepthMismatch);
+                }
+                if let TargetRef::Transient(id) = depth {
+                    resolved[id.index()] = true;
+                }
+            }
             // K8
             if let PassWork::Copy { src, rect } = pass.work {
                 let ok = self.desc(src, env).is_some_and(|s| {
@@ -716,7 +778,7 @@ impl FramePlan {
             // toàn bộ khi `rect` phủ cả đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để
             // nó vẫn chưa có (đọc nó là lỗi K2).
             let stored = match pass.work {
-                PassWork::Draw(_) => pass.store == Store::Store,
+                PassWork::Draw(_) | PassWork::Effect(_) => pass.store == Store::Store,
                 PassWork::Copy { rect, .. } => {
                     rect == PixelRect::full(target.size) || content.has(pass.target)
                 }
@@ -746,9 +808,10 @@ impl FramePlan {
             }
         }
         // K10: target 1 mẫu phải được ghi và được đọc; target nhiều mẫu không bao giờ được đọc (K13) nên thay
-        // bằng: có ít nhất một pass resolve từ nó.
+        // bằng: có ít nhất một pass resolve từ nó. Depth cũng vậy, ở mọi số mẫu: có ít nhất một pass gắn nó.
         let unused = |id: usize| {
-            if self.transients[id].desc.samples > 1 {
+            let desc = self.transients[id].desc;
+            if desc.samples > 1 || desc.format == TargetFormat::Depth32Float {
                 !resolved[id]
             } else {
                 !written[id] || !read[id]

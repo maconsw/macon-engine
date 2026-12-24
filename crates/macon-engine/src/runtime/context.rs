@@ -5,6 +5,8 @@ use std::time::Duration;
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
+use crate::graphics::image::DecodedImage;
+use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::{
     CacheDesc, CacheError, CacheHandle, MemoryLedger, MemoryPressure, MemoryProfile, MemoryStats,
     Reservation,
@@ -15,12 +17,19 @@ use crate::runtime::clipboard::{ClipboardError, PendingWrite, check_text_len};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
+use crate::runtime::resources::ResourceService;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
 use crate::runtime::title::sanitize_title;
+use crate::runtime::window::WindowCommand;
 use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 use crate::time::Instant;
 
-/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
+/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về, trừ phần chữ, hẹn giờ và texture.
+///
+/// Các hàm texture (`create_texture`, `update_texture`, `destroy_texture`, ...) có hiệu lực ngay trong `event`; kết quả GPU
+/// tới sau bằng [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus). Ở headless, lần tạo texture
+/// đầu tiên tạo bộ vẽ, nên cần adapter GPU kể cả khi ứng dụng không vẽ gì; ứng dụng không vẽ và không tạo texture thì không
+/// cần.
 pub struct Context<'a> {
     pub(crate) text: &'a mut TextSystem,
     pub(crate) memory: &'a mut MemoryLedger,
@@ -33,6 +42,9 @@ pub struct Context<'a> {
     /// Id của lần thử khung đang chạy: `Some` chỉ trong dispatch `RedrawRequested`.
     pub(crate) frame_attempt: Option<u64>,
     pub(crate) commands: Commands,
+    /// Bộ vẽ giữ texture của ứng dụng; `None` khi `Context` không có bộ vẽ. `+ 'static` là bắt buộc: thiếu nó, giới hạn mặc
+    /// định của `dyn` là `'a` và `Context<'a>` mất tính hiệp biến theo `'a`.
+    pub(crate) resources: Option<&'a mut (dyn ResourceService + 'static)>,
 }
 
 impl<'a> Context<'a> {
@@ -54,13 +66,28 @@ impl<'a> Context<'a> {
             frame_stats: FrameStats::default(),
             frame_attempt: None,
             commands: Commands::default(),
+            resources: None,
         }
+    }
+
+    /// Bộ vẽ nhận các lời gọi texture. Không có bộ vẽ không phải là mất device, nên lỗi là `Error::Device`.
+    pub(crate) fn service(&mut self) -> Result<&mut (dyn ResourceService + 'static), Error> {
+        self.resources.as_deref_mut().ok_or_else(no_renderer)
+    }
+
+    /// Như [`service`](Self::service), cho hàm chỉ đọc.
+    fn reader(&self) -> Result<&(dyn ResourceService + 'static), Error> {
+        self.resources.as_deref().ok_or_else(no_renderer)
     }
 
     /// Lấy các lệnh ứng dụng đã ghi.
     pub(crate) fn into_commands(self) -> Commands {
         self.commands
     }
+}
+
+fn no_renderer() -> Error {
+    Error::Device("no GPU renderer in this context".into())
 }
 
 impl Context<'_> {
@@ -107,16 +134,221 @@ impl Context<'_> {
 
     /// Số liệu tài nguyên GPU của bộ vẽ cửa sổ tại thời điểm bắt đầu sự kiện này (ảnh chụp, không cập
     /// nhật trong lúc xử lý). Cửa sổ: số liệu của bộ vẽ cửa sổ. Headless: của `OffscreenRenderer` (0 cho tới khi
-    /// khung đầu tiên tạo bộ vẽ lười).
+    /// khung đầu tiên hoặc lần tạo texture đầu tiên tạo bộ vẽ lười).
     pub fn resource_stats(&self) -> ResourceStats {
         self.stats
     }
 
-    /// Đặt ngân sách tài nguyên cho các khung SAU (xem [`ResourceBudget`]); gọi lần cuối thắng. Ngân sách
+    /// Đặt ngân sách tài nguyên cho các khung và lời gọi texture SAU sự kiện này (xem [`ResourceBudget`]); gọi lần cuối thắng. Ngân sách
     /// tính cả texture của surface theo ước tính. Headless áp cho `OffscreenRenderer` (vượt ngân sách thì khung
     /// vẽ trả `Error::Budget`).
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.commands.budget = Some(budget);
+    }
+
+    /// Tạo texture từ `image` (RGBA8 sRGB, alpha thẳng; lưu đã nhân alpha tuyến tính). Có hiệu lực ngay, không chờ `event`
+    /// trả về.
+    ///
+    /// `Ok` nghĩa là engine đã nhận: texture là `Pending` cho tới khi engine phân giải kết quả GPU, sau khi `event` trả về
+    /// và không cần vẽ khung nào. Kết quả tới bằng
+    /// [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus). Vẽ texture bằng
+    /// `Primitive::Image`.
+    ///
+    /// Lời gọi nhân alpha và ghi dữ liệu trên luồng gọi, nên ảnh lớn làm chậm luồng UI: hãy giải mã ở luồng nền, gửi
+    /// [`DecodedImage`] về rồi gọi [`Proxy::wake`]. Khi thiếu ngân sách mà byte của texture đã huỷ đủ bù, hoặc khi dữ liệu
+    /// ghi mà GPU chưa chép vượt 64 MiB, lời gọi có thể chờ GPU, tối đa 10 giây.
+    ///
+    /// Lỗi, khi đó không có texture nào được tạo:
+    ///
+    /// - `Error::InvalidSize`: cạnh vượt [`max_texture_dimension`](Self::max_texture_dimension);
+    /// - `Error::Budget`: vượt [`ResourceBudget`] đang có hiệu lực ([`set_budget`](Self::set_budget) trong cùng sự kiện chưa
+    ///   có hiệu lực), hoặc chờ GPU quá hạn;
+    /// - `Error::DeviceLost`: đã mất device;
+    /// - `Error::NoAdapter`: chỉ headless, khi đây là lời gọi đầu cần GPU mà máy không có adapter;
+    /// - `Error::Device`: `Context` không có bộ vẽ, hoặc không tạo được device.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn show(ctx: &mut Context) -> Result<TextureHandle, macon_engine::Error> {
+    ///     let image = DecodedImage::from_rgba8(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])?;
+    ///     ctx.create_texture(&image)
+    /// }
+    /// ```
+    pub fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        self.service()?.create_texture(image)
+    }
+
+    /// Thay vùng cỡ `image` tại `origin` (pixel, góc trên-trái) của `texture`. Có hiệu lực ngay; `Ok` ⇒ texture về `Pending`
+    /// tới lượt phân giải kế tiếp, như ở [`create_texture`](Self::create_texture). Nhiều lần cập nhật trong một sự kiện cho
+    /// một [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus).
+    ///
+    /// Lỗi, khi đó texture không đổi:
+    ///
+    /// - `Error::InvalidSize`: vùng không nằm trọn trong texture;
+    /// - `Error::InvalidHandle`: tay cầm đã huỷ hay của bộ vẽ khác, hoặc texture đã `Failed` (huỷ rồi tạo lại);
+    /// - `Error::Budget`: thiếu bộ đệm CPU để nhân alpha, quá 1.024 thao tác chờ trên texture này, hoặc chờ GPU quá hạn;
+    /// - `Error::DeviceLost`: đã mất device;
+    /// - `Error::Device`: `Context` không có bộ vẽ.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn mark(ctx: &mut Context, texture: TextureHandle) -> Result<(), macon_engine::Error> {
+    ///     let dot = DecodedImage::from_rgba8(1, 1, vec![0, 255, 0, 255])?;
+    ///     ctx.update_texture(texture, (4, 2), &dot)
+    /// }
+    /// ```
+    pub fn update_texture(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.service()?.update_texture(texture, origin, image)
+    }
+
+    /// Huỷ `texture` ở mọi trạng thái, kể cả `Pending`, `Failed` và sau khi mất device. Tay cầm chết ngay, và texture không
+    /// sinh thêm sự kiện nào.
+    ///
+    /// Byte của nó còn trong [`ResourceStats::gpu_bytes_held`] tới khi GPU xong và engine biết điều đó. Ở cửa sổ cần ít nhất
+    /// hai khung sau lần huỷ, và engine không tự xin khung: cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc tới khi một
+    /// lần tạo thiếu chỗ.
+    ///
+    /// Lỗi: `Error::InvalidHandle` khi tay cầm đã huỷ hay của bộ vẽ khác; `Error::Device` khi `Context` không có bộ vẽ.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn hide(ctx: &mut Context, shown: &mut Option<TextureHandle>) -> Result<(), macon_engine::Error> {
+    ///     match shown.take() {
+    ///         Some(texture) => ctx.destroy_texture(texture),
+    ///         None => Ok(()),
+    ///     }
+    /// }
+    /// ```
+    pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
+        self.service()?.destroy_texture(texture)
+    }
+
+    /// Kích thước, byte và trạng thái của `texture`. Chỉ đọc, không phân giải gì. Lỗi như
+    /// [`texture_status`](Self::texture_status).
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::texture::TextureHandle;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn bytes(ctx: &Context, texture: TextureHandle) -> Result<u64, macon_engine::Error> {
+    ///     let info = ctx.texture_info(texture)?;
+    ///     println!("{}x{}: {:?}", info.width, info.height, info.status);
+    ///     Ok(info.bytes)
+    /// }
+    /// ```
+    pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
+        self.reader()?.texture_info(texture)
+    }
+
+    /// Trạng thái kết quả GPU của `texture`. Chỉ đọc: texture vừa tạo hay cập nhật trong sự kiện này luôn là `Pending`, trừ
+    /// khi dùng bản `*_blocking`.
+    ///
+    /// Lỗi: `Error::InvalidHandle` khi tay cầm đã huỷ hay của bộ vẽ khác; `Error::DeviceLost` khi đã mất device, với mọi tay
+    /// cầm; `Error::Device` khi `Context` không có bộ vẽ.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::texture::{TextureHandle, TextureStatus};
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn usable(ctx: &Context, texture: TextureHandle) -> bool {
+    ///     ctx.texture_status(texture) == Ok(TextureStatus::Ready)
+    /// }
+    /// ```
+    pub fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
+        self.reader()?.texture_status(texture)
+    }
+
+    /// Cạnh lớn nhất (pixel) của texture trên device này; có thể nhỏ hơn giới hạn của bộ giải mã ảnh. `None` khi chưa có bộ
+    /// vẽ: headless chỉ tạo bộ vẽ ở lần tạo texture đầu hoặc khung đầu, và hỏi không làm nó được tạo.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn fits(ctx: &Context, image: &DecodedImage) -> bool {
+    ///     let side = image.width().max(image.height());
+    ///     ctx.max_texture_dimension().is_none_or(|max| side <= max)
+    /// }
+    /// ```
+    pub fn max_texture_dimension(&self) -> Option<u32> {
+        self.resources.as_deref()?.max_texture_dimension()
+    }
+
+    /// Native-only, blocking: [`create_texture`](Self::create_texture) rồi phân giải ngay riêng texture đó. `Ok` ⇒ texture đã
+    /// `Ready`; sự kiện của nó vẫn tới sau `event`. Không chờ GPU chép xong.
+    ///
+    /// Lỗi như `create_texture`, cộng lỗi mà GPU báo cho chính lần tạo: hết bộ nhớ ⇒ `Error::Budget`, lỗi validation ⇒
+    /// `Error::Device`, mất device ⇒ `Error::DeviceLost`. Khi đó engine đã tự huỷ texture; byte của nó về như ở
+    /// [`destroy_texture`](Self::destroy_texture), nên một lần tạo ngay sau đó có thể phải chờ GPU.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::TextureStatus;
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn load(ctx: &mut Context, image: &DecodedImage) -> Result<(), macon_engine::Error> {
+    ///     let texture = ctx.create_texture_blocking(image)?;
+    ///     assert_eq!(ctx.texture_status(texture)?, TextureStatus::Ready);
+    ///     Ok(())
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn create_texture_blocking(
+        &mut self,
+        image: &DecodedImage,
+    ) -> Result<TextureHandle, Error> {
+        self.service()?.create_texture_blocking(image)
+    }
+
+    /// Native-only, blocking: [`update_texture`](Self::update_texture) rồi phân giải ngay mọi thao tác còn chờ của riêng
+    /// `texture`. `Ok` ⇒ texture đã `Ready`. Không chờ GPU chép xong.
+    ///
+    /// Lỗi có hai loại, và loại lỗi **không** phân biệt được chúng (vd. `Error::Budget` có thể là quá 1.024 thao tác chờ hoặc
+    /// GPU hết bộ nhớ):
+    ///
+    /// - lời gọi bị từ chối, như ở `update_texture`: texture không đổi;
+    /// - GPU báo lỗi sau khi lời gọi đã được nhận (hết bộ nhớ ⇒ `Error::Budget`, lỗi validation ⇒ `Error::Device`, mất
+    ///   device ⇒ `Error::DeviceLost`): không hoàn tác được, texture thành `Failed`. Lỗi là của thao tác hỏng **đầu tiên**
+    ///   còn chờ, nên có thể thuộc một `update_texture` trước đó dù lần ghi này thành công.
+    ///
+    /// Sau `Err`, gọi [`texture_status`](Self::texture_status): `Failed` thì huỷ texture rồi tạo lại.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::graphics::texture::{TextureHandle, TextureStatus};
+    /// use macon_engine::platform::Context;
+    ///
+    /// fn replace(ctx: &mut Context, texture: TextureHandle, image: &DecodedImage) {
+    ///     if let Err(e) = ctx.update_texture_blocking(texture, (0, 0), image) {
+    ///         eprintln!("cập nhật lỗi: {e}");
+    ///         if let Ok(TextureStatus::Failed(_)) = ctx.texture_status(texture) {
+    ///             let _ = ctx.destroy_texture(texture);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn update_texture_blocking(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.service()?
+            .update_texture_blocking(texture, origin, image)
     }
 
     /// Số đo của lần thử khung GẦN NHẤT ĐÃ KẾT THÚC (ảnh chụp lúc sự kiện này bắt đầu; xem
@@ -180,6 +412,15 @@ impl Context<'_> {
     /// Headless: KHÔNG làm gì (không có cửa sổ); hợp lệ để gọi.
     pub fn set_title(&mut self, title: impl AsRef<str>) {
         self.commands.title = Some(sanitize_title(title.as_ref()));
+    }
+
+    /// Gửi một lệnh cho cửa sổ của sự kiện đang xử lý (kéo, thu nhỏ, phóng to, menu hệ thống; xem
+    /// [`WindowCommand`]). **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Lệnh hoãn: áp sau khi `event` trả về; lần gọi cuối trong một sự kiện thắng. Không làm gì nếu ứng dụng đã
+    /// gọi `exit` trong cùng sự kiện, chưa có cửa sổ, chạy headless, hoặc nền tảng không hỗ trợ lệnh.
+    pub fn window_command(&mut self, command: WindowCommand) {
+        self.commands.window = Some(command);
     }
 
     /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa

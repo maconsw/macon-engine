@@ -4,7 +4,7 @@
 mép mượt, không tốn target.
 
 Trạng thái: kế hoạch; câu hỏi ở mục 9 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
-Chưa viết mã sản phẩm, chưa biên dịch thử. Mã đọc bằng Strix ở `2505922`;
+Đã làm c0, c1 (còn nợ P2) và c2; c3, c4 chưa. Mã đọc bằng Strix ở `2505922`; neo dòng theo nhánh c2 (gộp `main` ở `e62036d4`);
 đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Khối `gen:model` do `changes/WP-CLIP-model/model.py --write`
 sinh; không sửa tay. `mut_model.py` cùng thư mục kiểm rằng mô hình biết báo lỗi.
 
@@ -23,8 +23,8 @@ Nguồn: `docs/RELEASE_ALPHA_BETA.md` mục 0; ADR 0013 QĐ-7; ADR 0015; ADR 001
 | `docs/RELEASE_ALPHA_BETA.md:14` | "**E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất" | Chỉ ghi "clip", không nói loại nào |
 | SCOPE v2, mục 1 (chủ dự án duyệt có điều kiện 2026-12-12) | "E5 Graphics 2D (ảnh, path, gradient trên GPU, MSAA, clip bo góc)" | Nêu đích danh |
 | SCOPE v2, mục 3, hàng 12 | "E5-CLIP-R … P1 … quyết định API (Q2)" | Trong phạm vi, ưu tiên sau ảnh; API chưa duyệt |
-| `docs/RELEASE_NOTES.md:120`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
-| `docs/RELEASE_NOTES.md:138` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Danh sách còn thiếu cho Beta **không** có clip |
+| `docs/RELEASE_NOTES.md:158`, dưới "Vẽ 2D (E5) chưa hoàn tất" | "Clip mới có hình chữ nhật; clip bo góc/path chưa có" | Coi là phần còn thiếu của E5 |
+| `docs/RELEASE_NOTES.md:176` | "E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA)" | Lúc lập kế hoạch danh sách còn thiếu cho Beta **không** có clip; c2 đã thêm |
 
 Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặc quyết định loại khỏi Beta". Q1 (mục 9) đã chốt: clip bo góc là
 điều kiện Beta. Clip theo path không nằm trong điều kiện Beta: SCOPE v2 không nêu.
@@ -35,8 +35,8 @@ Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặ
 
 | Câu hỏi | Trả lời | Bằng chứng |
 |---|---|---|
-| Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs:32`), `LayerPrimitive` (`display_list/layer.rs:88`); hàm dựng `pub(crate)` |
-| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs:1492`), bộ đếm test `layers_not_drawn` (`gpu/context.rs:160`) |
+| Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs`), `LayerPrimitive` (`display_list/layer.rs`); hàm dựng `pub(crate)` |
+| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs`), bộ đếm test `layers_not_drawn` (`gpu/context.rs`) |
 | Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
 | Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
 | Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |
@@ -107,15 +107,16 @@ impl ClipShape {
 - `rounded_rect` không trả lỗi và không panic với mọi đầu vào. `ClipGroup::new` vẫn là chỗ duy nhất kiểm hình (hữu hạn, cạnh
   dương) như với `Rect`; hàm dựng giữ nguyên `rect` sai để `new` báo. Bán kính là `radius.max(0.0).min((w.min(h) / 2.0).max(0.0))`,
   **không** dùng `f32::clamp`: nó panic khi cận trên âm (`w = -2`) hoặc NaN (`w = h = NaN`).
-- `LayerShape::rounded_rect` (`display_list/layer.rs:46`) trả `Result`, còn hàm này trả `Self`: `ClipGroup::new` đằng nào cũng phải
+- `LayerShape::rounded_rect` (`display_list/layer.rs`) trả `Result`, còn hàm này trả `Self`: `ClipGroup::new` đằng nào cũng phải
   kiểm `Rect`, nên chỉ giữ một chỗ báo lỗi.
 - Rustdoc phải nói: hình sai bị từ chối ở `ClipGroup::new`; clip bán kính 0 vẫn tính vào trần; trần có thể **tăng** ở bản sau;
   gặp `Err` vì quá trần thì ứng dụng lùi về `ClipShape::Rect`. macon-ui phải có đường lùi đó.
 - Trần giữ ở 4. 8 hình vẫn vừa bước 256 B với bản ghi hôm nay (176 B) nhưng không còn vừa khi thêm bốn bán kính (272 B); tăng
   trần sau không phá API.
 - Trần 4 kiểm lúc dựng, đi xuyên `Segment`, `Clip` và `Layer`, đặt lại ở `Viewport`, đúng như `DisplayList::max_clip_depth`
-  (`display_list.rs:1044`). Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
-  (`display_list.rs:42`) vẫn tính cả hai loại.
+  (`display_list.rs`). Từ c2 mã thật đọc `DisplayList::clip_depths`, trả cả hai độ sâu; `max_clip_depth` chỉ còn trong test.
+  Bộ vẽ không bao giờ gặp clip quá trần, nên không có đường lùi im lặng. `MAX_CLIP_DEPTH`
+  (`display_list.rs`) vẫn tính cả hai loại.
 
 ### 3.2 Hợp đồng hình ảnh
 
@@ -142,7 +143,7 @@ pixel có tâm `(2923,5; 5,5)` nằm ngoài hộp, nhưng `x + w/2` bị làm tr
 Tham số `clip: PixelRect` của `Gpu::add_list` và các hàm con đổi thành `ClipState { scissor: PixelRect, set: ClipSetId }`.
 
 **Số học.** Một hình clip ở pixel là đúng năm số `f32` `x, y, w, h, r`: tích `dp · scale` làm tròn một lần, như `rect_instance_filled`
-(`gpu/instance.rs:37`), tràn thì kẹp về số hữu hạn lớn nhất. Một hàm `clip_px` trong `gpu/clip.rs` tính năm số này. Scissor, luật
+(`gpu/instance.rs`), tràn thì kẹp về số hữu hạn lớn nhất. Một hàm `clip_px` trong `gpu/clip.rs` tính năm số này. Scissor, luật
 trên lưới, V8, luật bỏ hình thừa, danh tính damage, `content_bounds` và bản ghi cho shader đều đọc chúng, không chỗ nào tính lại từ dp.
 Mục này là nơi duy nhất định nghĩa số học; các mục khác chỉ dẫn về đây.
 
@@ -173,26 +174,28 @@ Gặp nhóm `RoundedRect`:
 Gặp nhóm `Rect`: thu scissor rồi làm lại bước 3 và 4. Nhờ vậy hàng nằm giữa danh sách cuộn, có clip riêng không chạm góc, không
 trả phí shader.
 
-- `Batch` (`gpu/batch.rs:31`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs:58`) chỉ gộp khi cả scissor và `clip` bằng nhau.
-- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs:201`) và `BuiltLayer::used` (`gpu/draw.rs:446`), ngân sách
-  instance và `FrameStats::instance_bytes`. Không vừa thì nhóm đó chỉ cắt theo scissor, `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs:931`). Nhờ đó khung thiếu **và** khung ngay sau nó
+- `Batch` (`gpu/batch.rs`) thêm `clip: ClipSetId`. `BatchPlan::push` (`gpu/batch.rs`) chỉ gộp khi cả scissor và `clip` bằng nhau.
+- Bản ghi tính vào `LayerBuild::used` (`gpu/draw.rs`) và `BuiltLayer::used` (`gpu/draw.rs`), ngân sách
+  instance và `FrameStats::instance_bytes`. Không vừa thì hình của nhóm đó chỉ cắt theo hộp ngoài, tập clip bo góc
+  bên ngoài vẫn giữ (nó đã có bản ghi), `over_budget += 1` và góp vào `drop_mark` (`gpu/context.rs`). Nhờ đó khung thiếu **và** khung ngay sau nó
   đều vẽ toàn khung; danh tính clip không đổi nên damage một mình sẽ để ảnh góc vuông ở lại (T14).
 - Nội dung viewport bắt đầu với `NONE`; clip ngoài cắt quad ghép của viewport.
-- `content_bounds` (`gpu/layer_bounds.rs:41`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
+- `content_bounds` (`gpu/layer_bounds.rs`) dùng cùng hộp ngoài, nên biên lớp vẫn bảo thủ.
 
 ### 3.4 Shader và pipeline (GPU)
 
-- `gpu/clip.wgsl` mới: `@group(1) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>` (`x, y, w, h`), `radii: vec4<f32>`,
+- `gpu/clip.wgsl` mới: `@group(2) @binding(0) var<uniform>` gồm `rects: array<vec4<f32>, 4>` (`x, y, w, h`), `radii: vec4<f32>`,
   `count: vec4<u32>` (96 B, bước 256 B, dynamic offset), hàm `rounded_clip_mask(p)` và entry `fs_clipped`.
-- Mỗi pipeline của `encode_pass` (`gpu/draw.rs:1262`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
+- Mỗi pipeline của `encode_pass` (`gpu/draw.rs`) có thêm **biến thể có clip**, theo số mẫu, tạo lười ở lượt vẽ đầu tiên cần nó.
   Pipeline và WGSL hiện có **không đổi một byte**: đó là lý do V7 đúng theo cách dựng.
 - Nguồn của biến thể sinh lúc tạo pipeline: `clipped_source(wgsl, entry)` biến entry fragment cũ thành hàm thường (WGSL không cho
   gọi entry point) rồi nối `clip.wgsl`. Hàm chịu được cả `\n` lẫn `\r\n`, và test đòi thay đúng một chỗ ở mỗi shader.
 - `clip.wgsl` có hàm khoảng cách tên riêng để không trùng với `rect.wgsl` khi ghép module; test so thân hai hàm.
-- Pipeline không dùng group 0 như `create_rect_pipeline` (`gpu/pipeline.rs:100`) khai `[None, Some(clip)]`. Kiểu của wgpu 31 nhận
-  `Option`, nhưng **chưa chạy thử**. Nếu bị từ chối thì dùng một layout rỗng ở group 0.
+- Nhóm bind của clip là 2, không phải 1 như bản đầu của kế hoạch: pipeline ảnh (WP-IMG i2) đã dùng group 0 cho texture và group 1
+  cho sampler. Pipeline dùng ít nhóm hơn để trống ô giữa: `create_rect_pipeline` (`gpu/pipeline.rs`) khai
+  `[None, None, Some(clip)]`. wgpu 31 nhận trên Vulkan (llvmpipe, home1); DX12 và trình duyệt chưa chạy.
 
-**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs:2160`)), không thêm cơ chế tái sử dụng:
+**Vòng đời tài nguyên.** Theo đúng mẫu của buffer paint (`Gpu::paint_bind_group` (`gpu/draw.rs`)), không thêm cơ chế tái sử dụng:
 
 | Tài nguyên | Tạo | Sống tới | Tính vào |
 |---|---|---|---|
@@ -208,15 +211,15 @@ trả phí shader.
   ngân sách (3.3): kích thước `số bản ghi × 256` nhân có kiểm tràn ở `u64`; kích thước đó `<= max_buffer_size`; offset của bản ghi
   cuối, `(số bản ghi − 1) × 256`, đổi được sang `u32` (`u32::try_from`). Giới hạn đầu không kéo theo giới hạn cuối:
   `max_buffer_size` là `u64`, và bản ghi thứ `2^24 + 1` có offset `2^32`.
-- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs:419`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
+- Khung bị bỏ trước submit (atlas glyph đầy, `Gpu::discard_frame` (`gpu/context.rs`)) thả buffer cùng encoder, lần vẽ lại tạo mới.
 
 ### 3.5 Damage: chỗ dễ sai nhất
 
-Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của scissor: `Clip` (`damage.rs:334`), so bằng `same_clip`
-(`damage.rs:352`). Đổi bán kính mà giữ nguyên hộp thì segment được coi là không đổi, damage thiếu và ảnh cũ còn lại.
+Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của scissor: `Clip` (`damage.rs`), so bằng `same_clip`
+(`damage.rs`). Đổi bán kính mà giữ nguyên hộp thì segment được coi là không đổi, damage thiếu và ảnh cũ còn lại.
 
-- `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs:484`),
-  `DamageTracker::reuse_in_place` (`damage.rs:558`), `Diff::pair` (`damage.rs:1102`)) đều đi qua phép so này.
+- `Clip` thành `{ box: [u32; 4], shape: u32 }`. Ba chỗ so (`DamageTracker::enter` (`damage.rs`),
+  `DamageTracker::reuse_in_place` (`damage.rs`), `Diff::pair` (`damage.rs`)) đều đi qua phép so này.
 - `shape` là số do `ClipInterner` của `DamageTracker` cấp cho **giá trị** tập hình sau khi bỏ hình thừa, so đủ bit của các số `f32` ở
   3.3 (không kết luận theo hash). 0 là không clip.
 - Số sống qua khung, vì nhánh dùng lại giữ `Child` của khung cũ.
@@ -227,7 +230,7 @@ Hôm nay danh tính clip của một segment chỉ là bốn số nguyên của 
   bảng. Cỡ bảng không tới được mức này trên máy thật; quy định để mã không tràn hay quay vòng.
 - `ngưỡng = min(max(1.024, 2 × số mục sau khung gần nhất dựng bảng từ rỗng), u32::MAX)`, phép nhân bão hoà (1.024 là đề xuất). Nếu cố định 1.024, một cảnh tĩnh có
   hơn 1.024 tập sẽ vẽ toàn khung ở mọi khung.
-- Lệnh rời không cần sửa: `loose_eq` (`damage.rs:892`) đã so `ClipShape`.
+- Lệnh rời không cần sửa: `loose_eq` (`damage.rs`) đã so `ClipShape`.
 
 ### 3.6 KHÔNG làm
 
@@ -254,22 +257,71 @@ WP-LAYER nêu, không làm ở đây.
 
 Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md mục 2. Cỡ gồm test: S < 300 dòng, M 300–700, L > 700.
 
-- [ ] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
+- [x] **c0 (S), không đổi sản phẩm.** Lưu sha256 và bộ đếm của bộ A/B `rt1_ab` trên `main`. Thêm tham chiếu CPU `graphics/clip_ref.rs`
   (`cfg(test)`, `f64`): V1, V4, V5 và phép ghép từng lệnh. Tạo golden CPU cho T09, gồm ca xấu của 2.2 (hàng trắng trên thẻ đỏ);
-  PM duyệt ảnh, và **chủ dự án xem golden này trước c2** (Q4). Xong khi T01 xanh.
+  PM duyệt ảnh, và golden này phải được xem trước c2 (Q4: Opus xem theo ủy quyền). Xong khi T01 xanh.
+  Cảnh đã chọn: `clip_{1x,1_25x,1_5x,2x}.png`, 216 × 112 dp, 3 × 2 ô 72 × 56 dp, trang `(235, 236, 240)`. Ô 0 thẻ trắng bán
+  kính 10; ô 1 danh sách cuộn bán kính 8, một hàng có clip `Rect`; ô 2 hai clip lồng chung ba cạnh, bán kính 12; ô 3 góc nửa cạnh
+  (tròn 24 dp, viên thuốc 12 × 24 dp); ô 4 hàng trắng trên thẻ đỏ `(214, 40, 40)`, bán kính 12 (ca xấu); ô 5 cùng hai màu trên nền
+  `(24, 26, 32)`, clip bán kính 0 lệch lưới. Nguồn: `golden_scene` trong `graphics/clip_ref.rs`. Gốc A/B: `changes/WP-CLIP-baseline.md`.
 - [ ] **c1 (M), phần CPU, chưa đổi hành vi.** `ClipState`, `ClipSet`, `ClipSetId`, luật bỏ hình thừa trong `gpu/clip.rs`; `Batch.clip`;
   `ClipInterner` và `Clip` mới trong `damage.rs`; phép kiểm giới hạn buffer (3.4). Chưa có hình nào tạo ra tập khác rỗng. Xong khi
   T02–T05, T16 và T18 xanh, A/B lệch 0 byte. Bắt đầu sau i3. c1 đổi tham số clip của mọi hàm lá, đúng loại thay đổi đã làm #199
   trượt ngưỡng +2 %, nên **đo P2 ngay ở c1**, trên bản không `cfg(test)`, không đợi c4.
+  **Đã làm** (2026-12-23), sau i2 (#251) nhưng trước khi i3 merge, theo lệnh giao việc: bên merge sau rebase. Phần chưa nối vào bộ vẽ nằm ở
+  `gpu/clip/rounded.rs` (một `expect(dead_code)` cho cả mô-đun, c2 gỡ), bảng số ở `damage/clips.rs`. Bộ vẽ truyền `ClipState` qua mọi
+  hàm lá nhưng `set` luôn là `NONE`. `MAX_ROUNDED_CLIP_DEPTH` còn là `pub(crate)`. Lá ảnh
+  (`add_image`) cũng nhận `ClipState`. T02–T05, T16, T18 đỏ trên khung hàm rỗng rồi xanh. A/B `rt1_ab` với `main` ở `4e0bd392`
+  trên home1: 164/164 tệp giống từng byte. Việc c2 phải làm khi nối: `Primitive::Segment` đưa số của `DamageTracker::clip_shape` vào
+  `enter` (c1 luôn đưa `NONE`), và nhóm `Rect` gọi `enter_rect`.
+  **Đăng ký P2 trước khi đo** (2026-12-23): bộ `changes/WP-MSAA-perf` (ABBA kèm A', bản release, llvmpipe, home1), A = nhánh c1,
+  B = `main` ở `4e0bd392`, **một** lượt 12 vòng. Số xét: p50 `encode_ns` của `viewports` M = 0 (400 hình, không viewport)
+  và pha `encode` của `overhead` mức `Timings` (lưới 12.000 ô chữ). Đạt khi trung vị A/B của cả hai ≤ +2 %, mỗi số có ít nhất 8 vòng
+  sạch và IQR của A/A' nằm trong ±2 %; không đủ phân giải thì ghi "không kết luận". Không đo lại để chọn số.
+  **P2 CHƯA ĐO.** Lượt duy nhất (`clip-c1-perf`, 2026-12-23) bị dừng từ bên ngoài (SIGTERM, mã 143) lúc còn chờ tải dưới 0,30, trước
+  vòng đầu: không có số nào. Không tự chạy lại vì phép đo giữ khoá độc quyền của home1. Ô c1 để trống tới khi có P2.
+  **Sửa đăng ký trước khi đo** (theo soát #306, 2026-12-23): A = commit merge của #306, B = cha thứ nhất của nó; cảnh, số vòng và ngưỡng giữ
+  nguyên; đo P7 cùng lượt. Hạn: trước khi merge c2. Vượt ngưỡng thì c2 không merge.
+  **Sửa đăng ký lần hai, trước khi đo** (theo soát #313, 2026-12-23; chưa có số nào). Thay A và B ở trên, vì #313 chứa trọn c1:
+  **A = `27f45e8f`** (đầu nhánh c2), **B = `e62036d4`** (`main` đã gộp vào A). Đạt thì tính cho cả c1 và c2.
+  Một lượt duy nhất, 12 vòng, bằng `changes/WP-CLIP-perf/prepare.sh` (lịch, bench và vòng sạch của `changes/WP-MSAA-perf`).
+  P2: ngưỡng và cảnh như trên. P7 cùng vòng, cùng thứ tự: phép dò `changes/WP-CLIP-perf/probe.py` (chỉ chèn vào cây đo), bản
+  release của test thư viện, 10.000 segment một hình ở gốc, mọi nhánh được dùng lại; số của một lần chạy là trung vị 301 khung
+  của `begin` + `enter` + `finish`. P7 đạt khi trung vị A/B ≤ +5 %, cùng điều kiện phân giải như P2 (≥ 8 vòng sạch ở A/B và
+  A/A', IQR của A/A' trong ±2 %). Đủ phân giải mà vượt ngưỡng là **trượt**: c2 không merge, đo thêm c1 riêng. Không đủ phân
+  giải là **không kết luận**: được merge, #307 để mở, c4 đo lại.
+  **Đã đo** (2026-12-23, `clip-p2-measure`, một lượt, 12 vòng): **P2 không kết luận, P7 không kết luận**. Số thô:
+  `changes/WP-CLIP-perf.md`. Không vòng nào bị loại vì tải (`tải_ngoài` ≤ 0,106 lõi); vòng bị loại đều vì hai lần cùng loại
+  chênh > 3 %.
+
+  | Số đo | Ngưỡng | Vòng sạch A/B, A/A' (cần ≥ 8) | Trung vị A/B, vòng sạch | Trung vị A/B, chưa lọc (chỉ báo) | Kết luận |
+  |---|---:|---:|---:|---:|---|
+  | P2 `viewports` M = 0 `encode_ns` | +2 % | 3, 4 | −2,20 % | +0,56 % | không kết luận |
+  | P2 `overhead` `Timings` pha `encode` | +2 % | 1, 0 | −0,50 % | −0,72 % | không kết luận |
+  | P7 so damage 10.000 segment | +5 % | 1, 2 | +3,46 % | **+7,43 %** | không kết luận |
+
+  P7 cần để ý ở c4: chưa lọc, A chậm hơn B 7,43 % (dải −11,40..+22,83), trên ngưỡng, còn A/A' là +0,63 % (dải
+  −13,28..+12,82). Trung vị các lần chạy: A 0,102 ms, A' 0,099 ms, B 0,093 ms. Số của một tiến trình rơi vào vài mức cách nhau
+  tới khoảng 25 % (0,090 đến 0,116 ms) ở cả ba cây, nên phép dò một tiến trình mỗi lần chạy không đủ phân giải. Đây không
+  phải bằng chứng đạt, cũng không phải bằng chứng trượt. c4 đo lại cả P2 và P7, #307 để mở; thiết kế phép đo phải sửa và đăng
+  ký trước (P7: nhiều tiến trình mỗi lần chạy).
 - [ ] **c2 (L), vẽ và công khai cùng lúc.** `clip.wgsl`, `clipped_source`, biến thể của mọi pipeline, nối `add_list` và `encode_pass`;
-  API ở 3.1. Chỉ bắt đầu khi chủ dự án đã xem golden c0.
+  API ở 3.1. Điều kiện xem golden c0: Opus xem theo ủy quyền ngày 2026-12-23 và chấp nhận.
   Sửa các `match` và `let ClipShape::Rect(..) =` không còn đầy đủ (`gpu/draw.rs`, `gpu/layer_bounds.rs`, test). Tài liệu cùng
   PR: rustdoc của `ClipShape`/`ClipGroup` (gồm 2.2 và các ý rustdoc của 3.1), `SDK.md`, `ARCHITECTURE.md`, `RELEASE_NOTES.md` (cả
   danh sách còn thiếu cho Beta), `RELEASE_ALPHA_BETA.md` (Q1), CODEMAP. Xong khi T06–T14 và T17 xanh.
+  **Đã làm** (2026-12-23). T06, T07, T09, T10, T11, T13, T14, T17 đỏ trước khi nối (T09 lệch tới 228/255) rồi xanh; T08, T12 và P6 là test canh, xanh từ
+  đầu. Golden c0 giữ nguyên, ảnh GPU nằm trong 3/255. Khác kế hoạch: nhóm bind 2 (3.4); thiếu ngân sách vẫn giữ clip bo góc bên ngoài
+  (3.3); T09 và T12 trên adapter lọt scissor (7.4). `Stage::Clip` thêm vào test tiêm lỗi GPU.
+  A/B `rt1_ab` với `main` ở `e62036d4` trên home1 (2026-12-23): 164/164 tệp (ảnh và bộ đếm) giống từng byte. Ảnh cũng bằng gốc c0;
+  tệp `.stats` khác gốc c0 vì WP-IMG i3 thêm trường vào `FrameStats`.
+  Ô này để trống tới khi merge. **Điều kiện merge** (Opus, 2026-12-23): #269 đã vào `main`, P2 và P7 đã đo, một lượt Opus soát riêng.
+  Điều kiện "#306 đã vào `main`" bỏ: #313 chứa trọn c1.
 - [ ] **c3 (M), ngẫu nhiên và đột biến.** T15 và bộ đột biến `changes/WP-CLIP-mutations/run.py` theo mẫu của WP-SHADOW. Xong khi mọi
   đột biến ở 7.2 bị bắt.
 - [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo (P2 ghi trước lượt đo ở c1). Đo mục 8 trên home1, P2 đo lại
   trên bản cuối. Số ms GPU chờ RTX (#116), không chặn merge.
+  **P2 và P7 đã đo, đều đạt** (2026-12-23 và 24, `docs/research/beta-budgets.md` phần 3 và 5). P4 và P5 chưa đo.
 
 Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 
@@ -314,7 +366,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
   vẽ, khoá trùng, hay lớp. Con số của đột biến chỉ cho thấy phép kiểm bắt được lỗi, không phải tần suất ngoài thực tế.
 - "Diện tích thật" lấy 16×16 mẫu mỗi pixel. "Pixel mép" là pixel có tâm cách mép vùng giao dưới √½ px, kể cả khi mặt nạ đoán 0
   hoặc 1. Ngoài dải đó cả hai cách ghép đều đúng nên không tính vào trung bình.
-- `model.py` kiểm **vị trí** khai báo của các neo mã trong văn bản (đã che comment, chuỗi bằng `tools/rust_scan.py`; `Kiểu::tên` phải
+- `model.py` kiểm mỗi neo mã trong văn bản còn được khai báo trong tệp nó nêu, ở bất cứ dòng nào (đã che comment, chuỗi bằng `tools/rust_scan.py`; `Kiểu::tên` phải
   nằm trực tiếp trong khối của `Kiểu`), không xác minh chữ ký hay hành vi. Neo tới tệp `.md` được in ra
   là không kiểm.
 - `mut_model.py` chạy mỗi ca trong một tiến trình có hạn 300 s; quá hạn thì giết tiến trình và tính là lỗi. Một ca treo giả kiểm chính
@@ -354,7 +406,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 | Đột biến | Test bắt |
 |---|---|
 | Nhân mặt nạ thay vì lấy nhỏ nhất | T01, T15 |
-| Hộp ngoài làm tròn như `PixelRect::from_clip` (`gpu/clip.rs:34`) | T02, T09 |
+| Hộp ngoài làm tròn như `PixelRect::from_clip` (`gpu/clip.rs`) | T02, T09 |
 | Bỏ clip khi góc chỉ sâu 0 px | T03 |
 | Quên luật hình trên lưới (3.3 bước 1) | T03, T12 |
 | Xét lưới trên cạnh đã cộng `f32`, hoặc cộng cạnh bằng `f32` | T02, T03, T16 |
@@ -383,7 +435,7 @@ một vùng 400x300 dp ở 1,5x: target của Layer 1080000 B, bản ghi clip 25
 ### 7.4 Adapter lọt scissor ở 4 mẫu
 
 llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của scissor ở 4 mẫu; WARP và llvmpipe LLVM 22.1.2 của CI đúng
-(`docs/RELEASE_NOTES.md:52`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
+(`docs/RELEASE_NOTES.md:82`). Áp quy tắc `changes/WP-MSAA.md` 3.9, không nới dung sai chung:
 
 - Mỗi test GPU chạy phần 1 mẫu và đòi đúng **trước**, trên mọi adapter.
 - Phần 4 mẫu hỏi phép dò `tests/common/scissor_probe.rs`, không hỏi tên adapter. `Clean`: chạy thật. `KnownLeak`: chỉ ca mà **scissor**
@@ -397,8 +449,8 @@ llvmpipe LLVM 15.0.7 (home1) lem một hàng trên và một cột trái của s
 
 | Test | Có phần 4 mẫu | Trên adapter `KnownLeak` |
 |---|---|---|
-| T09, T10, T11 | có | chạy đủ, trừ ca lồng `ClipShape::Rect` và viewport trong T09, T10 |
-| T12 | có | bỏ phần 4 mẫu: chỉ có scissor |
+| T09, T10, T11 | có | chạy đủ; T09 không xét hàng kề trên và cột kề trái của clip `Rect` |
+| T12 | có | chạy đủ: hai bên so đều chỉ có scissor nên lem giống hệt nhau |
 | T13, T14, T17 | không | — |
 | T15 | có | cảnh có scissor cắt (nhóm `Rect`, hình trên lưới, hình V8) bỏ phần 4 mẫu, cảnh còn lại chạy |
 
@@ -428,12 +480,12 @@ của chủ dự án.
 | **Q1** | "Clip" của điều kiện Beta có gồm clip bo góc không? | **Có** | SCOPE v2 nêu đích danh; Layer không thay được vì không thuộc Beta. Sửa `RELEASE_ALPHA_BETA.md` mục 0 và danh sách còn thiếu trong `RELEASE_NOTES.md` |
 | **Q2** | API công khai ở 3.1? | **Duyệt** đúng ba mục, một bán kính cho cả bốn góc | Cộng thêm, không phá API; biến thể `#[non_exhaustive]` nên thêm bốn bán kính sau được |
 | **Q3** | Trần 4 clip bo góc lồng nhau, quá thì `Err` lúc dựng? | **Có** | Người viết thấy lỗi ngay, bộ vẽ không lùi im lặng. Rustdoc theo 3.1 |
-| **Q4** | Chấp nhận mép lộ màu khoảng 1 px ở 2.2? | **Chấp nhận** | Chủ dự án vẫn xem golden c0, gồm ca xấu, trước c2. Tài liệu chưa chỉ sang Layer khi Layer chưa công khai |
+| **Q4** | Chấp nhận mép lộ màu khoảng 1 px ở 2.2? | **Chấp nhận** | Opus xem golden c0, gồm ca xấu, theo ủy quyền ngày 2026-12-23: chấp nhận (không phải lời trực tiếp của chủ dự án). Tài liệu chưa chỉ sang Layer khi Layer chưa công khai |
 | **Q5** | Thứ tự việc? | WP-IMG i1 → i2 → i3 → WP-CLIP c1 → c2; #199 **không** nằm trên đường găng | #199 không thuộc Beta và đang trượt ngưỡng đo, không để hai điều kiện Beta chờ nó. i3 và c1 cùng sửa `damage.rs`: không song song |
 
 ## 10. Chưa kiểm
 
-- `[None, Some(layout)]` chạy được trên Vulkan, DX12 và trên trình duyệt (3.4).
+- `[None, None, Some(layout)]` chạy được trên DX12 và trên trình duyệt (3.4).
 - Độ khựng khi biến thể pipeline được tạo ở khung đầu tiên có clip bo góc. Gradient và bóng đã theo cách này.
 - Chi phí shader trên cảnh thật và trên GPU tích hợp. Spike chỉ đo RTX 5060 và WARP; WARP rất chậm (một clip: 144 ms so với 17,4 ms ở
   1280×800), nên cảnh test phải nhỏ.

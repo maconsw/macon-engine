@@ -10,14 +10,18 @@ use crate::damage::DamageTracker;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::texture::{TextureHandle, TextureInfo};
+use crate::graphics::texture::{ResourceDamage, StatusChange, TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
-use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
+use crate::resource::{
+    Accounting, Demand, Diagnostics, GpuHealth, Handover, ResourceBudget, ResourceStats,
+};
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
+use super::clip::pipelines::ClipPipelines;
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
+use super::image::ImageState;
 use super::paint::{PaintFallback, PaintState};
 use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
@@ -30,7 +34,7 @@ use super::targets::book::{FramePins, pinned_over_quota};
 use super::targets::book::{PoolSlot, TargetDesc};
 use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
-use super::textures::{Published, TextureStore};
+use super::textures::TextureStore;
 
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
@@ -70,6 +74,10 @@ pub(crate) struct Gpu {
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
     pub(super) shadow: ShadowState,
+    /// Ảnh (WP-IMG): pipeline và sampler tạo lười.
+    pub(super) image: ImageState,
+    /// Pipeline có clip bo góc.
+    pub(crate) clip: ClipPipelines,
     /// Path (WP-PATH): cache lưới, công tối đa mỗi khung, van redraw tự xin.
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
@@ -78,6 +86,8 @@ pub(crate) struct Gpu {
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
     pub(crate) acct: Accounting,
+    /// Số liệu của các bộ vẽ mà bộ vẽ này thay (`take_over`); `stats` nối tiếp chúng. Mặc định khi không thay ai.
+    earlier: ResourceStats,
     /// Vòng timestamp không chặn của profiler; tạo lười ở lần thử đầu có `GpuTimings`.
     frame_timer: Option<FrameTimer>,
     /// Thời gian theo nhóm pass của mẫu GPU mới nhất mà vòng profiler thu (`attempt_id` của mẫu, nhóm); WP-RT1
@@ -141,7 +151,7 @@ pub(crate) struct Gpu {
     /// Móc giữa khung (chỉ test, D-1, T-pin): chạy một lần ở lần vẽ kế tiếp, sau khi chọn đường và pin, trước
     /// encode (vd. hạ hạn mức của sổ cái giữa khung).
     #[cfg(test)]
-    pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send>>,
+    pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send + Sync>>,
     /// Số lần `Gpu::frame_plan` chép cờ lớp (`msaa_layers`) để gắn attachment (chỉ test, review pathb5-r1: không chép khi
     /// khung không có attachment).
     #[cfg(test)]
@@ -187,11 +197,17 @@ impl Gpu {
     ) -> Result<Self, Error> {
         let output = output_format(format)?;
         let mut rect_pipelines = PerSamples::default();
-        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));
+        rect_pipelines.ensure(1, |samples| {
+            create_rect_pipeline(&device, format, samples, None)
+        });
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
-        let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
+        let textures = TextureStore::new(
+            &device,
+            super::target::scene_texture_limit(&device.limits()),
+            health,
+        );
         Ok(Self {
             core: GpuCore {
                 device,
@@ -205,10 +221,13 @@ impl Gpu {
             phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
+            image: ImageState::new(format),
+            clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
             timer: None,
             acct: Accounting::default(),
+            earlier: ResourceStats::default(),
             frame_timer: None,
             gpu_groups: None,
             attempt_level: ProfileLevel::default(),
@@ -387,7 +406,8 @@ impl Gpu {
     /// của vòng profiler và của timer cũ, đều trong MỘT encoder và MỘT `queue.submit`, đếm
     /// `FrameWork::submits`. Sau submit: `map_async` của vòng profiler (không chờ), rồi `TargetPool::end_frame`
     /// nhả pin của khung (E-1). `now`: nguồn thời gian của host cho pool (3.2). Ngoài lệnh của khung chỉ còn
-    /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`), không đếm (RA-17). Test
+    /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`) và của khung bị từ chối trước khi mở
+    /// (`submit_release`, issue #276), không đếm (RA-17). Test
     /// `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
     pub(crate) fn submit_frame(&mut self, now: &dyn Fn() -> Instant) {
         let Some(FrameEncoder { mut encoder, .. }) = self.frame.take() else {
@@ -408,6 +428,7 @@ impl Gpu {
         super::frame_fault::submit(&self.core.device, &mut encoder);
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
+        self.textures.note_submit(&self.core.queue);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
@@ -463,7 +484,9 @@ impl Gpu {
     /// về (C-10: không thêm lần chờ); đường cửa sổ không có timer cũ.
     pub(crate) fn collect_legacy_timer(&mut self) {
         if let Some(timer) = &mut self.timer {
-            timer.collect(&self.core.device);
+            timer.collect(&self.core.device, |device| {
+                self.textures.wait_submitted(device)
+            });
         }
     }
 
@@ -504,7 +527,7 @@ impl Gpu {
             }
             // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
             // quyết định mức nào được công bố chúng.
-            let harvest = timer.harvest(&self.core.device);
+            let harvest = timer.harvest();
             if let Some(sample) = harvest.newest {
                 self.gpu_groups = Some((sample.attempt_id, harvest.groups));
             }
@@ -632,14 +655,13 @@ impl Gpu {
     }
 
     /// Device đã mất (callback `set_device_lost_callback` của wgpu đã ghi `GpuHealth`, issue #128) ⇒
-    /// `Error::Device` nêu "thiết bị GPU đã mất" kèm lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá,
-    /// không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
+    /// `Error::DeviceLost` mang lý do của wgpu. Device còn: một lần đọc nguyên tử, không khoá, không cấp phát. Gọi TRƯỚC mọi việc chạm device của một lần vẽ: trên device đã mất, wgpu 31 không báo lỗi cho
     /// lệnh tạo tài nguyên (lỗi loại `DeviceLost` chỉ đi qua callback) mà trả tài nguyên hỏng.
     /// Gọi lại MỘT lần sau lần vẽ (`render_attempt`, trước khi dựng ảnh): device mất giữa chừng cũng chỉ lộ ra ở đây.
     pub(crate) fn check_device(&self) -> Result<(), Error> {
         match self.textures.lost_message() {
             None => Ok(()),
-            Some(reason) => Err(Error::Device(format!("thiết bị GPU đã mất: {reason}"))),
+            Some(reason) => Err(Error::DeviceLost(reason)),
         }
     }
 
@@ -687,6 +709,11 @@ impl Gpu {
         if self.attachment_retry.end_attempt(failed, budget) {
             self.release_idle_attachments();
         }
+    }
+
+    /// Bỏ vòng timer vừa tạo lỗi, trước khi lần thử ghi gì vào nó; lần thử sau ở `GpuTimings` tạo lại.
+    pub(crate) fn drop_frame_timer(&mut self) {
+        self.frame_timer = None;
     }
 
     /// Lượt vẽ vừa gặp lỗi GPU (error scope hoặc mất device; issue #202): tài nguyên tạo trong lượt có thể hỏng mà wgpu
@@ -776,10 +803,7 @@ impl Gpu {
 
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        let gpu = u64::from(image.width())
-            .saturating_mul(u64::from(image.height()))
-            .saturating_mul(4);
-        self.with_texture_budget(gpu, |textures, core, budget| {
+        self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
         })
     }
@@ -794,6 +818,30 @@ impl Gpu {
         // Cập nhật không cấp GPU mới (chỉ CPU tạm, `R` không giúp được).
         self.with_texture_budget(0, |textures, core, budget| {
             textures.update(&core.device, &core.queue, budget, texture, origin, image)
+        })
+    }
+
+    /// Bản blocking của [`Gpu::create_texture`] (xem `TextureStore::create_blocking`). Người gọi giữ khoá GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn create_texture_blocking(
+        &mut self,
+        image: &DecodedImage,
+    ) -> Result<TextureHandle, Error> {
+        self.with_texture_budget(image_bytes(image), |textures, core, budget| {
+            textures.create_blocking(&core.device, &core.queue, budget, image)
+        })
+    }
+
+    /// Bản blocking của [`Gpu::update_texture`] (xem `TextureStore::update_blocking`). Người gọi giữ khoá GPU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn update_texture_blocking(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        self.with_texture_budget(0, |textures, core, budget| {
+            textures.update_blocking(&core.device, &core.queue, budget, texture, origin, image)
         })
     }
 
@@ -813,9 +861,37 @@ impl Gpu {
         self.textures.info(texture)
     }
 
-    /// Đầu lần vẽ: công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`).
-    pub(crate) fn publish_textures(&mut self) -> Published {
-        self.textures.publish()
+    /// Đầu MỌI lần thử vẽ, ở mọi máy chủ và trước phép kiểm mất device (WP-T3 D3, L3): rút tiến độ GPU
+    /// (byte chờ mà GPU đã báo xong về sổ; không `poll`, W-7), phân giải kết quả GPU của các thao tác texture, RỒI lấy bản ghi
+    /// damage. Đảo thứ tự thì khung bỏ ảnh vừa `Failed` mà không có damage cho nó. Damage đã được đánh dấu cho khung kế
+    /// tiếp ([`Gpu::take_texture_damage`]); giá trị trả về chỉ để xem, người gọi không phải chuyển nó đi đâu.
+    /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
+    pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
+        self.textures.drain_progress();
+        self.take_texture_damage()
+    }
+
+    /// Phân giải, lấy damage của kho và báo từng texture đổi cho `DamageTracker`. Điểm DUY NHẤT lấy damage của kho: dấu nằm
+    /// trên bản ghi của khung trước tới khi một khung khép xong, nên lần thử lỗi trước khi vẽ không làm mất nó (WP-IMG D3).
+    /// `draw_frame` gọi lại ở đầu (S1): kết quả tới sau khi lần thử mở không đưa texture hỏng tới lệnh vẽ, và khung bỏ ảnh
+    /// có ngay damage của nó.
+    pub(super) fn take_texture_damage(&mut self) -> Vec<ResourceDamage> {
+        self.settle_textures();
+        let damage = self.textures.take_damage();
+        for change in &damage {
+            self.damage.texture_changed(change.texture);
+        }
+        damage
+    }
+
+    /// Phân giải mọi kết quả GPU đã biết của các thao tác texture; không lấy damage (xem `TextureStore::settle`).
+    pub(crate) fn settle_textures(&mut self) {
+        self.textures.settle();
+    }
+
+    /// Báo cáo trạng thái texture kế tiếp tới mốc `until` của `TextureStore::report_mark` (xem `Textures::next_report`).
+    pub(crate) fn next_texture_report(&mut self, until: u64) -> Option<StatusChange> {
+        self.textures.next_report(until)
     }
 
     /// Số cặp query của lần resolve gần nhất của vòng profiler (chỉ test, T-2); `None` nếu chưa có vòng.
@@ -878,7 +954,7 @@ impl Gpu {
         let device = &self.core.device;
         self.core
             .rect_pipelines
-            .ensure(samples, |n| create_rect_pipeline(device, format, n));
+            .ensure(samples, |n| create_rect_pipeline(device, format, n, None));
         self.text.ensure_pipelines(device, format, samples);
         self.targets.ensure_pipeline(device, samples);
     }
@@ -944,7 +1020,8 @@ impl Gpu {
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
-    /// viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
+    /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
+    /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
@@ -1074,6 +1151,20 @@ impl Gpu {
         };
     }
 
+    /// Phần được chép sang bộ vẽ thay bộ vẽ này.
+    pub(crate) fn handover(&self) -> Handover {
+        Handover {
+            budget: self.acct.budget,
+            counters: self.stats(),
+        }
+    }
+
+    /// Bộ vẽ này thay một bộ vẽ đã mất GPU: nhận phần chép sang, trước khung đầu tiên.
+    pub(crate) fn take_over(&mut self, handover: &Handover) {
+        self.acct.budget = handover.budget;
+        self.earlier = handover.counters;
+    }
+
     pub(crate) fn stats(&self) -> ResourceStats {
         let counters = self.retained.counters();
         ResourceStats {
@@ -1091,21 +1182,33 @@ impl Gpu {
                 ..self.acct.diagnostics
             },
             gpu_bytes_held: self.gpu_bytes_held(),
+            textures: self.textures.len() as u64,
+            texture_bytes: self.textures.live_bytes(),
+            pending_release_bytes: self.textures.pending_release(),
             scene_target_bytes: self.targets.scene_bytes(),
             scene_targets_created: counters.created,
             scene_seeds: counters.seeds,
             scene_copies: counters.copies,
             direct_no_budget_frames: counters.direct_no_budget,
         }
+        .continuing(&self.earlier)
     }
+}
+
+/// Byte GPU của texture sẽ tạo từ `image`.
+fn image_bytes(image: &DecodedImage) -> u64 {
+    u64::from(image.width())
+        .saturating_mul(u64::from(image.height()))
+        .saturating_mul(4)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở hai chỗ: `Gpu::submit_frame` (lệnh vẽ của
-    /// khung, đếm `FrameWork::submits`) và `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi).
+    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở ba chỗ: `Gpu::submit_frame` (lệnh vẽ của
+    /// khung, đếm `FrameWork::submits`), `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi) và
+    /// `submit_release` (submit rỗng của khung bị từ chối, issue #276).
     /// Quét MỌI tệp `.rs` dưới `src/` (tệp mới cũng bị quét), bỏ tệp chỉ có test (`tests.rs`, `*_tests.rs`) và
     /// module test cuối tệp.
     #[test]
@@ -1162,8 +1265,12 @@ mod tests {
         found.sort();
         assert_eq!(
             found,
-            ["gpu/context.rs::submit_frame", "gpu/textures.rs::wait_idle"],
-            "queue.submit ngoài Gpu::submit_frame và wait_idle"
+            [
+                "gpu/context.rs::submit_frame",
+                "gpu/textures.rs::submit_release",
+                "gpu/textures.rs::wait_idle"
+            ],
+            "queue.submit ngoài Gpu::submit_frame, submit_release và wait_idle"
         );
     }
 

@@ -10,15 +10,37 @@ const LINE_HEIGHT_FACTOR: f32 = 1.25;
 /// Hướng đoạn (BiDi) luôn là `Auto` (ký tự mạnh đầu tiên quyết định): hướng `Ltr`/`Rtl` tường minh
 /// CHƯA hỗ trợ (cosmic-text 0.19 gọi `BidiInfo::new(line, None)`, không cho đặt mức đoạn; không dùng
 /// hack chèn LRM/RLM). Xem `docs/research/e6b-text.md`.
+///
+/// `#[non_exhaustive]`: ngoài crate dựng bằng [`TextStyle::new`] và `with_*`, không dùng struct literal.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::text::{FontFamily, FontStyle, FontWeight, TextStyle};
+///
+/// let _ = TextStyle {
+///     size: 16.0,
+///     family: FontFamily::SansSerif,
+///     max_width: None,
+///     weight: FontWeight::BOLD,
+///     style: FontStyle::Normal,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct TextStyle {
     /// Cỡ chữ (dp). Không hợp lệ (NaN, vô cực, ≤ 0) thì không vẽ chữ; lớn hơn `MAX_FONT_DP` bị kẹp
     /// ở đó (cả `measure` lẫn vẽ).
     pub size: f32,
     /// Họ font.
     pub family: FontFamily,
-    /// Chiều rộng tối đa trước khi xuống dòng (dp); `None` là không xuống dòng.
+    /// Chiều rộng tối đa trước khi xuống dòng (dp); `None` là không xuống dòng. Đặt đúng bằng bề
+    /// rộng mà `measure` trả về thì không làm rớt dòng, ở mọi scale: giới hạn được nới 1/16384 để bù
+    /// sai số làm tròn, nên một dòng có thể dài hơn `max_width` tối đa chừng đó. Giá trị âm, NaN
+    /// hoặc trên 1.000.000 dp được coi như `None`.
     pub max_width: Option<f32>,
+    /// Experimental: độ đậm; mặc định [`FontWeight::NORMAL`]. Cách chọn face: xem [`FontWeight`].
+    pub weight: FontWeight,
+    /// Experimental: kiểu nghiêng; mặc định [`FontStyle::Normal`]. Cách chọn face: xem [`FontStyle`].
+    pub style: FontStyle,
 }
 
 impl TextStyle {
@@ -28,6 +50,8 @@ impl TextStyle {
             size,
             family: FontFamily::SansSerif,
             max_width: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
         }
     }
 
@@ -42,6 +66,20 @@ impl TextStyle {
     #[must_use]
     pub const fn with_family(mut self, family: FontFamily) -> Self {
         self.family = family;
+        self
+    }
+
+    /// Experimental: đặt độ đậm (xem [`FontWeight`]).
+    #[must_use]
+    pub const fn with_weight(mut self, weight: FontWeight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    /// Experimental: đặt kiểu nghiêng (xem [`FontStyle`]).
+    #[must_use]
+    pub const fn with_style(mut self, style: FontStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -62,9 +100,19 @@ impl TextStyle {
 
 /// Độ đậm của chữ theo thang OpenType `wght` (1..=1000; 400 là thường, 700 là đậm).
 ///
-/// Kiểu của engine, không lộ kiểu của `fontdb`. CHƯA nối vào [`TextStyle`]: `TextStyle` chưa có
-/// trường độ đậm và dàn chữ chưa dùng giá trị này (sẽ nối ở bước phá API của chuỗi E-TXT3+,
-/// ADR 0016, QĐ-10).
+/// Kiểu của engine, không lộ kiểu của `fontdb`. Dùng ở [`TextStyle::weight`] và
+/// [`Span::weight`](super::Span::weight) (ADR 0016, QĐ-10).
+///
+/// Chọn face, trong CÙNG họ font mà kiểu yêu cầu:
+/// - `NORMAL` là "không đổi": dùng face mà [`FontFamily`] đã chọn, kể cả khi face đó tự nó đậm (vd.
+///   `Font(id)` của một tệp Bold).
+/// - Giá trị khác: face có độ đậm đó; không có thì face gần nhất theo quy tắc của CSS (trên 500 tìm
+///   phía đậm hơn trước, dưới 400 tìm phía mảnh hơn trước). Font biến thiên có trục `wght` thì dùng
+///   đúng giá trị, kẹp vào khoảng của trục.
+/// - KHÔNG có đậm giả: họ chỉ có Regular thì chữ đậm vẽ y như Regular, không báo lỗi, kể cả ở
+///   `FontMode::Strict`, và không đếm là glyph dự phòng.
+/// - Ký tự mà face đó không có lấy từ font dự phòng theo đúng thứ tự như chữ thường; họ dự phòng có
+///   face đậm thì dùng face đậm của nó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontWeight(u16);
 
@@ -112,8 +160,12 @@ impl FontWeight {
 
 /// Kiểu nghiêng của chữ.
 ///
-/// CHƯA nối vào [`TextStyle`] (xem [`FontWeight`]; ADR 0016, QĐ-11). `#[non_exhaustive]`: ngoài
-/// crate, `match` phải có nhánh `_`.
+/// Dùng ở [`TextStyle::style`] và [`Span::style`](super::Span::style) (ADR 0016, QĐ-11). `Normal` là
+/// "không đổi": dùng face mà [`FontFamily`] đã chọn. `Italic` và `Oblique` chọn face nghiêng trong cùng
+/// họ (loại này không có thì lấy loại kia); họ không có face nghiêng thì face thẳng được xiên 14° khi
+/// vẽ (nghiêng giả: số đo, con trỏ và vùng chọn không đổi).
+///
+/// `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum FontStyle {
@@ -138,4 +190,21 @@ pub(super) fn effective_size(size: f32) -> Option<f32> {
 
 pub(super) fn line_height(size: f32) -> f32 {
     size * LINE_HEIGHT_FACTOR
+}
+
+/// `max_width` lớn nhất còn có nghĩa (dp). Trên mức này coi như không giới hạn: chữ RTL neo theo mép
+/// phải, nên giá trị cực lớn làm tràn toạ độ glyph (`i32`).
+const MAX_WRAP_DP: f32 = 1_000_000.0;
+
+/// Phần nới tương đối của giới hạn xuống dòng. cosmic-text cộng dồn bề rộng bằng `f32` ở cỡ đã nhân
+/// scale, nên tổng ở scale lẻ lệch vài ulp so với `scale` nhân tổng ở scale 1. 2^-14 lớn hơn sai số
+/// tích luỹ của dòng cỡ một nghìn glyph mà vẫn dưới 1/16 px trên dòng rộng 1000 px.
+const WRAP_SLACK: f32 = 1.0 / 16384.0;
+
+/// Giới hạn xuống dòng (dp) thực sự dùng: `None` nếu không giới hạn (âm, NaN, quá lớn). Phần nới áp ở
+/// mọi scale, kể cả scale 1, để `measure` và vẽ ngắt dòng như nhau.
+pub(super) fn wrap_limit(max_width: f32) -> Option<f32> {
+    (0.0..=MAX_WRAP_DP)
+        .contains(&max_width)
+        .then_some(max_width * (1.0 + WRAP_SLACK))
 }

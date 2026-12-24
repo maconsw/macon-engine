@@ -7,13 +7,14 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path[:0] = [HERE, os.path.join(HERE, '..', '..', 'tools')]
 import model  # noqa: E402
+import rust_scan  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(HERE, '..', '..'))
 SRC, DOC = 'crates/macon-engine/src/', 'changes/WP-IMG.md'
 STEPS = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5']
-DELIVERED = ['i0', 'i1']                                 # bước đã có mã: test của nó phải có, test của bước sau thì chưa
+DELIVERED = ['i0', 'i1', 'i2', 'i3']                             # bước đã có mã: test của nó phải có, test của bước sau thì chưa
 A13, A15 = 'docs/adr/0013-texture-api.md', 'docs/adr/0015-gpu-resource-contract.md'
 
 # Mục pub mới: tên -> (bước giao, khai báo, ADR, ADR ghi tới đâu)
@@ -89,22 +90,23 @@ GATES = {
 REQUIRED = ['V11', 'V12', 'V13', 'V14', 'V16', 'S1', 'S2', 'S3', 'S4', 'S5', 'G1', 'G2', 'G3', 'G4', 'B1', 'M1', 'M2', 'D1',
             'D2', 'D3', 'D4', 'R1', 'P1', 'P2', 'P3', 'P4']
 
+# Neo mã: (tệp, chuỗi phải còn trong mã của tệp, không tính chú thích và chuỗi). Không ghim số dòng.
 ANCHORS = [
-    ('display_list.rs', 695, 'pub enum Primitive'), ('display_list.rs', 716, 'fn nested('),
-    ('display_list.rs', 777, 'fn limit_content('), ('display_list.rs', 849, 'Primitive::Path(_)'),
-    ('display_list.rs', 875, 'Primitive::Path(a)'), ('gpu/draw.rs', 127, 'struct LayerBuild'),
-    ('gpu/draw.rs', 540, 'fn draw_frame('), ('gpu/draw.rs', 1262, 'fn encode_pass('),
-    ('gpu/draw.rs', 1482, 'fn record_leaf('), ('gpu/draw.rs', 1492, 'fn add_list('),
-    ('gpu/draw.rs', 1704, 'records_damage = false'), ('gpu/draw.rs', 1730, 'fn instance_fits('),
-    ('gpu/batch.rs', 12, 'enum BatchKind'), ('gpu/batch.rs', 72, 'fn push('), ('gpu/pipeline.rs', 20, 'struct PerSamples'),
-    ('gpu/pipeline.rs', 349, 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 374, 'fn create_textured_quad_pipeline('),
-    ('gpu/textures.rs', 381, 'fn publish('), ('gpu/textures.rs', 429, 'fn gpu_texture('), ('gpu/textures.rs', 492, 'mod sealed'),
-    ('gpu/textures.rs', 519, 'fn make('), ('gpu/context.rs', 812, 'fn publish_textures('), ('gpu/context.rs', 936, 'fn drop_mark('),
-    ('gpu/surface.rs', 188, 'fn render('), ('gpu/surface.rs', 408, 'fn window_gpu('), ('gpu/target.rs', 39, 'fn viewport_placement('),
-    ('gpu/clip.rs', 34, 'fn from_clip('), ('gpu/layer_bounds.rs', 86, 'fn add_list('), ('offscreen.rs', 477, '_published'),
-    ('graphics/texture.rs', 131, 'struct PixelRegion'), ('graphics/texture.rs', 727, 'fn record('),
-    ('damage.rs', 457, 'fn begin('), ('damage.rs', 484, 'fn enter('), ('damage.rs', 723, 'fn forget('), ('damage.rs', 738, 'fn finish('),
-    ('resource/mod.rs', 116, 'pub struct Diagnostics'), ('gpu/samples.rs', 14, 'fn requested_samples('),
+    ('display_list.rs', 'pub enum Primitive'), ('display_list.rs', 'fn nested('),
+    ('display_list.rs', 'fn limit_content('), ('display_list.rs', 'Primitive::Path(_)'),
+    ('display_list.rs', 'Primitive::Path(a)'), ('gpu/draw.rs', 'struct LayerBuild'),
+    ('gpu/draw.rs', 'fn draw_frame('), ('gpu/draw.rs', 'fn encode_pass('),
+    ('gpu/draw.rs', 'fn record_leaf('), ('gpu/draw.rs', 'fn add_list('),
+    ('gpu/draw.rs', 'records_damage = false'), ('gpu/draw.rs', 'fn instance_fits('),
+    ('gpu/batch.rs', 'enum BatchKind'), ('gpu/batch.rs', 'fn push('), ('gpu/pipeline.rs', 'struct PerSamples'),
+    ('gpu/pipeline.rs', 'fn texture_sampler_layout('), ('gpu/pipeline.rs', 'fn create_textured_quad_pipeline('),
+    ('gpu/textures.rs', 'fn take_damage('), ('gpu/textures.rs', 'fn gpu_texture('), ('gpu/textures.rs', 'mod sealed'),
+    ('gpu/textures.rs', 'fn make('), ('gpu/context.rs', 'fn open_texture_attempt('), ('gpu/context.rs', 'fn drop_mark('),
+    ('gpu/surface.rs', 'fn render('), ('gpu/surface.rs', 'fn window_gpu('), ('gpu/target.rs', 'fn viewport_placement('),
+    ('gpu/clip.rs', 'fn from_clip('), ('gpu/layer_bounds.rs', 'fn add_list('), ('offscreen.rs', 'open_texture_attempt()'),
+    ('graphics/texture.rs', 'struct PixelRegion'), ('graphics/texture.rs', 'fn record('),
+    ('damage.rs', 'fn begin('), ('damage.rs', 'fn enter('), ('damage.rs', 'fn forget('), ('damage.rs', 'fn finish('),
+    ('resource/mod.rs', 'pub struct Diagnostics'), ('gpu/samples.rs', 'fn requested_samples('),
 ]
 
 
@@ -156,6 +158,7 @@ def signatures(items, texts):
 def document(text):
     """Luật trên chính tài liệu."""
     out = [] if text.startswith('# WP-IMG: ') else ['dòng đầu tài liệu không phải tiêu đề']
+    out += ['tài liệu ghim số dòng %s' % r for r in sorted(set(re.findall(r'[\w/]+\.(?:rs|wgsl):\d+', text)))]
     for crit, (steps, _gate) in GATES.items():
         for s in steps:
             row = re.search(r'^\| \*\*%s\*\* \|.*$' % s, text, re.M)
@@ -164,16 +167,16 @@ def document(text):
     return out
 
 
+def anchor_problems(path, needle, text):
+    return [] if needle in rust_scan.mask(text) else ['%s không còn %r trong mã' % (path, needle)]
+
+
 def sources():
     out, code = signatures(ITEMS, {a: read(a) for a in (A13, A15)}) + document(read(DOC)), ''
     if not any(f.endswith('.png') for _b, _d, files in os.walk(os.path.join(ROOT, GOLDEN)) for f in files):
         out.append('V13: %s không có ảnh golden nào' % GOLDEN)
-    for path, line, needle in ANCHORS:
-        lines = read(SRC + path).split('\n')
-        # Strix trỏ dòng đầu của khai báo, có thể là dòng tài liệu: chuỗi phải nằm trong khai báo bắt đầu ở đó.
-        at = next((i for i, s in enumerate(lines[line - 1:line + 40]) if needle in s), None)
-        if at is None or any(s.strip() and not s.strip().startswith(('///', '#[', '//')) for s in lines[line - 1:line - 1 + at]):
-            out.append('neo %s:%d không trỏ vào %r' % (path, line, needle))
+    for path, needle in ANCHORS:
+        out += anchor_problems(path, needle, read(SRC + path))
     for top in ('src', 'tests', 'examples'):
         for base, _d, files in os.walk(os.path.join(ROOT, 'crates/macon-engine', top)):
             code += ''.join(read(os.path.relpath(os.path.join(base, f), ROOT)) for f in files if f.endswith('.rs'))
@@ -183,10 +186,6 @@ def sources():
             continue
         if (name in fns) != (step in DELIVERED):
             out.append('test %s của %s: %s trong mã' % (name, step, 'đã có' if name in fns else 'chưa có'))
-    known = {(p, n) for p, n, _x in ANCHORS}
-    for path, line in set(re.findall(r'`([\w/]+\.rs):(\d+)`', read(DOC))):
-        if (path, int(line)) not in known:
-            out.append('tài liệu trỏ %s:%s không có trong ANCHORS' % (path, line))
     return out
 
 
@@ -255,6 +254,10 @@ def self_test():
             raise SystemExit('đột biến không áp được: %r' % old)
         red(signatures(ITEMS, {**adr, path: adr[path].replace(old, new)}), '%s thành %s' % (old, new))
     red(document('\nreal\t0m1s\n' + doc), 'đầu ra lệnh trước tiêu đề')
+    red(not anchor_problems('a.rs', 'fn f(', '\n\n\nfn f() {}\n'), 'mã dời dòng làm neo đỏ')
+    red(anchor_problems('a.rs', 'fn g(', 'fn f() {}\n'), 'neo mất mà vẫn xanh')
+    red(anchor_problems('a.rs', 'fn f(', '// fn f(\n'), 'neo chỉ còn trong chú thích mà vẫn xanh')
+    red(document(doc + '\n`gpu/draw.rs:12`\n'), 'tài liệu ghim số dòng')
     for s in GATES['V13'][0]:
         row = re.search(r'^\| \*\*%s\*\* \|.*$' % s, doc, re.M).group(0)
         red(document(doc.replace(row, row.replace('V13', 'V99'))), 'bước %s không nhắc V13' % s)

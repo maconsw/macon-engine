@@ -87,7 +87,7 @@ struct GpuTarget {
 pub(crate) struct TargetPool {
     /// Pipeline ghép viewport theo số mẫu của lớp CHA (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng pool.
     pub(super) pipelines: PerSamples<wgpu::RenderPipeline>,
-    layout: wgpu::BindGroupLayout,
+    pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
     /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi mô tả target của pool.
@@ -143,6 +143,7 @@ impl TargetPool {
                 "viewport blit",
                 include_str!("blit.wgsl"),
                 samples,
+                None,
             )
         });
     }
@@ -311,6 +312,8 @@ impl TargetPool {
             TargetKind::Scene => "scene target",
             TargetKind::MsaaAttachment => "msaa attachment",
             TargetKind::Layer => "layer",
+            TargetKind::EffectTransient => "effect transient",
+            TargetKind::Depth => "depth",
         };
         let mut usage = wgpu::TextureUsages::empty();
         for (flag, wgpu_flag) in [
@@ -339,7 +342,7 @@ impl TargetPool {
                 TargetKind::Viewport => Some(Stage::Viewport),
                 TargetKind::Scene => Some(Stage::Scene),
                 TargetKind::MsaaAttachment => Some(Stage::Attachment),
-                TargetKind::Layer => None,
+                TargetKind::Layer | TargetKind::EffectTransient | TargetKind::Depth => None,
             };
             if let Some(stage) = stage {
                 mips = texture_mips(stage, device);
@@ -355,7 +358,10 @@ impl TargetPool {
             mip_level_count: mips,
             sample_count: desc.samples,
             dimension: wgpu::TextureDimension::D2,
-            format: self.format,
+            format: match desc.format {
+                TargetFormat::Output { .. } => self.format,
+                TargetFormat::Depth32Float => wgpu::TextureFormat::Depth32Float,
+            },
             usage,
             view_formats: &[],
             texture_binding_view_dimension: None,

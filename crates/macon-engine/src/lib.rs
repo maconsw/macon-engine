@@ -5,7 +5,8 @@
 //!
 //! # Trạng thái
 //!
-//! Developer Preview (0.1.0-alpha.1): API còn đổi, chưa phát hành lên crates.io (`publish = false`).
+//! Đang chuẩn bị Desktop Beta (0.1.0-beta.1): mốc này chưa phát hành và còn điều kiện chưa đạt. API còn đổi, chưa
+//! phát hành lên crates.io (`publish = false`).
 //!
 //! # Bản đồ module
 //!
@@ -20,8 +21,8 @@
 //! - [`profile`]: số đo mỗi lần thử khung (`FrameStats`), mức đo (`ProfileLevel`) và bảng p50/p95/p99
 //!   (`FrameReport`).
 //! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient). Path vẽ qua display list bằng
-//!   `Primitive::Path`, gradient bằng `with_paint` của `RectPrimitive` hay `PathPrimitive`; ảnh chưa có trong
-//!   `Primitive`. Lựa chọn khử răng cưa nhiều mẫu của bộ vẽ: [`graphics::msaa::Msaa`].
+//!   `Primitive::Path`, gradient bằng `with_paint` của `RectPrimitive` hay `PathPrimitive`; texture của ứng dụng vẽ
+//!   bằng `Primitive::Image`. Lựa chọn khử răng cưa nhiều mẫu của bộ vẽ: [`graphics::msaa::Msaa`].
 //! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
 //! - [`time`]: đồng hồ của vòng lặp và kiểu [`time::Instant`] dùng chung cho mọi host (native là
 //!   `std::time::Instant`, wasm32 là `web_time::Instant`; ADR 0018 QĐ-2).
@@ -72,8 +73,8 @@
 //! ```
 //!
 //! Không cửa sổ: [`headless::run`] chạy cùng loại `App` bằng thời gian ảo và đưa mỗi khung cho một
-//! hàm gọi lại. Cần adapter GPU chỉ khi app có vẽ (renderer tạo lười ở khung đầu có vẽ; máy không có
-//! adapter thì trả [`Error::NoAdapter`] lúc đó). Font hệ thống thì cần ngay lúc khởi tạo: máy không có
+//! hàm gọi lại. Cần adapter GPU chỉ khi app có vẽ hoặc tạo texture (renderer tạo lười ở khung đầu có vẽ hoặc lần
+//! tạo texture đầu; máy không có adapter thì trả [`Error::NoAdapter`] lúc đó). Font hệ thống thì cần ngay lúc khởi tạo: máy không có
 //! font thì trả [`Error::Font`], kể cả app không vẽ.
 //!
 //! ```no_run

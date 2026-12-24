@@ -4,15 +4,15 @@
 //!
 //! # Primitive được hỗ trợ và giới hạn
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
-//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật hoặc chữ nhật bo góc, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
 //! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
-//! dụng, gradient cho chữ hay viền, bóng cho chữ hay path, clip bo
-//! góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! dụng, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo
+//! path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
@@ -30,6 +30,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
+use crate::graphics::texture::{PixelRegion, TextureHandle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
 pub(crate) mod layer;
@@ -40,6 +41,13 @@ use layer::LayerPrimitive;
 
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
 pub const MAX_CLIP_DEPTH: usize = 16;
+
+/// Số nhóm clip bo góc ([`ClipShape::RoundedRect`]) lồng nhau tối đa; nhóm sâu hơn bị [`ClipGroup::new`] từ chối.
+///
+/// Đếm xuyên [`SegmentPrimitive`] và nhóm clip chữ nhật, đếm lại từ đầu trong nội dung của mỗi viewport. Nhóm bán kính 0
+/// cũng tính. Nhóm này vẫn tính vào [`MAX_CLIP_DEPTH`]. Trần có thể TĂNG ở bản sau, nên đừng viết mã dựa vào việc bị từ
+/// chối; gặp [`Error::InvalidClip`] vì quá trần thì lùi về [`ClipShape::Rect`].
+pub const MAX_ROUNDED_CLIP_DEPTH: usize = 4;
 
 /// Độ sâu lồng tối đa của MỌI [`DisplayList`]. "Lệnh lồng" là lệnh có nội dung là một list khác:
 /// [`SegmentPrimitive`], [`ClipGroup`] và [`ViewportPrimitive`], ba loại TÍNH CHUNG một độ sâu. Lệnh lồng
@@ -491,23 +499,112 @@ impl ViewportPrimitive {
     }
 }
 
-/// Hình của một vùng clip. `#[non_exhaustive]`: sẽ thêm hình bo góc và path.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Hình của một vùng clip. `#[non_exhaustive]`: sẽ thêm hình path.
+///
+/// Không `Copy`, chỉ `Clone`: hình path sẽ giữ dữ liệu dùng chung (`Arc`). Muốn dùng tiếp thì
+/// `clone` trước khi chuyển quyền:
+///
+/// ```
+/// use macon_engine::display_list::ClipShape;
+/// use macon_engine::geometry::{Point, Rect, Size};
+///
+/// let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)));
+/// let moved = shape.clone();
+/// assert_eq!(shape, moved);
+/// ```
+///
+/// Dùng lại sau khi đã chuyển quyền là lỗi biên dịch:
+///
+/// ```compile_fail,E0382
+/// use macon_engine::display_list::ClipShape;
+/// use macon_engine::geometry::{Point, Rect, Size};
+///
+/// let shape = ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)));
+/// let moved = shape;
+/// assert_eq!(shape, moved);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ClipShape {
     /// Hình chữ nhật (dp). Cạnh cứng theo pixel vật lý (scissor), không khử răng cưa.
     Rect(Rect),
+    /// Hình chữ nhật bo góc (dp), cạnh và góc khử răng cưa. Dựng bằng [`ClipShape::rounded_rect`]; `#[non_exhaustive]`: có
+    /// thể thêm bán kính riêng từng góc, nên pattern phải có `..`.
+    #[non_exhaustive]
+    RoundedRect {
+        /// Hình chữ nhật.
+        rect: Rect,
+        /// Bán kính của cả bốn góc, đã kẹp vào `[0, min(rộng, cao) / 2]`.
+        radius: f32,
+    },
+}
+
+impl ClipShape {
+    /// Hình chữ nhật `rect` bo cả bốn góc bán kính `radius` (dp), cạnh và góc khử răng cưa.
+    ///
+    /// Bán kính âm hoặc `NaN` thành 0, lớn hơn nửa cạnh ngắn thì thành nửa cạnh ngắn. Hàm không báo lỗi và không panic với
+    /// mọi đầu vào: `rect` không hữu hạn, hoặc rộng hay cao `<= 0`, được giữ nguyên và bị từ chối ở [`ClipGroup::new`] (vùng
+    /// thu gọn về 0 thì bỏ hẳn nhóm).
+    ///
+    /// # Khác với [`ClipShape::Rect`]
+    /// Cạnh KHÔNG làm tròn về lưới pixel: độ phủ của mỗi pixel ở mép tính như mép của
+    /// [`RectPrimitive::rounded`], nên thẻ và clip cùng `rect`, cùng bán kính thì có cùng mép. Bán kính 0 với gốc và cỡ
+    /// nguyên ở pixel vật lý cho đúng ảnh của `ClipShape::Rect`; lệch lưới thì cạnh mượt.
+    ///
+    /// # Viền lộ màu khoảng một pixel
+    /// Độ phủ nhân vào TỪNG lệnh vẽ. Ở pixel mép chỉ phủ một phần, hai hình đục chồng nhau trong cùng nhóm để lộ một phần
+    /// màu của hình dưới, dễ thấy khi hai màu tương phản mạnh (hàng trắng trên thẻ đỏ có viền hồng nhạt dày một pixel ở
+    /// góc). Bên trong và bên ngoài mép đều đúng. Để giảm: đặt cạnh trùng lưới pixel vật lý (chỉ còn ở góc), và dùng
+    /// [`ClipShape::Rect`] khi không cần bo góc.
+    ///
+    /// # Giới hạn
+    /// Lồng nhau tối đa [`MAX_ROUNDED_CLIP_DEPTH`] nhóm. Hình có toạ độ, cỡ hay cạnh phải/dưới vượt 32768 pixel vật lý chỉ
+    /// cắt theo hộp bao, góc vuông.
+    ///
+    /// ```
+    /// use macon_engine::display_list::{ClipGroup, ClipShape, DisplayList};
+    /// use macon_engine::geometry::{Point, Rect, Size};
+    ///
+    /// # fn main() -> Result<(), macon_engine::Error> {
+    /// let card = Rect::new(Point::new(8.0, 8.0), Size::new(120.0, 80.0));
+    /// let mut list = DisplayList::new();
+    /// list.push_clip(ClipGroup::new(ClipShape::rounded_rect(card, 12.0), DisplayList::new())?);
+    ///
+    /// // Bán kính quá lớn thì thành nửa cạnh ngắn.
+    /// match ClipShape::rounded_rect(card, 1_000.0) {
+    ///     ClipShape::RoundedRect { radius, .. } => assert_eq!(radius, 40.0),
+    ///     _ => unreachable!(),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn rounded_rect(rect: Rect, radius: f32) -> Self {
+        let half = rect.size.width.min(rect.size.height) / 2.0;
+        // Không dùng `clamp`: nó panic khi cận trên âm hoặc NaN. `max` và `min` bỏ qua NaN.
+        let radius = radius.max(0.0).min(half.max(0.0));
+        Self::RoundedRect { rect, radius }
+    }
+}
+
+/// Độ sâu lồng clip lớn nhất của một list: mọi nhóm, và riêng nhóm bo góc.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ClipDepths {
+    all: usize,
+    rounded: usize,
 }
 
 /// Nhóm clip: mọi lệnh trong `content` chỉ hiện trong `shape`; lệnh ngoài nhóm không bị ảnh hưởng.
 ///
-/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ, path và viewport (cắt phần ghép).
+/// Clip lồng nhau **giao** với clip cha. Áp dụng cho hình, bóng, chữ, path, ảnh và viewport (cắt phần ghép).
 /// `content` của một viewport có toạ độ riêng: clip bên ngoài cắt ảnh ghép, clip bên trong chỉ có
 /// tác dụng trong viewport đó (độ sâu tính riêng từng viewport).
 ///
-/// # Cạnh cứng
-/// Hình chữ nhật được đổi sang pixel vật lý cùng quy tắc với viewport (làm tròn gốc, `ceil` kích
+/// # Cạnh
+/// [`ClipShape::Rect`]: hình chữ nhật được đổi sang pixel vật lý cùng quy tắc với viewport (làm tròn gốc, `ceil` kích
 /// thước) rồi vẽ bằng scissor, nên cạnh clip luôn khớp pixel và không mượt.
+/// [`ClipShape::RoundedRect`]: cạnh và góc khử răng cưa, không làm tròn; ở mép có thể lộ màu của hình bị che khoảng một
+/// pixel (xem [`ClipShape::rounded_rect`]). Clip bo góc lồng nhau lấy độ phủ NHỎ NHẤT, nên hai clip chung cạnh không làm mép
+/// mỏng đi.
 ///
 /// Dựng bằng [`ClipGroup::new`]: dữ liệu sai bị từ chối ngay, nên `DisplayList` không chứa nhóm sai.
 #[derive(Debug, Clone, PartialEq)]
@@ -516,15 +613,17 @@ pub struct ClipGroup {
     content: Box<DisplayList>,
     /// Độ sâu lồng của chính nhóm này (nhóm không lồng = 1), đã kiểm `<= MAX_CLIP_DEPTH`.
     depth: usize,
+    /// Số nhóm bo góc lồng nhau, tính cả nhóm này nếu nó bo góc; đã kiểm `<= MAX_ROUNDED_CLIP_DEPTH`.
+    rounded_depth: usize,
 }
 
 impl ClipGroup {
     /// Nhóm clip `shape` bao `content`.
     ///
     /// Lỗi ([`Error::InvalidClip`]): hình không hữu hạn, rộng hoặc cao `<= 0`, hoặc độ sâu lồng
-    /// vượt [`MAX_CLIP_DEPTH`].
+    /// vượt [`MAX_CLIP_DEPTH`], hoặc số nhóm bo góc lồng nhau vượt [`MAX_ROUNDED_CLIP_DEPTH`].
     pub fn new(shape: ClipShape, content: DisplayList) -> Result<Self, Error> {
-        let ClipShape::Rect(rect) = shape;
+        let (ClipShape::Rect(rect) | ClipShape::RoundedRect { rect, .. }) = shape;
         let finite = [
             rect.origin.x,
             rect.origin.y,
@@ -538,17 +637,39 @@ impl ClipGroup {
                 "clip rect {rect:?} must be finite with positive width and height"
             )));
         }
-        let depth = 1 + content.max_clip_depth();
+        let group = Self::with_depths(shape, content);
+        let (depth, rounded_depth) = (group.depth, group.rounded_depth);
         if depth > MAX_CLIP_DEPTH {
             return Err(Error::InvalidClip(format!(
                 "clip depth {depth} exceeds the limit of {MAX_CLIP_DEPTH}"
             )));
         }
-        Ok(Self {
+        if rounded_depth > MAX_ROUNDED_CLIP_DEPTH {
+            return Err(Error::InvalidClip(format!(
+                "rounded clip depth {rounded_depth} exceeds the limit of {MAX_ROUNDED_CLIP_DEPTH}"
+            )));
+        }
+        Ok(group)
+    }
+
+    /// Nhóm chưa kiểm gì, hai độ sâu tính từ `content`.
+    fn with_depths(shape: ClipShape, content: DisplayList) -> Self {
+        let mut group = Self {
             shape,
             content: Box::new(content),
-            depth,
-        })
+            depth: 0,
+            rounded_depth: 0,
+        };
+        group.count_depths();
+        group
+    }
+
+    /// Tính lại hai độ sâu lưu sẵn từ nội dung.
+    fn count_depths(&mut self) {
+        let inner = self.content.clip_depths();
+        self.depth = 1 + inner.all;
+        self.rounded_depth =
+            inner.rounded + usize::from(matches!(self.shape, ClipShape::RoundedRect { .. }));
     }
 
     /// Hình clip.
@@ -625,7 +746,7 @@ pub struct SegmentPrimitive {
     content: Arc<DisplayList>,
     /// Độ sâu lồng clip lớn nhất của `content` (đi xuyên segment lồng), tính một lần lúc dựng; `content`
     /// không đổi được sau đó (chỉ lộ qua `&Arc`).
-    clip_depth: usize,
+    clip_depths: ClipDepths,
 }
 
 impl SegmentPrimitive {
@@ -633,11 +754,11 @@ impl SegmentPrimitive {
     /// lại từ khung trước).
     pub fn new(key: SegmentKey, content: impl Into<Arc<DisplayList>>) -> Self {
         let content = content.into();
-        let clip_depth = content.max_clip_depth();
+        let clip_depths = content.clip_depths();
         Self {
             key,
             content,
-            clip_depth,
+            clip_depths,
         }
     }
 
@@ -656,6 +777,105 @@ impl PartialEq for SegmentPrimitive {
     fn eq(&self, other: &Self) -> bool {
         self.key == other.key
             && (Arc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+    }
+}
+
+/// Cách lấy mẫu texture khi vẽ ảnh ([`ImagePrimitive::with_sampling`]).
+///
+/// ```
+/// use macon_engine::display_list::ImageSampling;
+///
+/// assert_eq!(ImageSampling::default(), ImageSampling::Linear);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ImageSampling {
+    /// Nội suy hai chiều giữa bốn texel gần nhất.
+    #[default]
+    Linear,
+    /// Lấy đúng một texel, không nội suy. Tâm pixel rơi đúng biên hai texel thì lấy texel bên phải, bên dưới.
+    Nearest,
+}
+
+/// Ảnh: vẽ một texture của ứng dụng (hay một vùng của nó) vào `rect` (dp), co giãn cho vừa.
+///
+/// Đích theo lưới pixel như [`ViewportPrimitive`]: gốc làm tròn, cỡ làm tròn lên; cạnh ảnh không khử răng cưa. Texture phải
+/// do chính bộ vẽ đang vẽ tạo ra. Mẫu `Linear` không lấy màu ngoài vùng nguồn, nên các sprite sát nhau trong một atlas
+/// không lẫn vào nhau.
+///
+/// Ảnh nhìn thấy được mà không vẽ được thì bị bỏ, không làm hỏng khung, và đếm ở `Diagnostics::images_skipped`: texture đã
+/// huỷ, của bộ vẽ khác hay ở trạng thái `Failed`; vùng nguồn không còn texel nào sau khi kẹp vào texture; hoặc thiếu
+/// `ResourceBudget` (đếm thêm `over_budget`, bộ vẽ offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng hay toạ độ không hữu
+/// hạn, opacity 0, nằm ngoài clip hay ngoài đích) thì không vẽ và không đếm.
+///
+/// Struct `#[non_exhaustive]`: ngoài crate dựng bằng [`ImagePrimitive::new`] và các hàm `with_*`.
+///
+/// ```no_run
+/// use macon_engine::display_list::{ImagePrimitive, ImageSampling};
+/// use macon_engine::geometry::{Point, Rect, Size};
+/// use macon_engine::graphics::texture::{PixelRegion, TextureHandle};
+///
+/// fn sprite(atlas: TextureHandle) -> ImagePrimitive {
+///     ImagePrimitive::new(atlas, Rect::new(Point::new(10.0, 10.0), Size::new(32.0, 32.0)))
+///         .with_source(PixelRegion { x: 16, y: 0, width: 16, height: 16 })
+///         .with_sampling(ImageSampling::Nearest)
+///         .with_opacity(0.5)
+/// }
+/// # let _ = sprite;
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ImagePrimitive {
+    /// Texture cần vẽ.
+    pub texture: TextureHandle,
+    /// Đích (dp).
+    pub rect: Rect,
+    /// Vùng nguồn, kẹp vào texture khi vẽ; `None`: cả texture.
+    pub source: Option<PixelRegion>,
+    /// Cách lấy mẫu.
+    pub sampling: ImageSampling,
+    /// Độ đục, nhân vào màu và alpha của ảnh. Gán thẳng ngoài `[0, 1]` thì bộ vẽ kẹp; NaN thành 0.
+    pub opacity: f32,
+}
+
+impl ImagePrimitive {
+    /// Cả `texture` vẽ vào `rect` (dp), lấy mẫu `Linear`, opacity 1.
+    pub const fn new(texture: TextureHandle, rect: Rect) -> Self {
+        Self {
+            texture,
+            rect,
+            source: None,
+            sampling: ImageSampling::Linear,
+            opacity: 1.0,
+        }
+    }
+
+    /// Chỉ vẽ vùng `source` của texture.
+    pub const fn with_source(mut self, source: PixelRegion) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Đặt cách lấy mẫu.
+    pub const fn with_sampling(mut self, sampling: ImageSampling) -> Self {
+        self.sampling = sampling;
+        self
+    }
+
+    /// Đặt opacity, kẹp vào `[0, 1]`; NaN thành 0.
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self.opacity = self.effective_opacity();
+        self
+    }
+
+    /// Opacity thật khi vẽ: `opacity` kẹp vào `[0, 1]`, NaN thành 0.
+    pub(crate) fn effective_opacity(&self) -> f32 {
+        if self.opacity.is_nan() {
+            0.0
+        } else {
+            self.opacity.clamp(0.0, 1.0)
+        }
     }
 }
 
@@ -706,6 +926,8 @@ pub enum Primitive {
     Segment(SegmentPrimitive),
     /// Path 2D tô hoặc vẽ nét.
     Path(PathPrimitive),
+    /// Ảnh: texture của ứng dụng.
+    Image(ImagePrimitive),
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
@@ -719,7 +941,9 @@ impl Primitive {
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
             Primitive::Layer(layer) => Some(&layer.content),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
+                None
+            }
         }
     }
 
@@ -781,12 +1005,12 @@ impl Primitive {
                     // Nội dung đang được chia sẻ thì chép (một tầng; nội dung lồng của nó có độ sâu bị
                     // chặn) rồi kẹp bản chép: chỗ khác dùng cùng `Arc` không bị đổi.
                     Arc::make_mut(&mut segment.content).limit_depth(budget);
-                    segment.clip_depth = segment.content.max_clip_depth();
+                    segment.clip_depths = segment.content.clip_depths();
                 }
             }
             Primitive::Clip(group) => {
                 group.content.limit_depth(budget);
-                group.depth = 1 + group.content.max_clip_depth();
+                group.count_depths();
             }
             Primitive::Viewport(viewport) => viewport.content.limit_depth(budget),
             Primitive::Layer(layer) => {
@@ -797,11 +1021,11 @@ impl Primitive {
                 // Như segment: nội dung chia sẻ thì kẹp bản chép.
                 if layer.content.depth > budget {
                     Arc::make_mut(&mut layer.content).limit_depth(budget);
-                    layer.clip_depth = layer.content.max_clip_depth();
+                    layer.clip_depths = layer.content.clip_depths();
                     layer.depth = 1 + layer.content.layer_depth;
                 }
             }
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => {}
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {}
         }
     }
 }
@@ -846,7 +1070,10 @@ impl Drop for DisplayList {
                 Primitive::Layer(LayerPrimitive { content, .. }) => Arc::into_inner(content),
                 Primitive::Clip(ClipGroup { content, .. }) => Some(*content),
                 Primitive::Viewport(ViewportPrimitive { content, .. }) => Some(*content),
-                Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+                Primitive::Rect(_)
+                | Primitive::Text(_)
+                | Primitive::Path(_)
+                | Primitive::Image(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
             if let Some(mut inner) = inner {
@@ -873,6 +1100,7 @@ impl PartialEq for DisplayList {
                     Primitive::Rect(a) => matches!(b, Primitive::Rect(b) if a == b),
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
+                    Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
                             if a.rect == b.rect && a.background == b.background =>
@@ -968,6 +1196,31 @@ impl DisplayList {
         self.push(Primitive::Path(path));
     }
 
+    /// Thêm một ảnh lên trên cùng.
+    ///
+    /// ```no_run
+    /// use macon_engine::display_list::{DisplayList, ImagePrimitive};
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+    ///
+    /// let mut renderer = OffscreenRenderer::new(OffscreenConfig::new())?;
+    /// let pixels = DecodedImage::from_rgba8(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])?;
+    /// let texture = renderer.create_texture(&pixels)?;
+    ///
+    /// let mut list = DisplayList::new();
+    /// list.push_image(ImagePrimitive::new(
+    ///     texture,
+    ///     Rect::new(Point::new(8.0, 8.0), Size::new(64.0, 32.0)),
+    /// ));
+    /// renderer.render(&list, Size::new(80.0, 48.0), 1.0, Color::WHITE, None)?;
+    /// assert_eq!(renderer.resource_stats().diagnostics.images_skipped, 0);
+    /// # Ok::<(), macon_engine::Error>(())
+    /// ```
+    pub fn push_image(&mut self, image: ImagePrimitive) {
+        self.push(Primitive::Image(image));
+    }
+
     /// Thêm một viewport lên trên cùng.
     pub fn push_viewport(&mut self, viewport: ViewportPrimitive) {
         self.push(Primitive::Viewport(viewport));
@@ -1038,22 +1291,35 @@ impl DisplayList {
             .fold(0_u32, |sum, p| sum.saturating_add(p.layer_count()));
     }
 
-    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip), đi xuyên segment và lớp (không
+    /// Độ sâu lồng clip lớn nhất của danh sách này, tính mọi nhóm và tính riêng nhóm bo góc (0 nếu không có clip), đi xuyên segment và lớp (không
     /// tạo clip stack mới nên clip bên trong tính như clip đặt tại chỗ). Không đi vào viewport: nội
     /// dung viewport có clip stack riêng.
-    fn max_clip_depth(&self) -> usize {
-        self.primitives
-            .iter()
-            .map(|p| match p {
-                Primitive::Clip(group) => group.depth,
-                Primitive::Segment(segment) => segment.clip_depth,
+    fn clip_depths(&self) -> ClipDepths {
+        let mut deepest = ClipDepths::default();
+        for primitive in &self.primitives {
+            let inner = match primitive {
+                Primitive::Clip(group) => ClipDepths {
+                    all: group.depth,
+                    rounded: group.rounded_depth,
+                },
+                Primitive::Segment(segment) => segment.clip_depths,
                 #[cfg(test)]
-                Primitive::Layer(_) if depth_mutated(DepthMutation::ClipDepthSkipsLayer) => 0,
-                Primitive::Layer(layer) => layer.clip_depth,
-                _ => 0,
-            })
-            .max()
-            .unwrap_or(0)
+                Primitive::Layer(_) if depth_mutated(DepthMutation::ClipDepthSkipsLayer) => {
+                    continue;
+                }
+                Primitive::Layer(layer) => layer.clip_depths,
+                _ => continue,
+            };
+            deepest.all = deepest.all.max(inner.all);
+            deepest.rounded = deepest.rounded.max(inner.rounded);
+        }
+        deepest
+    }
+
+    /// Độ sâu lồng clip lớn nhất, cả hai loại hình.
+    #[cfg(test)]
+    fn max_clip_depth(&self) -> usize {
+        self.clip_depths().all
     }
 
     /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport (cả viewport lồng viewport, bộ vẽ không vẽ nhưng vẫn
@@ -1138,12 +1404,8 @@ impl DisplayList {
                 Primitive::Segment(_) => {}
                 Primitive::Clip(group) => {
                     let content = group.content.loose_skeleton();
-                    let depth = 1 + content.max_clip_depth();
-                    skeleton.push(Primitive::Clip(ClipGroup {
-                        shape: group.shape,
-                        content: Box::new(content),
-                        depth,
-                    }));
+                    let group = ClipGroup::with_depths(group.shape.clone(), content);
+                    skeleton.push(Primitive::Clip(group));
                 }
                 other => skeleton.push(other.clone()),
             }
@@ -1509,6 +1771,136 @@ mod tests {
             inner,
         ));
         assert!(clip_of(outer).is_ok());
+    }
+
+    fn rounded_of(content: DisplayList) -> Result<ClipGroup, Error> {
+        ClipGroup::new(ClipShape::rounded_rect(rect(10.0, 10.0), 2.0), content)
+    }
+
+    /// T07: `rounded_rect` không panic với mọi tổ hợp; `ClipGroup::new` nhận và từ chối đúng các hình mà `Rect` nhận và từ
+    /// chối; bán kính của hình hợp lệ kẹp vào `[0, nửa cạnh ngắn]`.
+    #[test]
+    fn rounded_clip_rejects_bad_shapes() {
+        let odd = [
+            -2.0,
+            -0.0,
+            0.0,
+            1.0,
+            10.0,
+            f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let mut accepted = 0;
+        for x in [3.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for (w, h) in odd.iter().flat_map(|&w| odd.map(|h| (w, h))) {
+                for radius in odd {
+                    let case = format!("x {x}, {w} x {h}, bán kính {radius}");
+                    for origin in [Point::new(x, 0.0), Point::new(0.0, x)] {
+                        let area = Rect::new(origin, Size::new(w, h));
+                        let shape = ClipShape::rounded_rect(area, radius);
+                        let plain = ClipGroup::new(ClipShape::Rect(area), DisplayList::new());
+                        let group = ClipGroup::new(shape.clone(), DisplayList::new());
+                        assert_eq!(group.is_ok(), plain.is_ok(), "{case}");
+                        let ClipShape::RoundedRect { rect, radius: got } = shape else {
+                            panic!("{case}: sai biến thể");
+                        };
+                        if group.is_err() {
+                            continue;
+                        }
+                        assert_eq!(rect, area, "{case}");
+                        let half = w.min(h) / 2.0;
+                        let want = if radius > 0.0 { radius.min(half) } else { 0.0 };
+                        assert_eq!(got, want, "{case}");
+                        accepted += 1;
+                    }
+                }
+            }
+        }
+        // Gốc hữu hạn, mỗi cạnh một trong ba giá trị dương hữu hạn, chín bán kính, hai trục.
+        assert_eq!(accepted, 3 * 3 * 9 * 2);
+    }
+
+    /// T07: tầng bo góc thứ `MAX_ROUNDED_CLIP_DEPTH` được nhận, tầng kế bị từ chối, xuyên segment, nhóm chữ nhật và lớp;
+    /// anh em không cộng dồn; viewport đếm lại; nội dung bị kẹp độ sâu thì đếm lại theo phần còn.
+    #[test]
+    fn rounded_clip_depth_limit_is_exact() {
+        type Wrap = fn(ClipGroup) -> DisplayList;
+        let direct: Wrap = |group| {
+            let mut list = DisplayList::new();
+            list.push_clip(group);
+            list
+        };
+        let segment: Wrap = |group| {
+            let mut content = DisplayList::new();
+            content.push_clip(group);
+            let mut list = DisplayList::new();
+            list.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+            list
+        };
+        let square: Wrap = |group| {
+            let mut content = DisplayList::new();
+            content.push_clip(group);
+            let mut list = DisplayList::new();
+            list.push_clip(clip_of(content).expect("nhóm chữ nhật"));
+            list
+        };
+        let layer: Wrap = |group| {
+            let mut content = DisplayList::new();
+            content.push_clip(group);
+            let mut list = DisplayList::new();
+            list.push(Primitive::Layer(LayerPrimitive::new(content).expect("lớp")));
+            list
+        };
+        for (name, wrap) in [
+            ("thẳng", direct),
+            ("segment", segment),
+            ("chữ nhật", square),
+        ] {
+            let mut group = rounded_of(DisplayList::new()).expect("tầng 1");
+            for depth in 2..=MAX_ROUNDED_CLIP_DEPTH {
+                group = rounded_of(wrap(group)).unwrap_or_else(|e| panic!("{name} {depth}: {e}"));
+            }
+            let deepest = wrap(group);
+            assert!(
+                clip_of(deepest.clone()).is_ok(),
+                "{name}: nhóm chữ nhật vẫn được"
+            );
+            let over = rounded_of(deepest.clone());
+            assert!(matches!(over, Err(Error::InvalidClip(_))), "{name}");
+            assert!(rounded_of(layer(clip_of(deepest.clone()).expect("clip"))).is_err());
+            let mut outer = DisplayList::new();
+            outer.push_viewport(ViewportPrimitive::new(
+                rect(10.0, 10.0),
+                Color::BLACK,
+                deepest,
+            ));
+            assert!(rounded_of(outer).is_ok(), "{name}: viewport đếm lại");
+        }
+        let mut siblings = DisplayList::new();
+        for _ in 0..20 {
+            siblings.push_clip(rounded_of(DisplayList::new()).expect("anh em"));
+        }
+        assert!(rounded_of(siblings).is_ok());
+
+        // Bốn tầng bo góc ở đáy, rồi segment tới khi đáy bị kẹp mất: các nhóm mới lại được nhận.
+        let mut list = DisplayList::new();
+        for _ in 0..MAX_ROUNDED_CLIP_DEPTH {
+            list = direct(rounded_of(list).expect("đáy"));
+        }
+        for key in 0..MAX_SEGMENT_DEPTH as u64 {
+            let mut outer = DisplayList::new();
+            outer.push_segment(SegmentPrimitive::new(SegmentKey(key), list));
+            list = outer;
+        }
+        assert!(rounded_of(list).is_ok(), "nhóm đã bị kẹp không còn tính");
+    }
+
+    /// P6: clip bo góc không làm `Primitive` lớn thêm (`RectPrimitive` vẫn lớn hơn `ClipGroup`).
+    #[test]
+    fn rounded_clip_does_not_grow_the_primitive() {
+        assert!(size_of::<ClipGroup>() < size_of::<RectPrimitive>());
     }
 
     fn seg(key: u64, content: DisplayList) -> SegmentPrimitive {
@@ -2036,23 +2428,26 @@ pub(crate) mod deep {
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
             Primitive::Layer(l) => Some((Kind::Layer, &*l.content)),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) => None,
+            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
+                None
+            }
         }
     }
 
     /// Độ sâu clip của một list theo giá trị lưu sẵn của các lệnh con (đọc thẳng trường, không qua
     /// `DisplayList::max_clip_depth`): nhóm clip, segment và lớp; viewport có clip stack riêng.
-    fn stored_clip_depth(list: &DisplayList) -> usize {
-        list.primitives
-            .iter()
-            .map(|p| match p {
-                Primitive::Clip(g) => g.depth,
-                Primitive::Segment(s) => s.clip_depth,
-                Primitive::Layer(l) => l.clip_depth,
-                _ => 0,
-            })
-            .max()
-            .unwrap_or(0)
+    fn stored_clip_depth(list: &DisplayList) -> ClipDepths {
+        let stored = |p: &Primitive| match p {
+            Primitive::Clip(g) => (g.depth, g.rounded_depth),
+            Primitive::Segment(s) => (s.clip_depths.all, s.clip_depths.rounded),
+            Primitive::Layer(l) => (l.clip_depths.all, l.clip_depths.rounded),
+            _ => (0, 0),
+        };
+        let stored: Vec<_> = list.primitives.iter().map(stored).collect();
+        ClipDepths {
+            all: stored.iter().map(|d| d.0).max().unwrap_or(0),
+            rounded: stored.iter().map(|d| d.1).max().unwrap_or(0),
+        }
     }
 
     /// Độ sâu lồng thật của `list` (mọi lệnh lồng tính một tầng), đo bằng duyệt không đệ quy và không
@@ -2078,8 +2473,19 @@ pub(crate) mod deep {
                     .saturating_add(content.layer_count);
                 let clip = stored_clip_depth(content);
                 let stored = match primitive {
-                    Primitive::Clip(g) => Some((g.depth, 1 + clip)),
-                    Primitive::Segment(s) => Some((s.clip_depth, clip)),
+                    Primitive::Clip(g) => {
+                        let rounded = matches!(g.shape, ClipShape::RoundedRect { .. });
+                        let stored = ClipDepths {
+                            all: g.depth,
+                            rounded: g.rounded_depth,
+                        };
+                        let want = ClipDepths {
+                            all: 1 + clip.all,
+                            rounded: usize::from(rounded) + clip.rounded,
+                        };
+                        Some((stored, want))
+                    }
+                    Primitive::Segment(s) => Some((s.clip_depths, clip)),
                     Primitive::Layer(l) => {
                         if l.depth != 1 + content.layer_depth {
                             return Err(format!(
@@ -2087,7 +2493,7 @@ pub(crate) mod deep {
                                 l.depth, content.layer_depth
                             ));
                         }
-                        Some((l.clip_depth, clip))
+                        Some((l.clip_depths, clip))
                     }
                     _ => None,
                 };
@@ -2095,7 +2501,7 @@ pub(crate) mod deep {
                     && stored != want
                 {
                     return Err(format!(
-                        "độ sâu clip lưu sẵn {stored} khác quy tắc đếm {want} ({kind:?}, độ sâu {depth})"
+                        "độ sâu clip lưu sẵn {stored:?} khác quy tắc đếm {want:?} ({kind:?}, độ sâu {depth})"
                     ));
                 }
                 pending.push((content, depth + 1));

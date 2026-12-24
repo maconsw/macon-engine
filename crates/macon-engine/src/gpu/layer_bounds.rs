@@ -13,9 +13,12 @@
 //! - chữ (cần `TextSystem`, như đường vẽ): hộp bố cục, góc trên-trái là gốc chữ làm tròn pixel như đường vẽ, nới 1 em
 //!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi bố cục có glyph;
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
-//! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`); giao rỗng thì nhóm không được vẽ, không góp;
+//! - ảnh: đích của nó (`gpu/image.rs`, `image_box`), kể cả khi texture không vẽ được; opacity 0 hay toạ độ không hữu hạn
+//!   thì không được vẽ nên không góp;
+//! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`; clip bo góc: hộp ngoài của nó, `ClipPx::outer_box`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
-//! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp.
+//! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
+//!   hiệu dụng `E*` khác rỗng (WP-BLUR 3.4): biên đó nới tổng lề của `E*` rồi mới cắt theo clip.
 //!
 //! Lệnh bị kẹp sâu (`too_deep`) không còn trong list nên không góp. Hộp không hữu hạn của một lá (toạ độ NaN, vô cực)
 //! là cả mặt phẳng (bảo thủ). b3: chưa có bộ vẽ gọi (b4); test `content_bounds_contains_ink` so với mực của từng lá.
@@ -23,17 +26,23 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::damage::{PixelBox, rect_raster_quad, union_opt};
-use crate::display_list::layer::LayerShape;
+use crate::display_list::layer::{LayerPrimitive, LayerShape};
 use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive, TextPrimitive};
 use crate::text::TextSystem;
 
 use super::clip::PixelRect;
+use super::clip::rounded::clip_px;
 use super::effect_bounds::{quad_pixels, rect_shadow_bounds};
+use super::effect_plan::{EffectChain, effective_chain};
+use super::image::image_box;
 use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
 use super::path::PathRequest;
 use super::shadow::{ShadowKind, plan_shadow, shape_px};
 use super::target::viewport_placement;
 use super::text_render::text_origin;
+
+#[cfg(test)]
+mod effect_tests;
 
 /// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung). Chữ chỉ có biên khi có
 /// `text` (không có `TextSystem` thì đường vẽ không vẽ chữ). Gọi bố cục chữ qua bộ nhớ đệm của `text` (cùng khoá với
@@ -47,6 +56,23 @@ pub(crate) fn content_bounds(
     let mut out = ContentBounds::default();
     add_list(&mut out, list, scale, clip, &mut text);
     out
+}
+
+/// Gốc neo của lưới hạ mẫu của một lớp có hiệu ứng (WP-BLUR 3.3, Q-B10), toạ độ khung: góc trên-trái của hình lớp, không
+/// hình thì của biên nội dung CHƯA cắt theo clip tổ tiên, nên cuộn dưới mép clip không đổi lưới. Nội dung rỗng: gốc 0.
+pub(crate) fn effect_anchor(
+    layer: &LayerPrimitive,
+    scale: f32,
+    text: Option<&mut TextSystem>,
+) -> (i64, i64) {
+    let shape = layer_shape_box(layer.shape(), scale);
+    let area = if shape == LayerShapeBox::None {
+        let bounds = content_bounds(layer.content(), scale, PixelBox::EVERYTHING, text);
+        union_opt(bounds.proven, bounds.text_estimate)
+    } else {
+        shape.pixel_box()
+    };
+    area.map_or((0, 0), |b| (b.x0, b.y0))
 }
 
 /// Hình của một lớp ở pixel (3.4): hộp làm tròn ra ngoài của hình (toạ độ khung) và lớp của nó. "Rect lưới": bán
@@ -116,6 +142,12 @@ fn add_list(
                 });
                 proven(out, b);
             }
+            // Ảnh chết hay hỏng vẫn tính: biên chỉ cần chứa mọi mực.
+            Primitive::Image(image) => {
+                if image.effective_opacity() > 0.0 {
+                    proven(out, image_box(&image.rect, scale));
+                }
+            }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
                     && let Some((estimate, glyphs)) = text_bounds(system, t, scale)
@@ -137,6 +169,12 @@ fn add_list(
                 proven(out, b);
             }
             Primitive::Clip(group) => match group.shape() {
+                ClipShape::RoundedRect { rect, radius } => {
+                    let outer = clip_px(rect, *radius, scale).outer_box();
+                    if let Some(inner) = clip.intersect(outer.pixel_box()) {
+                        add_list(out, group.content(), scale, inner, text);
+                    }
+                }
                 ClipShape::Rect(rect) => {
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
@@ -151,8 +189,25 @@ fn add_list(
                     continue;
                 }
                 let shape = layer_shape_box(layer.shape(), scale).pixel_box();
-                if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {
-                    add_list(out, layer.content(), scale, inner, text);
+                let EffectChain { steps, insets } = effective_chain(layer.effects(), scale);
+                if steps.is_empty() {
+                    if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {
+                        add_list(out, layer.content(), scale, inner, text);
+                    }
+                    continue;
+                }
+                // Nội dung ngoài clip còn góp vào pixel trong clip (`KD ⊕ swap(ins)`); hình cắt trước bộ lọc.
+                let reached = insets.swapped().grow(clip);
+                if let Some(inner) = shape.and_then(|s| reached.intersect(s)) {
+                    let mut child = ContentBounds::default();
+                    add_list(&mut child, layer.content(), scale, inner, text);
+                    let spread =
+                        |b: Option<PixelBox>| b.and_then(|b| insets.grow(b).intersect(clip));
+                    out.merge(ContentBounds {
+                        proven: spread(child.proven),
+                        text_estimate: spread(child.text_estimate),
+                        has_text: child.has_text,
+                    });
                 }
             }
         }

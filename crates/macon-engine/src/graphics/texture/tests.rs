@@ -2408,3 +2408,314 @@ fn premultiply_report() {
         fresh[10].as_secs_f64() * 1e3
     );
 }
+
+// ---- Hàng báo cáo và trần damage (WP-T3 t3b, `changes/WP-T3.md` mục 4.3) ----
+
+/// Mọi báo cáo có trong hàng lúc gọi.
+fn reports(t: &mut Textures<Vec<u8>>) -> Vec<(TextureHandle, TextureStatus)> {
+    let until = t.report_mark();
+    std::iter::from_fn(|| t.next_report(until))
+        .map(|c| (c.texture, c.status))
+        .collect()
+}
+
+/// T03 (V15, E1): mỗi texture có tối đa một báo cáo chờ, dù phân giải bao nhiêu lần; báo cáo mang trạng thái và revision lúc
+/// lấy; báo cáo sinh sau mốc để cho lượt sau (E4).
+#[test]
+fn reports_coalesce_to_one_per_texture() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures(&l);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let a = create(&mut t, &mut l, &img).expect("create");
+    let b = create(&mut t, &mut l, &img).expect("create");
+    for h in [a, b] {
+        let update = update(&mut t, &mut l, h, (0, 0), &img).expect("update");
+        assert_eq!(t.resolve(op_of(h), Ok(())), None);
+        assert_eq!(t.reports_len(), (usize::from(h == b), usize::from(h == b)));
+        assert!(t.resolve(update, Ok(())).is_some());
+    }
+    // Chưa ai lấy: phân giải tiếp không thêm báo cáo, và lỗi tới sau là trạng thái được báo.
+    let failing = update(&mut t, &mut l, a, (0, 0), &img).expect("update");
+    t.resolve(failing, Err(TextureFailure::OutOfMemory));
+    assert_eq!(t.reports_len(), (2, 2));
+    let until = t.report_mark();
+    let revision = t.revision(a).expect("live");
+    assert_eq!(
+        t.next_report(until),
+        Some(StatusChange {
+            texture: a,
+            status: TextureStatus::Failed(TextureFailure::OutOfMemory),
+            revision,
+        })
+    );
+    // Trong lượt: `b` (chưa lấy) đổi thì vẫn một báo cáo ở lượt này; `c` sinh sau mốc thì để lượt sau.
+    let again = update(&mut t, &mut l, b, (0, 0), &img).expect("update");
+    t.resolve(again, Ok(()));
+    let c = create(&mut t, &mut l, &img).expect("create");
+    t.resolve(op_of(c), Ok(()));
+    assert_eq!(t.next_report(until).map(|r| r.texture), Some(b));
+    // `b` đã lấy trong lượt này rồi lại đổi: báo cáo mới cũng để lượt sau.
+    let again = update(&mut t, &mut l, b, (0, 0), &img).expect("update");
+    t.resolve(again, Ok(()));
+    assert_eq!(t.next_report(until), None);
+    assert_eq!(
+        reports(&mut t),
+        [(c, TextureStatus::Ready), (b, TextureStatus::Ready)]
+    );
+    assert_eq!(reports(&mut t), []);
+}
+
+/// T04 (V15, E2): không báo cáo nào cho tay cầm đã huỷ; texture lại `Pending` thì báo cáo cũ bị bỏ và lần phân giải sau báo
+/// lại. Tạo, phân giải rồi huỷ mãi mà không ai lấy: hàng không lớn theo số vòng.
+#[test]
+fn reports_skip_destroyed_and_pending_textures() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures(&l);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let [a, b, c] = [(); 3].map(|()| create(&mut t, &mut l, &img).expect("create"));
+    for h in [a, b, c] {
+        t.resolve(op_of(h), Ok(()));
+    }
+    let pending = update(&mut t, &mut l, a, (0, 0), &img).expect("update");
+    t.destroy(&mut l, b, 1)
+        .expect("destroy")
+        .release(&mut l)
+        .expect("release");
+    assert_eq!(reports(&mut t), [(c, TextureStatus::Ready)]);
+    t.resolve(pending, Err(TextureFailure::Validation));
+    assert_eq!(
+        reports(&mut t),
+        [(a, TextureStatus::Failed(TextureFailure::Validation))]
+    );
+    // Hàng có `c` sống; mọi texture khác sinh, phân giải rồi huỷ.
+    let again = update(&mut t, &mut l, c, (0, 0), &img).expect("update");
+    t.resolve(again, Ok(()));
+    for cycle in 0..10_000 {
+        let h = create(&mut t, &mut l, &img).expect("create");
+        t.resolve(op_of(h), Ok(()));
+        t.destroy(&mut l, h, 1)
+            .expect("destroy")
+            .release(&mut l)
+            .expect("release");
+        l.complete_up_to(0, 1);
+        let (live, physical) = t.reports_len();
+        assert_eq!(live, 1, "cycle {cycle}");
+        assert!(physical < 2 * live + 1, "cycle {cycle}: {physical}");
+    }
+    assert_eq!(reports(&mut t), [(c, TextureStatus::Ready)]);
+}
+
+/// T05 (V16, D1): phân giải và lấy báo cáo không lấy damage: mọi mục còn nguyên cho lần thử vẽ kế tiếp, gồm mục của `Failed`.
+#[test]
+fn settling_without_a_frame_keeps_damage() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures(&l);
+    let ready = texture_4x4(&mut t, &mut l, Live::PendingUpdate);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let updated = update(&mut t, &mut l, ready, (0, 0), &img).expect("update");
+    let broken = create(&mut t, &mut l, &img).expect("create");
+    let created = t.revision(broken).expect("live");
+    t.resolve(updated, Ok(()));
+    let failed = t
+        .resolve(op_of(broken), Err(TextureFailure::Validation))
+        .expect("settled");
+    assert!(failed.revision > created);
+    assert_eq!(reports(&mut t).len(), 1, "`ready` still has one operation");
+    let entry = |texture, revision| ResourceDamage { texture, revision };
+    assert_eq!(
+        t.take_damage(),
+        [
+            entry(ready, updated.op),
+            entry(broken, created),
+            entry(broken, failed.revision)
+        ]
+    );
+}
+
+/// T06 (D2): texture sống không giữ quá `1 + MAX_OUTSTANDING_OPS` mục damage dù không khung nào được vẽ; mục mới nhất luôn còn;
+/// texture đứng yên giữ mục của nó; danh sách vật lý < 2 × phần còn giữ. Huỷ: texture sinh sau lần lấy trước không để lại mục
+/// nào, texture cũ giữ các mục đang chờ cộng một mục huỷ. Lần lấy đặt lại số đếm.
+#[test]
+fn damage_stays_bounded_without_frames() {
+    const CAP: usize = 1 + MAX_OUTSTANDING_OPS;
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures(&l);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let still = texture_4x4(&mut t, &mut l, Live::Ready);
+    let storm = texture_4x4(&mut t, &mut l, Live::Ready);
+    let young = create(&mut t, &mut l, &img).expect("create");
+    t.resolve(op_of(young), Ok(()));
+    let quiet = update(&mut t, &mut l, still, (0, 0), &img).expect("update");
+    let mut waiting = [0, 1];
+    for i in 0..3 * CAP + 7 {
+        for (h, n) in [storm, young].into_iter().zip(&mut waiting) {
+            let op = update(&mut t, &mut l, h, (0, 0), &img).expect("update");
+            t.resolve(op, Ok(()));
+            *n = if *n == CAP { 1 } else { *n + 1 };
+        }
+        assert_eq!(t.damage_len(), 1 + waiting[0] + waiting[1], "write {i}");
+        assert!(t.damage_footprint() < 2 * t.damage_len(), "write {i}");
+    }
+    t.destroy(&mut l, young, 1)
+        .expect("destroy")
+        .release(&mut l)
+        .expect("release");
+    assert_eq!(t.damage_len(), 1 + waiting[0], "nothing of `young` is left");
+    let last = t.revision(storm).expect("live");
+    let destroyed = t.destroy(&mut l, storm, 1).expect("destroy");
+    let damage = t.take_damage();
+    assert_eq!(damage.len(), 1 + waiting[0] + 1);
+    assert!(damage.is_sorted_by_key(|d| d.revision), "write order");
+    let of = |h| {
+        damage
+            .iter()
+            .filter(move |d| d.texture == h)
+            .map(|d| d.revision)
+    };
+    assert_eq!(of(still).collect::<Vec<_>>(), [quiet.op]);
+    assert_eq!(of(young).count(), 0);
+    let storm: Vec<u64> = of(storm).collect();
+    assert_eq!(storm[storm.len() - 2..], [last, destroyed.revision()]);
+    // Sau lần lấy, số đếm của `still` bắt đầu lại: đúng `CAP` lần ghi nữa vẫn giữ đủ.
+    for _ in 0..CAP {
+        let op = update(&mut t, &mut l, still, (0, 0), &img).expect("update");
+        t.resolve(op, Ok(()));
+    }
+    assert_eq!(t.damage_len(), CAP);
+}
+
+/// `ByTexture::keep_last`, `remove` và `take_of` xen nhau ngẫu nhiên so với danh sách ngây thơ (nén ngay): cùng phần tử, cùng thứ tự; độ
+/// dài vật lý < 2 × phần sống; tổng số phần tử các lần nén duyệt ≤ 2 × số lần ghi (O(1) khấu hao).
+#[test]
+fn by_texture_matches_an_eagerly_compacted_list() {
+    for seed in [5u64, 77, 0xBEEF] {
+        let mut rng = TexRng(seed);
+        let mut list = ByTexture::default();
+        let mut naive: Vec<(TextureHandle, u32)> = Vec::new();
+        let mut alive: Vec<TextureHandle> = Vec::new();
+        let mut next = 0;
+        for write in 0..20_000u32 {
+            if alive.len() < 3 || (alive.len() < 40 && rng.chance(20)) {
+                alive.push(TextureHandle::fake(next));
+                next += 1;
+            }
+            // Lệch về hai texture đầu: chúng ghi liên tục cạnh các texture gần như đứng yên.
+            let i = if rng.chance(80) {
+                rng.below(2)
+            } else {
+                rng.below(alive.len() as u64)
+            } as usize;
+            let h = alive[i];
+            let count = naive.iter().filter(|(t, _)| *t == h).count();
+            list.push(h, write);
+            naive.push((h, write));
+            if count >= 6 {
+                list.keep_last(h, count);
+                naive.retain(|&(t, n)| t != h || n == write);
+            } else if rng.chance(4) {
+                list.remove(h, count + 1);
+                naive.retain(|(t, _)| *t != h);
+                alive.swap_remove(i);
+            } else if rng.chance(4) {
+                // Lấy ra rồi ghi tiếp được, khác `remove`.
+                let of_h: Vec<u32> = naive.iter().filter(|e| e.0 == h).map(|e| e.1).collect();
+                assert_eq!(list.take_of(h, count + 1), of_h, "write {write}");
+                assert_eq!(list.take_of(h, 0), [0u32; 0], "write {write}");
+                naive.retain(|(t, _)| *t != h);
+            }
+            assert_eq!(list.len(), naive.len(), "seed {seed} write {write}");
+            assert!(list.footprint() < 2 * list.len().max(1), "write {write}");
+            if rng.below(3_000) == 0 {
+                let expected: Vec<u32> = naive.drain(..).map(|(_, n)| n).collect();
+                assert_eq!(list.take(), expected, "seed {seed} write {write}");
+            }
+        }
+        assert!(list.scanned() <= 2 * 20_000, "{}", list.scanned());
+        let expected: Vec<u32> = naive.into_iter().map(|(_, n)| n).collect();
+        assert_eq!(list.take(), expected);
+    }
+}
+
+/// Kho mới có `n` texture 1×1 và thao tác tạo của chúng, chưa phân giải; mỗi texture còn một mục damage.
+fn settled_store(n: usize) -> (Textures<Vec<u8>>, ResourceLedger, Vec<TextureOp>) {
+    let mut l = ledger(1 << 40, 1 << 40);
+    let mut t = textures(&l);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let ops: Vec<TextureOp> = (0..n)
+        .map(|_| t.create(&mut l, &NoPins, &img, upload).expect("create"))
+        .collect();
+    (t, l, ops)
+}
+
+/// T09, số đo P9 của `changes/WP-T3.md` (không phải cổng CI): thời gian mỗi lần đổi revision khi một texture được cập nhật liên
+/// tục, không lấy damage, cạnh N texture đứng yên (mỗi cái còn một mục). Ngưỡng: tỉ lệ N = 100k / N = 1k ≤ 2.
+/// `cargo test --release -p macon-engine --lib damage_compaction_cost_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn damage_compaction_cost_timing() {
+    const WRITES: usize = 400_000;
+    let run = |n: usize| {
+        let (mut t, mut l, ops) = settled_store(n);
+        let img = image(1, 1, [1, 2, 3, 255]);
+        let hot = ops[0].texture();
+        t.resolve(ops[0], Ok(()));
+        let scanned = t.damage_scanned();
+        let start = std::time::Instant::now();
+        for _ in 0..WRITES {
+            let op = update(&mut t, &mut l, hot, (0, 0), &img).expect("update");
+            t.resolve(op, Ok(()));
+        }
+        let ns = start.elapsed().as_secs_f64() * 1e9 / WRITES as f64;
+        (ns, (t.damage_scanned() - scanned) as f64 / WRITES as f64)
+    };
+    run(1_000);
+    let mut best = [(f64::INFINITY, 0.0); 2];
+    for round in 0..10 {
+        for i in [round % 2, 1 - round % 2] {
+            let (ns, scanned) = run([1_000, 100_000][i]);
+            best[i] = (best[i].0.min(ns), scanned);
+        }
+    }
+    let ratio = best[1].0 / best[0].0;
+    println!(
+        "damage_compaction: N=1k {:.1} ns ({:.2} scanned) N=100k {:.1} ns ({:.2} scanned) per write; ratio {ratio:.2}, P9 (<= 2): {}",
+        best[0].0,
+        best[0].1,
+        best[1].0,
+        best[1].1,
+        if ratio <= 2.0 { "met" } else { "NOT MET" }
+    );
+}
+
+/// T10, số đo P5 của `changes/WP-T3.md` (không phải cổng CI): phân giải N thao tác rồi lấy N báo cáo. Ngưỡng: tỉ lệ 100k/10k ≤ 14.
+/// `cargo test --release -p macon-engine --lib texture_report_cost_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn texture_report_cost_timing() {
+    let run = |n: usize| {
+        let (mut t, _l, ops) = settled_store(n);
+        let start = std::time::Instant::now();
+        for &op in &ops {
+            t.resolve(op, Ok(()));
+        }
+        let until = t.report_mark();
+        let taken = std::iter::from_fn(|| t.next_report(until)).count();
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(taken, n);
+        ms
+    };
+    run(10_000);
+    let mut best = [f64::INFINITY; 2];
+    for round in 0..14 {
+        for i in [round % 2, 1 - round % 2] {
+            best[i] = best[i].min(run([10_000, 100_000][i]));
+        }
+    }
+    let ratio = best[1] / best[0];
+    println!(
+        "texture_report: 10k {:.3} ms, 100k {:.3} ms; ratio {ratio:.2}, P5 (<= 14): {}",
+        best[0],
+        best[1],
+        if ratio <= 14.0 { "met" } else { "NOT MET" }
+    );
+}

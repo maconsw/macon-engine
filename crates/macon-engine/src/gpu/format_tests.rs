@@ -15,7 +15,12 @@ const SURFACE: (u32, u32) = (32, 32);
 /// Cỡ viewport (dp = pixel ở scale 1, toạ độ nguyên nên không làm tròn).
 const VIEWPORT: (u32, u32) = (16, 8);
 
-fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+pub(super) fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    software_device_with(wgpu::Limits::default())
+}
+
+/// Device phần mềm có giới hạn `limits`.
+pub(super) fn software_device_with(limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,
@@ -28,7 +33,11 @@ fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         println!("SKIPPED: no software adapter");
         return None;
     };
-    Some(pollster::block_on(adapter.request_device(&Default::default())).expect("device"))
+    let descriptor = wgpu::DeviceDescriptor {
+        required_limits: limits,
+        ..Default::default()
+    };
+    Some(pollster::block_on(adapter.request_device(&descriptor)).expect("device"))
 }
 
 /// Một viewport rỗng `VIEWPORT` ở góc trên trái.

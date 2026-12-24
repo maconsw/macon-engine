@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
-Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
-Số liệu đo trên `main` = `ba245cf` (2026-12-10); riêng mục 1 (số tệp/dung lượng gói) và kết quả `cargo deny` ở mục 3 đo lại trên `dd2c26a` (2026-12-11). Chạy lại trước khi cắt thật.
+Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; với `0.1.0-beta.1` đã bump version, chưa tạo tag, chưa tạo release. Không có workflow phát hành.
+Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `213f16c0` cộng commit bump version (2026-12-23). Chạy lại trên commit phát hành trước khi cắt thật.
 
 ## 0. Hai mốc
 
@@ -11,50 +11,73 @@ Số liệu đo trên `main` = `ba245cf` (2026-12-10); riêng mục 1 (số tệ
 | **Desktop Beta** | `0.1.0-beta.1` | Bản beta đa dụng cho desktop. **Không** cắt ngay sau E3.3 và E4.3/E4.4: cần đủ các điều kiện dưới đây. |
 
 Điều kiện kỹ thuật của Desktop Beta (kiểm được):
-- **E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất; **Texture API công khai** (ADR 0013) hoàn tất.
+- **E5 Graphics 2D**: clip (chữ nhật và bo góc; clip theo path không thuộc Beta), ảnh, path, gradient, MSAA hoàn tất; **Texture API công khai** (ADR 0013) hoàn tất.
 - **Architecture Hardening** hoàn tất: A1 gỡ vòng `resource` <-> `render`; A2 tách `text.rs`; A3 tách runtime khỏi `platform.rs`; A4 tách GPU context khỏi `render.rs`. Cổng: toàn bộ test xanh và `tools/check_boundaries.py` không còn vòng phụ thuộc (mục miễn `CYCLE_ALLOW` đã gỡ).
-- **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo.
-- **Hardware Acceptance** (kiểm trên phần cứng thật): đã kiểm trên phần cứng hiện có (một máy NVIDIA + WARP/lavapipe); chưa kiểm Intel/AMD và các mục "chưa kiểm tay" (DPI khác 100%, mất surface thật, minimize bằng tay) thì không coi là đạt (`docs/research/core-acceptance-status.md`). Giới hạn ghi ở `docs/research/stress-long-run.md` (đã merge qua #57); mốc alpha chấp nhận giới hạn này, beta thì không.
+- **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo (CI kiểm ở job `check`, `RUSTDOCFLAGS="-D warnings"`; repo `macon-ui` cần bước riêng).
+- **Hardware Acceptance** (kiểm trên phần cứng thật): đã kiểm trên phần cứng hiện có (một máy NVIDIA + WARP/lavapipe); các mục "chưa kiểm tay" (DPI khác 100%, mất surface thật, minimize bằng tay) thì không coi là đạt (`docs/research/core-acceptance-status.md`). Giới hạn ghi ở `docs/research/stress-long-run.md` (đã merge qua #57); mốc alpha chấp nhận giới hạn này, beta thì không. **Ngoại lệ (chủ dự án, 2026-12-22):** Desktop Beta không đòi kiểm trên GPU AMD và Intel; ghi chú phát hành Beta phải nêu rõ engine chưa được kiểm trên hai hãng này. Các mục kiểm tay ở trên vẫn bắt buộc. **Mất surface thật (chủ dự án, 2026-12-22):** mục này đạt khi ứng dụng không sập và nhận được lỗi; engine tự phục hồi bề mặt (W-9, issue #220) để sau Beta. (Cập nhật: engine nay đã tạo lại bề mặt bị `Lost`, chưa kiểm trên cửa sổ thật; tiêu chí đạt ở trên không đổi.)
+
+### 0.1 Đối chiếu điều kiện Beta (2026-12-24)
+
+Mã: `main` = `fa458065`. Issue và PR đọc ngày 2026-12-24. Một mục chỉ ghi ĐẠT khi đủ "Done when" của issue theo dõi (mục không có issue: có bằng chứng trong mã hoặc CI); thiếu thì ghi CHƯA ĐẠT và nêu còn gì. Các lượt kiểm tay ngày 2026-12-23 (bản build từ `main`) và 2026-12-24 (engine `4d8ff350`) đều chưa phải commit phát hành đóng băng.
+
+| Điều kiện | Kết quả | Bằng chứng / còn thiếu |
+|---|---|---|
+| E5: clip chữ nhật và bo góc | CHƯA ĐẠT | Tính năng có: `ClipShape::Rect`, `ClipShape::RoundedRect` (#313); golden `cpu/clip_*` ở 4 tỉ lệ. P7 đạt (+3,62 %, ngưỡng +5 %; #347). P2 đạt (36 vòng, cận trên của khoảng tin cậy 95 %: +0,70 % ở cảnh lưới chữ, +0,32 % ở cảnh 400 hình, ngưỡng +2 %; `docs/research/beta-budgets.md` phần 5; #307). Còn (#287 đòi đo các ngân sách đã đăng ký): P4 (200 thẻ bo góc) và P5 (thời gian GPU, cần GPU thật) của `changes/WP-CLIP.md` mục 8 chưa đo |
+| E5: ảnh | ĐẠT (theo #286) | Vẽ được (#251), damage (#269), golden `image_*` ở 100/125/150/200 % (`tests/image.rs`). Khung không có ảnh trong ngân sách: p95 +1,3 % và +4,4 %, ngưỡng +5 % (#350, #318 đã đóng; `changes/WP-IMG.md` mục 13). `image_window` đã kiểm tay trên Windows (bình luận 2026-12-23 ở #286). Ngoài "Done when" (theo dõi ở #355): P1, P2 và I27 của `changes/WP-IMG.md` chưa làm |
+| E5: path, gradient, MSAA | ĐẠT | `Primitive::Path`, `RectPrimitive::with_paint`, `PathPrimitive::with_paint`, `Msaa::{Off, X4, Auto}`; golden `cpu/path_*`, `cpu/gradient_*`. Phép đo trên GPU thật thuộc mốc Production (#290) |
+| Texture API công khai (ADR 0013) | CHƯA ĐẠT | Đã có: API trên `Context` và `OffscreenRenderer`; ba trường `ResourceStats` của QĐ-11 (#343); P1, P2, P6 đạt trên bộ vẽ phần mềm (#347; hiệu P2 ra số âm, chưa rõ vì sao); `texture_window` đã kiểm tay các phím C, U, 3, D, X, B, K (2026-12-23) và L (2026-12-24: in `Ready`; log ghi một lần bấm L) (#288); `texture_window` in ba trường mới (chưa chạy lại trên cửa sổ thật sau thay đổi này). Còn (#288, phần còn lại của WP-T4 bước t4c, `changes/WP-T4.md`): test `texture_fields_settle_at_the_event_turn` (T63) chưa có trong mã; `engine_contract` của macon-ui chưa xác nhận. t4b đã chuyển sang #219 (sau Beta). DX12 chưa thử trên GPU thật |
+| Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; job `boundaries` của CI đạt trên `fa458065`; CI đầy đủ xanh trên `bbecb70c` (lượt của `fa458065` còn đang chạy lúc viết) |
+| README và SDK usage | ĐẠT | `README.md` (Quick start), `docs/SDK.md`, rustdoc mức crate |
+| `cargo doc` không cảnh báo, engine | ĐẠT | Bước trong job `check`, ubuntu và windows |
+| `cargo doc` không cảnh báo, macon-ui | ĐẠT | Bước CI đã merge (macon-ui#102) |
+| Kiểm tay trên Windows: DPI khác 100 %, thu nhỏ, mất surface thật, sleep, khung cửa sổ | CHƯA ĐẠT | Kiểm tay 2026-12-24 (`docs/research/core-acceptance-status.md`): khung tự vẽ, không chớp trắng lúc mở, từng mức 100/125/150/200 %, khoá máy, rút màn hình phụ đạt; thu nhỏ và nhiều màn hình đạt ngày 2026-12-23 (#285). Còn: chạy trên commit phát hành đóng băng; sleep (bỏ qua); mất surface hoặc device thật (Win+Ctrl+Shift+B: ứng dụng vẫn vẽ nhưng không có `GpuRestored`, nên chưa gây được); nạp lại texture sau khi mất device thật |
+| Kiểm tay IME, clipboard, phím, tiêu đề, GPU thật | CHƯA ĐẠT | Kiểm tay 2026-12-24 (#116): Telex của Windows, copy/cắt/dán và dán từ Notepad, `set_title` tiếng Việt, bốn hình con trỏ đạt (phím, cuộn, Esc: theo lời người kiểm, log không có sự kiện, cần làm lại); bộ gõ kiểu Unikey đạt ngày 2026-12-23. Còn: tắt IME giữa lúc đang soạn (E-TXT5); E-KEY-PHYS (Shift+1 nhả lệch thứ tự); R0-PROFILE (`frame_report -- window`); nhìn Notepad hiển thị dấu của chữ chép từ ứng dụng ra; khung gợi ý và `on_change` của U8b chưa ghi kết quả |
+| Chạy cửa sổ dài giờ trên GPU thật | ĐẠT | Lượt `soak_window` 8 giờ xong ngày 2026-12-24 trên Windows 11, RTX 5060, Vulkan: mọi khung present, 243 `Resized`, không lỗi GPU, RSS +3 MiB (ngưỡng 32); `docs/research/stress-long-run.md` (#284). Mã `f6b504e1`, chưa phải commit phát hành đóng băng. Giới hạn: một máy; chương trình không phát hiện được cửa sổ bị che; thu nhỏ làm `FAIL` đã kiểm trên Windows bằng script (2026-12-24, Vulkan và DX12), Linux chưa |
+| Bộ nhớ không tăng dần (soak 8 giờ, ngưỡng 32 MiB) | MIỄN | Tăng 86 MiB; nguồn ở phần Vulkan của NVIDIA, ngoài engine (#283). Chủ dự án chấp nhận là giới hạn đã biết của Desktop Beta (2026-12-23); issue vẫn mở. Không miễn lượt chạy cửa sổ dài giờ (#284) |
+| GPU AMD và Intel | MIỄN | Ngoại lệ 2026-12-22; đã ghi ở `docs/RELEASE_NOTES.md` (#292) |
+| Chuẩn bị phát hành: version, gói, `cargo deny`, ghi chú | CHƯA ĐẠT | Đã có: version đã bump, gói đo tại `213f16c0` (mục 1), `cargo-deny` của CI đạt trên `fa458065`. Còn (#289): chạy lại `cargo deny` và `cargo package` trên commit phát hành, chốt ghi chú phát hành; macon-ui chưa bump |
+
+Ngoài các điều kiện trên còn issue ghi mục tiêu Beta: #330 (menu hệ thống Windows: `exit` và Alt+Space). PR #352 đã sửa hai trường hợp này trong mã; ngày 2026-12-24 chỉ thử Alt+Space > Close trên `custom_frame` (đạt); #330 còn đòi kiểm tay hẹn giờ, mục menu và `exit`, nên giữ mở. #297 đã sửa bằng PR #327 (đã merge); issue còn mở (nay ghi mục tiêu Later), chưa kiểm trên cửa sổ thật. #318 và #333 đã đóng.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
-Lệnh: `cargo package -p macon-engine --allow-dirty` (có bước Verify, không dùng `--no-verify`).
+Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Verify, không dùng `--no-verify`). Đo trên bản chép cây không có `.git`.
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 76 tệp, 703,5 KiB (180,4 KiB nén) trên `dd2c26a` (trước đó 39 tệp, 432 KiB trên `ba245cf`: mã tăng); bước Verify biên dịch thành công |
+| Đóng gói | 237 tệp, 6,2 MiB (1,6 MiB nén); đóng gói từ cây git có thêm `.cargo_vcs_info.json` (238 tệp). Bước Verify biên dịch thành công |
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
-| Nội dung | `src/`, `examples/`, `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json` |
+| Nội dung | `src/` (202 tệp, gồm cả module test), `examples/` (32 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
-| README | **không có trong gói** (đo tại `ba245cf`, lúc repo chưa có README). Nay có `README.md` ở gốc repo, ngoài thư mục crate nên vẫn không vào gói; `Cargo.toml` không khai báo `readme` |
+| README | **không có trong gói**: `README.md` ở gốc repo, ngoài thư mục crate; `Cargo.toml` không khai báo `readme` |
 | Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
-| Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib --examples` chạy được |
-| `cargo test --lib` từ `.crate` đã giải nén | **không biên dịch được**: mã `#[cfg(test)]` trong `src/text.rs` và `src/text/caret.rs` dùng `include_bytes!("../tests/fonts/…")` |
+| Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib` chạy được; `cargo build --examples` **lỗi** ở `frame_report`, `term_grid_bench`, `text_bench` (`include_bytes!` font trong `tests/fonts/`) |
+| `cargo test --lib` từ `.crate` đã giải nén | **không biên dịch được**: nhiều module `#[cfg(test)]` trong `src/` đọc tệp dưới `tests/` (font, mã dùng chung) |
 
-Kết luận cho bản chỉ mã nguồn: **không cần sửa**, vì người dùng lấy mã từ git tag (có đủ `tests/`, `LICENSE-*`); `.crate` không được phát hành. Ghi rõ giới hạn trong ghi chú phát hành: "`cargo test` chạy từ cây git, không chạy từ `.crate`".
+Kết luận cho bản chỉ mã nguồn: **không cần sửa**, vì người dùng lấy mã từ git tag (có đủ `tests/`, `LICENSE-*`); `.crate` không được phát hành. Ghi rõ giới hạn trong ghi chú phát hành: "`cargo test` chạy từ cây git, không chạy từ `.crate`". Ba example đo hiệu năng cũng chỉ build được từ cây git.
 
 Nếu sau này phát hành lên crates.io (ngoài phạm vi hai mốc này), cần: (a) đặt bản sao `LICENSE-MIT` và `LICENSE-APACHE` vào `crates/macon-engine/` (và một test giữ chúng khớp bản ở gốc), (b) thêm README và `readme`, `repository`, `description` đầy đủ, (c) bỏ `publish = false` sau khi kiểm tên crate/nhãn hiệu, (d) quyết định giữa việc giữ font test ngoài gói (unit test không chạy từ `.crate`) hoặc đưa font vào gói (trái mục tiêu hiện tại là không đóng gói font).
 
-## 2. Bump version (chưa áp dụng)
+## 2. Bump version cho Beta (engine: đã áp dụng)
 
-Đã chạy thử rồi hoàn tác, cho cả `0.1.0-alpha.1` và `0.1.0-beta.1`: đổi `version = "0.0.1"` ở `[workspace.package]` của `Cargo.toml` làm `Cargo.lock` đổi đúng một dòng (`macon-engine`), và `cargo check` / `cargo test --workspace --locked --no-run` biên dịch bình thường. Không có nơi nào khác trong repo ghi cứng `0.0.1`. `publish = false` giữ nguyên.
+Phiên bản hiện tại: `0.1.0-beta.1`, ở `[workspace.package]` của `Cargo.toml` và trong `Cargo.lock`. Chuỗi phiên bản còn ghi cứng (đã đổi theo) ở `README.md`, `docs/SDK.md` (dòng mở đầu), `crates/macon-engine/src/lib.rs` (`//!`) và `CLAUDE.md`; chỗ nhắc tag `v0.1.0-alpha.1` trong hướng dẫn chuyển đổi thì giữ. `publish = false` giữ nguyên.
 
-Với macon-ui: `version` của workspace, `rev` của `macon-engine` (đổi sang commit đã tag) và `Cargo.lock`.
+Với macon-ui (chưa làm): `version` của workspace, `rev` của `macon-engine` (đổi sang commit đã tag) và `Cargo.lock`.
 
 ## 3. cargo-deny và hạn RUSTSEC-2026-0192
 
-- `cargo deny --all-features check` (cục bộ 0.20.2) trên main: `advisories ok, bans ok, licenses ok, sources ok`; CI dùng 0.22.x và cùng kết quả nhờ `unmaintained = "all"` đặt rõ.
-- Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá). Đường duy nhất: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`. `cargo update --dry-run` không đưa ra bản `cosmic-text`/`fontdb` mới nào bỏ `ttf-parser`.
+- CI của `main` tại `213f16c0` (2026-12-23): job `cargo-deny` đạt. Chưa chạy sau khi bump version (máy kiểm không có `cargo-deny`); CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
+- Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá). Đường duy nhất: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`. `cargo tree -i ttf-parser --locked` xác nhận đường này (2026-12-23). Lần kiểm bản mới gần nhất (`cargo update --dry-run`, 2026-12-11) không đưa ra bản `cosmic-text`/`fontdb` nào bỏ `ttf-parser`; chưa kiểm lại.
 - **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn: kiểm `fontdb`/`cosmic-text` đã chuyển sang `skrifa` chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
 - Chạy lại `cargo deny --all-features check` ở cả hai repo trước khi tag.
 
 ## 4. Lệnh thủ công (không có workflow phát hành)
 
-Thay `<tag>` bằng `v0.1.0-alpha.1` hoặc `v0.1.0-beta.1`.
+Thay `<tag>` bằng `v0.1.0-beta.1`.
 
 Trước khi tag, kiểm trên ĐÚNG commit sẽ tag:
 - Cây làm việc sạch (`git status` không còn thay đổi).
-- `version` trong `Cargo.toml` và `Cargo.lock` đồng nhất; chuỗi version cũ (`0.0.1`) không còn trong `README.md`, `docs/SDK.md`, `crates/macon-engine/src/lib.rs` (tìm bằng `git grep "0\.0\.1"`).
+- `version` trong `Cargo.toml` và `Cargo.lock` đồng nhất; chuỗi phiên bản cũ không còn ở các chỗ liệt kê tại mục 2 (tìm bằng `git grep "0\.1\.0-alpha\.1"`).
 - CI xanh trên chính commit đó (không chỉ trên nhánh PR).
 - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` không cảnh báo.
 - `cargo deny` đạt ở CẢ engine và macon-ui; hạn RUSTSEC-2026-0192 chưa quá.
@@ -71,6 +94,6 @@ git push origin <tag>
 gh release create <tag> --repo maconsw/macon-engine --prerelease --title "<tag>" --notes-file docs/RELEASE_NOTES.md
 ```
 
-Trước khi chạy: gỡ biểu ngữ "BẢN NHÁP" và mục "Kiểm lại trước khi cắt" khỏi `docs/RELEASE_NOTES.md` (hoặc dùng bản sao đã chỉnh), vì tệp được dùng nguyên văn làm nội dung release.
+Trước khi chạy: gỡ chữ "bản nháp" ở mục giới hạn đã biết của Beta, rà lại mục đó theo issue còn mở, và gỡ mục "Kiểm lại trước khi cắt" khỏi `docs/RELEASE_NOTES.md` (hoặc dùng bản sao đã chỉnh), vì tệp được dùng nguyên văn làm nội dung release.
 
 Không chạy `cargo publish`.
