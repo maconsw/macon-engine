@@ -188,6 +188,34 @@ fn compose_params_layout() {
     assert_eq!(ints(&bare, 404), [0, 2, 0]);
 }
 
+/// Mỗi trường nằm đúng offset của bảng `SingleFilterParams` (C.1).
+#[test]
+fn filter_params_layout() {
+    let case = FilterParams {
+        filter: noise(0.25, 9),
+        anchor: [-9, 6],
+        src_origin: [5, -3],
+        mask: Some(SHAPE),
+    };
+    let bytes = case.encode();
+    assert_eq!(ints(&bytes, 0), [2, 0, 0, 0, 9, 0, 0, 0]);
+    assert_eq!(floats::<2>(&bytes, 32), [0.25, 0.0]);
+    assert_eq!(ints(&bytes, 112), [-9, 6, 5, -3]);
+    assert_eq!(floats(&bytes, 128), SHAPE.rect);
+    assert_eq!(floats(&bytes, 144), [7.0, 0.0, 0.0, 0.0]);
+    assert_eq!(ints(&bytes, 160), [2, 0, 0, 0]);
+
+    let matrix = FilterParams {
+        filter: alpha_row(),
+        mask: None,
+        ..case
+    }
+    .encode();
+    assert_eq!(ints(&matrix, 0), [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(floats::<2>(&matrix, 32 + 4 * 18), [0.5, 0.25]);
+    assert_eq!(ints(&matrix, 160), [0]);
+}
+
 /// wgpu nhận mọi entry; cỡ uniform khai báo đúng bằng cỡ struct WGSL (nhỏ hơn 16 byte là lỗi).
 #[test]
 fn compose_uniform_size_matches_wgsl() {
@@ -204,6 +232,14 @@ fn compose_uniform_size_matches_wgsl() {
     assert_eq!(compose(1, COMPOSE_PARAMS_SIZE), None);
     assert_eq!(compose(4, COMPOSE_PARAMS_SIZE), None);
     assert!(compose(1, COMPOSE_PARAMS_SIZE - 16).is_some());
+    let filter = |size| {
+        let (_, errors) = with_frame_scopes(&device, || {
+            FilterPipelines::with_binding_size(&device, FORMAT, size)
+        });
+        errors.validation
+    };
+    assert_eq!(filter(FILTER_PARAMS_SIZE), None);
+    assert!(filter(FILTER_PARAMS_SIZE - 16).is_some());
 }
 
 // ---------------------------------------------------------------- băm
@@ -448,7 +484,7 @@ fn compose_mixed_tail_order_gpu() {
     }
 }
 
-/// Hệ số lớn nhất của `f32` (C-G10): kênh R ra đúng 0, không vô cực hay NaN.
+/// Hệ số lớn nhất của `f32` (C-G10): kênh R ra đúng 0, không vô cực hay NaN, ở cả lệnh ghép lẫn pass riêng.
 #[test]
 fn color_matrix_gpu_huge_coeffs() {
     let _gpu = crate::gpu::test_gpu();
@@ -456,6 +492,7 @@ fn color_matrix_gpu_huge_coeffs() {
         return;
     };
     let compose = ComposePipeline::new(&device, FORMAT, 1);
+    let filters = FilterPipelines::new(&device, FORMAT);
     let root = Image::new(SIZE, |_, _| [0; 4]);
     let white = Image::new(SIZE, |_, _| [255; 4]);
     let mut assigned = ColorMatrix::IDENTITY;
@@ -471,17 +508,77 @@ fn color_matrix_gpu_huge_coeffs() {
             c_origin: [0; 2],
             opacity: 1.0,
         };
-        let draws = [Draw {
-            pipeline: &compose.pipeline,
-            layouts: &compose.layouts,
-            params: &merged.encode(),
-            images: &[(2, &white)],
-            input: FORMAT,
-            target: FORMAT,
-        }];
+        let separate = FilterParams {
+            filter: entry,
+            anchor: [0; 2],
+            src_origin: [0; 2],
+            mask: None,
+        };
+        let draws = [
+            Draw {
+                pipeline: &compose.pipeline,
+                layouts: &compose.layouts,
+                params: &merged.encode(),
+                images: &[(2, &white)],
+                input: FORMAT,
+                target: FORMAT,
+            },
+            Draw {
+                pipeline: filters.of(&entry),
+                layouts: &filters.layouts,
+                params: &separate.encode(),
+                images: &[(0, &white)],
+                input: FORMAT,
+                target: FORMAT,
+            },
+        ];
         for draw in &draws {
             let got = draw.over((&device, &queue), &root);
             assert!(got.iter().all(|c| *c == [0, 255, 255, 255]), "{:?}", got[0]);
         }
     }
+}
+
+/// Pass riêng (`fs_color_matrix`, `fs_noise`) ghi thay đích, lệch tham chiếu tối đa 1 mã; nhân mặt nạ khi là bước đầu.
+#[test]
+fn separate_filter_passes_match_reference() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let pipelines = FilterPipelines::new(&device, FORMAT);
+    let root = Image::noisy(SIZE, 1);
+    let source = Image::noisy((50, 40), 3);
+    let mut worst = 0;
+    for filter in [
+        ColorMatrix::saturate(1.8).into(),
+        alpha_row(),
+        noise(0.4, 5),
+    ] {
+        for mask in [None, Some(SHAPE)] {
+            let case = FilterParams {
+                filter,
+                anchor: [9, 6],
+                src_origin: [5, 3],
+                mask,
+            };
+            let draw = Draw {
+                pipeline: pipelines.of(&filter),
+                layouts: &pipelines.layouts,
+                params: &case.encode(),
+                images: &[(0, &source)],
+                input: FLOAT,
+                target: FORMAT,
+            };
+            let got = draw.over((&device, &queue), &root);
+            let tail = reference(&[filter]);
+            let what = format!("{filter:?}, mặt nạ {}", mask.is_some());
+            worst = worst.max(compare(&got, 1, &what, |p| {
+                let c = source.at(i64::from(p[0] - 5), i64::from(p[1] - 3));
+                let m = if mask.is_some() { mask_at(p) } else { 1.0 };
+                glass_ref::content_term(c, m, &tail, [p[0] - 9, p[1] - 6])
+            }));
+        }
+    }
+    println!("MEASURED pass riêng: lệch nhiều nhất {worst} mã");
 }

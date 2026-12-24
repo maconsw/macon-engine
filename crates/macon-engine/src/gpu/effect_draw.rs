@@ -20,8 +20,8 @@ use super::plan::{
 #[cfg(test)]
 mod tests;
 
-/// Nguồn của `effect.wgsl`.
-const WGSL: &str = include_str!("effect.wgsl");
+/// Nguồn của các pass hiệu ứng: hàm bộ lọc dùng chung (`filter.wgsl`) rồi `effect.wgsl`.
+pub(super) const WGSL: &str = concat!(include_str!("filter.wgsl"), include_str!("effect.wgsl"));
 
 /// Cỡ một ô tham số (byte).
 const PARAMS_BYTES: usize = EFFECT_PARAMS_SIZE as usize;

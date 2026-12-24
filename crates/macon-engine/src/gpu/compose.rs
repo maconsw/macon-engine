@@ -2,6 +2,7 @@
 //!
 //! - Đuôi danh sách gộp vào pass ghép: [`trailing_filters`], [`encode_tail`]; shader `fs_compose` ([`ComposePipeline`]) và
 //!   lệnh ghép của `backdrop_pass` áp cùng một `apply_tail` (`filter.wgsl`).
+//! - Phần tử đứng trước `Blur`/`DropShadow`: pass riêng ([`FilterPipelines`], `effect.wgsl`).
 //! - Phần dùng chung với `backdrop_pass`: nguồn `compose.wgsl`, bố trí bind group, pipeline tam giác phủ cả đích.
 //!
 //! Chưa có bộ vẽ gọi: chọn pass, target `X` và bộ đếm chờ bộ vẽ lớp (`bk7`). Test chạy shader với ảnh dựng sẵn.
@@ -10,6 +11,7 @@
 
 use crate::graphics::effect::{EffectEntry, MAX_EFFECTS_PER_LAYER};
 
+use super::effect_draw::WGSL as EFFECT_WGSL;
 use super::pipeline::{BLEND, multisample};
 
 #[cfg(test)]
@@ -22,6 +24,8 @@ pub(super) const WGSL: &str = concat!(include_str!("filter.wgsl"), include_str!(
 
 /// Cỡ `ComposeParams` (byte) theo luật bố trí uniform của WGSL (WP-GLASS C.1).
 const COMPOSE_PARAMS_SIZE: u64 = 416;
+/// Cỡ `SingleFilterParams` (byte, WP-GLASS C.1).
+const FILTER_PARAMS_SIZE: u64 = 176;
 
 /// Thẻ ô `ColorMatrix` trong [`FilterTail::kinds`]; 0 là ô trống.
 const KIND_COLOR_MATRIX: u32 = 1;
@@ -136,6 +140,42 @@ impl ComposeParams {
                     flags.to_le_bytes(),
                     self.tail.count().to_le_bytes(),
                 ]),
+        )
+    }
+}
+
+/// Một `ColorMatrix` hoặc `Noise` đứng trước `Blur`/`DropShadow`, chạy bằng pass riêng. Toạ độ là pixel của đích.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct FilterParams {
+    /// Bộ lọc.
+    pub(super) filter: EffectEntry,
+    /// Gốc neo hạt.
+    pub(super) anchor: [i32; 2],
+    /// Gốc ảnh nguồn.
+    pub(super) src_origin: [i32; 2],
+    /// Mặt nạ khi đây là pass đầu tiên đọc nội dung.
+    pub(super) mask: Option<ShapeMask>,
+}
+
+impl FilterParams {
+    /// Byte của uniform, đúng bố trí `SingleFilterParams` trong WGSL: ô 0 của đuôi một phần tử.
+    pub(super) fn encode(&self) -> [u8; FILTER_PARAMS_SIZE as usize] {
+        let FilterTail {
+            kinds,
+            seeds,
+            params: [params, ..],
+        } = encode_tail(&[self.filter]);
+        let (shape, flags) = ShapeMask::words(self.mask);
+        let origins = self.anchor.into_iter().chain(self.src_origin);
+        pack(
+            kinds
+                .into_iter()
+                .chain(seeds)
+                .map(u32::to_le_bytes)
+                .chain(params.map(f32::to_le_bytes))
+                .chain(origins.map(i32::to_le_bytes))
+                .chain(shape)
+                .chain([flags.to_le_bytes()]),
         )
     }
 }
@@ -288,5 +328,60 @@ impl ComposePipeline {
         }
         .pipeline(device, "fs_compose", Some(BLEND));
         Self { layouts, pipeline }
+    }
+}
+
+/// Pipeline của hai pass riêng trong `effect.wgsl`: 1 mẫu, ghi thay đích.
+pub(super) struct FilterPipelines {
+    /// Nhóm 0: uniform với offset động. Nhóm 1: ảnh nguồn.
+    pub(super) layouts: [wgpu::BindGroupLayout; 2],
+    color_matrix: wgpu::RenderPipeline,
+    noise: wgpu::RenderPipeline,
+}
+
+impl FilterPipelines {
+    /// Pipeline cho đích `format`.
+    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        Self::with_binding_size(device, format, FILTER_PARAMS_SIZE)
+    }
+
+    fn with_binding_size(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        binding_size: u64,
+    ) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("effect filters"),
+            source: wgpu::ShaderSource::Wgsl(EFFECT_WGSL.into()),
+        });
+        let layouts = [
+            params_layout(device, "effect filter params", binding_size),
+            images_layout(device, "effect filter source", &[0]),
+        ];
+        let kind = Fullscreen {
+            shader: &shader,
+            vertex: "vs_main",
+            layouts: &layouts,
+            format,
+            samples: 1,
+        };
+        let color_matrix = kind.pipeline(device, "fs_color_matrix", None);
+        let noise = kind.pipeline(device, "fs_noise", None);
+        Self {
+            layouts,
+            color_matrix,
+            noise,
+        }
+    }
+
+    /// Pipeline của bộ lọc `filter`.
+    pub(super) fn of(&self, filter: &EffectEntry) -> &wgpu::RenderPipeline {
+        match filter {
+            EffectEntry::ColorMatrix(_) => &self.color_matrix,
+            EffectEntry::Noise(_) => &self.noise,
+            EffectEntry::Effect(_) | EffectEntry::Backdrop(_) => {
+                unreachable!("chỉ ColorMatrix, Noise có pass riêng loại này")
+            }
+        }
     }
 }

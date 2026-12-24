@@ -1,5 +1,5 @@
 // Bộ lọc nội dung `ColorMatrix`, `Noise` và mặt nạ hình của lớp (WP-GLASS A.3.1, A.3.3; ADR 0019 QĐ-6). Nối trước
-// `compose.wgsl`. Mọi màu tuyến tính premultiplied.
+// `compose.wgsl` và `effect.wgsl`: một định nghĩa cho pass ghép và pass riêng. Mọi màu tuyến tính premultiplied.
 
 const KIND_COLOR_MATRIX = 1u;
 const KIND_NOISE = 2u;

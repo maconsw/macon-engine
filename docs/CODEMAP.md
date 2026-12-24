@@ -250,7 +250,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `path`: phần CPU của bộ vẽ path (cache lưới, tolerance, cull, ngân sách tessellation của khung, ghi đỉnh và chỉ số).
   - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, instance của `shadow.wgsl`).
   - `effect_bounds`: biên cộng dồn của chuỗi hiệu ứng (`effect_chain_bounds`, ADR 0019 QĐ-12), nguồn duy nhất của lề hiệu ứng: quad bóng của hình và lề `Blur`/`DropShadow` của lớp. `blur_plan` (WP-BLUR bl2, thuần CPU): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target trung gian và danh sách pass của nó trong kế hoạch khung. `effect_draw`: ô uniform, pipeline và encode các pass đó (`effect.wgsl`); chưa khung thật nào lập pass hiệu ứng (chờ bộ vẽ lớp).
-  - `backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` (`compose.wgsl`, hàm chung ở `filter.wgsl`).
+  - `backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền. `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` và pass riêng của hai bộ lọc đó (`compose.wgsl`, `effect.wgsl`, hàm chung ở `filter.wgsl`).
   - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
   - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
   - `meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho; `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
@@ -408,10 +408,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipPx` (`src/gpu/clip/rounded.rs:47`): `outer_box` L57
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L147, `enter_rect` L158
   - `ClipRecords` (`src/gpu/clip/rounded.rs:192`): `push` L195, `needs_record` L209, `get` L214, `bytes` L219, `parts` L225
-  - `FilterTail` (`src/gpu/compose.rs:44`): `count` L46, `words` L51
-  - `ComposeParams` (`src/gpu/compose.rs:124`): `encode` L126
-  - `Fullscreen` (`src/gpu/compose.rs:212`): `pipeline` L214
-  - `ComposePipeline` (`src/gpu/compose.rs:262`): `new` L264
+  - `FilterTail` (`src/gpu/compose.rs:48`): `count` L50, `words` L55
+  - `ComposeParams` (`src/gpu/compose.rs:128`): `encode` L130
+  - `FilterParams` (`src/gpu/compose.rs:160`): `encode` L162
+  - `Fullscreen` (`src/gpu/compose.rs:252`): `pipeline` L254
+  - `ComposePipeline` (`src/gpu/compose.rs:302`): `new` L304
+  - `FilterPipelines` (`src/gpu/compose.rs:342`): `new` L344, `of` L378
   - `Gpu` (`src/gpu/context.rs:179`): `new` L182, `with_health` L198, `create_benchmark_timer` L287, `begin_attempt` L293, `times` L318, `legacy_timer` L324, `next_timed_pass` L331, `pass_timestamps` L344, `begin_plan` L356, `advance` L366, `open_frame` L379, `hold_frame` L394, `timer_mark` L400, `encode_in_frame` L406, `submit_frame` L423, `discard_frame` L455, `note_transient_peak` L492, `collect_legacy_timer` L498, `timed` L507, `end_attempt` L522, `attach_memory` L583, `scene_pool` L605, `fit_memory` L619, `fit_path_memory` L628, `memory_over_quota` L633, `idle_deadline` L639, `admit` L645, `scene_events` L663, `check_device` L674, `budget_key` L682, `holds_scene` L689, `scene_hold` L694, `finish_scene` L707, `finish_attachments` L720, `drop_frame_timer` L728, `distrust_frame_resources` L737, `release_idle_attachments` L750, `release_idle_viewports` L756, `gpu_bytes_held` L764, `held_without_scene` L772, `held_outside_pool` L778, `create_texture` L822, `update_texture` L829, `create_texture_blocking` L843, `update_texture_blocking` L854, `destroy_texture` L866, `reclaim_textures` L872, `texture_info` L877, `open_texture_attempt` L886, `take_texture_damage` L897, `settle_textures` L907, `next_texture_report` L912, `frame_timer_pairs` L918 (test-only), `has_scene_texture` L924 (test-only), `pool_held_and_quota` L931 (test-only), `pool_slots_scanned` L938 (test-only), `pool_bytes` L944 (test-only), `set_msaa` L957, `set_samples` L966 (test-only), `ensure_scene_pipelines` L971, `set_transient_attachments` L983 (test-only), `msaa_targets` L989 (test-only), `release_scene_while_pinned` L1002 (test-only), `plan_retired` L1019 (test-only), `damage_reused` L1025 (test-only), `fill_glyph_atlas` L1031 (test-only), `drop_mark` L1045, `set_path_frame_budget` L1060, `wants_path_frame` L1065, `paint_fallbacks` L1072 (test-only), `shadow_pipeline_created` L1078 (test-only), `shadow_budget_fallbacks` L1086 (test-only), `path_counters` L1092 (test-only), `set_path_buffer_limit` L1099 (test-only), `set_paint_byte_cap` L1106 (test-only), `path_room_drops` L1112 (test-only), `four_sample_pipelines` L1119 (test-only), `layer_flags_capacity` L1137 (test-only), `path_pipeline_created` L1143 (test-only), `paint_pipeline_created` L1151 (test-only), `restore_diagnostics` L1159, `handover` L1174, `take_over` L1182, `stats` L1187
   - `Gpu` (`src/gpu/draw.rs:333`) (test-only): `path_room_base` L336, `probe_path_room` L346, `probe_add_path` L378
   - `Gpu` (`src/gpu/draw.rs:556`): `draw` L560, `draw_frame` L586
@@ -494,7 +496,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1108`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 615
+- Test đơn vị trong module (`#[test]`): 617
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -1028,13 +1030,13 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/clip/pipelines.rs:34` `clipped_source`; `src/gpu/clip/pipelines/tests.rs:7` `CLIP` (test-only)
 - [`src/gpu/compose.wgsl`](../crates/macon-engine/src/gpu/compose.wgsl): Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4) và của lớp không `Backdrop` có đuôi bộ lọc (WP-GLASS A.3.3). Nối sau `filter.wgsl`. Mọi toạ độ là pixel vật lý trong đích của lệnh ghép; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.
   - Điểm vào: `vs_backdrop` (vertex, L32), `fs_backdrop` (fragment, L89), `fs_backdrop_solid` (fragment, L101), `fs_compose` (fragment, L122)
-  - Dùng bởi (`include_str!`): `src/gpu/compose.rs:21` `WGSL`
+  - Dùng bởi (`include_str!`): `src/gpu/compose.rs:23` `WGSL`
 - [`src/gpu/effect.wgsl`](../crates/macon-engine/src/gpu/effect.wgsl): Pass hiệu ứng của lớp (WP-BLUR 3.5, 3.7): tam giác phủ cả đích, đọc nguồn bằng `textureLoad` (texel nguyên, không sampler). Mọi giá trị là premultiplied tuyến tính; texel ngoài nguồn là 0.
-  - Điểm vào: `vs_main` (vertex, L24), `fs_blur` (fragment, L40), `fs_down` (fragment, L52), `fs_up` (fragment, L66), `fs_merge` (fragment, L86)
+  - Điểm vào: `vs_main` (vertex, L24), `fs_blur` (fragment, L40), `fs_down` (fragment, L52), `fs_up` (fragment, L66), `fs_merge` (fragment, L86), `fs_color_matrix` (fragment, L121), `fs_noise` (fragment, L126)
   - Dùng bởi (`include_str!`): `src/gpu/effect_draw.rs:24` `WGSL`
-- [`src/gpu/filter.wgsl`](../crates/macon-engine/src/gpu/filter.wgsl): Bộ lọc nội dung `ColorMatrix`, `Noise` và mặt nạ hình của lớp (WP-GLASS A.3.1, A.3.3; ADR 0019 QĐ-6). Nối trước `compose.wgsl`. Mọi màu tuyến tính premultiplied.
+- [`src/gpu/filter.wgsl`](../crates/macon-engine/src/gpu/filter.wgsl): Bộ lọc nội dung `ColorMatrix`, `Noise` và mặt nạ hình của lớp (WP-GLASS A.3.1, A.3.3; ADR 0019 QĐ-6). Nối trước `compose.wgsl` và `effect.wgsl`: một định nghĩa cho pass ghép và pass riêng. Mọi màu tuyến tính premultiplied.
   - Điểm vào: (không có; chỉ được ghép vào module khác)
-  - Dùng bởi (`include_str!`): `src/gpu/compose.rs:21` `WGSL`
+  - Dùng bởi (`include_str!`): `src/gpu/compose.rs:23` `WGSL`; `src/gpu/effect_draw.rs:24` `WGSL`
 - [`src/gpu/image.wgsl`](../crates/macon-engine/src/gpu/image.wgsl): Quad ảnh của ứng dụng (WP-IMG, `gpu/image.rs`). Mọi giá trị ở pixel vật lý hoặc texel; quad đã cắt theo clip trên CPU.
   - Điểm vào: `vs_image` (vertex, L31), `fs_image` (fragment, L45)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:502`; `src/gpu/clip/pipelines/tests.rs:32` `clipped_sources_replace_exactly_one_entry` (test-only); `src/gpu/image/tests.rs:392` `the_shader_uses_the_same_nearest_bias` (test-only); `src/gpu/pipeline.rs:631` `image_fragment_reads_no_interpolated_varying` (test-only)
