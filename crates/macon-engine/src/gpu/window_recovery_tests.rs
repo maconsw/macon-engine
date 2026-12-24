@@ -7,7 +7,9 @@ use std::sync::{Arc, Weak};
 
 use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
-use super::release::{REFUSE_DROP, Retired, safe_to_drop};
+use super::release::safe_to_drop;
+#[cfg(not(target_arch = "wasm32"))]
+use super::release::{REFUSE_DROP, Retired};
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -36,6 +38,7 @@ const SIZE: (u32, u32) = (64, 48);
 
 /// Bộ vẽ của một cửa sổ, chưa có bề mặt.
 struct Window {
+    #[cfg(not(target_arch = "wasm32"))]
     adapter: wgpu::Adapter,
     gpu: Gpu,
     health: Arc<GpuHealth>,
@@ -66,6 +69,7 @@ impl Window {
         gpu.attach_memory(ledger)
             .expect("bộ vẽ cũ phải đã rời sổ của vòng lặp");
         Some(Self {
+            #[cfg(not(target_arch = "wasm32"))]
             adapter,
             gpu,
             health,
@@ -118,6 +122,7 @@ impl Window {
     }
 
     /// Bỏ bộ vẽ như `Renderer::retire`; trả thêm dấu vết của device.
+    #[cfg(not(target_arch = "wasm32"))]
     fn retire(self) -> (Retired, Weak<GpuHealth>) {
         let retired = Retired {
             surface: None,
@@ -483,6 +488,7 @@ fn a_device_that_answers_may_be_dropped() {
 }
 
 /// Issue #390: thả không an toàn thì `Retired::release` để rò device chứ không huỷ nó, và báo lỗi.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_window_device_that_may_not_be_dropped_is_leaked() {
     // Không dùng `test_gpu`: `release` tự lấy khoá GPU, và khoá đó không tái nhập.

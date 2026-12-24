@@ -1872,7 +1872,7 @@
           "vis": "pub(crate)"
         },
         {
-          "class": "test-only",
+          "class": "production",
           "kind": "use",
           "line": 155,
           "name": "REFUSE_DROP",
