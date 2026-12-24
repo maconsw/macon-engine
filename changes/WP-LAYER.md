@@ -4178,16 +4178,19 @@ Gốc là `main` `4d8ff350`, gộp `feat/wp-layer-b4-next` (`48ae1d93`: b4, ản
 
 ### Đăng ký phép đo (ghi TRƯỚC mọi số đo của cây này)
 
-Công cụ: `changes/WP-LAYER-perf/`. Quy tắc theo `docs/research/beta-budgets.md` 1.2, 1.4 và 1.5: home1, cổng độc quyền, lõi 24–27,
+Công cụ: `changes/WP-LAYER-perf/`. Quy tắc theo `docs/research/beta-budgets.md` 1.2, 1.4 và 1.6: home1, cổng độc quyền, lõi 24–27,
 `LP_NUM_THREADS=4`, chờ loadavg < 0,30 tối đa 30 phút.
 
 - Cây: A = nhánh (commit mã cuối, ghi ở `kit/commits`), B = `main` `4d8ff350`, A' = A dựng lần nữa. Chênh = A so B.
 - **N-1.** Hai loại nhị phân, mỗi loại một lượt: `exe` (example release, là mã phát hành) và `test` (bản test release với
   `s20_measure.rs` nguyên văn, SHA-256 `8c1c76be…979c`, loại đã dùng khi N-1 trượt). Cảnh `direct` và `s0`, số đo `encode` và
-  `render`. 12 vòng ABBA kèm A'; một lần chạy là 15 tiến trình, số của nó là trung bình bỏ 20 % hai đầu của trung vị từng tiến
+  `render`. 36 vòng ABBA kèm A'; một lần chạy là 15 tiến trình, số của nó là trung bình bỏ 20 % hai đầu của trung vị từng tiến
   trình (50 hoặc 3 × 17 khung).
-- Vòng sạch: tải ngoài < 1 lõi và hai lần cùng nhãn chênh ≤ 3 %. Đủ phân giải: ≥ 8 vòng sạch ở A/B và ở A/A', IQR của A/A' trong
-  ±2 %. Đạt: trung vị A/B ≤ **+2 %** (không đổi). **N-1 đạt chỉ khi cả tám số đo đạt.** Không đủ phân giải là không kết luận được.
+- Vòng dùng: tải ngoài < 1 lõi, cần ≥ 30 vòng. Mỗi số đo lấy trung vị chênh và khoảng tin cậy 95 % theo thứ hạng: **đạt** khi cận
+  trên ≤ **+2 %** (trần không đổi), **trượt** khi cận dưới > +2 %, còn lại không kết luận được. Khoảng của A/A' phải nằm trọn trong ±2 %.
+  **N-1 đạt chỉ khi cả tám số đo đạt**; một số đo trượt là N-1 trượt.
+- **Sửa đăng ký, khi chưa có số đo nào của cây này:** bản đầu (`b9705187`) ghi 12 vòng, loại vòng theo mức 3 % và xét trung vị. Nay
+  theo `clip-p2-36` (`beta-budgets.md` 1.6 trên `main`), đúng quy tắc mà đề bài yêu cầu.
 - Báo mọi lượt. Chỉ chạy lại khi lượt hỏng vì công cụ hay vì cổng bị dừng, và ghi rõ.
 - **Từng pha** (điều kiện (a)): `phases`, bản release, 0/400/1.600/6.400 hình, mốc thời gian ở sáu chỗ của `draw_frame`. Thêm cây C = A
   với `SPARE_MAX_BYTES = 0`, để tách phần do mã lớp thêm khỏi phần do giữ `Vec`. Chẩn đoán, không có kết luận đạt hay không.

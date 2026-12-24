@@ -2,8 +2,9 @@
 
 Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <n1-exe|n1-test|phases> [--smoke]
      python3 changes/WP-LAYER-perf/run.py --self-test
-`--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo. Lịch, vòng sạch, phân giải và kết luận dùng nguyên hàm của
-`changes/BETA-BUDGETS-perf/run.py` (ở đây là `bb`) và `changes/WP-MSAA-perf/parse.py`.
+`--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo. Lịch, khoảng tin cậy và kết luận dùng nguyên hàm của
+`changes/BETA-BUDGETS-perf/run.py` (ở đây là `bb`) và `changes/WP-MSAA-perf/parse.py`; quy tắc là của `clip-p2-36`.
+Mọi dòng in ra cũng ghi vào `run.log` ở gốc cây đo.
 """
 import hashlib
 import os
@@ -24,13 +25,26 @@ else:
 import parse  # noqa: E402
 
 SMOKE = bb.SMOKE
-say = bb.say
 SCENES = ("direct", "s0")
 KEYS = [(s, k) for s in SCENES for k in ("encode", "render")]
 LIMIT = 2.0
-ROUNDS, PROCESSES = (1, 2) if SMOKE else (12, 15)
+ROUNDS, PROCESSES, NEED = (1, 2, 1) if SMOKE else (36, 15, 30)
 TEST = "gpu::layer_plan_tests::s20_measure::measure"
 PHASE_SCENES = ("r0", "r400", "r1600", "r6400")
+
+
+def say(*a):
+    """In ra stdout và `run.log`: mất kết nối ssh thì lượt đo vẫn chạy hết và còn số."""
+    if (HERE / "commits").exists():
+        with open(bb.TOP / "run.log", "a", encoding="utf-8") as f:
+            print(*a, file=f)
+    try:
+        print(*a, flush=True)
+    except BrokenPipeError:
+        pass
+
+
+bb.say = say
 
 
 def build(tree, kind):
@@ -98,20 +112,28 @@ def report(kind, runs, loads):
     say(f"\n### Số của từng lần chạy (µs)\n\n| vòng | lần | tải_ngoài | {head} |\n|---:|---|---:|" + "---:|" * 4)
     for (r, t, n), v in runs.items():
         say(f"| {r} | {t}.{n} | {loads[r].external:.3f} | " + " | ".join(f"{v[k] / 1e3:.2f}" for k in KEYS) + " |")
-    say("\n| số đo | vòng sạch A/B | trung vị A/B % | IQR A/B % | vòng sạch A/A' | IQR A/A' % | chưa lọc % | main → nhánh µs | "
-        "kết luận |\n|---|---:|---:|---:|---:|---:|---:|---|---|")
+    return conclude(kind, runs, loads)
+
+
+def conclude(kind, runs, loads):
+    """Quy tắc `clip-p2-36`: chỉ loại vòng vì tải; xét khoảng tin cậy 95 % của trung vị, đối chứng A/A' nằm trọn trong ± trần."""
+    say("\n| số đo | vòng dùng | trung vị A/B % | KTC A/B % | trung vị A/A' % | KTC A/A' % | main → nhánh µs | kết luận |\n"
+        "|---|---:|---:|---:|---:|---:|---|---|")
     verdicts = []
     for key in KEYS:
-        full = parse.compare(runs, loads, range(ROUNDS), "A", "B", key)
-        ab = [d for _, d, bad, _, _ in full if not bad]
-        aa = [d for _, d, bad, _, _ in parse.compare(runs, loads, range(ROUNDS), "A", "A2", key) if not bad]
-        s = parse.summarize(ab, aa)
-        verdicts.append(bb.judge_clip(s, LIMIT))
-        iqr = lambda xs: f"{parse.quantile(xs, .25):+.2f}..{parse.quantile(xs, .75):+.2f}" if xs else "—"  # noqa: E731
-        mid = lambda t: statistics.median(v[key] for (_, u, _), v in runs.items() if u == t) / 1e3  # noqa: E731
-        say(f"| {' '.join(key)} | {s.n_ab} | {parse.fmt(s.med_ab)} | {iqr(ab)} | {s.n_aa} | {iqr(aa)} | "
-            f"{statistics.median(d for _, d, _, _, _ in full):+.2f} | {mid('B'):.1f} → {mid('A'):.1f} | {verdicts[-1]} |")
+        ab, aa = ([d for r, d, _, _, _ in parse.compare(runs, loads, range(ROUNDS), "A", y, key) if not parse.loaded(loads[r])]
+                  for y in ("B", "A2"))
+        if len(ab) < NEED:
+            verdicts.append(bb.OPEN)
+            say(f"| {' '.join(key)} | {len(ab)} | — | — | — | — | — | {bb.OPEN} |")
+            continue
+        (m, low, high), (cm, cl, ch) = bb.median_ci(ab), bb.median_ci(aa)
+        verdicts.append(bb.judge_ci(low, high, LIMIT, -LIMIT <= cl and ch <= LIMIT))
+        mid = {t: statistics.median(v[key] for (_, u, _), v in runs.items() if u == t) / 1e3 for t in "AB"}
+        say(f"| {' '.join(key)} | {len(ab)} | {m:+.2f} | {low:+.2f}..{high:+.2f} | {cm:+.2f} | {cl:+.2f}..{ch:+.2f} | "
+            f"{mid['B']:.1f} → {mid['A']:.1f} | {verdicts[-1]} |")
     say(f"\nVERDICT_N1_{kind.upper()}={worst(verdicts)}")
+    return worst(verdicts)
 
 
 def worst(verdicts):
@@ -144,16 +166,27 @@ def phases():
 
 
 def self_test():
-    load = type("L", (), {"external": 0.1})()
-    loads = dict.fromkeys(range(ROUNDS), load)
+    def verdict(ab, aa=lambda r: 0.1 * (-1) ** r, busy=(), last=None):
+        """`ab`, `aa`: chênh % từng vòng; `busy`: các vòng có tải ngoài; `last`: chênh % riêng của số đo cuối."""
+        runs, loads = {}, {}
+        for r in range(ROUNDS):
+            loads[r] = type("L", (), {"external": 1.0 if r in busy else 0.99})()
+            for n, wobble in ((1, 1.05), (2, 0.95)):  # hai lần lệch 10 %: quy tắc 3 % cũ sẽ loại hết
+                for t, d in (("A", 0), ("B", ab(r)), ("A2", aa(r))):
+                    v = dict.fromkeys(KEYS, 1e6 * wobble / (1 + d / 100))
+                    if t == "B" and last is not None:
+                        v[KEYS[-1]] = 1e6 * wobble / (1 + last / 100)
+                    runs[(r, t, n)] = v
+        return report("self", runs, loads)
 
-    def fake(ratio):
-        return {(r, t, n): dict.fromkeys(KEYS, 1000.0 * (ratio if t != "B" else 1.0))
-                for r in range(ROUNDS) for t in ("A", "B", "A2") for n in (1, 2)}
-    for ratio, want in ((1.019, bb.OK), (1.021, bb.FAIL), (0.9, bb.OK)):
-        d = [x[1] for x in parse.compare(fake(ratio), loads, range(ROUNDS), "A", "B", KEYS[0])]
-        assert bb.judge_clip(parse.summarize(d, [0.0] * ROUNDS), LIMIT) == want, ratio
-    assert worst([bb.OK, bb.OPEN, bb.FAIL]) == bb.FAIL and worst([bb.OK, bb.OPEN]) == bb.OPEN
+    assert verdict(lambda r: 1.9) == bb.OK
+    assert verdict(lambda r: -9.0) == bb.OK
+    assert verdict(lambda r: 2.1) == bb.FAIL
+    assert verdict(lambda r: 1.0, last=2.1) == bb.FAIL
+    assert verdict(lambda r: 0.0 if r % 2 else 4.0) == bb.OPEN
+    assert verdict(lambda r: 1.0, aa=lambda r: 2.5 * (-1) ** r) == bb.OPEN
+    assert verdict(lambda r: 9.0 if r < 6 else 1.0, busy=range(6)) == bb.OK
+    assert verdict(lambda r: 1.0, busy=range(7)) == bb.OPEN
     say("SELF_TEST_OK")
 
 
