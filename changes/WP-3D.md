@@ -285,12 +285,12 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 
 - `fit` chạy lúc dựng, nên trước `choose_path` và trước khi pin `R`. Thả theo `CellFit::room`. Bỏ ô mà `R` góp vào phần thiếu thì `R` bị thả.
 - `TooManyObjects` được xét trước mọi phép thả: ô không bao giờ vẽ được thì không lấy chỗ của ai.
-- Ô thiếu chỗ (hạ mẫu hay bỏ) làm khung thành thiếu, nên khung sau vẽ lại và ô được thử lại. `scenes_skipped` không cộng `over_budget` (S1).
+- Ô thiếu chỗ (hạ mẫu hay bỏ) được thử lại ở mỗi khung, vì số mẫu được chọn lại mỗi lần dựng. `scenes_skipped` không cộng `over_budget` (S1).
 - Attachment mới cấp mà GPU báo lỗi: các ô chờ ở 1 mẫu theo cùng luật chờ của phần 2D.
 
 **Damage, bộ đếm, profiler**
 
-- Ô là khối nguyên: đổi camera, đèn hay một vật thì cả ô là damage. Huỷ một lưới thì khung ghi kế tiếp là damage toàn khung.
+- Ô là khối nguyên: đổi camera, đèn hay một vật thì cả ô là damage. Lưới bị huỷ, số mẫu đổi: mục 14.
 - Bộ đếm nội bộ `SceneCounters`; ô hạ mẫu cộng vào `effects_degraded`. Profiler thấy pass, số lượt vẽ, byte bản ghi, buffer và thời gian tải của ô.
 
 **Khung không có 3D không đổi (QĐ-8)**
@@ -304,8 +304,31 @@ Mọi thứ sau `#[cfg(test)]`, không API công khai. Nhánh làm trước trê
 
 - `scenes_skipped`, `mesh_draws_skipped` là trường công khai: chờ S1.
 - `Gpu` chưa có người gọi nào bật `scene_reads` (chờ backdrop), nên nhánh đó chỉ được kiểm ở mức `fit`, không qua khung thật.
-- Ô trong lớp: chờ WP-LAYER b6. Damage theo từng lưới bị huỷ: chưa làm, hiện là toàn khung.
+- Ô trong lớp: chờ WP-LAYER b6.
 - Chỗ được nhận theo thứ tự danh sách, như viewport. Ô 4 mẫu có thể lấy chỗ mà hình đứng **sau** nó cần, khi đó hình bị bỏ dù ô hạ về 1 mẫu thì đủ
   cho cả hai. Phần 2D không có điểm yếu này vì attachment của nó được cấp sau khi dựng. Cần quyết trước khi mở API.
 - Buffer bản ghi tạo mới mỗi pass; phép đo ở mục 12 cho biết có cần dùng lại không.
 - Chưa kiểm trên GPU thật, WARP, web, di động. Chưa đo thời gian khung 2D trước và sau.
+
+## 14. Damage của ô 3D (bước 8, việc 4)
+
+Sau `#[cfg(test)]`, không API công khai. Bản ghi ở `damage/cells.rs`, cùng khuôn với bản ghi ảnh của texture (ADR 0015 QĐ-13).
+
+| Thay đổi | Damage |
+|---|---|
+| Camera, đèn, vật, nền, chỗ đặt | Hộp cũ ∪ hộp mới của ô (phép so danh sách, có từ trước) |
+| Lưới bị huỷ | Hộp của mọi ô vẽ lưới đó; trước đây là toàn khung. Lưới không ô nào vẽ: không damage |
+| Ô hạ mẫu, bị bỏ, hay trở lại | Hộp của ô; trước đây là toàn khung ở mọi khung còn thiếu chỗ |
+| Không gì đổi | Rỗng, kể cả khi ô đang thiếu chỗ |
+
+- Ô trong viewport: vùng là cả viewport.
+- Ô bị bỏ vẫn ghi biên: nó có thể hiện ra trong một nhánh dùng lại, rồi nhánh đó bị gỡ.
+- Hôm nay lưới chỉ đổi trạng thái khi bị huỷ (kết quả tạo biết ngay). Khi web thêm `Pending`, chỗ đổi trạng thái phải gọi `DamageTracker::mesh_changed`.
+- Kế hoạch làm mất ô sau khi damage đã tính (lỗi kế hoạch, hết `TargetId`): khung sau là toàn khung. Chính khung đó đúng ở D và F; đường P thật phải
+  lùi về F trong ca này.
+- **Đường C** nay nhận khung có nút con (viewport, lớp, ô 3D): không nút nào có pass. Trước đây kế hoạch bị từ chối. Đây là thay đổi ở mã dùng chung với 2D,
+  nhưng sản phẩm chưa bật C (`PathCaps::default()`), nên bản phát hành không đổi hành vi.
+
+**Giới hạn:** "không vẽ lại ô" chỉ có hiệu lực ở đường C, tức khi cả khung không đổi và năng lực C được bật (hiện chỉ trong test). Khung có thứ khác đổi vẫn
+vẽ lại mọi ô, vì đường P chưa có bộ vẽ thật (E-D3b). Vế P của "P == F == D" vì vậy được kiểm bằng định nghĩa: ảnh khung trước, vá bằng ảnh mới trong
+damage đã gộp, bằng ảnh vẽ toàn bộ từng byte.
