@@ -1,41 +1,41 @@
-# macon-ui#110: móc tiêm lỗi texture cho crate ngoài (ĐỀ XUẤT, CHƯA DUYỆT)
+# macon-ui#110: lỗi texture giả lập cho crate ngoài
 
-Chưa sửa mã. Móc cần thêm feature và API công khai nên phải được duyệt trước.
+Quyết định: job Opus soát theo uỷ quyền chủ dự án, 2026-12-24. Đề xuất đầu (feature `test-util`, `fail_next_texture_op` trên `OffscreenRenderer`) bị bỏ.
 
-## Hiện trạng (main `97646ca5`)
+## Vì sao đổi
 
-- Móc tiêm lỗi là mô-đun riêng `fault` trong `crates/macon-engine/src/gpu/textures.rs`. Phần tiêm (`Fault`, `arm`) chỉ có trong `cfg(test)`, nên crate ngoài không gọi được.
-- Crate chưa có mục `[features]`.
-- Lỗi của một lần tạo hay cập nhật đi qua `TextureStore::classify`, vào `results`, rồi được công bố ở `render`, `flush_resources` hoặc bản `*_blocking`.
-- macon-ui (`crates/macon-ui/tests/image_gpu.rs`, `origin/main`) dùng `OffscreenRenderer` và đang tự gán `TextureStatus::Failed` trong test. Đường lỗi thật của engine chưa được phủ.
+- Chỗ macon-ui tự gán `TextureStatus::Failed` là `UntilReady` trong `crates/macon-ui/tests/image_gpu.rs`. Nó chạy qua `headless::run`, nên móc trên `OffscreenRenderer` không tới được.
+- API đang có không đủ: ngân sách nhỏ trả `Err(Budget)` ngay, không thành `Failed`; `with_gpu_loss` cho `Failed(DeviceLost)` nhưng `GpuRestored` tới ngay sau, nên không giữ được khung lỗi; `OutOfMemory` và `Validation` không có đường nào.
 
-## Đề xuất
-
-Feature `test-util` (mặc định tắt) và một phương thức:
+## API
 
 ```rust
-/// Chỉ cho test: lần tạo hay cập nhật texture kế tiếp được nhận của bộ vẽ này sẽ lỗi.
-#[cfg(any(test, feature = "test-util"))]
-pub fn fail_next_texture_op(&mut self, failure: TextureFailure)
+/// **Experimental.**
+pub fn with_texture_failure(mut self, at: Duration, failure: TextureFailure) -> Result<Self, Error>
 ```
 
-trên `OffscreenRenderer`.
+trên `headless::InputScript`. Không feature mới, không thêm API công khai vào `OffscreenRenderer`.
 
-- Cờ nằm trong `TextureStore`, dùng một lần, không dùng thread-local: test của crate ngoài không phụ thuộc luồng gọi.
-- Áp sau `classify`, nên trạng thái vẫn là `Pending` tới lần công bố, giống lỗi thật. Bản `*_blocking` trả `Err` như lỗi thật.
-- Lời gọi bị từ chối ở phần CPU không tiêu cờ.
-- Mất device thật thắng lỗi tiêm.
-- Chỉ nhận `OutOfMemory` và `Validation`. `DeviceLost` đi đường khác (`texture_status` trả `Err`), giả nó bằng cờ sẽ sai hợp đồng.
-- macon-ui bật feature ở `[dev-dependencies]` và nâng `rev` của engine.
+- Mỗi lần gọi làm hỏng một thao tác tạo hay cập nhật được nhận kế tiếp từ mốc `at`, theo FIFO. App không nhận sự kiện riêng.
+- `DeviceLost` trả `Error::InvalidEvent` (chỉ sang `with_gpu_loss`); quá `MAX_SCRIPT_EVENTS` trả `Error::Budget`.
+- Các mục mốc 0 đứng đầu kịch bản có hiệu lực trước `Resized` đầu.
+- Mục này không được chen giữa `Key` có `text` và `TextInput` của nó (quy tắc văn bản a), như mọi mục khác.
 
-## Cần quyết định
+## Cài đặt
 
-1. Feature `test-util` hay `#[doc(hidden)] pub` không feature. Cách sau không đổi `Cargo.toml` nhưng móc có mặt trong bản phát hành. Đề xuất: feature.
-2. Đổi `.github/workflows/ci.yml` để clippy, test và doc chạy cả khi bật `test-util`. Không đổi thì CI không kiểm bản dựng chỉ có feature (không có `cfg(test)`).
-3. Phạm vi: chỉ `OffscreenRenderer` (đủ cho macon-ui#110), hay cả runtime headless và cửa sổ. Đề xuất: chỉ offscreen.
-4. `DeviceLost` truyền vào thì panic hay đổi tham số sang một enum riêng hai biến thể. Đề xuất: panic, ghi ở mục `# Panics`.
-5. Có cần ghi thêm vào ADR 0013 không.
+- `Scripted` và `Driver::script` giữ `ScriptStep { Event, FailTexture }`.
+- Hàng đợi ở `HeadlessResources`, vì bộ vẽ được tạo lười và bị thay khi mất GPU. Nó được đổi chỗ với hàng đợi rỗng của `TextureStore` quanh bốn lời gọi tạo/cập nhật, qua một phương thức `pub(crate)` của `OffscreenRenderer` (`headless` không được import `gpu`).
+- `TextureStore::outcome` chỉ lấy một lỗi ra khi `classify` trả `Ok`: lời gọi bị từ chối ở phần CPU và lỗi GPU thật không tiêu lỗi giả lập.
+- Mất device sau khi thao tác đã được nhận: lỗi giả lập giữ nguyên, như lỗi thật (`resolve_all`).
 
-## Test đỏ dự kiến (sau khi duyệt)
+## Test
 
-Test tích hợp ngoài crate, `required-features = ["test-util"]`: gọi `fail_next_texture_op`, tạo texture, `flush_resources`, mong `Failed` đúng loại; texture tạo sau đó phải `Ready`. Thêm ca cập nhật và ca `create_texture_blocking` trả `Err`. Test GPU mới phải thêm vào `GPU_TESTS` trong `ci.yml`.
+`tests/headless_script.rs`, module `texture_failure` (tệp đã có trong `GPU_TESTS`), và `a_real_gpu_failure_does_not_use_up_a_scripted_one` trong `src/headless/resource_tests.rs`.
+
+## Còn lại
+
+- Đề nghị thêm vào ADR 0013, QĐ-5, sau gạch "Kết quả GPU bất đồng bộ" (PM xử lý, chưa sửa tệp ADR):
+
+  > - **Giả lập lỗi ở headless (macon-ui#110, API Experimental, Opus quyết theo uỷ quyền chủ dự án, 2026-12-24):** `InputScript::with_texture_failure(at, failure)` làm hỏng thao tác tạo hay cập nhật được nhận kế tiếp với `OutOfMemory` hoặc `Validation`, qua đúng đường phân giải của lỗi thật. `DeviceLost` bị từ chối: dùng `InputScript::with_gpu_loss` (ADR 0014 9.13.3). `OffscreenRenderer` không có API tương đương.
+
+- macon-ui: nâng `rev` của engine, bỏ `fail_upload`, dùng `HeadlessRunner::with_script`.
