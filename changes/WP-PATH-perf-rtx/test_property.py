@@ -8,8 +8,8 @@ hoá, theo cách của `changes/WP-PATH-perf/test_property.py`.
    stdout tự tính). Đáp án
    là của MÔ HÌNH THAM CHIẾU viết lại từ đặc tả số liệu (đầu parse.py): đọc cấu trúc, có trung vị, phân vị hạng gần
    nhất và cách làm tròn của riêng nó, không gọi hàm nào của parse.py. Parser phải cho đúng mọi dòng `RTX_DATA` của khoá
-   GPU, mọi `RTX_ROW`, `RTX_VERDICT`, `VERDICT=` và mã thoát của mô hình. Parser KHÔNG kết luận (nhãn `CHƯA_ĐĂNG_KÝ`):
-   không dòng nào được chứa ĐẠT/KHÔNG ĐẠT. Giá trị được chọn quanh 0,5 ms và quanh tải 1,0 lõi (cả đúng 1,0) để chạm
+   GPU, mọi `RTX_ROW`, `RTX_VERDICT`, `VERDICT=` và mã thoát của mô hình. Parser chỉ kết luận MỘT hàng, `gpu_chart_10k` (khoá `Off:H3`,
+   `changes/WP-PATH.md` mục 7.1); mọi khoá khác mang nhãn `CHƯA_ĐĂNG_KÝ`. Giá trị được chọn quanh 0,5 ms và quanh tải 1,0 lõi (cả đúng 1,0) để chạm
    biên của phép lọc vòng sạch.
 2. Đột biến ở mức cấu trúc (một mẫu GPU, một cờ, tải một vòng): mô hình tính lại, parser phải khớp.
 3. Đột biến ở mức văn bản (xoá, nhân đôi, hoán đổi hai dòng liền nhau, cắt cụt): mọi biến đổi đụng dòng máy đọc phải bị
@@ -45,6 +45,9 @@ MODES = ["Off", "X4", "Auto"]
 SCENES = ["blank", "H1", "H2", "H3"]
 UNREG, OK3, SHORT = "CHƯA_ĐĂNG_KÝ", "ĐỦ_3_VÒNG", "THIẾU_VÒNG"
 ROWS = ["gpu_chart_10k", "gpu_chart_10k_msaa", "gpu_path_modes", "cpu_path_modes"]
+# Tiêu chí đăng ký của `gpu_chart_10k` (7.1, 2026-12-22), viết lại ở đây.
+PASS, FAIL, INSUF = "ĐẠT", "KHÔNG_ĐẠT", "CHƯA_ĐỦ_DỮ_LIỆU"
+CHART_NS = 500_000
 # Khoá GPU của từng hàng (đặc tả ở đầu parse.py): (cấu hình, cảnh, Δ so blank).
 GPU_ROWS = {
     "gpu_chart_10k": [("Off", "H3", False), ("Off", "H3", True)],
@@ -180,7 +183,7 @@ def render(run, started, ended=None):
             "head": "b" * 40, "tree": "a" * 40, "tree_clean": 1, "kit": K.kit_hash(), "linux_parse": P.LINUX_PARSE_SHA256,
             "workload": "c" * 64, "bin": "e" * 64, "fake": 0, "counters": "windows", "host": "may", "os": "Windows",
             "python": "3", "cpu_name": "cpu", "ncpu": NCPU, "rustc": "rustc", "cargo": "cargo", "power_plan": "x", "ac_power": 1,
-            "expect_adapter": K.enc("RTX 5060"), "lock": tag, "lock_tag": tag, "target_dir": "t", "started": started}
+            "expect_adapter": K.enc("RTX 5060"), "lock": tag, "lock_tag": tag, "target_dir": "t", "wgpu_backend": "-", "started": started}
     out = ["RTX_META " + " ".join(f"{k}={v}" for k, v in meta.items())]
     check = [config("path-gpu", "Off"), "PATHG done"]
     out.append(f"ADAPTER_CHECK begin argv={K.enc('fr path-gpu --adapter-only --msaa off')}")
@@ -269,7 +272,7 @@ def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU, os_="Windows", python="3",
             + " tree=" + tree + " tree_clean=1 kit=" + K.kit_hash() + " linux_parse=" + P.LINUX_PARSE_SHA256
             + f" workload=- bin=- fake=0 counters=windows host={host} os={os_} python={python} cpu_name={cpu_name} "
             f"ncpu={ncpu} rustc=rustc cargo=cargo power_plan=x ac_power=1 expect_adapter=x lock=- lock_tag=- target_dir=t "
-            "started=2026-12-21T00:00:00Z")
+            "wgpu_backend=- started=2026-12-21T00:00:00Z")
     out = [meta, "OTHERS_START=0 names=-"]
     wall, idle, kernel, user, children = 10**12, 10**9, 2 * 10**9, 10**9, 0
     for r, k in enumerate(K.GAUGE_SPINNERS):
@@ -297,6 +300,25 @@ def gauge_text(host="may", cpu_name="cpu", ncpu=NCPU, os_="Windows", python="3",
 # --- Mô hình tham chiếu ----------------------------------------------------------------------------------------------
 
 
+def model_chart(run):
+    """Kết luận một lượt của `gpu_chart_10k`: quy tắc hàng thời gian của 7.1 trên p50 từng vòng dùng được."""
+    p50 = [rank50(run["gpu"][(r, "Off", "H3")]) for r in range(K.ROUNDS)
+           if run["load"][r] < LOAD and run["valid"][(r, "Off", "H3")]]
+    if len(p50) < MIN_SAMPLES:
+        return INSUF
+    if median(p50) <= CHART_NS:
+        return PASS
+    return FAIL if min(p50) > CHART_NS else INSUF
+
+
+def model_pair(a, b):
+    return a if a == b else INSUF
+
+
+def row_label(run, row):
+    return model_chart(run) if row == "gpu_chart_10k" else UNREG
+
+
 def model_run(run):
     """`({hàng: tình trạng số liệu}, [dòng RTX_DATA của mọi khoá GPU])` của một lượt."""
     clean = [r for r in range(K.ROUNDS) if run["load"][r] < LOAD]
@@ -316,7 +338,8 @@ def model_run(run):
             n = len(vals) if pooled is None else len(pooled)
             pct = [tenth(rank(pooled, p)) if pooled else "-" for p in (50, 95, 99)]
             rv = [tenth(median(vals)), tenth(min(vals)), tenth(max(vals))] if vals else ["-"] * 3
-            lines.append(f"RTX_DATA run={run['label']} row={row} key={name} label={UNREG} used={len(used)}/{K.ROUNDS} "
+            label = model_chart(run) if name == "Off:H3" and row == "gpu_chart_10k" else UNREG
+            lines.append(f"RTX_DATA run={run['label']} row={row} key={name} label={label} used={len(used)}/{K.ROUNDS} "
                          f"n={n} p50={pct[0]} p95={pct[1]} p99={pct[2]} round_median={rv[0]} round_min={rv[1]} "
                          f"round_max={rv[2]} det=0")
             enough = enough and len(used) >= MIN_SAMPLES
@@ -364,13 +387,16 @@ class ModelTest(unittest.TestCase):
                 for line in la + lb:
                     self.assertIn(line + "\n", out)
                 for row in ROWS:
-                    self.assertIn(f"RTX_ROW run=P1 row={row} label={UNREG} data={ma[row]}\n", out, row)
-                    self.assertIn(f"RTX_ROW run=P2 row={row} label={UNREG} data={mb[row]}\n", out, row)
+                    self.assertIn(f"RTX_ROW run=P1 row={row} label={row_label(a, row)} data={ma[row]}\n", out, row)
+                    self.assertIn(f"RTX_ROW run=P2 row={row} label={row_label(b, row)} data={mb[row]}\n", out, row)
+                both = model_pair(model_chart(a), model_chart(b))
+                self.assertIn(f"RTX_VERDICT row=gpu_chart_10k label={both} p1={model_chart(a)} p2={model_chart(b)}\n", out)
+                for row in ROWS[1:]:
                     self.assertIn(f"RTX_VERDICT row={row} label={UNREG} p1={ma[row]} p2={mb[row]}\n", out)
-                self.assertIn(f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(ROWS)} adapter={K.enc(CONFIG_NAME)} "
-                              f"identity=renderer_name backend=unverified burst_identity=none head={'b' * 40} "
+                self.assertIn(f"VERDICT={both} concluded=gpu_chart_10k data_only={','.join(ROWS[1:])} "
+                              f"adapter={K.enc(CONFIG_NAME)} identity=renderer_name backend=unverified wgpu_backend=- "
+                              f"burst_identity=none head={'b' * 40} "
                               f"tree={'a' * 40} workload={'c' * 64} bin={'e' * 64} toolchain={TOOLCHAIN} tree_check={evidence}\n", out)
-                self.assertNotIn("ĐẠT", out)
 
     def test_structural_mutations_follow_the_model(self):
         rng = random.Random(SEED + 1)
@@ -393,7 +419,61 @@ class ModelTest(unittest.TestCase):
                 for line in lines:
                     self.assertIn(line + "\n", out)
                 for row, v in rows.items():
-                    self.assertIn(f"RTX_ROW run=P1 row={row} label={UNREG} data={v}\n", out)
+                    self.assertIn(f"RTX_ROW run=P1 row={row} label={row_label(run, row)} data={v}\n", out)
+
+
+def chart_run(label, p50):
+    """Một lượt mà mọi vòng sạch; p50 `Off:H3` của vòng r là `p50[r]`, None là vòng có mẫu không hợp lệ."""
+    run = gen_run(random.Random(f"{SEED}-{label}"), label, {m: 400_000 for m in MODES})
+    run["load"] = [Fr(0)] * K.ROUNDS
+    run["valid"] = dict.fromkeys(run["valid"], True)
+    for r, ns in enumerate(p50):
+        run["gpu"][(r, "Off", "H3")] = [ns or 0] * 200
+        run["valid"][(r, "Off", "H3")] = ns is not None
+    return run
+
+
+class ChartCriterionTest(unittest.TestCase):
+    """Bảng quyết định của 7.1 cho `gpu_chart_10k` (ngưỡng 0,5 ms, đăng ký 2026-12-22), đáp án chép tay."""
+
+    OK, BAD, HIGH = [400_000] * 5, [600_000] * 5, 500_001
+    ONE_RUN = [
+        ([400_000] * 5, PASS),
+        ([500_000] * 5, PASS),
+        ([HIGH] * 5, FAIL),
+        ([400_000, 500_000, 500_000, 900_000, 900_000], PASS),
+        ([500_000, HIGH, HIGH, HIGH, HIGH], INSUF),
+        ([600_000, 600_000, 600_000, None, None], FAIL),
+        ([400_000, 400_000, 400_000, None, None], PASS),
+        ([400_000, 400_000, None, None, None], INSUF),
+        ([600_000, 600_000, None, None, None], INSUF),
+    ]
+
+    def verdict(self, a, b):
+        g = write("chart-g.log", gauge_text())
+        pa = write("chart-a.log", render(chart_run("P1", a), "2026-12-21T01:00:00Z"))
+        pb = write("chart-b.log", render(chart_run("P2", b), "2026-12-21T02:00:00Z"))
+        code, out, err = parse("--verdict", pa, pb, "--gauge", g)
+        self.assertEqual(code, 0, out + err)
+        return out
+
+    def test_one_run(self):
+        for p50, want in self.ONE_RUN:
+            with self.subTest(p50=p50):
+                out = self.verdict(p50, self.OK)
+                self.assertRegex(out, rf"RTX_ROW run=P1 row=gpu_chart_10k label={want} data=")
+                self.assertRegex(out, rf"RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 label={want} ")
+                self.assertRegex(out, r"RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3-blank label=CHƯA_ĐĂNG_KÝ ")
+
+    def test_two_runs(self):
+        short = [400_000, None, None, None, None]
+        for a, b, want in [(self.OK, self.OK, PASS), (self.BAD, self.BAD, FAIL), (self.OK, self.BAD, INSUF),
+                           (self.BAD, self.OK, INSUF), (self.OK, short, INSUF), (short, self.BAD, INSUF),
+                           (short, short, INSUF)]:
+            with self.subTest(a=a, b=b):
+                out = self.verdict(a, b)
+                self.assertRegex(out, rf"(?m)^RTX_VERDICT row=gpu_chart_10k label={want} p1=")
+                self.assertRegex(out, rf"(?m)^VERDICT={want} concluded=gpu_chart_10k data_only=gpu_chart_10k_msaa,")
 
 
 class TextMutationTest(unittest.TestCase):

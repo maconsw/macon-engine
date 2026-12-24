@@ -138,6 +138,9 @@ Bảng không có hàng nào chạm trần upload 64 MiB: khi đó tạo và c�
     rút tiến độ" tách nhau. Hai mốc kiểm trên `window_gpu`: chờ GPU bằng `poll` của device mà không rút ô tiến độ, đọc
     thống kê, rồi mới rút;
   - `texture_fields_settle_at_the_event_turn` (t4c, trong crate): hàng "lượt phát", chỉ có từ t3f.
+- **T61 đạt qua T60 và T63**, không có hàm test riêng tên `texture_fields_never_overlap`. Cả hai đọc ba trường bằng helper
+  `texture_fields` (`src/gpu/window_texture_tests.rs`); mỗi lần đọc, helper kiểm `texture_bytes + pending_release_bytes` bằng
+  `TextureStore::bytes()` (S2) và không quá `gpu_bytes_held` (S1).
 - `stats_snapshot_is_taken_before_the_event` ở t4c, vì phải tạo texture trong một sự kiện.
 - `fixed_scene_stats_are_pinned` là test đã có nhưng phải **mở rộng**, không chạy lại nguyên trạng. t4a thêm: `textures` và
   `texture_bytes` bằng 0 ở cảnh không texture; `pending_release_bytes` bằng phần chờ của pool, hôm nay là 0. Sau Beta, t4b thêm: hai

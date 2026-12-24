@@ -132,7 +132,7 @@ def realify(data, **meta):
     """Metadata của một lượt thật (số đo giữ nguyên)."""
     lines = lines_of(data)
     fixed = {"fake": "0", "counters": "windows", "head": "a" * 40, "tree": "c" * 40, "tree_clean": "1",
-             "rustc": K.enc(RUSTC), "cargo": K.enc(CARGO), "workload": "d" * 64, **meta}
+             "rustc": K.enc(RUSTC), "cargo": K.enc(CARGO), "workload": "d" * 64, "wgpu_backend": "-", **meta}
     for k, v in fixed.items():
         lines[0] = set_field(lines[0], k, v)
     return join(lines)
@@ -669,13 +669,15 @@ class LockTableTest(Base):
         p1, p2, gauge = self.base()
         code, out = self.verdict(p1, p2, gauge)
         self.assertEqual(code, 0, out)
+        label = re.search(r"(?m)^VERDICT=(\S+)", out)[1]
+        self.assertIn(label, ["ĐẠT", "KHÔNG_ĐẠT", "CHƯA_ĐỦ_DỮ_LIỆU"])
         self.assertRegex(out, "(?m)^" + re.escape(
-            f"VERDICT=CHỈ_DỮ_LIỆU concluded=- data_only={','.join(P.ROWS)} "
+            f"VERDICT={label} concluded=gpu_chart_10k data_only={','.join(P.ROWS[1:])} "
             f"adapter={K.enc('FAKE NVIDIA GeForce RTX 5060 (du lieu gia)')} identity=renderer_name "
-            f"backend=unverified burst_identity=none") + PROVENANCE + "$")
-        for row in P.ROWS:
+            f"backend=unverified wgpu_backend=- burst_identity=none") + PROVENANCE + "$")
+        self.assertIn(f"RTX_VERDICT row=gpu_chart_10k label={label} p1={label} p2={label}\n", out)
+        for row in P.ROWS[1:]:
             self.assertIn(f"RTX_VERDICT row={row} label=CHƯA_ĐĂNG_KÝ p1=ĐỦ_3_VÒNG p2=ĐỦ_3_VÒNG\n", out)
-        self.assertNotIn("ĐẠT", out)
 
     def test_mutations(self):
         p1, p2, gauge = (lines_of(x) for x in self.base())
@@ -701,8 +703,8 @@ class LockTableTest(Base):
                     self.assertRegex(out, rf"PATH_DETERMINISTIC_DIFF .*\[{re.escape(code)}\]")
                 else:
                     self.assertEqual(out_code, 0, out)
-                    self.assertIn("RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 label=CHƯA_ĐĂNG_KÝ used=2/5 n=400 ", out)
-                    self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ data=THIẾU_VÒNG", out)
+                    self.assertIn("RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 label=CHƯA_ĐỦ_DỮ_LIỆU used=2/5 n=400 ", out)
+                    self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐỦ_DỮ_LIỆU data=THIẾU_VÒNG", out)
 
     def test_same_file_twice_is_not_two_runs(self):
         p1, _, gauge = self.base()
@@ -718,7 +720,7 @@ class LockTableTest(Base):
         code, out = parse_main("--verdict", a, b, "--gauge", g)
         swapped_code, swapped = parse_main("--verdict", b, a, "--gauge", g)
         self.assertEqual((code, swapped_code), (1, 1), swapped)
-        self.assertIn("RTX_VERDICT row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ p1=THIẾU_VÒNG p2=ĐỦ_3_VÒNG", swapped)
+        self.assertRegex(swapped, r"RTX_VERDICT row=gpu_chart_10k label=CHƯA_ĐỦ_DỮ_LIỆU p1=CHƯA_ĐỦ_DỮ_LIỆU p2=\S+")
         self.assertEqual(out, swapped)
 
     def test_det_diff_makes_the_registered_row_insufficient(self):
@@ -727,9 +729,22 @@ class LockTableTest(Base):
         code, out = self.verdict(join(a), join(p2), join(gauge), tag="det")
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r"RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 .* det=1\n")
-        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ data=THIẾU_VÒNG", out)
-        self.assertIn("RTX_VERDICT row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ p1=THIẾU_VÒNG p2=ĐỦ_3_VÒNG", out)
-        self.assertIn("VERDICT=CHỈ_DỮ_LIỆU ", out)
+        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐỦ_DỮ_LIỆU data=THIẾU_VÒNG", out)
+        self.assertRegex(out, r"RTX_VERDICT row=gpu_chart_10k label=CHƯA_ĐỦ_DỮ_LIỆU p1=CHƯA_ĐỦ_DỮ_LIỆU p2=\S+")
+        self.assertIn("VERDICT=CHƯA_ĐỦ_DỮ_LIỆU ", out)
+
+    def test_wgpu_backend_is_recorded_and_must_match_between_runs(self):
+        p1, p2, gauge = (lines_of(x) for x in self.base())
+        a, b = m_meta(list(p1), wgpu_backend="vulkan"), m_meta(list(p2), wgpu_backend="vulkan")
+        code, out = self.verdict(join(a), join(b), join(gauge), tag="be")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"(?m)^VERDICT=.* backend=unverified wgpu_backend=vulkan burst_identity=none ")
+        code, out = self.verdict(join(a), join(m_meta(list(p2), wgpu_backend="dx12")), join(gauge), tag="be2")
+        self.expect_error(code, out, "meta.pair")
+
+    def test_driver_records_the_requested_wgpu_backend(self):
+        _, data, _ = fake_log("backend-P1", "measure", "--run", "P1", env={"WGPU_BACKEND": "vulkan"})
+        self.assertEqual(get_field(lines_of(data)[0], "wgpu_backend"), "vulkan")
 
 
 class SpecialRuleTest(Base):
@@ -742,7 +757,7 @@ class SpecialRuleTest(Base):
         self.assertEqual(code, 7, out)
         self.assertNotIn("VERDICT=", out)
         self.assertNotRegex(out, r"(?m)^RTX_")
-        self.assertIn("FAKE RTX_ROW run: P1 row: gpu_chart_10k label: CHƯA_ĐĂNG_KÝ data: ĐỦ_3_VÒNG", out)
+        self.assertRegex(out, r"FAKE RTX_ROW run: P1 row: gpu_chart_10k label: \S+ data: ĐỦ_3_VÒNG")
         self.assertIn("EVIDENCE: fake", out)
 
     def test_fake_two_run_verdict(self):
@@ -753,7 +768,7 @@ class SpecialRuleTest(Base):
         code, out = parse_main("--verdict", write("f1.log", p1), write("f2.log", p2), "--gauge", write("fg.log", g),
                                "--allow-fake")
         self.assertEqual(code, 7, out)
-        self.assertIn("FAKE VERDICT: CHỈ_DỮ_LIỆU concluded: - data_only: gpu_chart_10k,", out)
+        self.assertRegex(out, r"FAKE VERDICT: \S+ concluded: gpu_chart_10k data_only: gpu_chart_10k_msaa,")
         self.assertNotIn("VERDICT=", out)
 
     def test_linux_parser_pin(self):
@@ -1044,8 +1059,8 @@ class IdentityTest(Base):
         p1, p2, gauge = self.base()
         code, out = self.verdict(p1, p2, gauge, tag="same-name")
         self.assertEqual(code, 0, out)
-        self.assertRegex(out, r"(?m)^VERDICT=CHỈ_DỮ_LIỆU .* identity=renderer_name backend=unverified "
-                              r"burst_identity=none" + PROVENANCE + "$")
+        self.assertRegex(out, r"(?m)^VERDICT=\S+ concluded=gpu_chart_10k .* identity=renderer_name backend=unverified "
+                              r"wgpu_backend=- burst_identity=none" + PROVENANCE + "$")
         self.assertIn("backend không xác minh", out)
         self.assertIn("phần burst không có bằng chứng định danh", out)
         self.assertNotRegex(out, r"(?i)\b(vulkan|dx12|metal)\b")
@@ -1186,27 +1201,27 @@ def data_line(out, run, row, key):
 
 
 class DataOnlyTest(Base):
-    """Mục 4 của Codex pathb9rtx-r1 (quyết định của PM): parser không tự đặt tiêu chí. Hàng GPU (7.1: "chưa đo ở b9",
-    không tiêu chí đăng ký) chỉ có số liệu nhãn CHƯA_ĐĂNG_KÝ: không ĐẠT, không KHÔNG ĐẠT, kể cả khi số rất lớn hay rất
-    nhỏ so với 0,5 ms của bảng mục 7; Δ so `blank` chỉ là số, không dùng làm cận."""
+    """Mục 4 của Codex pathb9rtx-r1 (quyết định của PM): parser không tự đặt tiêu chí. Chỉ khoá `Off:H3` của
+    `gpu_chart_10k` có kết luận (tiêu chí đăng ký ở 7.1); mọi khoá khác chỉ là số liệu nhãn CHƯA_ĐĂNG_KÝ, kể cả khi số
+    rất lớn hay rất nhỏ so với 0,5 ms; Δ so `blank` chỉ là số, không dùng làm cận."""
 
-    def test_slow_chart_is_data_not_a_fail(self):
+    def test_slow_chart_fails_the_registered_row(self):
         code, out = self.verdict(*self.base("slow", 900_000), tag="slow")
         self.assertEqual(code, 0, out)
-        self.assertNotIn("ĐẠT", out)
-        self.assertIn("VERDICT=CHỈ_DỮ_LIỆU concluded=- ", out)
+        self.assertRegex(out, r"(?m)^VERDICT=KHÔNG_ĐẠT concluded=gpu_chart_10k ")
         d = data_line(out, "P1", "gpu_chart_10k", "Off:H3")
-        self.assertEqual((d["label"], d["used"], d["n"], d["det"]), ("CHƯA_ĐĂNG_KÝ", "5/5", "1000", "0"))
+        self.assertEqual((d["label"], d["used"], d["n"], d["det"]), ("KHÔNG_ĐẠT", "5/5", "1000", "0"))
         for k in ("p50", "p95", "p99", "round_median"):
             self.assertTrue(870_000 <= float(d[k]) <= 930_000, (k, d))
         self.assertLessEqual(float(d["p50"]), float(d["p95"]))
         self.assertLessEqual(float(d["p95"]), float(d["p99"]))
 
-    def test_fast_chart_is_data_not_a_pass(self):
+    def test_fast_chart_passes_and_the_delta_stays_data(self):
         code, out = self.verdict(*self.base(), tag="fast")
         self.assertEqual(code, 0, out)
-        self.assertNotIn("ĐẠT", out)
+        self.assertRegex(out, r"(?m)^VERDICT=ĐẠT concluded=gpu_chart_10k ")
         d = data_line(out, "P2", "gpu_chart_10k", "Off:H3-blank")
+        self.assertEqual(d["label"], "CHƯA_ĐĂNG_KÝ")
         # Δ: số theo vòng, không có phân vị gộp (hai cảnh ở các khung riêng).
         self.assertEqual((d["used"], d["n"], d["p50"], d["p95"], d["p99"]), ("5/5", "5", "-", "-", "-"))
         self.assertTrue(80_000 <= float(d["round_median"]) <= 100_000, d)
@@ -1214,7 +1229,10 @@ class DataOnlyTest(Base):
     def test_every_key_is_listed(self):
         code, out = parse_main("--run", write("keys.log", self.base()[0]))
         self.assertEqual(code, 0, out)
-        keys = re.findall(r"(?m)^RTX_DATA run=P1 row=(\S+) key=(\S+) label=CHƯA_ĐĂNG_KÝ ", out)
+        labelled = re.findall(r"(?m)^RTX_DATA run=P1 row=(\S+) key=(\S+) label=(\S+) ", out)
+        keys = [(row, k) for row, k, _ in labelled]
+        concluded = [(row, k) for row, k, label in labelled if label != "CHƯA_ĐĂNG_KÝ"]
+        self.assertEqual(concluded, [("gpu_chart_10k", "Off:H3")])
         want = [(row, f"{m}:{s}{'-blank' if d else ''}") for row, ks in P.GPU_KEYS.items() for m, s, d in ks]
         want += [("cpu_path_modes", f"{m}:{k}") for m in K.MODES for k in P.CPU_KEYS]
         self.assertEqual(keys, want)
@@ -1223,19 +1241,19 @@ class DataOnlyTest(Base):
         data = realify(fake_log("loaded-P1", "measure", "--run", "P1", "--fake-load", "1.5")[1])
         code, out = parse_main("--run", write("loaded.log", data))
         self.assertEqual(code, 0, out)
-        self.assertIn("RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 label=CHƯA_ĐĂNG_KÝ used=0/5 n=0 p50=- p95=- p99=- "
+        self.assertIn("RTX_DATA run=P1 row=gpu_chart_10k key=Off:H3 label=CHƯA_ĐỦ_DỮ_LIỆU used=0/5 n=0 p50=- p95=- p99=- "
                       "round_median=- round_min=- round_max=- det=0", out)
-        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐĂNG_KÝ data=THIẾU_VÒNG", out)
+        self.assertIn("RTX_ROW run=P1 row=gpu_chart_10k label=CHƯA_ĐỦ_DỮ_LIỆU data=THIẾU_VÒNG", out)
         self.assertIn("RTX_ROW run=P1 row=cpu_path_modes label=CHƯA_ĐĂNG_KÝ data=THIẾU_VÒNG", out)
 
-    def test_no_acceptance_rule_in_the_parser(self):
-        # Không còn ngưỡng 0,5 ms, quy tắc khoá hay gộp ĐẠT/KHÔNG ĐẠT trong mã của parser.
+    def test_only_the_registered_acceptance_rule_is_in_the_parser(self):
+        # Chỉ có ngưỡng đã đăng ký (0,5 ms của `gpu_chart_10k`); không mượn quy tắc khoá hay gộp của kit Linux.
         with open(os.path.join(HERE, "parse.py"), encoding="utf-8") as f:
             src = f.read()
         for word in ("key_status(", "combine(", "GPU_LIMIT", "MISS_LIMIT", "L.PASS", "L.FAIL", "L.INSUFFICIENT"):
             self.assertNotIn(word, src)
-        self.assertNotRegex(src, r"(?<![0-9_])500_?000(?![0-9_])")
-        self.assertEqual(P.CONCLUDED_ROWS, [])
+        self.assertEqual(re.findall(r"(?<![0-9_])500_?000(?![0-9_])", src), ["500_000"])
+        self.assertEqual((P.CONCLUDED_ROWS, P.CHART_LIMIT_NS), (["gpu_chart_10k"], 500_000))
 
 
 class FieldSweepTest(Base):
