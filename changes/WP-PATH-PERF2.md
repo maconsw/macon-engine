@@ -1578,7 +1578,7 @@ GPU/CPU." Chỗ áp trong kế hoạch: trạng thái (đầu tệp), bảng ph�
     - **Cảnh, ghim ở đây, trước f0** (55 cảnh, mỗi cảnh một lần; `Msaa::Off`, scale 1x, khung 1 của một
       `OffscreenRenderer` mới): ba ô paint `path_*` #9–#11; hai ca "gradient sát ngân sách" và "bóng sát ngân sách" của
       6.2 (list, không phải mức ngân sách của 6.2); 50 ca đầu theo `index` tăng dần của bộ sinh b7
-      (`offscreen/path_tests/random/generator.rs`, `generate`, `SEED` = `0x5eed_b007_0064_2000`, scale 1x) có ít nhất một
+      (`offscreen/path_tests/random/generator.rs`, `generate`; `SEED` = `0x5eed_b007_0064_2000` ở `offscreen/path_tests/random.rs:63`; scale 1x) có ít nhất một
       lớp với `paint` là gradient (bộ sinh này không sinh bóng). Kit in danh sách `index` ở commit đăng ký f0.
     - **Mức ngân sách, ghim ở đây, trước f0**: `H + ⌊k·D/127⌋`, `k` = 0..127, bỏ mức trùng. `H` = phần giữ, `D` = byte
       instance để `main` vẽ đủ cảnh (gồm hiệu ứng), cả hai đọc ở cây B, tất định; cùng giá trị ngân sách ở hai cây. Kit ghi `H`, `D`,
