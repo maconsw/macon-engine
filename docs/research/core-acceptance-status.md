@@ -24,7 +24,7 @@ Windows 11, RTX 5060, engine `4d8ff350`, sdk `deed8ed`, bản build release. **C
 | Khung cửa sổ tự vẽ: không chớp trắng lúc mở; kéo, nhấp đúp, menu chuột phải; đổi cỡ bằng mép và góc; ba nút; Alt+Space > Close | `custom_frame` | ĐẠT | |
 | Tỷ lệ màn hình 100, 125, 150, 200 % (từng mức); khoá máy rồi mở lại | `msaa_window x4` | ĐẠT | Mức tỷ lệ theo người kiểm trả lời, log không ghi hệ số |
 | Tiêu đề tiếng Việt, nền tự đổi màu | `runtime_window` | ĐẠT | |
-| Bốn hình con trỏ; phím và cuộn; Esc | `input` | ĐẠT | |
+| Bốn hình con trỏ; phím và cuộn; Esc | `input` | ĐẠT (theo lời người kiểm) | Log không có sự kiện phím hay cuộn và cửa sổ đóng bằng `CloseRequested`, không phải Esc: phần phím, cuộn, Esc cần làm lại để có bằng chứng |
 | Telex của Windows (gạch chân tại ô, đang soạn mà đổi ô); copy, cắt, dán; dán từ Notepad; hỏi trước khi đóng | `form` (macon-ui) | ĐẠT | |
 | Phím L in `Ready`; thu nhỏ không làm mất `Ready` | `texture_window` | ĐẠT | Log chỉ có một lần bấm L, nên bước "bấm L rồi thu nhỏ ngay" không có bằng chứng trong log |
 | Thu nhỏ trong lúc soak thì in `FAIL` và thoát | `soak_window` | BỎ QUA | Log kết thúc bằng `FAIL: dừng trước khi đủ thời lượng` (thoát trước 60 s), không phải dòng báo thu nhỏ; không dùng làm bằng chứng |
