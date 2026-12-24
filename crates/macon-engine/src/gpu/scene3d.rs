@@ -5,6 +5,7 @@
 //! - Ma trận vật nhân với ma trận camera bằng `f64` ở CPU, tích đổi sang `f32` (QĐ-9).
 //! - Dữ liệu từng vật là bản ghi [`RECORD_FLOATS`] số thực trong một buffer đỉnh bước theo instance, mỗi lần vẽ gắn một
 //!   đoạn của buffer: không cần bind group, không cần `first_instance`.
+//! - `SceneCell::fit` chọn số mẫu theo ngân sách trước `SceneCell::plan`: thiếu chỗ thì về 1 mẫu, vẫn thiếu thì bỏ ô (QĐ-6).
 //! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::plan` từ chối cả ô, trước khi cấp hay khai target nào.
 //! - Vật có ma trận không dùng được, hay lưới không vẽ được, bị bỏ và đếm; phần còn lại vẫn vẽ (QĐ-7).
 //!
@@ -13,6 +14,7 @@
 use glam::{DMat3, DMat4, Mat4};
 
 use crate::graphics::scene3d::{Camera, Light, VERTEX_BYTES, usable_model};
+use crate::resource::{Accounting, BYTES_PER_QUAD};
 
 use super::clip::PixelRect;
 use super::meshes::{MeshHandle, MeshStore};
@@ -20,8 +22,9 @@ use super::pipeline::{PerSamples, multisample, pipeline_layout};
 use super::plan::{
     DeclareError, FramePlan, LayerIndex, Load, PassDesc, PassGroup, PassWork, Store, TargetRef,
 };
+use super::samples::{SampleChoice, room_for};
 use super::targets::TargetPool;
-use super::targets::book::{FramePins, TargetDesc, TargetKind};
+use super::targets::book::{FramePins, PoolBook, Quota, TargetDesc, TargetKind};
 
 #[cfg(test)]
 mod tests;
@@ -64,7 +67,53 @@ pub(super) struct SceneFrame<'a> {
     pub(super) meshes: &'a MeshStore,
 }
 
+/// Chỗ mà [`SceneCell::fit`] tìm được cho một ô.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CellFit {
+    /// Số mẫu để vẽ ô; ít hơn số ô xin nghĩa là đã hạ (đếm `effects_degraded`).
+    pub(super) samples: u32,
+    /// Thứ phải thả TRƯỚC [`SceneCell::plan`]; không bao giờ là `SampleChoice::Single`.
+    pub(super) room: SampleChoice,
+}
+
 impl SceneCell {
+    /// Target của ô khi vẽ `samples` mẫu: ảnh kết quả, depth, attachment nhiều mẫu nếu có.
+    fn targets(&self, samples: u32) -> (TargetDesc, TargetDesc, Option<TargetDesc>) {
+        let size = self.result.size;
+        let attachment = (samples > 1).then(|| TargetDesc::msaa(size, self.result.format));
+        (self.result, TargetDesc::depth(size, samples), attachment)
+    }
+
+    /// Chọn số mẫu cho ô theo ngân sách (QĐ-6): số mẫu ô xin, không vừa thì 1 mẫu, vẫn không vừa thì `None` (bỏ ô). Ở mỗi
+    /// số mẫu, thử giữ mọi thứ, thả ô rảnh, rồi thả cả `R`, như phép chọn số mẫu của khung 2D. Chỉ đọc.
+    ///
+    /// Nhu cầu gồm target của ô, buffer bản ghi và một instance để lớp cha ghép ảnh. `outside`, `live`: như
+    /// [`super::samples::choose_samples`]; `live` phải gồm bản ghi của các ô 3D đã nhận trước trong khung. Người gọi thả theo
+    /// [`CellFit::room`], đặt `samples`, rồi gọi [`SceneCell::plan`] trước khi xét ô kế tiếp.
+    pub(super) fn fit<Q: Quota>(
+        &self,
+        acct: &Accounting,
+        book: &PoolBook<Q>,
+        pins: &FramePins,
+        outside: u64,
+        live: u64,
+    ) -> Option<CellFit> {
+        let live = live
+            .checked_add(self.record_bytes()?)?
+            .checked_add(BYTES_PER_QUAD as u64)?;
+        [self.samples, 1].into_iter().find_map(|samples| {
+            let (result, depth, attachment) = self.targets(samples);
+            let targets: Vec<_> = [result, depth].into_iter().chain(attachment).collect();
+            let room = room_for(acct, book, pins, outside, live, &targets)?;
+            Some(CellFit { samples, room })
+        })
+    }
+
+    /// Byte buffer bản ghi của cảnh; `None`: tràn `u64`.
+    fn record_bytes(&self) -> Option<u64> {
+        (self.objects as u64).checked_mul(RECORD_BYTES)
+    }
+
     /// Cấp target cho ô, khai chúng và thêm pass vào `plan`; trả ảnh kết quả để lớp cha đưa vào `reads`. Lỗi thì `plan` có
     /// thể đã thêm khai báo thừa (K10): người gọi phải bỏ kế hoạch đó.
     pub(super) fn plan(
@@ -74,11 +123,10 @@ impl SceneCell {
         pool: &mut TargetPool,
         pins: &mut FramePins,
     ) -> Result<TargetRef, SceneTargetError> {
-        let records = (self.objects as u64).checked_mul(RECORD_BYTES);
+        let records = self.record_bytes();
         if records.is_none_or(|bytes| bytes > device.limits().max_buffer_size) {
             return Err(SceneTargetError::TooManyObjects);
         }
-        let size = self.result.size;
         let mut target = |desc, kind| -> Result<TargetRef, SceneTargetError> {
             let slot = pool
                 .acquire(device, desc, kind, pins)
@@ -88,14 +136,12 @@ impl SceneCell {
                 .map_err(SceneTargetError::Declare)?;
             Ok(TargetRef::Transient(id))
         };
-        let result = target(self.result, TargetKind::Viewport)?;
-        let depth = target(TargetDesc::depth(size, self.samples), TargetKind::Depth)?;
-        let attachment = if self.samples > 1 {
-            let desc = TargetDesc::msaa(size, self.result.format);
-            Some(target(desc, TargetKind::MsaaAttachment)?)
-        } else {
-            None
-        };
+        let (result, depth, attachment) = self.targets(self.samples);
+        let result = target(result, TargetKind::Viewport)?;
+        let depth = target(depth, TargetKind::Depth)?;
+        let attachment = attachment
+            .map(|desc| target(desc, TargetKind::MsaaAttachment))
+            .transpose()?;
         plan.push(PassDesc {
             target: attachment.unwrap_or(result),
             load: Load::Clear(self.clear),
@@ -106,7 +152,7 @@ impl SceneCell {
             },
             resolve_to: attachment.map(|_| result),
             depth: Some(depth),
-            region: PixelRect::full(size),
+            region: PixelRect::full(self.result.size),
             reads: Vec::new(),
             work: PassWork::Draw(self.layer),
             group: PassGroup::Viewport,

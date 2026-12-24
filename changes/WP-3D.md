@@ -39,7 +39,8 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 
 - Trần 2²² đỉnh và tam giác: tạo và vẽ được trên lavapipe (mục 7); chưa đo thời gian, chưa thử GPU thật.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
-- Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9).
+- Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
+  của việc 4 đã viết trước, không cần chữ ký (mục 10).
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -197,7 +198,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 | # | Câu hỏi | Quyết |
 |---|---|---|
-| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có |
+| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có, nguyên văn (soát độc lập lần hai, 2026-12-24), kèm ba làm rõ hợp đồng: `diffuse`/`ambient` âm hoặc không hữu hạn tính là 0; `scenes_skipped` không cộng `over_budget`; tài liệu `effects_degraded` nêu cả ô 3D |
 | S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
 | S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
 | S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận (review Opus). Sửa ADR 0020 QĐ-9 đi ở PR riêng, chờ chủ dự án duyệt. Ca 1 mẫu giữ 1/255 |
@@ -214,3 +215,21 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 4. Hạ về 1 mẫu rồi bỏ ô khi thiếu chỗ (QĐ-6), bộ đếm (QĐ-7), damage nguyên khối (QĐ-8), profiler. Buffer bản ghi (144 byte × số vật)
    vượt `max_buffer_size` của device thì `SceneCell::plan` đã trả `TooManyObjects`; bước này bỏ ô và đếm `scenes_skipped` (S6).
 5. Điều kiện chặn merge của QĐ-8: khung không có 3D giữ nguyên kế hoạch và golden.
+
+## 10. Hạ mẫu và bỏ ô khi thiếu chỗ (bước 8, một phần việc 4)
+
+`SceneCell::fit` ở `gpu/scene3d.rs`, chỉ biên dịch trong test, không có API công khai mới. Hàm chỉ đọc: trả số mẫu và thứ phải thả trước, hoặc `None` là bỏ ô.
+
+- Thang: số mẫu ô xin, rồi 1 mẫu. Ở mỗi số mẫu: giữ mọi thứ, thả ô rảnh của pool, thả cả `R`. Phép so dùng chung với phép chọn số mẫu
+  của khung 2D (`samples::room_for`, tách từ `choose_samples`, hành vi 2D không đổi).
+- Hệ quả của thang: `R` bị thả trước khi ô 3D hạ mẫu, giống attachment của khung 2D. Khớp ADR 0015 QĐ-4 (thả `R` ở bước 3, trước hạ mẫu ở
+  bước 5). **Đã nhận** (2026-12-24, review độc lập theo ủy quyền của chủ dự án).
+- Điều kiện khi nối: gọi `fit` trước `choose_path` và trước khi pin `R`; khung có `scene_reads` thì tính `R` là phần đang giữ, không
+  được thả (`fit` chưa có tham số này).
+- Nhu cầu gồm target (36 hoặc 8 byte mỗi pixel), bản ghi 144 byte mỗi vật và một instance 64 byte để ghép ảnh. Thiếu CPU thì bỏ ô ngay.
+- `fit` và `plan` lấy danh sách target từ cùng một hàm, nên số byte xin và số byte cấp không lệch nhau.
+
+Kiểm bằng ba test, đỏ trên bản `fit` rỗng: mô hình `u128` quanh mọi ngưỡng của thang; tràn số; trần đúng bằng nhu cầu so với byte pool cấp thật.
+
+Còn lại của việc 4, làm khi nối vào `encode_plan` (việc 3, chờ đường vẽ lớp ở PR #379): thả theo `CellFit::room`; đếm `effects_degraded` và
+`scenes_skipped` (trường sau là API công khai, chờ duyệt); thả `R` trước khi bỏ ô nếu `R` góp vào phần thiếu; bỏ ô khi `TooManyObjects`; damage; profiler.
