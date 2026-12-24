@@ -138,7 +138,7 @@ impl SubmitMarks {
     }
 
     /// Lần ghi `incoming` byte có đưa byte chờ vượt trần không. Không còn gì chờ ⇒ không, dù `incoming` lớn hơn trần.
-    fn over_cap(&self, incoming: u64) -> bool {
+    pub(super) fn over_cap(&self, incoming: u64) -> bool {
         self.upload_total > 0
             && self.upload_total.saturating_add(incoming) > MAX_PENDING_UPLOAD_BYTES
     }
@@ -166,7 +166,7 @@ impl SubmitMarks {
     }
 
     /// GPU đã xong mọi submit tới `mark`.
-    fn finish(&mut self, mark: u64, ledger: &mut ResourceLedger) {
+    pub(super) fn finish(&mut self, mark: u64, ledger: &mut ResourceLedger) {
         self.finish_uploads(mark);
         let epoch = ledger.epoch();
         ledger.complete_up_to(epoch, mark);
@@ -857,7 +857,7 @@ impl Observed {
     }
 }
 
-fn lost(message: &str) -> Error {
+pub(super) fn lost(message: &str) -> Error {
     Error::DeviceLost(message.to_owned())
 }
 
@@ -998,7 +998,7 @@ fn upload_bytes((width, height): (u32, u32)) -> u64 {
 /// Trước một lần ghi `incoming` byte: nếu nó đưa byte upload chờ vượt trần ([`SubmitMarks::over_cap`]), submit rồi chờ GPU
 /// xong (có hạn, [`wait_idle`]) để wgpu trả staging, và trả `true`: người gọi cấp mốc cho submit đó. Ngược lại không làm
 /// gì, `false`. Chờ không xong ⇒ lỗi của [`wait_idle`], không đổi gì.
-fn make_room_for_upload(
+pub(super) fn make_room_for_upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     health: &GpuHealth,
@@ -1015,7 +1015,7 @@ fn make_room_for_upload(
 /// `Device::poll` mà mất device là lỗi, không phải panic (issue #250). Khi driver báo mất device ngay trong lời gọi này
 /// (Vulkan đọc hay chờ fence), wgpu 31 gọi callback mất device rồi **panic** thay vì trả `Err` (`handle_error_fatal` trong
 /// `Device::poll`). Panic khi device còn sống thì ném tiếp. Ứng dụng build `panic = "abort"` vẫn sập ở đó, và panic hook vẫn chạy.
-fn poll_checked(
+pub(super) fn poll_checked(
     device: &wgpu::Device,
     health: &GpuHealth,
     how: wgpu::PollType,
@@ -1041,7 +1041,11 @@ const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// Submit rồi đợi GPU xong mọi việc đã gửi (kể cả bản chép đang chờ của `write_texture`), tối đa
 /// [`GPU_WAIT_LIMIT`]. Không xong ⇒ [`wait_error`].
-fn wait_idle(device: &wgpu::Device, queue: &wgpu::Queue, health: &GpuHealth) -> Result<(), Error> {
+pub(super) fn wait_idle(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    health: &GpuHealth,
+) -> Result<(), Error> {
     queue.submit([]);
     let how = wgpu::PollType::Wait {
         submission_index: None,

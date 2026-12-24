@@ -138,7 +138,7 @@ fn next_ledger_id() -> u64 {
 pub(crate) struct LedgerId(u64);
 
 /// Số loại tài nguyên.
-pub(crate) const KIND_COUNT: usize = 8;
+pub(crate) const KIND_COUNT: usize = 9;
 
 /// Loại tài nguyên GPU của bộ vẽ (ADR 0015 QĐ-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +159,8 @@ pub(crate) enum ResourceKind {
     Readback,
     /// Atlas glyph, atlas màu.
     Atlas,
+    /// Lưới 3D của ứng dụng (ADR 0020 QĐ-6): như `AppTexture`.
+    AppMesh,
 }
 
 /// Bước của thang từ chối, hoặc đường đuổi khác, đã đuổi một mục.
@@ -187,6 +189,7 @@ impl ResourceKind {
         Self::MsaaAttachment,
         Self::Readback,
         Self::Atlas,
+        Self::AppMesh,
     ];
 
     /// Chỉ số cố định của loại trong mảng theo loại.
@@ -200,6 +203,7 @@ impl ResourceKind {
             Self::MsaaAttachment => 5,
             Self::Readback => 6,
             Self::Atlas => 7,
+            Self::AppMesh => 8,
         }
     }
 
@@ -212,7 +216,7 @@ impl ResourceKind {
             }
             Self::LayerCache => Some(EvictionStep::LayerCache),
             Self::SceneTarget => Some(EvictionStep::Scene),
-            Self::AppTexture | Self::Readback | Self::Atlas => None,
+            Self::AppTexture | Self::Readback | Self::Atlas | Self::AppMesh => None,
         }
     }
 }
