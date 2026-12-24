@@ -1038,7 +1038,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
 | **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
 | **b9** | QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
-| **b10** | `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
+| **b10** | **Phần thuần xong** (mục 10); phần nối chờ b9. `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
 | **b12** | Kit đột biến `changes/WP-LAYER-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED, mỗi đột biến có oracle đã khai | M |
 | **b13** | Commit 1: quy tắc đo và bộ đo `changes/WP-LAYER-perf/` (parser có bảng khoá, ràng buộc chéo, mô hình tham chiếu ngẫu nhiên, 7.3), chế độ `layers` của `examples/frame_report.rs`, **đăng ký trước** khi đo. Commit 2+: đo trên home1, kết quả vào mục 10. ĐO-OOM và ms RTX chạy qua `gpu-run` khi chủ dự án xếp lịch | test của parser | Mục 7 | M |
@@ -1620,6 +1620,7 @@ b0**; khi b0 có số: đặt `EPS_Q`, chạy lại thủ tục cuối 6.1. (3) 
 5.036 B (thư mục 89.036 B, dưới trần 102.400 B), PM đã duyệt ảnh; PNG lưu alpha thẳng (6.2), b4 so theo quy ước đó.
 
 - 2026-12-20: b3 (nhánh `feat/wp-layer-b3`), ghi chú thực thi bên dưới.
+- 2026-12-24: phần thuần của b10 (nhánh `feat/layer-pure-steps`, làm trước PR #379), ghi chú thực thi ở cuối mục này.
 
 **Ghi chú thực thi b3 (thực thi, không đổi phạm vi; mọi mục mới `pub(crate)`, không vẽ lớp).**
 Cây: `frame_plan` dựng dãy nút hậu tố `TreeNode` (`gpu/plan.rs`; loại `Viewport | Layer`, số con trực tiếp) và gọi
@@ -1647,6 +1648,28 @@ lớn, bản release chưa đo. Mỗi `E` = 600 × 450 px, đỉnh 20 target anh
 `plan_tree_matches_model` (10.000 cây): 19.481 lớp, trong đó 3.816 có target, 2.013 phẳng, 12.167 cull, 1.485 fallback,
 314 dựng lại; 6.014 viewport; tối đa 11 target, đỉnh lớn nhất 222.392 B. `layer_decision_table_exhaustive`: 9.216 tổ hợp,
 2.448 hợp lệ, phân bố từng dòng như A.7, cộng 100.000 ca hình học ngẫu nhiên.
+
+**Ghi chú thực thi b10, phần thuần (2026-12-24).** `gpu/effect_budget.rs` có đủ bảng trạng thái, quy tắc nhãn và lịch thử của
+ADR 0019 8.2; chưa khung nào gọi. Máy có lịch riêng (3.11) nên phần này không cần b9.
+
+| Phần của X18 | Trạng thái |
+|---|---|
+| (1), (2), (3), T1–T9 | Xong trên máy trạng thái |
+| (4) | Xong, trừ vế "từ chối của sổ, `held_over_budget`": người gọi không báo chúng, kiểm khi nối |
+| (6) | Xong phần kết quả trễ một và hai khung; bộ giả `FrameCheck` chờ E-W1b |
+| (8) | Xong: 6.000 chuỗi × 80 bước so với cài đặt thứ hai, đủ mọi dòng của bảng |
+| (9) | Xong 21 đột biến (`changes/WP-LAYER-b10/mut.py`). Còn "thu hồi ngay lúc hạ" và "lấy `U` từ sổ lúc kết quả tới": nằm ở phần nối |
+| (5), (7) | Chưa làm: cần pool và khung offscreen thật |
+
+**Còn lại của b10** (sau b9): bước 0 của 3.8, `U_k` từ bản ghi khung, kết quả scope, hạn đánh thức, bộ đếm công khai.
+
+Ba điểm cần xem khi nối:
+
+- **Validation lặp lại ở khung thử.** ADR giữ nguyên `n`, nên máy hẹn thử lại mỗi 0,5 s không giới hạn số lần. Lịch R-L (E3)
+  thì tính validation là một lượt. Mã theo chữ ADR; nếu hạn này tự đánh thức vòng lặp thì cần chốt lại quy tắc.
+- **OOM ở khung thử có `U = 0`.** ADR không nói rõ. Mã tính là lần thử thất bại, để lần thử không mở mãi.
+- **Trần độ dài của `S`.** ADR suy ra trần từ "mỗi lần nhân ít nhất `α`". Điều đó không đúng khi sàn `P_sạch` giảm dần giữa
+  các lần OOM (vd. `B_eff` 100, 99, 98…). `S` khi đó dài hơn trần, mỗi OOM thật thêm một mục 16 B. Mã không chặn.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
