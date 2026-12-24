@@ -283,3 +283,110 @@ fn an_enormous_clip_keeps_its_content() {
     }
     assert_no_failures(&failures);
 }
+
+/// Phần của pixel thứ `i` (đoạn `[i, i + 1]`) mà đoạn `[from, from + length]` phủ.
+fn overlap(i: u32, from: f32, length: f32) -> f32 {
+    let (lo, hi) = (i as f32, i as f32 + 1.0);
+    ((from + length).min(hi) - from.max(lo)).max(0.0)
+}
+
+/// Mã sRGB 8 bit của giá trị tuyến tính `l`.
+fn srgb_code(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let c = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (c * 255.0).round() as u8
+}
+
+/// #263: hình có cạnh dưới 1 px phủ mỗi pixel đúng bằng diện tích của nó trong pixel đó, không phải khoảng một nửa.
+/// Hình đen, viền đỏ, nền trắng: kênh đỏ còn lại là `1 − (phủ hình − phủ viền)`, hai kênh kia là `1 − phủ hình`.
+#[test]
+fn thin_rects_cover_their_exact_area() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut failures = Vec::new();
+    for scale in [1.0, 2.0] {
+        for thin in [0.01, 0.1, 0.5, 0.9] {
+            // Giữa pixel, sát ranh pixel, vắt qua ranh pixel.
+            for start in [20.5 - thin * 0.5, 20.0, 20.75] {
+                // Đứng, ngang (đầu nằm giữa pixel), và nhỏ ở cả hai chiều.
+                for (x, y, w, h) in [
+                    (start, 30.25, thin, 40.5),
+                    (30.25, start, 40.5, thin),
+                    (start, start, thin, thin),
+                ] {
+                    for border in [0.0, thin * 0.25] {
+                        let area = rect(x / scale, y / scale, w / scale, h / scale);
+                        let mut solid = RectPrimitive::new(area, Color::BLACK);
+                        if border > 0.0 {
+                            solid = solid.bordered(border / scale, RED);
+                        }
+                        let gradient = solid.clone().with_paint(black_gradient());
+                        for (label, shape) in [("đặc", solid), ("gradient", gradient)] {
+                            let image = draw(&mut r, &one(shape), scale);
+                            let wrong = wrong_pixels(&image, |px, py, p| {
+                                let outer = overlap(px, x, w) * overlap(py, y, h);
+                                let inner = overlap(px, x + border, w - 2.0 * border)
+                                    * overlap(py, y + border, h - 2.0 * border);
+                                let red = srgb_code(1.0 - inner);
+                                let other = srgb_code(1.0 - outer);
+                                let want = [red, other, other, 255];
+                                p.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1)
+                            });
+                            if let Some((n, first)) = wrong {
+                                failures.push(format!(
+                                    "{label} {w} x {h} px tại ({x}, {y}), viền {border}, scale {scale}: {n} pixel sai, đầu tiên {first:?}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}
+
+/// #263: bóng của hình gần như không có bề rộng (1/4096 px, trên tâm pixel) trông như bóng của hình rỗng: bóng ngoài không
+/// bị khoét khe, bóng trong không thành vạch.
+#[test]
+fn a_nearly_empty_rect_neither_cuts_nor_shows_its_shadows() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let thin = 1.0 / 4096.0;
+    let mut failures = Vec::new();
+    for (w, h) in [(thin, 20.0), (20.0, thin), (thin, thin)] {
+        let empty = |v: f32| if v < 1.0 { 0.0 } else { v };
+        let outer = BoxShadow::new(Point::new(0.0, 0.0), 0.0, Color::BLACK).with_spread(4.5);
+        let inner = BoxShadow::new(Point::new(3.0, 3.0), 0.0, Color::BLACK).with_spread(4.5);
+        let base = |w, h| RectPrimitive::new(rect(20.5, 20.5, w, h), RED);
+        for (label, shape, reference) in [
+            (
+                "bóng ngoài",
+                base(w, h).with_shadow(outer),
+                base(empty(w), empty(h)).with_shadow(outer),
+            ),
+            (
+                "bóng trong",
+                base(w, h).with_inner_shadow(inner),
+                base(empty(w), empty(h)),
+            ),
+        ] {
+            let want = draw(&mut r, &one(reference), 1.0);
+            let got = draw(&mut r, &one(shape), 1.0);
+            let wrong = wrong_pixels(&got, |x, y, p| {
+                let w = want.pixel(x, y);
+                p.iter().zip(w).all(|(a, b)| a.abs_diff(b) <= 2)
+            });
+            if let Some((n, first)) = wrong {
+                failures.push(format!(
+                    "{label}, {w} x {h}: {n} pixel sai, đầu tiên {first:?}"
+                ));
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}
