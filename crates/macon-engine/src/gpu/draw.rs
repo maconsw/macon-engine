@@ -1853,11 +1853,12 @@ impl Gpu {
                     } else if in_layer {
                         self.add_layer_leaf(build, rect, clip);
                     } else {
-                        let quad = self.add_rect_shape(build, rect, clip);
-                        self.record_leaf(build, || {
-                            quad.and_then(|q| {
-                                quad_box(rect_raster_quad(q), clip.scissor.pixel_box())
-                            })
+                        self.add_rect_shape_then(build, rect, clip, |gpu, build, quad| {
+                            gpu.record_leaf(build, || {
+                                quad.and_then(|q| {
+                                    quad_box(rect_raster_quad(q), clip.scissor.pixel_box())
+                                })
+                            });
                         });
                     }
                 }
@@ -2253,24 +2254,38 @@ impl Gpu {
     /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình rỗng (không vẽ, không đếm: độ phủ của shader ở
     /// mép hình rỗng là 0,5 chứ không phải 0) hoặc bị bỏ vì ngân sách (`rects_dropped`, `over_budget`).
     ///
-    /// Hàm chạy cho mọi hình của mọi khung nên không biết gì về lớp (N-1): `clip` là scissor ghi vào lượt vẽ, instance
-    /// màu đặc ghi ở toạ độ khung. Trong nội dung lớp phải gọi [`Gpu::add_layer_rect`].
+    /// Không biết gì về lớp (N-1): `clip` là scissor ghi vào lượt vẽ, instance màu đặc ghi ở toạ độ khung. Trong nội
+    /// dung lớp phải gọi [`Gpu::add_layer_rect`].
     fn add_rect_shape(
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
         clip: ClipState,
     ) -> Option<[f32; 4]> {
+        self.add_rect_shape_then(build, rect, clip, |_, _, quad| quad)
+    }
+
+    /// [`Gpu::add_rect_shape`], đưa quad cho `then` ngay tại chỗ thay vì trả về. Hàm chạy cho mọi hình của mọi khung: quad
+    /// trả qua bộ nhớ thì có thể được ghi bằng bốn lệnh 4 byte rồi đọc lại ngay bằng một lệnh 16 byte, CPU không chuyển
+    /// tiếp được dữ liệu và phải chờ (đã xảy ra ở N-1, `changes/WP-LAYER.md`).
+    fn add_rect_shape_then<R>(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        rect: &RectPrimitive,
+        clip: ClipState,
+        then: impl FnOnce(&mut Self, &LayerBuild<'_>, Option<[f32; 4]>) -> R,
+    ) -> R {
         let size = rect.rect.size;
         if !(size.width * build.scale > 0.0 && size.height * build.scale > 0.0) {
-            return None;
+            return then(self, build, None);
         }
         let paint = rect.paint.as_deref();
         // Chỗ đặt chỉ tính khi hình có paint.
         if let Some(gradient) =
             paint.and_then(|p| encode_placed(p, build.scale, build.paint_place()))
         {
-            return self.add_gradient_rect(build, rect, &gradient, clip);
+            let quad = self.add_gradient_rect(build, rect, &gradient, clip);
+            return then(self, build, quad);
         }
         // Không có paint, hoặc `Paint::Solid(c)` gán thẳng vào trường: tô màu đặc (`c` thay `fill`).
         let fill = match paint {
@@ -2281,12 +2296,13 @@ impl Gpu {
         if !self.instance_fits(build, here, BYTES_PER_QUAD as u64) {
             self.acct.diagnostics.rects_dropped += 1;
             self.acct.diagnostics.over_budget += 1;
-            return None;
+            return then(self, build, None);
         }
         let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
         write_floats(&instance, &mut build.rect_bytes);
         build.plan.push(BatchKind::Rect, 1, clip);
-        Some([instance[0], instance[1], instance[2], instance[3]])
+        let quad = [instance[0], instance[1], instance[2], instance[3]];
+        then(self, build, Some(quad))
     }
 
     /// [`Gpu::add_rect_shape`] cho hình trong nội dung lớp (`build.in_layer`): scissor dời về target, rồi instance màu đặc
