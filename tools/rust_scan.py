@@ -1168,6 +1168,12 @@ def _type_name(t):
 
 def impl_header(header):
     """(trait hoặc None, tên kiểu) từ phần giữa `impl` và `{`."""
+    trait, self_type = impl_parts(header)
+    return trait, _type_name(self_type)
+
+
+def impl_parts(header):
+    """Như `impl_header`, nhưng giữ nguyên văn kiểu `Self` (còn đường dẫn, tham số kiểu, `&`)."""
     h = " ".join(header.split())
     if h.startswith("<"):
         h = h[_skip_angles(h, 0):].strip()
@@ -1186,9 +1192,9 @@ def impl_header(header):
             depth == 0 and h.startswith("for", i) and (i == 0 or not _ident_char(h[i - 1]))
             and (i + 3 >= len(h) or not _ident_char(h[i + 3])) and not h[i + 3:].lstrip().startswith("<")
         ):
-            return h[:i].strip(), _type_name(h[i + 3:])
+            return h[:i].strip(), h[i + 3:].strip()
         i += 1
-    return None, _type_name(h)
+    return None, h
 
 
 def scan_file_items(text, file_test_only=False, file_experimental=False, masked=None):
