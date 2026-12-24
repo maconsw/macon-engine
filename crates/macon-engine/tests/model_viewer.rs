@@ -4,6 +4,8 @@
 #[path = "../examples/model_viewer/mod.rs"]
 mod viewer;
 
+#[path = "model_viewer/orbit.rs"]
+mod orbit;
 #[path = "model_viewer/pick.rs"]
 mod pick;
 
@@ -16,6 +18,10 @@ impl Rng {
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 33) as usize % n
     }
 
     /// Số trong `[lo, hi)`.

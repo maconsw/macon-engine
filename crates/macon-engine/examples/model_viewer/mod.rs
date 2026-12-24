@@ -6,4 +6,5 @@
 //!
 //! Toạ độ như ADR 0020 QĐ-2: thuận tay phải, Y hướng lên, pixel tính từ góc trên-trái, y hướng xuống.
 
+pub mod orbit;
 pub mod pick;

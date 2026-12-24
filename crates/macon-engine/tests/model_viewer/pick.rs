@@ -1,9 +1,12 @@
-//! Bấm chọn: giá trị tính tay, dữ liệu hỏng.
+//! Bấm chọn: giá trị tính tay, dữ liệu hỏng, và so với cách duyệt thẳng mọi tam giác.
 
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DMat4, DVec3, Mat4, Quat, Vec3};
 
 use super::Rng;
+use super::viewer::orbit::Orbit;
 use super::viewer::pick::{Hit, Mesh, Object, Ray, pick, scene_bounds};
+
+const SIZE: (u32, u32) = (320, 200);
 
 /// Tam giác vuông ở mặt phẳng z = 0, góc vuông ở gốc, cạnh 1 theo +X và 2 theo +Y.
 fn triangle() -> Mesh {
@@ -240,4 +243,168 @@ fn scene_bounds_cover_every_placed_object() {
     let b = scene_bounds(&objects).unwrap();
     assert_eq!(b.min, DVec3::new(-3.0, -7.0, 0.0));
     assert_eq!(b.max, DVec3::new(6.0, 2.0, 2.0));
+}
+
+// ---- so với cách duyệt thẳng ----
+
+/// Dữ liệu gốc của một vật ngẫu nhiên, để cách duyệt thẳng không đọc gì từ mã được thử.
+struct Raw {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+    transform: Mat4,
+    flat: bool,
+    mirrored: bool,
+}
+
+impl Raw {
+    /// Ba đỉnh của mỗi tam giác, đã đặt vào cảnh; `None` khi chỉ số trỏ ra ngoài.
+    fn placed(&self) -> impl Iterator<Item = Option<[DVec3; 3]>> + '_ {
+        let m: DMat4 = self.transform.as_dmat4();
+        self.indices.as_chunks::<3>().0.iter().map(move |t| {
+            let corner = |i: u32| {
+                let p = self.positions.get(i as usize)?;
+                Some(m.transform_point3(Vec3::from(*p).as_dvec3()))
+            };
+            Some([corner(t[0])?, corner(t[1])?, corner(t[2])?])
+        })
+    }
+}
+
+fn random_object(rng: &mut Rng) -> Raw {
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    for _ in 0..1 + rng.below(20) {
+        let base = positions.len() as u32;
+        for _ in 0..3 {
+            positions.push([0; 3].map(|_| rng.range(-1.0, 1.0)));
+        }
+        let corners = match rng.below(12) {
+            0 => [base, base, base + 1],
+            1 => {
+                positions[base as usize + 1][rng.below(3)] = f32::NAN;
+                [base, base + 1, base + 2]
+            }
+            2 => [base, base + 1, 1000],
+            _ => [base, base + 1, base + 2],
+        };
+        indices.extend(corners);
+    }
+    let mut scale = Vec3::from([0; 3].map(|_| rng.range(0.05, 3.0)));
+    let mirrored = rng.below(2) == 0;
+    if mirrored {
+        scale[rng.below(3)] *= -1.0;
+    }
+    let flat = rng.below(5) == 0;
+    if flat {
+        scale[rng.below(3)] = 0.0;
+    }
+    if rng.below(12) == 0 {
+        scale.x = f32::NAN;
+    }
+    let turn = Quat::from_euler(
+        glam::EulerRot::XYZ,
+        rng.range(-3.0, 3.0),
+        rng.range(-3.0, 3.0),
+        rng.range(-3.0, 3.0),
+    );
+    let place = Vec3::from([0; 3].map(|_| rng.range(-4.0, 4.0)));
+    Raw {
+        positions,
+        indices,
+        transform: Mat4::from_scale_rotation_translation(scale, turn, place),
+        flat,
+        mirrored,
+    }
+}
+
+/// Duyệt mọi tam giác của mọi vật bằng Möller–Trumbore: không hộp bao, không đổi hệ trục.
+fn brute_force(scene: &[Raw], ray: &Ray) -> Option<(usize, usize, f64)> {
+    let mut best: Option<(usize, usize, f64)> = None;
+    for (object, raw) in scene.iter().enumerate() {
+        for (triangle, corners) in raw.placed().enumerate() {
+            let Some([a, b, c]) = corners else { continue };
+            let (ab, ac) = (b - a, c - a);
+            let across = ray.dir.cross(ac);
+            let det = ab.dot(across);
+            if det == 0.0 || det.is_nan() {
+                continue;
+            }
+            let from = ray.origin - a;
+            let u = from.dot(across) / det;
+            let q = from.cross(ab);
+            let v = ray.dir.dot(q) / det;
+            let t = ac.dot(q) / det;
+            if u >= 0.0
+                && v >= 0.0
+                && u + v <= 1.0
+                && (ray.t_min..=ray.t_max).contains(&t)
+                && best.is_none_or(|(_, _, d)| t < d)
+            {
+                best = Some((object, triangle, t));
+            }
+        }
+    }
+    best
+}
+
+/// Dung sai đặt trước khi chạy: khoảng cách lệch tương đối tối đa 1e-6.
+#[test]
+fn picking_agrees_with_testing_every_triangle() {
+    let mut rng = Rng(0x3D);
+    let (mut hits, mut misses, mut mirrored, mut flat) = (0, 0, 0, 0);
+    for round in 0..200 {
+        let mut scene: Vec<Raw> = (0..1 + rng.below(7))
+            .map(|_| random_object(&mut rng))
+            .collect();
+        if rng.below(4) == 0 {
+            // Bản chép trùng khít: vật đứng trước phải thắng.
+            let first = &scene[0];
+            let copy = Raw {
+                positions: first.positions.clone(),
+                indices: first.indices.clone(),
+                ..*first
+            };
+            scene.push(copy);
+        }
+        let meshes: Vec<Mesh> = scene
+            .iter()
+            .map(|r| Mesh::new(r.positions.clone(), r.indices.clone()).unwrap())
+            .collect();
+        let objects: Vec<Object<'_>> = meshes
+            .iter()
+            .zip(&scene)
+            .map(|(m, r)| at(m, r.transform))
+            .collect();
+        let Some(bounds) = scene_bounds(&objects) else {
+            continue;
+        };
+        let mut orbit = Orbit::fit(bounds, SIZE).unwrap();
+        orbit.rotate(rng.range(-3.0, 3.0), rng.range(-1.5, 1.5));
+        orbit.zoom(rng.range(0.1, 1.2));
+        let view = orbit.view();
+        for _ in 0..100 {
+            let (x, y) = (rng.range(0.0, 320.0), rng.range(0.0, 200.0));
+            let ray = view.ray(f64::from(x), f64::from(y), SIZE).unwrap();
+            let got = pick(&objects, &ray);
+            let want = brute_force(&scene, &ray);
+            let place = format!("cảnh {round}, pixel ({x}, {y}): {got:?}, đúng {want:?}");
+            let (Some(got), Some((object, triangle, distance))) = (got, want) else {
+                assert!(got.is_none() && want.is_none(), "{place}");
+                misses += 1;
+                continue;
+            };
+            assert_eq!(got.object, object, "{place}");
+            assert!((got.distance / distance - 1.0).abs() < 1.0e-6, "{place}");
+            // Vật bị ép dẹt có nhiều tam giác nằm chồng trên một mặt phẳng: số thứ tự do sai số làm tròn quyết.
+            if scene[object].flat {
+                flat += 1;
+            } else {
+                assert_eq!(got.triangle, triangle, "{place}");
+            }
+            mirrored += usize::from(scene[object].mirrored);
+            hits += 1;
+        }
+    }
+    println!("trúng {hits}, trượt {misses}, soi gương {mirrored}, ép dẹt {flat}");
+    assert!(hits > 1000 && misses > 1000 && mirrored > 300 && flat > 50);
 }
