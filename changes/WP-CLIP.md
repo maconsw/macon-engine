@@ -321,6 +321,9 @@ Mỗi bước một PR, test đỏ trước, cổng đầy đủ của CLAUDE.md
   đột biến ở 7.2 bị bắt.
 - [ ] **c4 (S), đo.** Ghi cảnh, số lượt và ngưỡng **trước** khi đo (P2 ghi trước lượt đo ở c1). Đo mục 8 trên home1, P2 đo lại
   trên bản cuối. Số ms GPU chờ RTX (#116), không chặn merge.
+  **P2 và P7 đã đo, đều đạt** (2026-12-23 và 24, `docs/research/beta-budgets.md` phần 3 và 5).
+  **P4 đã đo, đạt** (2026-12-24, +5,98 %, KTC +5,29..+6,43 %); **P5 chưa đo**, đã đăng ký và có công cụ, chờ chạy trên RTX:
+  `docs/research/clip-p4-p5.md`.
 
 Dừng sau c0 hoặc c1 không để lại API hay hành vi mới.
 

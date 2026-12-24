@@ -15,7 +15,7 @@ use super::targets::book::MSAA_SAMPLES;
 /// Blend của MỌI pipeline: nguồn premultiplied tuyến tính, `out = Cs + Cd·(1 − As)` trên cả RGB lẫn A.
 /// Mọi shader trả premultiplied tuyến tính, giá trị xoá cũng nhân alpha (`instance::clear_value`), nên
 /// texture trung gian (viewport) chứa premultiplied và được ghép mà không nhân alpha lần nữa.
-const BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+pub(super) const BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
 /// Các biến thể theo số mẫu của MỘT loại pipeline (WP-MSAA 3.8): khoá là số mẫu, định dạng cố định theo bộ vẽ
 /// nên không vào khoá. Chỉ 1 và [`MSAA_SAMPLES`] (luật K7 của kế hoạch từ chối đích có số mẫu khác). Mỗi biến thể
@@ -84,7 +84,7 @@ pub(super) fn created_pipelines() -> (u64, u64) {
 /// Trạng thái multisample của pipeline vẽ cho đích `samples` mẫu: `MultisampleState::default()` với `count =
 /// samples` (1 mẫu: đúng giá trị mặc định cũ). Mọi hàm `create_*_pipeline` gọi hàm này đúng một lần mỗi
 /// pipeline; bản test đếm ở đây.
-fn multisample(samples: u32) -> wgpu::MultisampleState {
+pub(super) fn multisample(samples: u32) -> wgpu::MultisampleState {
     #[cfg(test)]
     CREATED.with(|created| {
         let (one, many) = created.get();
@@ -119,7 +119,7 @@ fn fragment_source<'a>(
 }
 
 /// Layout pipeline gồm `groups`, và layout bản ghi clip ở nhóm [`CLIP_GROUP`] nếu có.
-fn pipeline_layout(
+pub(super) fn pipeline_layout(
     device: &wgpu::Device,
     label: &str,
     groups: &[&wgpu::BindGroupLayout],

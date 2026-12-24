@@ -49,6 +49,10 @@
 //! chỉ đọc qua nó. Cắt đuổi mục sống không bị lọc tới khi `held ≤` hạn mức; phần còn vượt (mục bị
 //! lọc, grant mở: không đuổi được) là nợ [`TrimOutcome::pinned_over_quota`] (QĐ-14).
 //!
+//! Mục sống đổi nhóm được mà không rời Live: [`ResourceLedger::retain`] (Khung → Giữ lại, cộng tầng 3,
+//! không đuổi) và [`ResourceLedger::unretain`] (Giữ lại → Khung, trả tầng 3). "Mục sống của cache" ở
+//! đẳng thức trên là mục **đang** Giữ lại trong cache đó; tầng 1 không đổi ở cả hai.
+//!
 //! # Dành trước mọi thứ không đảo ngược (Codex wp-t1-r3 #1)
 //! [`ResourceLedger::try_reserve`] dành **cùng lúc** byte (tầng 1, tầng 3, CPU tạm) và ô của mục
 //! trong bảng của sổ. Đó là bước cuối có thể thất bại trước khi đối tượng GPU được tạo. Sau khi đối
@@ -138,7 +142,7 @@ fn next_ledger_id() -> u64 {
 pub(crate) struct LedgerId(u64);
 
 /// Số loại tài nguyên.
-pub(crate) const KIND_COUNT: usize = 8;
+pub(crate) const KIND_COUNT: usize = 9;
 
 /// Loại tài nguyên GPU của bộ vẽ (ADR 0015 QĐ-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +163,8 @@ pub(crate) enum ResourceKind {
     Readback,
     /// Atlas glyph, atlas màu.
     Atlas,
+    /// Lưới 3D của ứng dụng (ADR 0020 QĐ-6): như `AppTexture`.
+    AppMesh,
 }
 
 /// Bước của thang từ chối, hoặc đường đuổi khác, đã đuổi một mục.
@@ -187,6 +193,7 @@ impl ResourceKind {
         Self::MsaaAttachment,
         Self::Readback,
         Self::Atlas,
+        Self::AppMesh,
     ];
 
     /// Chỉ số cố định của loại trong mảng theo loại.
@@ -200,6 +207,7 @@ impl ResourceKind {
             Self::MsaaAttachment => 5,
             Self::Readback => 6,
             Self::Atlas => 7,
+            Self::AppMesh => 8,
         }
     }
 
@@ -212,7 +220,7 @@ impl ResourceKind {
             }
             Self::LayerCache => Some(EvictionStep::LayerCache),
             Self::SceneTarget => Some(EvictionStep::Scene),
-            Self::AppTexture | Self::Readback | Self::Atlas => None,
+            Self::AppTexture | Self::Readback | Self::Atlas | Self::AppMesh => None,
         }
     }
 }
@@ -1109,6 +1117,46 @@ impl ResourceLedger {
         entry.last_used = s.clock;
         entry.last_submit = entry.last_submit.max(submit);
         Ok(())
+    }
+
+    /// Khung → Giữ lại: mục sống `id` của nhóm [`Retention::Frame`] vào `cache`, tầng 3 cộng byte của
+    /// mục. Hỏi `MemoryLedger` đúng một lần và **không** đuổi mục nào để lấy chỗ (khác
+    /// [`try_reserve`](Self::try_reserve)). `false` thì không gì đổi và mục ở nguyên nhóm cũ: hạn mức
+    /// mềm từ chối, mục không ở nhóm Khung, hoặc `id` không sống. Tầng 1, nhịp LRU và submit cuối
+    /// không đổi ở mọi kết quả.
+    pub(crate) fn retain(&mut self, id: ResourceId, cache: &EngineCache) -> bool {
+        let mut s = self.state();
+        let Ok(entry) = s.entries.get_mut(id.0) else {
+            return false;
+        };
+        if !matches!(entry.retention, Retention::Frame) {
+            return false;
+        }
+        if entry.gpu > 0 && !cache.0.try_reserve(entry.gpu).is_granted() {
+            return false;
+        }
+        entry.tier3 = entry.gpu;
+        entry.retention = Retention::Retained(cache.clone());
+        true
+    }
+
+    /// Giữ lại → Khung: trả tầng 3 của mục sống `id` cho cache của nó; từ đó mục không bị đuổi. Tầng
+    /// 1, nhịp LRU và submit cuối không đổi. `false` (không gì đổi) nếu mục không ở nhóm Giữ lại
+    /// hoặc `id` không sống.
+    pub(crate) fn unretain(&mut self, id: ResourceId) -> bool {
+        let mut s = self.state();
+        let Ok(entry) = s.entries.get_mut(id.0) else {
+            return false;
+        };
+        let Retention::Retained(cache) = &entry.retention else {
+            return false;
+        };
+        if entry.tier3 > 0 {
+            cache.0.release(entry.tier3);
+        }
+        entry.tier3 = 0;
+        entry.retention = Retention::Frame;
+        true
     }
 
     /// Huỷ `id` (Live → Releasing): byte sang `pending_release`, hạn mức mềm trả ngay. Trả phiếu:

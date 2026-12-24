@@ -8,6 +8,8 @@
 //! - Ba nút bên phải: thu nhỏ, phóng to/khôi phục, đóng. macOS giữ ba nút gốc, ví dụ chỉ chừa chỗ bên trái.
 //! - Mép cửa sổ: engine tự đổi con trỏ và đổi cỡ trong dải 4 dp. Thanh cuộn giả ở mép phải chừa đúng 4 dp nên vẫn
 //!   kéo được.
+//! - Phím E, M: sau 5 giây hẹn giờ gọi `exit` (E) hoặc xin menu hệ thống (M), console đếm từng giây. Trong lúc đếm hãy mở
+//!   menu hoặc giữ chuột kéo cửa sổ, để kiểm hai việc đó khi Windows chạy vòng lặp riêng (issue #330).
 //! - Mọi sự kiện chuột (trừ di chuyển), phóng to và focus được in ra console để kiểm nhấn/nhả luôn đủ cặp.
 
 use std::time::Duration;
@@ -15,7 +17,7 @@ use std::time::Duration;
 use macon_engine::display_list::{DisplayList, PathPrimitive, RectPrimitive, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::path::{PathBuilder, StrokeStyle};
-use macon_engine::input::{ButtonState, CursorIcon, PointerButton};
+use macon_engine::input::{ButtonState, CursorIcon, Key, PointerButton};
 use macon_engine::platform::{
     self, App, Context, PlatformEvent, WindowCommand, WindowConfig, WindowFrame,
 };
@@ -30,6 +32,9 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// Dải đổi cỡ của engine (dp): không đặt thứ gì cần bấm trong đó.
 const EDGE: f32 = 4.0;
 const THUMB: Size = Size::new(6.0, 80.0);
+/// Số giây từ lúc nhấn E hoặc M tới lúc hẹn giờ làm việc đó.
+const COUNTDOWN: u32 = 5;
+const SECOND: Duration = Duration::from_secs(1);
 /// macOS giữ ba nút gốc ở bên trái.
 const NATIVE_BUTTONS: bool = cfg!(target_os = "macos");
 
@@ -44,6 +49,13 @@ enum Target {
     Thumb,
 }
 
+/// Việc mà hẹn giờ làm khi đếm xong.
+#[derive(Debug, Clone, Copy)]
+enum Later {
+    Exit,
+    Menu,
+}
+
 #[derive(Default)]
 struct CustomFrame {
     size: Size,
@@ -56,6 +68,8 @@ struct CustomFrame {
     last_click: Option<Instant>,
     right_press: bool,
     scroll: f32,
+    /// Việc đang chờ hẹn giờ và số giây còn lại.
+    later: Option<(Later, u32)>,
 }
 
 impl CustomFrame {
@@ -160,6 +174,38 @@ impl CustomFrame {
         ctx.exit();
     }
 
+    /// Bắt đầu đếm; đang đếm việc khác thì bỏ qua.
+    fn start(&mut self, later: Later, ctx: &mut Context) {
+        if self.later.is_none() {
+            self.count(later, COUNTDOWN, ctx);
+        }
+    }
+
+    fn count(&mut self, later: Later, seconds: u32, ctx: &mut Context) {
+        println!("{later:?} sau {seconds} giây");
+        match ctx.set_timer_after(SECOND) {
+            Ok(_) => self.later = Some((later, seconds)),
+            Err(error) => eprintln!("không đặt được hẹn giờ: {error}"),
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut Context) {
+        match self.later.take() {
+            Some((later, seconds)) if seconds > 1 => self.count(later, seconds - 1, ctx),
+            Some((Later::Exit, _)) => {
+                println!("hẹn giờ gọi exit");
+                ctx.exit();
+            }
+            Some((Later::Menu, _)) => {
+                println!("hẹn giờ gọi show_menu");
+                // Giữa cửa sổ, để phân biệt với menu Alt+Space ở góc trên trái.
+                let center = Point::new(self.size.width / 2.0, self.size.height / 2.0);
+                ctx.window_command(WindowCommand::show_menu(center));
+            }
+            None => {}
+        }
+    }
+
     fn draw(&self) -> Result<DisplayList, macon_engine::Error> {
         let mut list = DisplayList::new();
         let bar = Rect::new(Point::default(), Size::new(self.size.width, BAR));
@@ -178,7 +224,7 @@ impl CustomFrame {
             ink,
             style,
         ));
-        let help = "Kéo thanh, nhấp đúp, nhấp phải; kéo mép để đổi cỡ; kéo thanh cuộn ở mép phải.";
+        let help = "Kéo thanh, nhấp đúp, nhấp phải; kéo mép để đổi cỡ; kéo thanh cuộn ở mép phải; E, M: xem console.";
         list.push_text(TextPrimitive::new(
             Point::new(16.0, BAR + 20.0),
             help,
@@ -283,6 +329,16 @@ impl App for CustomFrame {
                     _ => {}
                 }
             }
+            PlatformEvent::Key {
+                key: Key::Character(key),
+                state: ButtonState::Pressed,
+                ..
+            } => match key.to_lowercase().as_str() {
+                "e" => self.start(Later::Exit, ctx),
+                "m" => self.start(Later::Menu, ctx),
+                _ => {}
+            },
+            PlatformEvent::Timer(_) => self.tick(ctx),
             PlatformEvent::RedrawRequested => {
                 ctx.clear(Color::rgb(0.02, 0.03, 0.05));
                 match self.draw() {

@@ -6,7 +6,7 @@ use super::*;
 use crate::graphics::scene3d::pick;
 use crate::graphics::scene3d::tests::cube;
 
-const TARGET: Target = Target::new(64, 48);
+pub(crate) const TARGET: Target = Target::new(64, 48);
 const CLEAR: [f64; 4] = [0.0, 0.0, 0.0, 0.0];
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 const GREEN: [f64; 3] = [0.0, 1.0, 0.0];
@@ -28,7 +28,7 @@ fn front(z: f32, near: f32, far: f32) -> Camera {
 }
 
 /// Tứ giác `a b c d` (ngược chiều kim đồng hồ khi nhìn từ phía trước), pháp tuyến theo đỉnh.
-fn quad(corners: [[f32; 3]; 4], normals: [[f32; 3]; 4]) -> MeshData {
+pub(crate) fn quad(corners: [[f32; 3]; 4], normals: [[f32; 3]; 4]) -> MeshData {
     MeshData::new(corners.into(), normals.into(), vec![0, 1, 2, 0, 2, 3]).unwrap()
 }
 
@@ -375,10 +375,254 @@ fn normals_interpolate_in_perspective() {
 #[test]
 fn unusable_matrices_draw_nothing() {
     let mesh = cube(1.0);
-    for model in [Mat4::ZERO, Mat4::from_scale(Vec3::splat(f32::INFINITY))] {
+    // Hàng cuối khác (0, 0, 0, 1): phép chiếu, không phải phép đặt vật.
+    let mut projective = Mat4::IDENTITY;
+    projective.x_axis.w = 0.1;
+    let infinite = Mat4::from_scale(Vec3::splat(f32::INFINITY));
+    for model in [Mat4::ZERO, infinite, projective] {
         let objects = [object(&mesh, model, RED)];
         let camera = front(4.0, 0.1, 20.0);
         let image = render(TARGET, Mode::Msaa4, &camera, &FLAT, CLEAR, &objects);
         assert!(image.color.iter().all(|c| *c == CLEAR));
     }
+}
+
+/// Cảnh như nhau, dời xa gốc `offset`.
+fn boxes_around(offset: Vec3) -> (Camera, [Mat4; 2]) {
+    let eye = offset + Vec3::new(2.0, 2.5, 4.5);
+    let place = |at: Vec3, turn: Mat4| Mat4::from_translation(offset + at) * turn;
+    (
+        Camera::look_at(eye, offset, Vec3::Y, 0.8, 0.1, 100.0).unwrap(),
+        [
+            place(Vec3::ZERO, Mat4::from_rotation_y(0.5)),
+            place(Vec3::new(1.0, 0.5, 0.5), Mat4::from_rotation_x(0.7)),
+        ],
+    )
+}
+
+#[test]
+fn a_scene_far_from_the_origin_looks_like_the_same_scene_at_the_origin() {
+    let mesh = cube(1.0);
+    let draw = |offset: Vec3| {
+        let (camera, [a, b]) = boxes_around(offset);
+        let objects = [object(&mesh, a, RED), object(&mesh, b, GREEN)];
+        render(TARGET, Mode::Msaa4, &camera, &FLAT, CLEAR, &objects)
+    };
+    let (here, there) = (draw(Vec3::ZERO), draw(Vec3::X * 1.0e6));
+    assert!(here.color.contains(&opaque(GREEN)));
+    assert!(here.color == there.color);
+    for (a, b) in here.depth.iter().zip(&there.depth) {
+        assert!((a - b).abs() < 1.0e-6, "{a} khác {b}");
+    }
+}
+
+/// Cầu bán kính 1 có pháp tuyến mịn.
+fn sphere() -> MeshData {
+    const STACKS: u32 = 12;
+    const SLICES: u32 = 16;
+    let mut points = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..=STACKS {
+        let (ring, y) = (i as f32 * std::f32::consts::PI / STACKS as f32).sin_cos();
+        for j in 0..=SLICES {
+            let (z, x) = (j as f32 * std::f32::consts::TAU / SLICES as f32).sin_cos();
+            points.push([ring * x, y, ring * z]);
+            if i < STACKS && j < SLICES {
+                let a = i * (SLICES + 1) + j;
+                let b = a + SLICES + 1;
+                indices.extend([a, b + 1, b, a, a + 1, b + 1]);
+            }
+        }
+    }
+    MeshData::new(points.clone(), points, indices).unwrap()
+}
+
+/// Một cảnh để so GPU với bộ vẽ chuẩn.
+pub(crate) struct Case {
+    pub(crate) name: &'static str,
+    pub(crate) meshes: Vec<MeshData>,
+    /// Lưới thứ mấy, ma trận, màu.
+    pub(crate) objects: Vec<(usize, Mat4, [f64; 3])>,
+    pub(crate) camera: Camera,
+    pub(crate) light: Light,
+    pub(crate) clear: [f64; 4],
+}
+
+impl Case {
+    fn objects(&self) -> Vec<Object<'_>> {
+        let objects = self.objects.iter();
+        objects
+            .map(|&(mesh, model, color)| object(&self.meshes[mesh], model, color))
+            .collect()
+    }
+
+    /// So ảnh 8 bit `gpu` của cảnh này với bộ vẽ chuẩn.
+    pub(crate) fn compare(&self, mode: Mode, gpu: &[[u8; 4]]) -> Comparison {
+        let (camera, light) = (&self.camera, &self.light);
+        compare(
+            gpu,
+            TARGET,
+            mode,
+            camera,
+            light,
+            self.clear,
+            &self.objects(),
+        )
+    }
+
+    /// Ảnh 8 bit của chính bộ vẽ chuẩn.
+    fn codes(&self, mode: Mode) -> Vec<[u8; 4]> {
+        let (camera, light) = (&self.camera, &self.light);
+        render(TARGET, mode, camera, light, self.clear, &self.objects()).codes()
+    }
+}
+
+const ORANGE: [f64; 3] = [0.8, 0.25, 0.1];
+const TEAL: [f64; 3] = [0.05, 0.5, 0.4];
+const SAND: [f64; 3] = [0.6, 0.5, 0.3];
+
+pub(crate) fn cases() -> Vec<Case> {
+    let light = |x: f32, y: f32, z: f32| Light {
+        to_light: Vec3::new(x, y, z),
+        diffuse: 0.8,
+        ambient: 0.15,
+    };
+    let (cube_mesh, [a, b, c]) = interlocked();
+    let (far_camera, [far_a, far_b]) = boxes_around(Vec3::new(1.0e6, 0.0, -1.0e6));
+    let stretch = Mat4::from_translation(Vec3::new(-0.9, 0.0, 0.0))
+        * Mat4::from_rotation_z(0.6)
+        * Mat4::from_scale(Vec3::new(1.0, 0.45, 0.8));
+    let mirror = Mat4::from_translation(Vec3::new(1.1, 0.2, 0.0))
+        * Mat4::from_scale(Vec3::new(-0.9, 0.9, 0.9));
+    let slope = [Vec3::Y, Vec3::new(0.0, 1.0, 1.0).normalize()].map(|n| n.to_array());
+    let ramp = quad(
+        [
+            [-9.0, -1.0, 0.0],
+            [9.0, -1.0, 0.0],
+            [9.0, -1.0, -20.0],
+            [-9.0, -1.0, -20.0],
+        ],
+        [slope[0], slope[0], slope[1], slope[1]],
+    );
+    vec![
+        Case {
+            name: "ba khối đan nhau",
+            meshes: vec![cube_mesh.clone()],
+            objects: vec![(0, a, ORANGE), (0, b, TEAL), (0, c, SAND)],
+            camera: corner_camera(),
+            light: light(1.0, 2.0, 3.0),
+            clear: [0.02, 0.03, 0.05, 1.0],
+        },
+        Case {
+            name: "sàn ra sau lưng camera",
+            meshes: vec![floor(), cube_mesh.clone()],
+            objects: vec![(0, Mat4::IDENTITY, SAND), (1, a, ORANGE)],
+            camera: front(4.0, 0.1, 60.0),
+            light: light(0.3, 1.0, 0.5),
+            clear: CLEAR,
+        },
+        Case {
+            name: "mặt gần và mặt xa cắt khối",
+            meshes: vec![cube_mesh.clone()],
+            objects: vec![(
+                0,
+                Mat4::from_rotation_y(0.3) * Mat4::from_rotation_x(0.2),
+                TEAL,
+            )],
+            camera: front(2.0, 1.0, 2.2),
+            light: light(-1.0, 1.0, 2.0),
+            clear: CLEAR,
+        },
+        Case {
+            name: "cầu mịn kéo giãn và soi gương, nền trong",
+            meshes: vec![sphere()],
+            objects: vec![(0, stretch, ORANGE), (0, mirror, TEAL)],
+            camera: Camera::look_at(Vec3::Z * 4.0, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0).unwrap(),
+            // Nền cộng đèn vượt 1 ở phần sáng nhất: phép chặn trên phải có mặt.
+            light: Light {
+                diffuse: 1.0,
+                ..light(1.0, 1.0, 1.0)
+            },
+            clear: [0.05, 0.1, 0.02, 0.5],
+        },
+        Case {
+            name: "cảnh cách gốc một triệu đơn vị",
+            meshes: vec![cube_mesh],
+            objects: vec![(0, far_a, ORANGE), (0, far_b, TEAL)],
+            camera: far_camera,
+            light: light(1.0, 2.0, 3.0),
+            clear: CLEAR,
+        },
+        Case {
+            name: "pháp tuyến nội suy theo phối cảnh",
+            meshes: vec![ramp],
+            objects: vec![(0, Mat4::IDENTITY, SAND)],
+            camera: front(2.0, 0.1, 100.0),
+            light: light(0.0, 1.0, 0.0),
+            clear: CLEAR,
+        },
+    ]
+}
+
+#[test]
+fn comparison_accepts_its_own_image_and_checks_nearly_every_pixel() {
+    for case in cases() {
+        for mode in Mode::ALL {
+            let result = case.compare(mode, &case.codes(mode));
+            let (name, seen) = (case.name, (result.covered, result.uncertain));
+            assert!(result.failures.is_empty(), "{name} {mode:?}");
+            assert!(result.covered > 300, "{name} {mode:?}: {seen:?}");
+            assert!(result.within_gate(), "{name} {mode:?}: {seen:?}");
+            println!("{name} {mode:?}: có vật {}, không chắc {}", seen.0, seen.1);
+        }
+    }
+}
+
+#[test]
+fn comparison_rejects_one_code_past_its_tolerance_and_half_a_pixel_of_motion() {
+    for case in cases() {
+        for mode in Mode::ALL {
+            let codes = case.codes(mode);
+            let off = |by: u8| -> Vec<[u8; 4]> {
+                let bump = |c: &[u8; 4]| [c[0], c[1].checked_add(by).unwrap(), c[2], c[3]];
+                codes.iter().map(bump).collect()
+            };
+            assert!(case.compare(mode, &off(1)).failures.is_empty());
+            // Ở 4 mẫu, pixel có mẫu khác nhau được làm tròn hai lần.
+            let too_far = if mode == Mode::Msaa4 { 3 } else { 2 };
+            let result = case.compare(mode, &off(too_far));
+            let certain = codes.len() - result.uncertain;
+            // Pixel mép và pixel có pháp tuyến đổi nhanh có khoảng rộng hơn; chúng là số ít.
+            let caught = result.failures.len();
+            assert!(
+                caught * 10 >= certain * 8,
+                "{} {mode:?}: {caught}",
+                case.name
+            );
+
+            let moved = Variant {
+                shift: [0.5, 0.5],
+                ..Variant::default()
+            };
+            let (camera, light) = (&case.camera, &case.light);
+            let objects = case.objects();
+            let moved = render_variant(TARGET, mode, camera, light, case.clear, &objects, &moved);
+            let caught = case.compare(mode, &moved.codes()).failures.len();
+            assert!(caught >= 5, "{} {mode:?}: {caught}", case.name);
+        }
+    }
+}
+
+#[test]
+fn a_smooth_sphere_is_bright_where_it_faces_the_light() {
+    let mesh = sphere();
+    let light = Light {
+        to_light: Vec3::Z,
+        diffuse: 1.0,
+        ambient: 0.0,
+    };
+    let objects = [object(&mesh, Mat4::IDENTITY, RED)];
+    let camera = front(4.0, 0.1, 20.0);
+    let image = render(TARGET, Mode::Aliased, &camera, &light, CLEAR, &objects);
+    assert!(image.pixel(32, 24)[0] > 0.98);
 }

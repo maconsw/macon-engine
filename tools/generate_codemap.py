@@ -157,6 +157,7 @@ FILE_GROUPS = {
         ("Pipeline", ("pipeline", "pipeline_tests")),
         ("Gradient và bóng", ("paint", "shadow")),
         ("Path", ("path",)),
+        ("Cảnh 3D (chỉ biên dịch trong test tới khi mở API)", ("meshes", "scene3d")),
         ("Chữ (atlas glyph)", ("text_render",)),
         ("Pool target và MSAA", (
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
@@ -165,7 +166,7 @@ FILE_GROUPS = {
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("layer_bounds", "layer_decide", "layer_plan_tests")),
         ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
-            "blur_plan", "effect_bounds", "effect_passes", "effect_plan",
+            "backdrop_pass", "backdrop_plan", "blur_plan", "effect_bounds", "effect_passes", "effect_plan",
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),

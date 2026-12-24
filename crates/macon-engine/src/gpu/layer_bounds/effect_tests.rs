@@ -4,7 +4,7 @@
 use super::*;
 use crate::display_list::{ClipGroup, ImagePrimitive};
 use crate::geometry::{Color, Point, Rect, Size};
-use crate::graphics::effect::{Blur, DropShadow, Effect};
+use crate::graphics::effect::{BackdropFilter, Blur, DropShadow, Effect, EffectEntry};
 use crate::graphics::texture::TextureHandle;
 
 fn px(x0: i64, y0: i64, x1: i64, y1: i64) -> PixelBox {
@@ -170,4 +170,41 @@ fn effect_layer_bounds_include_images() {
     assert_eq!(proven(&cast, 1.0, clip), Some(px(180, 100, 250, 120)));
     let hidden = holding(layer(content(0.0), &[blur]));
     assert_eq!(proven(&hidden, 1.0, far), None);
+}
+
+/// WP-BACKDROP 3.4 (QĐ-12): lớp con có `Backdrop` góp cả hộp ghép `Ŝ` vào biên của lớp cha, có nội dung hay không, để
+/// bản chép nền không ra ngoài target của gốc.
+#[test]
+fn content_bounds_includes_backdrop_shape() {
+    let far = px(-1000, -1000, 1000, 1000);
+    let glass = |content: DisplayList, more: &[Effect], opacity: f32| {
+        let shape = LayerShape::rounded_rect(rect(100.0, 100.0, 41.0, 20.0), 6.0).expect("hình");
+        let filters = more.iter().copied().map(EffectEntry::from);
+        LayerPrimitive::new(content)
+            .expect("lớp")
+            .with_shape(shape)
+            .with_opacity(opacity)
+            .with_effect_entries(
+                std::iter::once(EffectEntry::from(BackdropFilter::new(8.0))).chain(filters),
+            )
+            .expect("hiệu ứng")
+    };
+    let slab = holding(glass(DisplayList::new(), &[], 1.0));
+    // σ của tầng nền không nở biên: vùng thu là chỗ đọc, không phải chỗ vẽ.
+    assert_eq!(proven(&slab, 1.0, far), Some(px(100, 100, 141, 120)));
+    assert_eq!(proven(&slab, 1.5, far), Some(px(150, 150, 212, 180)));
+    let clip = px(0, 0, 110, 110);
+    assert_eq!(proven(&slab, 1.0, clip), Some(px(100, 100, 110, 110)));
+    assert_eq!(proven(&slab, 1.0, px(0, 0, 100, 100)), None);
+    let hidden = holding(glass(DisplayList::new(), &[], 0.0));
+    assert_eq!(proven(&hidden, 1.0, far), None);
+
+    // Hợp với phần tràn của nội dung: chấm 10 × 10 đổ bóng sắc sang trái 30 px.
+    let dot = filled(rect(100.0, 100.0, 10.0, 10.0));
+    let cast = holding(glass(dot, &[shadow(-30.0, 0.0, 1.0)], 1.0));
+    assert_eq!(proven(&cast, 1.0, far), Some(px(70, 100, 141, 120)));
+    // Qua một lớp cha có mờ: `Ŝ` nở theo lề của cha.
+    let blur10: Effect = Blur::new(10.0).into();
+    let nested = holding(layer(slab, &[blur10]));
+    assert_eq!(proven(&nested, 1.0, far), Some(px(49, 49, 192, 171)));
 }

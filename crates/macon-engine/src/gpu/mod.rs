@@ -18,9 +18,13 @@
 //!   vào bộ vẽ): σ px, bậc hạ mẫu, nhân Gaussian, tầm theo bậc và `reach`. `effect_plan` (WP-BLUR bl4a, thuần CPU, chưa
 //!   nối vào bộ vẽ): chuỗi hiệu dụng, target `T` và thang hạ của một lớp có hiệu ứng; `effect_passes` (bl4): target
 //!   trung gian và danh sách pass của nó trong kế hoạch khung.
+//! - `backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định
+//!   và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền.
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
+//! - `meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
+//!   `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
@@ -53,6 +57,8 @@
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
 
 mod admit;
+mod backdrop_pass;
+mod backdrop_plan;
 mod backend;
 mod batch;
 mod blur_plan;
@@ -80,6 +86,8 @@ mod layer_plan_tests;
 mod limits_probe;
 mod lock;
 #[cfg(test)]
+mod meshes;
+#[cfg(test)]
 pub(crate) mod msaa_probe_tests;
 mod paint;
 mod path;
@@ -90,6 +98,8 @@ mod plan;
 mod recovery;
 mod retained;
 mod samples;
+#[cfg(test)]
+mod scene3d;
 mod scope;
 mod service;
 #[cfg(all(test, not(target_arch = "wasm32")))]

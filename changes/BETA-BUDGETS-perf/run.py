@@ -1,8 +1,9 @@
 """Đo và kết luận P1, P2, P6 (WP-T3) hoặc P2, P7 (WP-CLIP) theo đăng ký ở `docs/research/beta-budgets.md`.
 
-Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <texture|clip|clip-p2> [--smoke]
+Dùng (từ gốc cây do prepare.py dựng): python3 kit/run.py <texture|clip|clip-p2|clip-p2-36> [--smoke]
      python3 run.py --self-test        kiểm các quy tắc kết luận bằng số giả
 `clip-p2`: như `clip` trên cùng cây đo, nhưng không dựng và không chạy P7.
+`clip-p2-36`: thiết kế ở mục 1.6 của bản đăng ký (36 vòng, khoảng tin cậy của trung vị). Mọi dòng in ra cũng ghi vào `run.log`.
 `--smoke`: ít lượt, không chờ máy rảnh, KHÔNG in số đo; chỉ để biết cây dựng và chạy được.
 """
 
@@ -30,7 +31,14 @@ OK, FAIL, OPEN = "ĐẠT", "CHƯA ĐẠT", "KHÔNG KẾT LUẬN ĐƯỢC"
 
 
 def say(*a):
-    print(*a, flush=True)
+    """In ra stdout; cũng ghi `run.log` ở gốc cây đo để mất kết nối ssh thì lượt đo vẫn chạy hết và còn số."""
+    if (TOP / "kit/commits").exists():
+        with open(TOP / "run.log", "a", encoding="utf-8") as f:
+            print(*a, file=f)
+    try:
+        print(*a, flush=True)
+    except BrokenPipeError:
+        pass
 
 
 def build(tree, what):
@@ -224,14 +232,40 @@ def judge_clip(s, limit):
     return OPEN if not parse.resolved(s) else OK if s.med_ab <= limit else FAIL
 
 
-def clip(with_p7=True):
+CI_ROUNDS, CI_NEED = 36, 30
+
+
+def report_ci(runs, loads, rounds):
+    """Kết luận P2 theo mục 1.6: chỉ loại vòng vì tải, xét khoảng tin cậy của trung vị. Trả kết luận chung."""
+    say("\n### Kết luận theo quy tắc đăng ký 1.6\n")
+    say("| số đo | ngưỡng % | vòng dùng | trung vị A/B % | KTC A/B % | trung vị A/A' % | KTC A/A' % | kết luận |\n"
+        "|---|---:|---:|---:|---:|---:|---:|---|")
+    out = []
+    for name, key, limit in CLIP[:2]:
+        ab, aa = ([d for r, d, _, _, _ in parse.compare(runs, loads, range(rounds), "A", y, key)
+                   if not parse.loaded(loads[r])] for y in ("B", "A2"))
+        if len(ab) < CI_NEED:
+            out.append(OPEN)
+            say(f"| {name} | +{limit:.0f} | {len(ab)} | — | — | — | — | {OPEN} |")
+            continue
+        m, low, high = median_ci(ab)
+        cm, cl, ch = median_ci(aa)
+        out.append(judge_ci(low, high, limit, -limit <= cl and ch <= limit))
+        say(f"| {name} | +{limit:.0f} | {len(ab)} | {m:+.2f} | {low:+.2f}..{high:+.2f} | {cm:+.2f} | "
+            f"{cl:+.2f}..{ch:+.2f} | {out[-1]} |")
+    verdict = next(v for v in (FAIL, OPEN, OK) if v in out)
+    say(f"\nVERDICT_CLIP_P2={verdict}")
+    return verdict
+
+
+def clip(with_p7=True, ci=False):
     trees = ("A", "B", "A2")
     built = build_all(["example", "lib"] if with_p7 else ["example"])
     exe, lib = built["example"], built.get("lib")
     lock = smoke_lock()  # noqa: F841 (giữ tới hết hàm)
     wait_idle()
     say("loadavg", os.getloadavg())
-    rounds, k2, k7 = (1, 2, 2) if SMOKE else (12, 31, 75)
+    rounds, k2, k7 = (1, 2, 2) if SMOKE else (CI_ROUNDS if ci else 12, 31, 75)
     specs = CLIP if with_p7 else [c for c in CLIP if c[1] != "p7"]
     runs, loads = {}, {}
     for r in range(rounds):
@@ -258,6 +292,9 @@ def clip(with_p7=True):
         + ("---:|" if with_p7 else ""))
     for (r, t, n), v in runs.items():
         say(f"| {r} | {t}.{n} | {loads[r].external:.3f} | " + " | ".join(f"{v[k] / 1e3:.2f}" for k in v) + " |")
+    if ci:
+        report_ci(runs, loads, rounds)
+        return
     say("\n### Kết luận theo quy tắc đăng ký\n")
     say("| số đo | ngưỡng % | vòng sạch A/B | trung vị A/B % | vòng sạch A/A' | IQR A/A' % | trung vị A/B chưa lọc % | "
         "kết luận |\n|---|---:|---:|---:|---:|---:|---:|---|")
@@ -289,14 +326,39 @@ def self_test():
     assert judge_clip(parse.summarize([2.1] * 8, good), 2.0) == FAIL
     assert judge_clip(parse.summarize([1.0] * 7, good), 2.0) == OPEN
     assert judge_clip(parse.summarize([1.0] * 8, [-9.0, 9.0] * 4), 2.0) == OPEN
+    self_test_ci()
     say("SELF_TEST_OK")
+
+
+def self_test_ci():
+    """`report_ci` trên số giả: `ab`, `aa` là chênh % của từng vòng, `busy` là các vòng có tải ngoài."""
+    from types import SimpleNamespace
+
+    def verdict(ab, aa=lambda r: 0.1 * (-1) ** r, busy=(), m0=0.3):
+        runs, loads = {}, {}
+        for r in range(CI_ROUNDS):
+            loads[r] = SimpleNamespace(external=1.0 if r in busy else 0.99)
+            for n, wobble in ((1, 1.05), (2, 0.95)):  # hai lần lệch 10 %: quy tắc 3 % cũ sẽ loại hết
+                for t, grid, small in (("A", 0, 0), ("B", ab(r), m0), ("A2", aa(r), 0)):
+                    runs[(r, t, n)] = {"grid": 1e6 * wobble / (1 + grid / 100), "m0": 1e5 * wobble / (1 + small / 100)}
+        return report_ci(runs, loads, CI_ROUNDS)
+
+    assert verdict(lambda r: 1.9) == OK
+    assert verdict(lambda r: 2.1) == FAIL
+    assert verdict(lambda r: 0.0 if r % 2 else 4.0) == OPEN
+    assert verdict(lambda r: 1.0, m0=2.1) == FAIL
+    assert verdict(lambda r: 1.0, aa=lambda r: 2.5 * (-1) ** r) == OPEN
+    assert verdict(lambda r: 1.0, busy=range(6)) == OK
+    assert verdict(lambda r: 1.0, busy=range(7)) == OPEN
+    assert verdict(lambda r: 9.0 if r < 6 else 1.0, busy=range(6)) == OK
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     if "--self-test" in sys.argv:
         return self_test()
-    mode = {"texture": texture, "clip": clip, "clip-p2": lambda: clip(with_p7=False)}[sys.argv[1]]
+    mode = {"texture": texture, "clip": clip, "clip-p2": lambda: clip(with_p7=False),
+            "clip-p2-36": lambda: clip(with_p7=False, ci=True)}[sys.argv[1]]
     say((pathlib.Path(__file__).parent / "commits").read_text())
     say(f"nproc {os.cpu_count()}, ghim lõi {CORES}, smoke {SMOKE}")
     mode()

@@ -1094,7 +1094,9 @@ class Shaders(unittest.TestCase):
             want = {"fragment"} if path == "src/gpu/clip.wgsl" else {"vertex", "fragment"}
             self.assertEqual(stages, want, path)
             self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)
-            self.assertTrue(any(u["class"] == "production" for u in s["used_by"]), path)
+            # Pass 3D chỉ biên dịch trong test tới khi mở API (ADR 0020 bước 8); khi đó bỏ ngoại lệ này.
+            in_production = any(u["class"] == "production" for u in s["used_by"])
+            self.assertEqual(in_production, path != "src/gpu/scene3d.wgsl", path)
 
     def test_nested_block_comments_hide_entry_points(self):
         # review docarch r1 (4): WGSL cho phép comment khối lồng nhau; regex `/\*.*?\*/` dừng ở `*/` đầu tiên

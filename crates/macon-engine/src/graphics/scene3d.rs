@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
+use glam::{DMat4, DVec3, DVec4, Mat4, Vec3, Vec4};
 
 pub(crate) mod gltf_load;
 #[cfg(test)]
@@ -202,6 +202,19 @@ fn check_counts(positions: usize, normals: usize, indices: usize) -> Result<(), 
 /// Mọi toạ độ hữu hạn và không quá [`MAX_COORD`] (NaN cho `false`).
 fn in_range(p: Vec3) -> bool {
     p.to_array().iter().all(|c| c.abs() <= MAX_COORD)
+}
+
+/// Một đèn hướng và ánh sáng nền.
+pub(crate) struct Light {
+    /// Hướng từ vật tới đèn, không cần dài 1.
+    pub(crate) to_light: Vec3,
+    pub(crate) diffuse: f64,
+    pub(crate) ambient: f64,
+}
+
+/// Ma trận đặt vật dùng được: hữu hạn, hàng cuối (0, 0, 0, 1) (ADR 0020 QĐ-7). Vật có ma trận khác thì bị bỏ.
+pub(crate) fn usable_model(model: &Mat4) -> bool {
+    model.is_finite() && model.row(3) == Vec4::W
 }
 
 /// Góc mở dọc nhỏ nhất và lớn nhất (radian).

@@ -71,6 +71,8 @@ struct MEntry {
     id: ResourceId,
     kind: ResourceKind,
     cache: Option<usize>,
+    /// Nhóm Tường minh (chỉ có nghĩa khi `cache` là `None`; không thì là nhóm Khung).
+    explicit: bool,
     gpu: u64,
     last_used: u64,
     last_submit: u64,
@@ -96,6 +98,7 @@ struct MAwaiting {
 struct MGrant {
     kind: ResourceKind,
     cache: Option<usize>,
+    explicit: bool,
     gpu: u64,
     cpu: u64,
     tier3: u64,
@@ -206,6 +209,7 @@ impl Model {
         &mut self,
         kind: ResourceKind,
         cache: Option<usize>,
+        explicit: bool,
         gpu: u64,
         cpu: u64,
         pins: &HashSet<ResourceId>,
@@ -291,6 +295,7 @@ impl Model {
         self.grants.push(MGrant {
             kind,
             cache,
+            explicit,
             gpu,
             cpu,
             tier3,
@@ -316,6 +321,7 @@ impl Model {
             id,
             kind: grant.kind,
             cache: grant.cache,
+            explicit: grant.explicit,
             gpu: grant.gpu,
             last_used: self.clock,
             last_submit: 0,
@@ -329,6 +335,35 @@ impl Model {
         let e = self.entries.iter_mut().find(|e| e.id == id).expect("live");
         e.last_used = clock;
         e.last_submit = e.last_submit.max(submit);
+    }
+
+    /// Khung → Giữ lại ở cache `c`: đúng một lần hỏi tầng 3, không đuổi mục nào; mục không sống,
+    /// không ở nhóm Khung hoặc bị tầng 3 từ chối thì không đổi gì.
+    fn retain(&mut self, id: ResourceId, c: usize) -> bool {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        if e.cache.is_some() || e.explicit {
+            return false;
+        }
+        if e.gpu > 0 && !self.links[c].try_reserve(e.gpu).is_granted() {
+            return false;
+        }
+        e.cache = Some(c);
+        true
+    }
+
+    /// Giữ lại → Khung: trả tầng 3 của mục.
+    fn unretain(&mut self, id: ResourceId) -> bool {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        let Some(c) = e.cache.take() else {
+            return false;
+        };
+        e.explicit = false;
+        self.links[c].release(e.gpu);
+        true
     }
 
     /// ADR 0015 L2c: `held` của cache `c` = Σ byte mục sống Giữ lại của `c` + Σ tầng 3 của grant mở
@@ -690,7 +725,7 @@ impl Harness {
             ReserveRequest::new(kind, self.retention(cache, explicit), gpu).with_cpu_scratch(cpu);
         let filter = |id: ResourceId| !pins.contains(&id);
         let real = self.ledger.try_reserve(request, &filter);
-        let expected = self.model.reserve(kind, cache, gpu, cpu, pins);
+        let expected = self.model.reserve(kind, cache, explicit, gpu, cpu, pins);
         assert_eq!(
             real.as_ref().map(|_| ()).map_err(|r| *r),
             expected,
@@ -845,11 +880,11 @@ fn run_model(seed: u64, steps: usize) {
     for step in 0..steps {
         let live = h.live_ids();
         let pins: HashSet<ResourceId> = live.iter().copied().filter(|_| rng.chance(30)).collect();
-        let op = rng.below(120);
+        let op = rng.below(135);
         let context = format!("seed {seed} step {step} op {op}");
         match op {
             0..=29 => {
-                let kind = ResourceKind::ALL[rng.below(8) as usize];
+                let kind = ResourceKind::ALL[rng.below(KIND_COUNT as u64) as usize];
                 let cache = (kind.ladder_step().is_some() && rng.chance(60))
                     .then(|| rng.below(CACHES as u64) as usize);
                 let explicit = rng.chance(50);
@@ -1011,6 +1046,22 @@ fn run_model(seed: u64, steps: usize) {
                     h.model.pending_bytes(),
                     "{context}: maintain"
                 );
+            }
+            // Đổi nhóm của một mục sống bất kỳ (kể cả sai nhóm: phải bị từ chối, không đổi gì).
+            120..=129 if !live.is_empty() => {
+                let id = live[rng.below(live.len() as u64) as usize];
+                let c = rng.below(CACHES as u64) as usize;
+                let before = h.ledger.snapshot();
+                let retained = h.ledger.retain(id, &h.caches[c]);
+                assert_eq!(retained, h.model.retain(id, c), "{context}: retain");
+                assert_eq!(h.ledger.snapshot(), before, "{context}: tier 1 untouched");
+            }
+            130..=134 if !live.is_empty() => {
+                let id = live[rng.below(live.len() as u64) as usize];
+                let before = h.ledger.snapshot();
+                let returned = h.ledger.unretain(id);
+                assert_eq!(returned, h.model.unretain(id), "{context}: unretain");
+                assert_eq!(h.ledger.snapshot(), before, "{context}: tier 1 untouched");
             }
             _ => {}
         }
@@ -1387,6 +1438,134 @@ fn frame_group_never_touches_the_memory_ledger() {
     destroy(&mut l, id, 0);
     destroy(&mut l, explicit, 0);
     assert_eq!(cache_held(&mem, 0), (0, 0));
+}
+
+/// Khung → Giữ lại tính tầng 3 đúng một lần, tầng 1 không đổi; gọi lần hai không tính thêm.
+#[test]
+fn retain_charges_soft_quota_once() {
+    let mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let id = commit(&mut l, frame(8 * MIB));
+    let before = l.snapshot();
+    assert_eq!(cache_held(&mem, 0), (0, 0));
+
+    assert!(l.retain(id, &cache));
+    assert_eq!(cache_held(&mem, 0), (8 * MIB, 0));
+    assert_eq!(l.held_cache(&cache), 8 * MIB, "L2c");
+    assert_eq!(l.snapshot(), before, "tier 1 untouched");
+
+    assert!(!l.retain(id, &cache), "already retained");
+    assert_eq!(cache_held(&mem, 0), (8 * MIB, 0), "charged once");
+
+    // Rời Live trả tầng 3 như mọi mục Giữ lại.
+    destroy(&mut l, id, 0);
+    assert_eq!(cache_held(&mem, 0), (0, 0));
+}
+
+/// Tầng 3 từ chối, sai nhóm, hoặc id không còn sống: `false`, mục và mọi tổng ở nguyên.
+#[test]
+fn retain_refused_changes_nothing() {
+    let mem = MemoryLedger::new();
+    let (cache, other) = (engine_cache(&mem, 0), engine_cache(&mem, 1));
+    let mut l = ledger(1 << 40, 1 << 40);
+    let too_big = commit(&mut l, frame(cache.quota() + 1));
+    let explicit = commit(
+        &mut l,
+        request(ResourceKind::AppTexture, Retention::Explicit, MIB),
+    );
+    let retained = commit(
+        &mut l,
+        request(
+            ResourceKind::ViewportTarget,
+            Retention::Retained(other.clone()),
+            MIB,
+        ),
+    );
+    let gone = commit(&mut l, frame(MIB));
+    destroy(&mut l, gone, 0);
+    let before = l.snapshot();
+
+    assert!(!l.retain(too_big, &cache), "over the soft quota");
+    assert_eq!(cache_held(&mem, 0), (0, 1), "asked exactly once");
+    for (id, why) in [
+        (explicit, "explicit group"),
+        (retained, "retained in another cache"),
+        (gone, "not live"),
+    ] {
+        assert!(!l.retain(id, &cache), "{why}");
+    }
+    assert_eq!(cache_held(&mem, 0), (0, 1), "tier 3 not asked again");
+    assert_eq!(cache_held(&mem, 1), (MIB, 0));
+    assert_eq!(l.snapshot(), before);
+
+    // Mục bị từ chối vẫn ở nhóm Khung: cắt không đuổi nó, chủ vẫn huỷ được.
+    assert_eq!(l.trim_cache(&cache, &NoPins).evicted, 0);
+    assert!(!l.unretain(too_big), "still in the frame group");
+    destroy(&mut l, too_big, 0);
+}
+
+/// Tầng 3 thiếu chỗ: `false`, không đuổi mục nào của cache dù đuổi được.
+#[test]
+fn retain_does_not_evict() {
+    let mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let quota = cache.quota();
+    let idle = commit(&mut l, frame(quota));
+    assert!(l.retain(idle, &cache), "exactly the quota fits");
+    let next = commit(&mut l, frame(MIB));
+    let before = l.snapshot();
+
+    assert!(!l.retain(next, &cache));
+    assert!(l.take_evictions().is_empty(), "nothing evicted");
+    assert_eq!(l.snapshot(), before);
+    assert_eq!(cache_held(&mem, 0), (quota, 1));
+
+    // Đối chứng: cùng thiếu hụt đó, đường cấp Giữ lại đuổi được `idle`.
+    let layer = request(
+        ResourceKind::ViewportTarget,
+        Retention::Retained(cache.clone()),
+        MIB,
+    );
+    let _ = l.try_reserve(layer, &NoPins);
+    assert_eq!(
+        release_evicted(&mut l),
+        vec![(idle, EvictionStep::SoftQuota)]
+    );
+}
+
+/// Giữ lại → Khung trả tầng 3, tầng 1 không đổi; mục không còn bị đuổi và giữ lại được lần nữa.
+#[test]
+fn unretain_returns_tier3() {
+    let mut mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let id = commit(
+        &mut l,
+        request(
+            ResourceKind::ViewportTarget,
+            Retention::Retained(cache.clone()),
+            20 * MIB,
+        ),
+    );
+    assert_eq!(cache_held(&mem, 0), (20 * MIB, 0));
+    let before = l.snapshot();
+
+    assert!(l.unretain(id));
+    assert_eq!(cache_held(&mem, 0), (0, 0));
+    assert_eq!(l.held_cache(&cache), 0, "L2c");
+    assert_eq!(l.snapshot(), before, "tier 1 untouched");
+    assert!(!l.unretain(id), "already in the frame group");
+    assert_eq!(cache_held(&mem, 0), (0, 0), "returned once");
+
+    assert!(l.retain(id, &cache));
+    assert!(l.unretain(id));
+    mem.set_memory_profile(MemoryProfile::LowMemory); // GpuLayer 16 MiB.
+    assert_eq!(l.trim_cache(&cache, &NoPins).evicted, 0, "never evicted");
+    destroy(&mut l, id, 0);
+    assert_eq!(cache_held(&mem, 0), (0, 0));
+    assert!(!l.unretain(id), "not live");
 }
 
 #[test]
