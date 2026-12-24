@@ -417,7 +417,8 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 - I-G2: `noise_static_when_background_scrolls`, `glass_moves_with_the_panel` (gốc neo ngoài đích cũng đúng). I-G4:
   `highlight_confined_to_rim`, `highlight_symmetric_shape`. I-G7, phần shader: `glass_fallback_equals_backdrop_fallback`.
 - So với `glass_ref`, dung sai 1 mã: `glass_shader_matches_reference`. Ảnh vào sRGB 8 bit nằm trong khoảng của
-  `composite` với `δ`, `ε_q` của cổng: `glass_gpu_in_interval`, khoảng rộng nhất 7 mã. Đây là khoảng của riêng lệnh ghép
+  `composite` với `δ`, `ε_q` của adapter đang chạy (WP-BACKDROP 11.3): `glass_gpu_in_interval`, trên llvmpipe khoảng rộng
+  nhất 7 mã. Đây là khoảng của riêng lệnh ghép
   với ảnh mờ dựng sẵn, không cộng dồn qua các pass mờ. Cảnh (c) của WP-BACKDROP 6.1 vẫn vượt ngưỡng 24, không nới.
 - `glass_shader_mutants_are_caught`: 14 đột biến shader (có PG-9, PG-10 và hai cách neo hạt sai) đều bị phép so bắt.
 

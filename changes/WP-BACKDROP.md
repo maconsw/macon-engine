@@ -124,7 +124,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | Pass 4 mẫu cắt hai đoạn (`Store` rồi `Load` attachment không `TRANSIENT`) bằng từng byte pass một đoạn | `bk0` (D-5) | C-K8, Q-K8 |
 | `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()` khi danh sách có `Backdrop` (C-K26) | `bk0`, `bk2` | `BackdropFilter` 56 B (mô hình, khoá `backdrop_filter_bytes`: 5 `f32` 20 B + `tint` 16 B + `Option<Color>` 20 B; căn 4) |
 | `ε_q` kênh alpha | đọc từ `L-b0` | Như WP-BLUR 2.3 |
-| Sai số giải mã sRGB `δ` và `ε_q` kênh màu khi ghi không trộn của llvmpipe | Đã đo 2026-12-24 (#384, 11.3) | Mô hình dùng `δ = 0,35`, `ε_q = 0,16` (6.1) |
+| Sai số giải mã sRGB `δ` và `ε_q` kênh màu khi ghi không trộn của adapter phần mềm | Đã đo: llvmpipe 2026-12-24, WARP 2026-12-25 (#384, 11.3) | Mỗi adapter một cặp: llvmpipe `δ = 0,35`, `ε_q = 0,16`; WARP `δ = 0,001`, `ε_q = 0,35` (6.1) |
 | `encode_ns`, `render` của S-BD-thẳng (7.2) | `bk0` | Baseline và biến thiên |
 | ms GPU của S-BD4, S-GL1, S-BDFS | `bk14` | chưa đo: cần RTX (#116) |
 | OOM thật có backdrop (ĐO-OOM, X18) | `bk11`, `bk14` | chưa đo: cần RTX (#114) |
@@ -977,21 +977,22 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   (kiểm `read_P` trả 0); (f) **dải hẹp**: nền đục sáng biến thiên chậm, mã `(160 + x div 8, 176 + y div 8, 192, 255)` trên
   đích 128 × 96, `Ŝ` như cảnh (a). Cảnh (f) giữ G-K2 chặt khi các cảnh khác có khoảng rộng.
 - **Bề rộng khoảng** (mô hình, khoá `interval_rows`; cách chạy như `backdrop_ref/tests.rs`: σ ∈ {0, 4, 12, 24, 48, 128} px,
-  bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Cổng dùng số đo trên llvmpipe (11.3): `δ = 0,35`,
-  `ε_q = 0,16`, và `backdrop_ref` (Rust) dùng đúng hai số này (`Precision::GATE`). Hai cột còn lại chỉ báo số: tham số
-  trước khi đo, và khoảng khi thay `±δ` bằng độ lệch đo được của từng mã (đã bác làm cổng, xem 11.3).
-  Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c); năm cảnh
-  còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
+  bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Mỗi adapter đã đo có một cặp số riêng (11.3): llvmpipe
+  `δ = 0,35`, `ε_q = 0,16`; WARP `δ = 0,001`, `ε_q = 0,35`. `backdrop_ref` (Rust) dùng đúng hai cặp này (`SrgbErrors`), test
+  GPU chọn cặp theo adapter đang chạy, adapter chưa đo thì test đỏ. Hai cột đầu chỉ báo số: tham số trước khi đo, và
+  khoảng khi thay `±δ` bằng độ lệch đo được của từng mã trên llvmpipe (đã bác làm cổng, xem 11.3).
+  Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c) trên cả hai
+  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
 
 <!-- model:table interval -->
-| Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (cổng) | lọc (cổng) | pixel-kênh rộng hơn 24 mã (cổng) |
-|---|---|---|---|---|---|---|
-| a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 |
-| b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 |
-| c: sát mép đích | 30 | 22 | 53 | 12 | `s` 1,8 | 54 |
-| d: nền trong suốt một phần | 13 | 9 | 12 | 4 | `s` 1,8 | 0 |
-| e: gốc lớp có nội dung lệch | 20 | 12 | 19 | 12 | `s` 1,8 | 0 |
-| f: dải hẹp | 3 | 3 | 12 | 12 | `s` 1,8 | 0 |
+| Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (llvmpipe) | lọc (llvmpipe) | pixel-kênh rộng hơn 24 mã (llvmpipe) | cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã) | σ px (WARP) | lọc (WARP) | pixel-kênh rộng hơn 24 mã (WARP) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 | 6 | 4 | `s` 1,8 | 0 |
+| b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 | 5 | 48 | `s` 1,8 | 0 |
+| c: sát mép đích | 30 | 22 | 53 | 12 | `s` 1,8 | 54 | 29 | 12 | `s` 1,8 | 1 |
+| d: nền trong suốt một phần | 13 | 9 | 12 | 4 | `s` 1,8 | 0 | 13 | 4 | `s` 1,8 | 0 |
+| e: gốc lớp có nội dung lệch | 20 | 12 | 19 | 12 | `s` 1,8 | 0 | 20 | 4 | không đổi | 0 |
+| f: dải hẹp | 3 | 3 | 12 | 12 | `s` 1,8 | 0 | 3 | 4 | `s` 1,8 | 0 |
 <!-- /model:table -->
 
 ### 6.2 Mô hình CPU tham chiếu độc lập (`graphics/backdrop_ref.rs`, `cfg(test)`)
@@ -1067,7 +1068,7 @@ Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có s�
 
 ### 6.6 Adapter
 
-llvmpipe trên home1 và CI ubuntu: mọi test GPU. CI windows: adapter của job `check` (chưa xác nhận là adapter nào).
+llvmpipe trên home1 và CI ubuntu: mọi test GPU. CI windows: WARP (D3D12, `Microsoft Basic Render Driver`), cả job `check` lẫn job `gpu`.
 RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adapter cục bộ ⇒ `SKIPPED`, không phải qua.
 
 ### 6.7 Điều kiện nghiệm thu
@@ -1181,7 +1182,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 
 ### 8.3 Chưa kiểm
 
-- Sai số giải mã sRGB và `ε_q` (6.1, 11.3) mới đo trên llvmpipe của home1. WARP, lavapipe của CI và GPU thật: chưa đo.
+- Sai số giải mã sRGB và `ε_q` (6.1, 11.3) đã đo trên llvmpipe (home1, CI) và WARP (CI). GPU thật: chưa đo.
 - `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
 - `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
@@ -1248,6 +1249,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-24 | glass-pure | Làm `bk1`, `bk2`, `bk3` và phần thuần của lệnh ghép trước `L-b4`; thêm mục 11 (bảng bước làm được và bị chặn, kết quả, chỗ khác kế hoạch). Không đổi thiết kế |
 | 2026-12-24 | glass-model | Mô hình khoảng 8 bit có sai số giải mã sRGB và cảnh dải hẹp (6.1, bảng sinh `table:interval`, 11.3). Ngưỡng 24 giữ nguyên |
 | 2026-12-24 | glass-decode | Đo `δ` đủ 256 mã và `ε_q` khi ghi không trộn trên llvmpipe (#384); mô hình khoảng dùng số đo (6.1, `table:interval`, 11.3). Ngưỡng 24 giữ nguyên, cảnh (c) vẫn không đạt |
+| 2026-12-25 | warp-model | Mỗi adapter đã đo một cặp `δ`, `ε_q` (llvmpipe, WARP); thêm cột WARP ở 6.1; adapter chưa đo thì test đỏ (11.3). Ngưỡng 24 giữ nguyên, cảnh (c) không đạt trên cả hai |
 
 ## 11. Kết quả thực thi
 
@@ -1291,7 +1293,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
 - **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
   `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
-  `backdrop_ref` (Rust) nay có cảnh (f) và cổng `Precision::GATE` theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
+  `backdrop_ref` (Rust) nay có cảnh (f) và cổng theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
   dùng cùng số đo. Test `backdrop_ref_scene_c_exceeds_the_interval_limit` ghi rõ cảnh (c) vượt ngưỡng.
 - **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
   chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
@@ -1299,25 +1301,38 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   `δ` 0,05 ra 25; bỏ làm tròn ở target trung gian còn 1 mã, tức bề rộng đến từ làm tròn 8 bit dồn qua các pass.
 - **Nếu đo xong vẫn > 24:** `bk6` không qua cổng bằng khoảng cộng dồn. Đọc lại target sau từng pass (`Down`, `H`, `V`, ghép) và kiểm
   từng pass với đầu vào GPU thật, vẫn ngưỡng 24 (cách này chưa chạy thử). Theo dõi ở #384.
-- **Đã đo (#384, 2026-12-24)** bằng `gpu::srgb_probe_tests::srgb_errors_of_the_software_adapter` (`#[ignore]`, in từng
-  mã). Điều kiện: home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test không tối ưu, `Rgba8UnormSrgb` và
+- **Đã đo (#384, 2026-12-24)** bằng `gpu::srgb_probe_tests::srgb_errors_of_the_software_adapter` (in từng
+  mã; từ 2026-12-25 chạy trong CI). Điều kiện: home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test không tối ưu, `Rgba8UnormSrgb` và
   `Bgra8UnormSrgb` (hai định dạng cho cùng số).
   - `δ` kênh màu: `textureLoad` đủ 256 mã, ghi ra `Rgba32Float`, so với công thức `f64`: từ −0,3424 (mã 30) tới +0,3206
     (mã 96). Cùng một mã ở tám vị trí và ba kênh cho cùng giá trị. Alpha: lệch dưới 0,0001 mã.
   - `ε_q` kênh màu khi ghi không trộn: 1.024 giá trị giữa mỗi hai mã kề, đọc từ texture `f32`: 0,1577; 7,3 % giá trị khác
     làm tròn đúng. Alpha: 0.
   - Đọc rồi ghi lại, không tính gì: không mã nào đổi.
-- **Mô hình dùng** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
+- **Mô hình dùng cho llvmpipe** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
   `H`, `V` và `fs_backdrop` ghi không trộn nên không dùng số đó. `fs_backdrop_solid` có trộn: `ε_q` này không áp cho nó.
-  `layer_ref::EPS_Q` giữ 0,4. Cổng của `backdrop_ref` (Rust) dùng 0,35 và 0,16 (`SRGB_DECODE_DELTA`, `EPS_Q_UNBLENDED`); chỉ
+  `layer_ref::EPS_Q` giữ 0,4. Cổng của `backdrop_ref` (Rust) dùng 0,35 và 0,16 (`SrgbErrors::LLVMPIPE`); chỉ
   test `backdrop_ref_scene_c_width_before_the_measurement` còn dùng 0,4, để giữ hai số trước khi đo.
-- **Kết quả: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
+- **WARP: đỏ, đã báo, đã quyết (2026-12-25, PR #430).** Đỏ: trong CI Windows, `srgb_errors_of_the_software_adapter` và
+  `glass_gpu_in_interval` không qua khi WARP bị so với cặp của llvmpipe. Số đo (`Microsoft Basic Render Driver`, D3D12,
+  driver 10.0.26100.33648, hai định dạng cho cùng số): `δ` kênh màu 0,00004; `ε_q` kênh màu khi ghi không trộn 0,34326
+  (29.811/783.360 giá trị khác làm tròn đúng); `ε_q` alpha 0. Điểm ngoài khoảng đầu tiên lệch 1 mã (GPU 2, khoảng 1..1).
+  Đây là sai số ghi thật của WARP, không phải lỗi shader hay lỗi mô hình.
+  - **Đã quyết** (Opus độc lập theo ủy quyền của chủ dự án): mỗi adapter **đã đo** có một cặp riêng, WARP dùng `δ = 0,001`,
+    `ε_q = 0,35`. Lý do: hai adapter sai ở hai chỗ khác nhau (llvmpipe lúc đọc, WARP lúc ghi); một cặp chung phải lấy
+    0,35 cho cả hai, tức nới cổng của cả hai quá sai số thật. Ngưỡng 24 mã, Q4 = 3 và dung sai của các test không đổi.
+  - Nhận diện bằng backend, loại `Cpu` và tên (`srgb_errors` trong `gpu/srgb_probe_tests.rs`): Vulkan và tên bắt đầu bằng
+    `llvmpipe`; D3D12 và đúng tên `Microsoft Basic Render Driver`. Adapter khác: panic "chưa đo", kể cả khi không đặt
+    `MACON_REQUIRE_GPU`. Phép dò so số đo với cặp của chính adapter đang chạy.
+  - Cảnh (c) trên WARP rộng 29 mã (một pixel-kênh vượt), vẫn > 24: `bk6` kiểm từng pass trên cả hai adapter.
+  - lavapipe của CI (Mesa 26.2.4, LLVM 22.1.2): `δ` 0,3424, `ε_q` 0,1587, nằm trong cặp của llvmpipe.
+- **Kết quả trên llvmpipe: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
 - **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
   `±δ` bằng độ lệch đo được của từng mã (`SRGB_DECODE_MEASURED`). Khi đó cảnh (c) rộng 22 mã và mọi cảnh ≤ 24, G-K2 cộng dồn dùng
   được mà không nới ngưỡng. Đổi lại, cổng gắn với đúng phiên bản Mesa đã đo: adapter khác phải đo lại bảng trước khi so.
-  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24; WARP và lavapipe của
-  CI chưa đo. Số 0,16 ở đây là số đo riêng của llvmpipe.
+  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24. Số 0,16 ở đây là số đo
+  riêng của llvmpipe; WARP đo sau đó ra 0,34 (trên).
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.
