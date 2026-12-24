@@ -839,6 +839,71 @@ mod system_fonts {
         );
     }
 
+    fn face(family: &str, weight: u16, monospaced: bool) -> fontdb::FaceInfo {
+        fontdb::FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: fontdb::Source::Binary(std::sync::Arc::new(Vec::new())),
+            index: 0,
+            families: vec![(family.into(), fontdb::Language::English_UnitedStates)],
+            post_script_name: family.into(),
+            style: fontdb::Style::Normal,
+            weight: fontdb::Weight(weight),
+            stretch: fontdb::Stretch::Normal,
+            monospaced,
+        }
+    }
+
+    /// Issue #410: máy Android thiếu mọi họ ứng viên vẫn được font chữ thường, không phải font trang
+    /// trí, font của hệ chữ khác hay font đậm.
+    #[test]
+    fn fallback_face_picks_a_plain_text_face() {
+        use super::super::font::fallback_face;
+        let faces = [
+            face("Dancing Script", 400, false),
+            face("Noto Sans Armenian", 400, false),
+            face("Vendor Sans", 700, false),
+            face("Vendor Sans", 400, false),
+            face("Vendor Code", 400, true),
+        ];
+        let covers = |f: &fontdb::FaceInfo, _: &str| f.families[0].0 != "Noto Sans Armenian";
+        let pick = |faces: &[fontdb::FaceInfo], generic| {
+            fallback_face(faces.iter(), generic, covers)
+                .map(|f| (f.families[0].0.clone(), f.weight.0))
+        };
+        let found = |name: &str| Some((name.to_owned(), 400));
+        assert_eq!(pick(&faces, FontFamily::SansSerif), found("Vendor Sans"));
+        assert_eq!(pick(&faces, FontFamily::Monospace), found("Vendor Code"));
+        assert_eq!(pick(&faces, FontFamily::Serif), None, "không có họ Serif");
+        // Không có họ "Sans" nào thì vẫn lấy font chữ được.
+        assert_eq!(
+            pick(&faces[..2], FontFamily::SansSerif),
+            found("Dancing Script")
+        );
+        assert_eq!(pick(&faces[1..2], FontFamily::SansSerif), None);
+    }
+
+    #[test]
+    fn android_generics_fall_back_to_fonts_that_exist() {
+        let mut system = fake_system(&[MONO, BEVIETNAM]);
+        system.apply_android_generics();
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        let mono = system.font_by_name("MaconTestMono");
+        assert!(sans.is_some() && mono.is_some());
+        assert_eq!(system.generics, [sans, sans, mono]);
+
+        // Không có font đơn cách: dùng font sans.
+        let mut system = fake_system(&[BEVIETNAM]);
+        system.apply_android_generics();
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        assert!(sans.is_some());
+        assert_eq!(system.generics, [sans; 3]);
+
+        // Không có font nào: không panic, không gán gì.
+        let mut system = fake_system(&[]);
+        system.apply_android_generics();
+        assert!(generics_unset(&system));
+    }
+
     /// Bản sao của `font` với `usWeightClass` (bảng OS/2) đặt thành `weight`: cùng họ, khác weight.
     fn with_weight(font: &[u8], weight: u16) -> Vec<u8> {
         let mut data = font.to_vec();
