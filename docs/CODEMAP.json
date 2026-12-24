@@ -1625,7 +1625,7 @@
           {
             "file": "tests/text_bidi.rs",
             "match": "import",
-            "tests": 12
+            "tests": 15
           },
           {
             "file": "tests/text_bidi_marks.rs",
@@ -7063,7 +7063,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 563
+        "unit": 564
       },
       "used_by": [
         "offscreen",
@@ -13040,6 +13040,13 @@
           "path": "src/text/bench_draw.rs"
         },
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Bench CPU: chi phí LẦN ĐẦU dùng từng độ đậm/kiểu nghiêng, có và không có ký tự phải lấy từ font dự phòng (issue #396).",
+          "doc_items": [],
+          "path": "src/text/bench_first_use.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte thật; tra cứu không cấp phát. Gắn sổ cái bộ nhớ (ADR 0017 QĐ-12) thì đặt trước byte trước khi lưu mục, tự đuổi LRU khi bị từ chối, và vẫn bị từ chối thì không lưu.",
@@ -13320,13 +13327,13 @@
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 172,
               "name": "size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 177,
               "name": "line_count",
               "vis": "pub"
             }
@@ -13338,17 +13345,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 308,
+          "line": 312,
           "methods": [
             {
               "class": "production",
-              "line": 315,
+              "line": 319,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 459,
+              "line": 471,
               "name": "layout_text",
               "vis": "pub"
             }
@@ -13633,7 +13640,7 @@
           {
             "file": "tests/text_bidi.rs",
             "match": "name",
-            "tests": 12
+            "tests": 15
           },
           {
             "file": "tests/text_bidi_marks.rs",
@@ -13756,7 +13763,7 @@
             "tests": 4
           }
         ],
-        "unit": 122
+        "unit": 126
       },
       "used_by": [
         "display_list",
@@ -13945,7 +13952,7 @@
           {
             "file": "tests/text_bidi.rs",
             "match": "import",
-            "tests": 12
+            "tests": 15
           },
           {
             "file": "tests/text_bidi_marks.rs",
@@ -14637,7 +14644,7 @@
       ]
     }
   ],
-  "src_tests": 1911,
+  "src_tests": 1916,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

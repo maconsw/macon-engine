@@ -729,7 +729,19 @@ let renderer = match OffscreenRenderer::new(config) {
   - Thiếu face đậm: dùng face có độ đậm gần nhất trong cùng họ (quy tắc CSS). KHÔNG có đậm giả, nên họ chỉ có Regular thì chữ đậm vẽ y như Regular; không báo lỗi, kể cả ở `FontMode::Strict`, và không đếm là dự phòng. Font app: nạp cả tệp Bold cùng họ bằng `load_font`. Font biến thiên có trục `wght` dùng đúng giá trị, kẹp vào trục.
   - Thiếu face nghiêng: face thẳng được xiên 14° khi vẽ; số đo, con trỏ và vùng chọn không đổi.
   - Ký tự mà face đó không có: lấy từ họ mà chữ thường dùng ở đúng chỗ đó (thứ tự dự phòng không đổi), với face đậm/nghiêng của họ ấy nếu face đó có ký tự này, không thì với face mà chữ thường dùng; đếm vào `GlyphReport::fallback`. Đoạn như vậy tốn thêm hai lần shaping ở lần dàn đầu (`TextStats::shapes`), sau đó lấy từ cache.
-- Glyph màu bitmap (CBDT, sbix) và COLR v0 vẽ được; COLR v1 và SVG không vẽ được (được đếm trong `Diagnostics::glyphs_unsupported`).
+- **Chữ phải sang trái (Ả Rập, Do Thái).** Hướng của mỗi dòng cứng luôn tự dò theo ký tự có hướng đầu tiên của dòng đó; chưa có API đặt hướng hay canh lề. Dòng LTR canh trái, dòng RTL canh phải:
+  - Không đặt `max_width`: dòng RTL canh theo mép phải của hộp chữ (`TextLayout::size`), mọi dòng nằm trong hộp.
+  - Có `max_width`: dòng RTL canh theo mép phải của `max_width`. `size().width` vẫn là bề rộng dòng dài nhất, nên chữ RTL có thể nằm ngoài nó: chừa chỗ rộng bằng `max_width`.
+  - Con trỏ ở ranh giới hai đoạn khác hướng có hai vị trí (chọn bằng `Affinity`); một vùng chọn có thể là nhiều hình chữ nhật trên cùng dòng.
+- Emoji màu, theo định dạng của glyph trong font:
+
+  | Định dạng | Kết quả |
+  |---|---|
+  | Bitmap CBDT, sbix | Vẽ màu |
+  | COLR v0 | Vẽ màu |
+  | COLR v1 có kèm bản ghi v0 cho glyph đó (Segoe UI Emoji 1.70 của Windows 11: đủ cả 3487 glyph) | Vẽ màu bằng lớp v0, không có gradient của v1 |
+  | Chỉ COLR v1, hoặc SVG | Để trống đúng bề rộng của glyph, đếm ở `Diagnostics::glyphs_unsupported` |
+  | Không font nào có ký tự | Glyph `.notdef` của font: thường là ô vuông, có font để trống (Be Vietnam Pro); đếm ở `GlyphReport::missing` |
 - Headless (`headless::run`) luôn tạo `TextSystem::new()?` bên trong, nên chữ trong cảnh headless dùng font hệ thống, và máy không có font hệ thống thì `headless::run` trả `Error::Font` ngay khi khởi tạo, kể cả app không vẽ.
 
 ## 7. Tài nguyên
