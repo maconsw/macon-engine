@@ -467,6 +467,22 @@ class PublicApiLeaks(unittest.TestCase):
         files = {"api.rs": "#[cfg(test)]\nmod tests;", "api/tests.rs": "use glam::*;"}
         self.assertEqual(self.check(files), [])
 
+    # Issue #382, lỗ 1: `;` trong `[T; N]` hay `{` trong `<{ N }>` cắt chữ ký giữa chừng.
+    def test_semicolon_or_brace_inside_signature_does_not_cut_it(self):
+        for text in (
+            "pub fn f(a: [u8; 4], m: CRATE::TYPE) {}",
+            "pub fn f(a: [[f32; 4]; 4]) -> CRATE::TYPE { todo!() }",
+            "pub fn f(a: W<{ 1 + 1 }>, m: CRATE::TYPE) {}",
+            "pub struct S<const N: usize> where [u8; N]: X { pub m: CRATE::TYPE }",
+            "pub trait T: Into<[u8; 4]> { fn f(&self, m: CRATE::TYPE); }",
+            "pub trait T { fn f(&self, a: [u8; 4], m: CRATE::TYPE); }",
+        ):
+            self.assert_rejected(text)
+
+    def test_signature_still_ends_at_its_own_semicolon(self):
+        text = "pub const A: bool = 1 < 2;\nfn g(m: glam::Mat4) {}\npub type B = [u8; 4];\nfn h(d: wgpu::Device) {}"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
 
 class ModulesEndToEnd(unittest.TestCase):
     def run_on(self, files):

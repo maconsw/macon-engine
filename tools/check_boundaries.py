@@ -294,6 +294,29 @@ def _pub_fields(body):
 PUBLIC_REEXPORT_ALLOW = {"platform/android.rs": "pub use winit::platform::android::activity::AndroidApp;"}
 
 
+_SIGNATURE_TOKEN = re.compile(r"->|[()\[\]{}<>;]")
+
+
+def _signature_end(text, start):
+    """Vị trí `{` mở thân hoặc `;` kết mục của chữ ký bắt đầu tại `start`. `;` trong `[T; N]` và `{` trong tham số
+    const (`[u8; {N}]`, `W<{ N }>`) không kết thúc chữ ký. `<`/`>` chỉ được xét cho `{`, vì trong biểu thức khởi tạo
+    của `const` chúng là phép so sánh."""
+    depth = angle = 0
+    for m in _SIGNATURE_TOKEN.finditer(text, start):
+        c = m.group()
+        if c == "{" and depth == 0 and angle == 0 or c == ";" and depth == 0:
+            return m.start()
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "<" and depth == 0:
+            angle += 1
+        elif c == ">" and depth == 0:
+            angle = max(0, angle - 1)
+    return len(text)
+
+
 def check_public_api(src, allow=None):
     """Chữ ký/trường `pub` của API công khai không được nhắc kiểu `wgpu::`/`winit::`/`glam::` (hoặc tên đã nhập từ chúng),
     gồm chữ ký trong `pub trait`; không `pub use`/`pub extern crate` chúng. Glob (`use glam::*`) bị cấm ở mọi tệp không
@@ -343,11 +366,7 @@ def check_public_api(src, allow=None):
                 continue
             if f"{path.name}:{name}" in allow:
                 continue
-            end = len(text)
-            for ch in "{;":
-                k = text.find(ch, m.end())
-                if k != -1:
-                    end = min(end, k)
+            end = _signature_end(text, m.end())
             body = ""
             if kind in ("struct", "enum") and text[end:end + 1] == "{":
                 depth, j = 1, end + 1
