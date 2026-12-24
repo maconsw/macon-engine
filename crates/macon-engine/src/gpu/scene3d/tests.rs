@@ -38,7 +38,11 @@ struct Drawn {
 
 impl Rig {
     fn new() -> Option<Self> {
-        let (device, queue) = crate::gpu::format_tests::software_device()?;
+        Self::with_limits(wgpu::Limits::default())
+    }
+
+    fn with_limits(limits: wgpu::Limits) -> Option<Self> {
+        let (device, queue) = crate::gpu::format_tests::software_device_with(limits)?;
         let output = output_format(FORMAT).unwrap();
         Some(Self {
             pool: TargetPool::new(&device, FORMAT, output),
@@ -76,6 +80,7 @@ impl Rig {
             samples,
             clear,
             layer: LayerIndex(0),
+            objects: scene.objects.len(),
         };
         let image = cell
             .plan(&mut plan, &self.device, &mut self.pool, &mut pins)
@@ -320,6 +325,7 @@ fn a_cell_that_does_not_fit_the_plan_is_an_error() {
         samples: 4,
         clear: [0.0; 4],
         layer: LayerIndex(0),
+        objects: 0,
     };
     let planned = cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins);
     assert_eq!(
@@ -328,6 +334,45 @@ fn a_cell_that_does_not_fit_the_plan_is_an_error() {
     );
     assert!(plan.passes().is_empty());
     rig.pool.end_frame(Instant::now, pins);
+}
+
+#[test]
+fn a_scene_whose_records_exceed_the_device_buffer_limit_is_refused_before_the_gpu_sees_it() {
+    let _gpu = crate::gpu::test_gpu();
+    let limits = wgpu::Limits {
+        max_buffer_size: 1 << 16,
+        ..wgpu::Limits::default()
+    };
+    let Some(mut rig) = Rig::with_limits(limits) else {
+        return;
+    };
+    // 144 byte mỗi vật: 455 vật là 65.520 byte, 456 vật là 65.664 byte.
+    let object = SceneObject {
+        mesh: rig.mesh(&cube(1.0)),
+        model: Mat4::IDENTITY,
+        color: GREEN,
+    };
+    let full = draw_flat(&mut rig, 1, &[object; 455]);
+    assert_eq!(full.skipped, 0);
+    assert!(full.pixels.contains(&[0, 255, 0, 255]));
+
+    for objects in [456, usize::MAX] {
+        let mut plan = FramePlan::new();
+        let mut pins = FramePins::default();
+        rig.pool.begin_frame();
+        let cell = SceneCell {
+            result: TargetDesc::viewport(SIZE, rig.pool.output()),
+            samples: 1,
+            clear: [0.0; 4],
+            layer: LayerIndex(0),
+            objects,
+        };
+        let planned = cell.plan(&mut plan, &rig.device, &mut rig.pool, &mut pins);
+        assert_eq!(planned, Err(SceneTargetError::TooManyObjects));
+        // Từ chối trước khi khai gì, nên kế hoạch vẫn dùng được cho phần 2D.
+        assert!(plan.transients().is_empty() && plan.passes().is_empty());
+        rig.pool.end_frame(Instant::now, pins);
+    }
 }
 
 /// Lưới ở đúng trần (ADR 0020 QĐ-4): tạo được trên device giới hạn mặc định và vẽ được. Chạy tay: tốn khoảng 0,5 GB RAM.
