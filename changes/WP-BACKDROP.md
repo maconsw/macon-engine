@@ -1246,7 +1246,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
-| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: PM xem câu hỏi bề rộng khoảng ở 11.3 |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: hai việc đã quyết ở 11.3 (sai số giải mã sRGB, cảnh khoảng hẹp) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
 
@@ -1260,14 +1260,15 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 - **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/backdrop.wgsl`, `gpu/backdrop_pass.rs`. Test chạy hai entry trên
   llvmpipe với texture dựng sẵn và so mọi pixel với công thức `f64`. Ảnh vào `Rgba32Float`: lệch nhiều nhất 1 mã. Ảnh vào
   sRGB: nhiều nhất 1 mã khi không bão hoà; khi bão hoà 1,8 có hai pixel lệch 2 mã, do sai số giải mã sRGB của adapter bị ma
-  trận khuếch đại. Test không chặn ca cuối này, chỉ in số. Sáu đột biến thử tay của shader đều bị bắt.
+  trận khuếch đại. Test chặn ca cuối này ở 2 mã, các ca khác ở 1 mã. Sáu đột biến thử tay của shader đều bị bắt.
 
 ### 11.3 Khác kế hoạch và việc cần xem
 
 - **Bề rộng khoảng vượt ngưỡng 24 mã của 6.1:** rộng nhất 30 mã ở cảnh "sát mép đích", σ 12, bậc 2, bão hoà 1,8; kế đó 23
-  mã (cùng cảnh, σ 4). Khuyến nghị: giữ nguyên cổng G-K2 và để PM xem trước `bk6`. Chưa nới gì.
+  mã (cùng cảnh, σ 4). **Quyết định:** giữ cổng G-K2 và ngưỡng 24 mã, không nới. Trước `bk6`, thêm cảnh khoảng hẹp để
+  G-K2 còn chặt. Test `bk1` chặn bề rộng ở 30 mã (số đã đo) để khoảng không rộng thêm; trần này không thay ngưỡng 24.
 - **Sai số giải mã sRGB:** mô hình khoảng coi phép giải mã texture là chính xác. Số ở 11.2 cho thấy llvmpipe không hẳn vậy;
-  `bk6` cần kiểm xem khoảng có chứa phần này không trước khi dùng G-K2 làm cổng.
+  **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.
