@@ -1229,6 +1229,51 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-22 | glassplan-fix9 | Sửa theo review Codex r9. CHẶN: đặc tả test của `gl2`, `rf2` (WP-GLASS) đòi `effects()` chứa `ColorMatrix::IDENTITY`, `Refraction`, mà tới `gl6`/`rf6` hai biến thể chỉ có trong `EffectEntry` (3.1): test nội bộ dựng bằng `with_effect_entries`, đọc bằng `effect_entries()`; đổi tên các test `with_effects_*` của `bk2`, `gl2`, `rf2` thành `with_effect_entries_*` (PK-26, I-K15, Q-K2, C-K13); bỏ quy ước "`effects()` nói về kiểu chưa công khai" của WP-GLASS A.3.4. Lớp lỗi: tên API trong cột test của mọi hàng bước tự trích, kiểm bước giao và loại phần tử (`check_test_api`, bảng sinh `table:test_api`, 5.1), đột biến loại *tên API* và hai ca hồi quy r9. Nên sửa: oracle khúc xạ thoát sớm (bước 2, bước 3, dịch 0) thiết kế lại theo thang, không `return` sớm (luật nguồn AST), ba đột biến mô hình và ba đột biến nguồn mới, ba phản ví dụ r9 là ca hồi quy (3.8, WP-GLASS B.2). Nên sửa: bước đo giao kết quả đo (D-1..D-6, D-G1..D-G3, D-R1, D-R2) và là tổ tiên của bước dùng: thêm `bk0` vào cột "Cần" của `bk2`, `gl0` vào của `gl1` (5.1, bảng mở khoá, `table:flow`), đột biến bỏ cạnh. Nhỏ: tên test duy nhất trên mọi hàng bước (`check_test_names`). Không đổi quyết định nào của chủ dự án. Chưa chạy cargo |
 | 2026-12-22 | glassplan-fix10 | Sửa theo review Codex r10 (không còn chặn; độ mạnh của bộ kiểm mô hình, không đổi hành vi thiết kế). Nên sửa: oracle khúc xạ tính `d`, cạnh target rồi bỏ qua: so từng trường (`d`, đường, cạnh x, cạnh y, cỡ `A`) của panel đã chọn, đột biến cho từng trường ở mỗi đường có target, ca r10 `(26, 26)` ⇒ `(49, 49)` là hồi quy (3.8, WP-GLASS B.2). Nên sửa: ca lề vượt miền gán cứng "bước 2" và không gọi oracle: đường lấy từ quyết định thật, oracle chạy ở mọi ca lề, hai đột biến loại *lề*. Nhỏ: tên API trong cột test tự trích cả lời gọi có đối số và đường dẫn chữ thường, chín tên đang dùng được đăng ký, tên lạ là lỗi, giới hạn (tên trần) ghi rõ (5.1, bảng `table:test_api`). Nhỏ: `F32_MAX` một định nghĩa, luật AST cấm gán lại tên cấp mô-đun, đột biến loại *nguồn*. Số đếm của bộ kiểm ghim ở `COUNT_PINNED` kèm lý do. Không đổi quyết định nào của chủ dự án, không đổi số nào của kế hoạch. Chưa chạy cargo |
 | 2026-12-22 | adr208-fix | Theo ADR 0015 sửa 16 (PR #208): giới hạn của "không bỏ `R`" (3.9, I-K13), ba test `bk5` mới, ghi chú Q-K13 ở 5.1 (1). Không đổi mô hình |
+| 2026-12-24 | glass-pure | Làm `bk1`, `bk2`, `bk3` và phần thuần của lệnh ghép trước `L-b4`; thêm mục 11 (bảng bước làm được và bị chặn, kết quả, chỗ khác kế hoạch). Không đổi thiết kế |
+
+## 11. Kết quả thực thi
+
+### 11.1 Bước nào làm được trước `L-b4`, bước nào bị chặn (kiểm 2026-12-24, nhánh `feat/backdrop-glass-pure`)
+
+`L-b4` là bộ vẽ lớp, đang làm ở việc khác. Phần ADR mà `bk1`, `bk2`, `bk3` cần đã có trong cây (ADR 0019 sửa 12, ADR 0015
+sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; của `bl*` ở WP-BLUR 11.5.
+
+| Bước | Trạng thái | Chặn bởi |
+|---|---|---|
+| `bk0` | Chưa làm. D-2 (cỡ kiểu) đã thay bằng test cỡ ở `bk2` | D-1, D-3, D-4, D-5, D-6 cần `L-b4` và `bl5` để có mã mà đo |
+| `bk1` | **Xong** (`0fd5cc78`) | |
+| `bk2` | **Xong** (`e43fd5b2`) | |
+| `bk3` | **Xong** (`dcc62f38`) | |
+| `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
+| `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. Trước khi làm: PM xem câu hỏi bề rộng khoảng ở 11.3 |
+| `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
+| `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
+
+### 11.2 Đã làm
+
+- **`bk2`:** danh sách hiệu ứng nội bộ `EffectEntry`, `BackdropFilter`.
+- **`bk3`:** `gpu/backdrop_plan.rs`. Thang H-K so với liệt kê độc lập trên 20.000 ca, kế hoạch so với mô hình trên 10.000
+  khung ngẫu nhiên, không ca nào lệch.
+- **`bk1`:** `graphics/backdrop_ref.rs`. Cổng G-K1 đạt ở mọi cảnh khi chạy bậc đầy đủ (lệch nhiều nhất 1 mã). Bốn đột biến
+  thử tay của tham chiếu đều bị bắt.
+- **Lệnh ghép** (phần thuần của `bk5`, `bk6`, `bk7`): `gpu/backdrop.wgsl`, `gpu/backdrop_pass.rs`. Test chạy hai entry trên
+  llvmpipe với texture dựng sẵn và so mọi pixel với công thức `f64`. Ảnh vào `Rgba32Float`: lệch nhiều nhất 1 mã. Ảnh vào
+  sRGB: nhiều nhất 1 mã khi không bão hoà; khi bão hoà 1,8 có hai pixel lệch 2 mã, do sai số giải mã sRGB của adapter bị ma
+  trận khuếch đại. Test không chặn ca cuối này, chỉ in số. Sáu đột biến thử tay của shader đều bị bắt.
+
+### 11.3 Khác kế hoạch và việc cần xem
+
+- **Bề rộng khoảng vượt ngưỡng 24 mã của 6.1:** rộng nhất 30 mã ở cảnh "sát mép đích", σ 12, bậc 2, bão hoà 1,8; kế đó 23
+  mã (cùng cảnh, σ 4). Khuyến nghị: giữ nguyên cổng G-K2 và để PM xem trước `bk6`. Chưa nới gì.
+- **Sai số giải mã sRGB:** mô hình khoảng coi phép giải mã texture là chính xác. Số ở 11.2 cho thấy llvmpipe không hẳn vậy;
+  `bk6` cần kiểm xem khoảng có chứa phần này không trước khi dùng G-K2 làm cổng.
+- `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
+- `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
+- Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.
+- Lớp cha lùi vẫn không trả lại hạng của lớp con: lớp con giữ hạng nhưng lùi đặc (F5). Điều kiện đủ hạng vì vậy không phụ
+  thuộc ngân sách.
+- Hàm khoảng cách hộp bo góc được chép từ `rect.wgsl` vì `gpu/layer.wgsl` (`L-b5`) chưa có; một test so hai thân hàm.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 
