@@ -392,6 +392,26 @@ class PublicApiLeaks(unittest.TestCase):
             errs = cb.check_public_api(write_tree(d, {"lib.rs": "pub use wgpu::Device;"}))
         self.assertEqual(len(errs), 1, errs)
 
+    def test_glam_types_are_a_leak_like_wgpu_and_winit(self):
+        # ADR 0020 QĐ-10: ma trận ở API công khai là `[[f32; 4]; 4]`.
+        for text in (
+            "pub fn f(m: glam::Mat4) {}",
+            "use glam::{DMat4, Mat4};\npub struct S { pub m: Mat4 }",
+            "use glam::Vec3 as V;\npub enum E { A(V) }",
+            "pub use glam::Mat4;",
+            "pub use glam;",
+        ):
+            errs = self.check({"api.rs": text})
+            self.assertEqual(len(errs), 1, (text, errs))
+            self.assertIn("glam", errs[0])
+        for stmt in ("pub use glam::Mat4;", "pub use glam;"):
+            errs = self.check({"lib.rs": self.LIB + stmt})
+            self.assertEqual(len(errs), 1, (stmt, errs))
+
+    def test_glam_inside_the_engine_is_not_a_leak(self):
+        text = "use glam::Mat4;\npub struct S { m: Mat4, pub n: u8 }\npub(crate) fn f(m: Mat4) {}\npub fn g() { let _ = Mat4::IDENTITY; }"
+        self.assertEqual(self.check({"api.rs": text}), [])
+
     def test_missing_lib_rs(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(len(cb.check_public_api(d)), 1)
