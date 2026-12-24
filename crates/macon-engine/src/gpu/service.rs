@@ -57,6 +57,8 @@ impl ResourceService for Gpu {
 impl TextureTurns for Gpu {
     fn open_turn(&mut self) -> u64 {
         self.textures.drain_progress();
+        #[cfg(test)]
+        self.meshes.drain_progress();
         self.settle_textures();
         self.textures.report_mark()
     }
