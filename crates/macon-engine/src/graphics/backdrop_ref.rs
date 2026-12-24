@@ -92,7 +92,7 @@ impl Root {
 }
 
 /// Texel đã lưu, giải mã lệch `offset` mã.
-fn load(code: Code, offset: f64) -> Lin {
+pub(crate) fn load(code: Code, offset: f64) -> Lin {
     [0, 1, 2, 3].map(|c| from_code(code[c], c, offset))
 }
 
@@ -366,8 +366,10 @@ pub(crate) struct Pane<'a> {
     pub(crate) shape: RoundedBox,
     /// Opacity của lớp.
     pub(crate) opacity: f64,
-    /// Lọc màu.
-    pub(crate) tone: Tone,
+    /// Lọc màu, hạt và viền. Gốc neo hạt là [`glass_ref::anchor`] của `shape`.
+    pub(crate) glass: Glass,
+    /// Pixel vật lý mỗi dp (bề rộng viền).
+    pub(crate) scale: f64,
     /// `C'` tại pixel khung, hai cận; đã nhân mặt nạ và qua bộ lọc nội dung.
     pub(crate) content: &'a dyn Fn([i64; 2]) -> (Lin, Lin),
 }
@@ -381,10 +383,14 @@ pub(crate) fn composite(
     precision: Precision,
 ) -> Vec<(Code, Code)> {
     let mut out = Vec::new();
+    let anchor = glass_ref::anchor(&pane.shape);
     for y in shape.y0..shape.y1 {
         for x in shape.x0..shape.x1 {
             let (i, j) = ((x - shape.x0) as usize, (y - shape.y0) as usize);
-            let m = pane.shape.mask([x as f64 + 0.5, y as f64 + 0.5]);
+            let center = [x as f64 + 0.5, y as f64 + 0.5];
+            let m = pane.shape.mask(center);
+            let d_px = pane.shape.inside_distance(center);
+            let at = [x as i32 - anchor[0], y as i32 - anchor[1]];
             let code = root.code([x, y]);
             let (c_lo, c_hi) = (pane.content)([x, y]);
             let pick = |img: &Rgba| [0, 1, 2, 3].map(|c| img[c].at(i, j));
@@ -392,11 +398,20 @@ pub(crate) fn composite(
             let (lo, hi, eps) = match precision {
                 Precision::Exact => {
                     let b = load(code, 0.0);
-                    let v = layer_ref::compose(b, pane.tone.apply(pick(&n0.lo)), m, o, c_lo);
+                    let n =
+                        glass_ref::backdrop_term(pick(&n0.lo), &pane.glass, d_px, pane.scale, at);
+                    let v = layer_ref::compose(b, n, m, o, c_lo);
                     (v, v, 0.0)
                 }
                 Precision::Interval { eps, delta } => {
-                    let (n_lo, n_hi) = pane.tone.apply_interval(pick(&n0.lo), pick(&n0.hi));
+                    let (n_lo, n_hi) = glass_interval(
+                        pick(&n0.lo),
+                        pick(&n0.hi),
+                        &pane.glass,
+                        d_px,
+                        pane.scale,
+                        at,
+                    );
                     // Kênh màu giảm theo `a_C'` nên lấy alpha của cận kia; alpha tăng theo `a_C'`.
                     let ends = |b: Lin, n: Lin, c: Lin, other: f64| {
                         let [r, g, bl, _] =

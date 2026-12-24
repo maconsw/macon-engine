@@ -489,11 +489,20 @@ fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
             let d = blur_ref::d_sigma(sigma);
             let blur = |precision| blurred(&scene.root, &scene.shape, sigma, d, precision);
             let (exact, loose) = (blur(Precision::Exact), blur(wide));
-            for (t, tone) in tones().into_iter().enumerate() {
+            // Bốn lọc màu, rồi kính đủ hạt và viền.
+            let [.., last] = tones();
+            let full = Glass {
+                noise: 0.3,
+                highlight: 0.35,
+                ..last.glass()
+            };
+            let glasses = tones().map(|tone| tone.glass()).into_iter().chain([full]);
+            for (t, glass) in glasses.enumerate() {
                 let pane = Pane {
                     shape: scene.rounded(),
                     opacity: 0.75,
-                    tone,
+                    glass,
+                    scale: 2.0,
                     content: &content,
                 };
                 let run = |n0: &Bounds, precision| {
@@ -543,7 +552,8 @@ fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width 
             let pane = Pane {
                 shape: scene.rounded(),
                 opacity: 0.75,
-                tone,
+                glass: tone.glass(),
+                scale: 1.0,
                 content: &content,
             };
             for (lo, hi) in composite(&scene.root, &pane, &scene.shape, &n0, precision) {
