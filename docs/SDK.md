@@ -851,8 +851,9 @@ let renderer = match OffscreenRenderer::new(config) {
   | COLR v0 | Vẽ màu |
   | COLR v1 có kèm bản ghi v0 cho glyph đó (Segoe UI Emoji 1.70 của Windows 11: đủ cả 3487 glyph) | Vẽ màu bằng lớp v0, không có gradient của v1 |
   | Chỉ COLR v1 (vd. bản COLRv1 của Noto Color Emoji) | Vẽ màu trên CPU: gradient, biến đổi, trộn lớp. "Màu chữ" trong bảng màu là xám cố định, như COLR v0. Glyph lớn hơn 1024 pixel, hỏng, hoặc quá nhiều chi tiết (trần 16384 nút và trần công tô): để trống, đếm ở `Diagnostics::glyphs_unsupported` |
-  | SVG | Để trống đúng bề rộng của glyph, đếm ở `Diagnostics::glyphs_unsupported` |
+  | SVG, hoặc VARC (thành phần biến thiên, bản nháp của chuẩn) | Để trống đúng bề rộng của glyph, đếm ở `Diagnostics::glyphs_unsupported` |
   | Không font nào có ký tự | Glyph `.notdef` của font: thường là ô vuông, có font để trống (Be Vietnam Pro); đếm ở `GlyphReport::missing` |
+- Glyph ghép từ quá nhiều thành phần lồng nhau (font hỏng, hoặc font cố ý làm treo ứng dụng) để trống và đếm ở `Diagnostics::glyphs_unsupported`. Font thường không chạm giới hạn này. Giới hạn áp cho nét `glyf` (đa số tệp `.ttf`); glyph của bảng VARC thì luôn để trống, ở cả font `glyf` lẫn CFF. Nét CFF (đa số tệp `.otf`) chưa có giới hạn, nên font CFF cố ý làm hỏng còn có thể làm việc vẽ chữ rất chậm (issue #466). Chỉ nạp font từ nguồn tin cậy.
 - Headless (`headless::run`) luôn tạo `TextSystem::new()?` bên trong, nên chữ trong cảnh headless dùng font hệ thống, và máy không có font hệ thống thì `headless::run` trả `Error::Font` ngay khi khởi tạo, kể cả app không vẽ.
 
 ## 7. Tài nguyên

@@ -120,8 +120,10 @@ pub struct Diagnostics {
     /// Primitive chữ bỏ nguyên khối vì cache glyph đã đầy giữa khung (không dàn chữ, nên không biết
     /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
     pub texts_skipped: u64,
-    /// Glyph MÀU không vẽ được (SVG, COLR v1 hỏng hoặc lớn hơn 1024 pixel, nội dung lạ) nên không vẽ; tính
-    /// mỗi lần xuất hiện. Emoji bitmap (CBDT, sbix) và COLR (v0, v1) vẽ được và KHÔNG tính ở đây.
+    /// Glyphs left blank because they cannot be drawn, counted at every appearance: colour glyphs in an
+    /// unsupported format (SVG, unknown content), COLR v1 glyphs that are broken, larger than 1024 pixels or
+    /// too complex, and glyphs whose nested components exceed the fixed work limit (a broken or hostile
+    /// font). Bitmap emoji (CBDT, sbix) and COLR (v0, v1) are drawn and NOT counted here.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
     pub viewports_skipped: u64,

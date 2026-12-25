@@ -34,7 +34,8 @@ pub(crate) enum Raster {
     /// Glyph màu dạng bitmap (CBDT, sbix) hoặc COLR (v0, v1): RGBA8 đã nhân alpha.
     Color(GlyphBitmap),
     Empty,
-    /// Glyph màu không vẽ được (SVG, COLR v1 hỏng hoặc quá lớn, nội dung lạ): không vẽ, phải được đếm.
+    /// Glyph màu không vẽ được (SVG, COLR v1 hỏng hoặc vượt trần, nội dung lạ), hoặc glyph ghép lồng nhau quá giới hạn
+    /// (`nesting.rs`): không vẽ, phải được đếm.
     Unsupported,
 }
 
@@ -93,6 +94,9 @@ impl TextSystem {
         {
             self.rasterized += 1;
         }
+        let Some(key) = self.admit_nesting(key) else {
+            return Raster::Unsupported;
+        };
         let image = self.swash.get_image_uncached(&mut self.fonts, key);
         let colored = image
             .as_ref()
