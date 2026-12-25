@@ -210,6 +210,15 @@ impl ClearState {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: texture màu có thể hỏng, khung P sau tạo lại. Giữ nó thì mọi khung P về sau đều lỗi.
+    pub(super) fn distrust(&mut self) {
+        #[cfg(test)]
+        if mutated(Mutation::KeepBrokenClear) {
+            return;
+        }
+        self.kit = None;
+    }
+
     /// Ghi màu xoá `color` vào texture 1 × 1 bằng `LoadOp::Clear`, trước pass của khung P. GPU được phép đổi màu sang sRGB
     /// 8 bit khác nhau giữa phép xoá và shader (lệch 1 mức, đo được trên lavapipe), nên shader chép lại giá trị ĐÃ lượng tử
     /// thay vì nhận màu số thực. Ghi lại ở mỗi khung P: khung trước có thể đã bị bỏ, không gửi.
@@ -253,6 +262,10 @@ impl ClearKit {
     /// Pipeline ghi đè, không trộn, 1 mẫu (`R` luôn 1 mẫu trên đường P, I-9), và texture màu.
     fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = image_texture_layout(device);
+        let mips = 1;
+        #[cfg(test)]
+        let mips =
+            mips * super::frame_fault::texture_mips(super::frame_fault::Stage::ClearColor, device);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("clear color"),
             size: wgpu::Extent3d {
@@ -260,7 +273,7 @@ impl ClearKit {
                 height: 1,
                 depth_or_array_layers: 1,
             },
-            mip_level_count: 1,
+            mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
@@ -374,6 +387,8 @@ pub(crate) enum Mutation {
     KeepOldViewports,
     /// Đi P, C dù `R` vẽ ở khung có đáp án số mẫu khác.
     IgnoreDegraded,
+    /// Giữ texture màu xoá tạo trong một khung lỗi.
+    KeepBrokenClear,
 }
 
 #[cfg(test)]
