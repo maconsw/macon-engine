@@ -1348,8 +1348,12 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 
 - **Kết quả:** đổi target của cả `Down`, `H`, `V` sang `Rgba16Float` thì sáu cảnh đều trong ngưỡng trên cả hai cặp hằng; cảnh
   (c) đúng bằng ngưỡng, không còn dư. Ngưỡng không đổi. Đổi định dạng một hay hai pass thì không đủ.
+- **Dư 0 mỏng ở sai số ghi `Rgba16Float`:** ±1 ulp với `δ` của llvmpipe ra 27 mã, ±1,1 ulp trên WARP ra 26. WARP chưa đo: chỉ
+  merge khi hai test mới xanh trên WARP trong CI Windows.
 - **Lệch thật, không chỉ là khoảng rộng:** chạy chuỗi thật trên llvmpipe với texture dựng sẵn, target mờ 8 bit lệch lý tưởng quá
-  Q4 ở cảnh (c) và (e); cùng chuỗi với `Rgba16Float` thì mọi cảnh trong Q4.
+  Q4 ở cảnh (c) và (e); cùng chuỗi với `Rgba16Float` thì mọi cảnh trong Q4. Bằng chứng chính là cảnh (e): 5 mã ở `d` = 1 với lọc
+  "không đổi", mô phỏng giải mã đúng vẫn 5, nên nguyên nhân là lượng tử 8 bit. Số 8 và 10 mã ở cảnh (c) là riêng của llvmpipe,
+  vì nó giải mã sRGB lệch; mô phỏng giải mã đúng chỉ còn 4 mã so thuật toán `f64` (4 và 6 so lý tưởng).
 - **Chưa bật.** ADR 0019 QĐ-8 (Q10) đòi quyết định của chủ dự án và ngân sách byte tăng. Bảng số, các cách đã bác, giá phải trả
   và câu chữ đề nghị: `changes/ADR-BACKDROP-HALF-FLOAT.md`. Tới khi duyệt, 11.3 vẫn là cách làm của `bk6`.
 - **Mã, chỉ test:** `Precision::Wide` và `HalfErrors` (`backdrop_ref`), `gpu/effect_draw/backdrop_tests.rs`, phép đo sai số ghi
