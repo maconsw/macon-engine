@@ -1742,7 +1742,9 @@ impl Path {
                 meter.charge(fill_front_units(segments))?;
                 let prepared = self.prepare_fill(scale, tolerance, meter)?;
                 prepared.check_work(tolerance, 0)?;
-                // Tách không được vì trần thì lần tách sau cũng vậy; vì đỉnh chữ T thì vẫn còn đường đó khi tô chung vượt trần.
+                // Lần tách đầu vượt trần thì không thử lần hai. Lần hai không tốn công dò đỉnh chữ T nên path sát trần có thể
+                // vừa, nhưng path đó bị từ chối chứ không thử lại. Lần đầu dừng vì đỉnh chữ T thì vẫn còn lần hai khi tô
+                // chung vượt trần.
                 let mut splits = true;
                 if prepared.has_convex_contours() {
                     let spent = meter.path;
