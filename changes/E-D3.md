@@ -1020,8 +1020,13 @@ Cờ là `WindowConfig::damage_rendering`, `pub(crate)`, mặc định **tắt**
   Canvas WebGPU luôn đi blit, vì wgpu 31 chỉ báo `RENDER_ATTACHMENT` cho nó.
 - **`PostMultiplied`**: `R` vào đích trung gian của bề mặt, rồi pass chia alpha chạy như cũ. Đích trung gian cần chỗ thì `R` nhường.
 - **Mất GPU**: bộ vẽ thay thế cũng bật cờ. Bề mặt tạo lại mà không còn nhận bản chép thì đổi cả bộ vẽ.
-- **Sửa kèm một lỗi có sẵn** (cả offscreen): khung lỗi có thể để texture màu xoá 1 × 1 của P chưa được ghi mà khung sau tin là đã ghi.
-  Nay khung lỗi bỏ texture đó (`ClearState::distrust`). Test: `a_broken_clear_color_is_not_kept`.
+- **Sửa kèm một lỗi có sẵn** (offscreen bật `R`): texture màu xoá 1 × 1 của P tạo lười. Nếu GPU lỗi đúng lúc tạo nó, bộ vẽ giữ texture hỏng
+  và **mọi khung P sau đó đều lỗi**, dù GPU đã khoẻ. Nay khung lỗi bỏ texture đó (`ClearState::distrust`). Pipeline blit của bước này cũng
+  tạo lười nên có cùng luật (`SceneOutput::distrust`). Test: `a_broken_clear_color_is_not_kept`, `a_broken_clear_color_fails_only_its_own_frame`
+  (offscreen), `a_broken_blit_pipeline_is_not_kept`. Test offscreen chép sang `main` (`fe7ee82e`, chỉ thêm móc tiêm lỗi `cfg(test)`) thì
+  đỏ: sau khung lỗi, khung 3, 5, 7 đi P và đều lỗi "TextureView is invalid"; khung 2, 4, 6 đi F và đúng ảnh.
+- **Mức đo `ProfileLevel::Off` không bao giờ đi P hay C**: ở mức đó engine không tính damage nên coi cả khung là hỏng. Bật cờ mà đo ở `Off` thì
+  chỉ có F, rồi D từ khung damage lớn thứ 4 liền nhau.
 
 ### 11.2 Sự kiện của cửa sổ
 
@@ -1046,7 +1051,7 @@ Không có cửa sổ: mỗi khung vẽ lên một texture đại diện, qua đ
   cờ tắt cũng từ chối đúng các khung đó.
 - **Màu xoá** đúng từng bit ở cả sáu định dạng (`cleared_regions_have_the_exact_clear_color_in_every_format`).
 - **Cờ tắt**: bề mặt không xin thêm `COPY_DST`, và một test so khung với `draw` thuần.
-- **Đột biến**, đều bị bắt: `AlwaysCopy`, `NoBlit`, `NoEarlyEvents`, `IgnoreFailure`, `StagingKeepsScene`, `KeepBrokenClear`.
+- **Đột biến**, đều bị bắt: `AlwaysCopy`, `NoBlit`, `NoEarlyEvents`, `IgnoreFailure`, `StagingKeepsScene`, `KeepBrokenClear`, `KeepBrokenBlit`.
 - **Cửa sổ thật**: `a_lost_gpu_is_replaced_with_damage_rendering_on` mất GPU hai lần với cờ bật. Trên home1 nó **SKIPPED** (không có
   màn hình), nên chưa có kết quả tới khi CI Windows chạy.
 
