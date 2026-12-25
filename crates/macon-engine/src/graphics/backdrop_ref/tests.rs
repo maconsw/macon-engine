@@ -547,8 +547,8 @@ fn backdrop_ref_scene_c_width_before_the_measurement() {
 }
 
 /// Khi mọi target mờ là 8 bit, ngưỡng 24 mã **không đạt** ở cảnh (c) trên cả hai adapter đã đo (năm cảnh kia đạt: cột cuối
-/// của hai test bề rộng). Target `Rgba16Float` thì đạt ([`backdrop_ref_half_float_widths_fit_the_interval_limit`]); đổi
-/// định dạng cần ADR (11.4, #384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; đừng nới [`INTERVAL_LIMIT`].
+/// của hai test bề rộng). Target `Rgba16Float` thì đạt ([`backdrop_ref_half_float_widths_fit_the_interval_limit`]); ADR
+/// 0019 mục 12 đã chọn định dạng đó (#384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; đừng nới [`INTERVAL_LIMIT`].
 #[test]
 fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
     assert_eq!(INTERVAL_LIMIT, 24);

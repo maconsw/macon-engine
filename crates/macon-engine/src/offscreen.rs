@@ -1390,7 +1390,7 @@ mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
-mod partial_tests;
+pub(crate) mod partial_tests;
 #[cfg(test)]
 mod path_msaa_tests;
 #[cfg(test)]
