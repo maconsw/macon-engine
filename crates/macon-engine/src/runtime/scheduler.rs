@@ -221,6 +221,8 @@ const BIT_WAKE: u8 = 1;
 const BIT_REDRAW: u8 = 2;
 /// Nội bộ: GPU đã mất device (không phát `Woken`).
 const BIT_DEVICE_LOST: u8 = 4;
+/// Nội bộ: GPU đã xong một submit mà bộ vẽ theo dõi (không phát `Woken`). Chỉ vòng lặp web dùng.
+const BIT_GPU_DONE: u8 = 8;
 
 struct ProxyShared {
     /// Yêu cầu chưa được vòng lặp xử lý. Chỉ gửi đánh thức khi chuyển từ 0 sang khác 0.
@@ -248,6 +250,7 @@ pub(crate) struct Requests {
     pub woken: bool,
     pub redraw: bool,
     pub device_lost: bool,
+    pub gpu_done: bool,
 }
 
 impl Proxy {
@@ -344,6 +347,12 @@ impl Proxy {
         let _ = self.post(BIT_DEVICE_LOST);
     }
 
+    /// Callback GPU xong (web): đánh thức vòng lặp để bộ vẽ rút tiến độ, không phát `Woken`; nhiều tín hiệu trước khi vòng
+    /// lặp xử lý gộp thành một. Vòng lặp đã đóng thì bỏ qua.
+    pub(crate) fn gpu_done(&self) {
+        let _ = self.post(BIT_GPU_DONE);
+    }
+
     /// Lấy và xoá các yêu cầu đang chờ (chỉ vòng lặp gọi).
     pub(crate) fn take(&self) -> Requests {
         let bits = self.shared.pending.swap(0, Ordering::AcqRel);
@@ -351,6 +360,7 @@ impl Proxy {
             woken: bits & BIT_WAKE != 0,
             redraw: bits & BIT_REDRAW != 0,
             device_lost: bits & BIT_DEVICE_LOST != 0,
+            gpu_done: bits & BIT_GPU_DONE != 0,
         }
     }
 
@@ -634,6 +644,37 @@ mod tests {
                 ..Requests::default()
             }
         );
+    }
+
+    /// Q-P16 (web): callback GPU xong gộp thành một lời đánh thức, không phát `Woken`, không lẫn với bit khác; lấy rồi thì
+    /// tín hiệu sau đánh thức lại; `close` bỏ mọi tín hiệu sau đó.
+    #[test]
+    fn proxy_maint_bit_coalesced() {
+        let waker = CountingWaker::open();
+        let proxy = Proxy::new(waker.clone());
+        let sent = || waker.sent.load(Ordering::SeqCst);
+        for _ in 0..3 {
+            proxy.gpu_done();
+        }
+        assert_eq!(sent(), 1);
+        proxy.device_lost();
+        assert_eq!(sent(), 1);
+        assert_eq!(
+            proxy.take(),
+            Requests {
+                device_lost: true,
+                gpu_done: true,
+                ..Requests::default()
+            }
+        );
+        assert_eq!(proxy.take(), Requests::default());
+        proxy.gpu_done();
+        assert_eq!(sent(), 2);
+        assert!(proxy.take().gpu_done);
+        proxy.close();
+        proxy.gpu_done();
+        assert_eq!(sent(), 2);
+        assert_eq!(proxy.take(), Requests::default());
     }
 
     /// W-10: mất device đánh thức vòng lặp nhưng ứng dụng không nhận `Woken`; vòng lặp đã đóng thì không đánh thức.

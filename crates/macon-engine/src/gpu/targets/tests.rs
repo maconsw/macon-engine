@@ -1,43 +1,73 @@
 //! Test của sổ pool target: mỗi dòng của bảng trạng thái 4.2 (WP-RT1) một test, bất biến P-1…P-11 trên ca cố
-//! định, và cài đặt `Quota` cho `CacheLink`.
+//! định, cài đặt `Quota` cho `EngineCache`, và sổ bóng của pool (`changes/WP-LAYER-POOL.md`, I-L1…I-L4).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+mod ledger;
+
 use super::book::*;
 use crate::gpu::plan::{Forbidden, PlanPhase, PlanStep};
 use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger};
+use crate::resource::ledger::EngineCache;
 use crate::time::Instant;
 
-/// Trạng thái của sổ hạn mức giả: cấp khi `!deny && held + bytes ≤ quota`.
+/// Trạng thái của sổ hạn mức giả.
 #[derive(Debug, Default)]
 struct QuotaState {
     quota: u64,
-    held: u64,
     deny: bool,
     /// Lần `report` gần nhất: `(held, entries)`.
     reported: Option<(u64, u64)>,
 }
 
-/// Sổ hạn mức giả, chia sẻ với test để đọc và đổi giữa các thao tác.
-#[derive(Debug, Clone, Default)]
-struct FakeQuota(Rc<RefCell<QuotaState>>);
+/// Hạn mức do test đặt trên một `MemoryLedger` THẬT (cấp khi `!deny && held + bytes ≤ quota`), chia sẻ với test để đọc và
+/// đổi giữa các thao tác: đặt trước thừa hay thiếu của sổ pool hiện ngay ở phần giữ của nó.
+#[derive(Debug, Clone)]
+struct FakeQuota(Rc<RefCell<QuotaState>>, EngineCache);
+
+impl Default for FakeQuota {
+    fn default() -> Self {
+        let link = CacheLink::register(
+            &MemoryLedger::new(),
+            CacheDesc::new("macon.viewport_pool", CacheKind::GpuLayer),
+        )
+        .expect("đăng ký");
+        let fake = Self(Rc::default(), EngineCache::new(link));
+        fake.apply();
+        fake
+    }
+}
 
 impl FakeQuota {
     fn with_quota(quota: u64) -> Self {
         let fake = Self::default();
-        fake.0.borrow_mut().quota = quota;
+        fake.set_quota(quota);
         fake
     }
+    fn apply(&self) {
+        let s = self.0.borrow();
+        let limit = if s.deny { 0 } else { u64::MAX };
+        self.1.link().force_quota(s.quota, limit);
+    }
     fn held(&self) -> u64 {
-        self.0.borrow().held
+        self.1.held()
     }
     fn set_quota(&self, quota: u64) {
         self.0.borrow_mut().quota = quota;
+        self.apply();
     }
     fn set_deny(&self, deny: bool) {
         self.0.borrow_mut().deny = deny;
+        self.apply();
+    }
+    fn try_reserve(&self, bytes: u64) -> bool {
+        self.1.link().try_reserve(bytes).is_granted()
+    }
+    fn release(&self, bytes: u64) {
+        assert!(bytes <= self.held(), "trả nhiều hơn đã đặt trước");
+        self.1.link().release(bytes);
     }
     fn reported(&self) -> Option<(u64, u64)> {
         self.0.borrow().reported
@@ -48,22 +78,11 @@ impl Quota for FakeQuota {
     fn quota(&self) -> u64 {
         self.0.borrow().quota
     }
-    fn try_reserve(&mut self, bytes: u64) -> bool {
-        let mut s = self.0.borrow_mut();
-        let ok = !s.deny && s.held.checked_add(bytes).is_some_and(|h| h <= s.quota);
-        if ok {
-            s.held += bytes;
-        }
-        ok
-    }
-    fn release(&mut self, bytes: u64) {
-        let mut s = self.0.borrow_mut();
-        s.held = s
-            .held
-            .checked_sub(bytes)
-            .expect("trả nhiều hơn đã đặt trước");
+    fn cache(&self) -> &EngineCache {
+        &self.1
     }
     fn report(&mut self, held: u64, entries: u64) {
+        self.1.report(held, entries);
         self.0.borrow_mut().reported = Some((held, entries));
     }
 }
@@ -1258,7 +1277,7 @@ fn pool_creates_depth_textures_the_device_accepts() {
     let output = output_format(format).expect("4 B/px");
     for samples in [1, 4] {
         let (made, errors) = with_frame_scopes(&device, || {
-            let mut pool = TargetPool::new(&device, format, output);
+            let mut pool = TargetPool::new(&device, format, output, Default::default());
             let mut pins = FramePins::default();
             pool.begin_frame();
             let color = TargetDesc {
@@ -1440,15 +1459,15 @@ fn legacy_and_adr_policies_match_the_plan() {
 }
 
 #[test]
-fn cache_link_quota_tracks_the_book() {
+fn engine_cache_quota_tracks_the_book() {
     let ledger = MemoryLedger::new();
     let link = CacheLink::register(
         &ledger,
         CacheDesc::new("macon.viewport_pool", CacheKind::GpuLayer),
     )
     .expect("đăng ký");
-    let mut book: PoolBook<CacheLink> = PoolBook::new(IdlePolicy::ADR);
-    book.attach(link);
+    let mut book: PoolBook<EngineCache> = PoolBook::new(IdlePolicy::ADR);
+    book.attach(EngineCache::new(link));
     let quota = ledger
         .memory_stats()
         .cache("macon.viewport_pool", 0)
@@ -2921,7 +2940,7 @@ fn frame_lifecycle_matches_the_model() {
         let clock = Clock::new();
         let pool_quota = FakeQuota::with_quota(rng.pick(&QUOTAS));
         let scene_quota = FakeQuota::with_quota(rng.pick(&[0, 1600, 1920, 1 << 20]));
-        let mut scene_book = scene_quota.clone();
+        let scene_book = scene_quota.clone();
         let mut book = new_book(IdlePolicy::ADR, Some(&pool_quota));
         let mut model = Model::new(IdlePolicy::ADR);
         model.attach(pool_quota.quota());

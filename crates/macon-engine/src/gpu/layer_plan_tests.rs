@@ -36,6 +36,7 @@ use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, IdlePolicy, PoolBook, Quota, TargetDesc, TargetFormat, TargetKind, TargetUsage,
 };
+use crate::resource::ledger::EngineCache;
 
 /// Hạn mức không dùng: test không gắn cache cho sổ pool.
 struct NoQuota;
@@ -44,10 +45,9 @@ impl Quota for NoQuota {
     fn quota(&self) -> u64 {
         0
     }
-    fn try_reserve(&mut self, _: u64) -> bool {
-        false
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-    fn release(&mut self, _: u64) {}
     fn report(&mut self, _: u64, _: u64) {}
 }
 
