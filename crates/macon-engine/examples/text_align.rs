@@ -1,7 +1,7 @@
 //! Canh lề chữ (Experimental): vẽ năm giá trị `TextAlign` ra một ảnh PNG, không cần cửa sổ.
 //!
-//! Mỗi ô có một dòng dài phải xuống dòng, một dòng trống và một dòng ngắn. Vạch mờ là khung `max_width`,
-//! vạch đậm là con trỏ ở dòng trống.
+//! Mỗi ô có một dòng dài phải xuống dòng, một dòng trống và một dòng ngắn. Nền ô rộng bằng `max_width`,
+//! vạch cam là con trỏ ở dòng trống.
 //!
 //! ```sh
 //! cargo run -p macon-engine --example text_align -- text_align.png [--software] [--scale 1.5]
