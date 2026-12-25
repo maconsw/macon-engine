@@ -3147,6 +3147,9 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     `≡ 25 (mod 100)`, 20 cụm: mỗi bản sao là một lần `Frame::draw` cả khung, phần tốn nhất; bản đầu (mỗi 50 ca, 100–300
     bản) mất 89–90 s. `random_generator_covers_the_6_4_list` đòi mỗi tính năng ≥ 10 lần (đo: ≥ 20, ít nhất `invalid-offset` 20, `miter-low` 31,
     `stroke-wide` 45) và cùng hạt cho cùng ca.
+  - **Cập nhật 2026-12-25 (tên test).** Mỗi scale nay là một mô-đun cùng tên chứa bốn test `part_1`..`part_4`, tổng số ca
+    không đổi; lệnh cả scale lọc theo `...::random_paths_match_the_reference_at_1_25x::`, không `--exact` (lệnh cũ dưới đây
+    khớp 0 test). Lý do: một test cả scale vượt hạn 300 s của watchdog khi máy tải nặng.
   - **Oracle 1 (G-1/G-2/G-4).** Bốn test `random_paths_match_the_reference_at_{1x,1_25x,1_5x,2x}`: mỗi scale 500 ca, 8 ca
     mỗi `render` (ô 32 dp, canvas 128×64 dp), vẽ ở `Off` và `X4`; 8 lần vẽ đầu mỗi scale cũng ở `Auto` (64 ca mỗi scale).
     Tham chiếu `path_ref::Frame` của cùng lưới, cả khung theo thứ tự list. Mỗi test dò vị trí mẫu trên device trước khi so
