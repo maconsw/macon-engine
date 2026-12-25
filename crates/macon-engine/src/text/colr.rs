@@ -16,6 +16,7 @@ use cosmic_text::skrifa::raw::types::BoundingBox;
 use cosmic_text::skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use swash::zeno::{Command, Mask, Vector};
 
+use super::nesting::{Outlines, PaintWork};
 use super::raster::GlyphBitmap;
 
 mod walk;
@@ -104,6 +105,8 @@ fn record<'a>(
     });
     let mut recorder = Recorder {
         outlines: font.outline_glyphs(),
+        nesting: Outlines::new(font),
+        work: PaintWork::new(),
         location: LocationRef::from(location),
         palette,
         transforms: vec![Transform {
@@ -287,6 +290,10 @@ fn premultiply([r, g, b, a]: Rgba) -> Rgba {
 /// Ghi lệnh vẽ của cây paint. Callback của skrifa không trả lỗi được, nên lỗi đọng ở `failed`.
 struct Recorder<'a> {
     outlines: OutlineGlyphCollection<'a>,
+    /// Để đếm công TRƯỚC khi `skrifa` đọc nét; `None` khi font không có gì để đếm (`nesting.rs`).
+    nesting: Option<Outlines<'a>>,
+    /// Phần công còn lại cho mọi nét của glyph màu này.
+    work: PaintWork,
     location: LocationRef<'a>,
     /// Bảng màu 0, alpha thẳng.
     palette: Vec<Rgba>,
@@ -438,6 +445,13 @@ impl ColorPainter for Recorder<'_> {
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
         if self.failed {
+            return;
+        }
+        // Trước khi lấy nét: `skrifa` đi hết cây glyph ghép rồi mới kiểm.
+        if let Some(outlines) = &self.nesting
+            && self.work.spend(outlines, glyph_id).is_err()
+        {
+            self.failed = true;
             return;
         }
         let mut path = PathPen::new(self.transform());

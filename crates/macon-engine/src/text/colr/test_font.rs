@@ -129,7 +129,8 @@ impl Table {
         }
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    /// Bảng COLR đã đóng gói.
+    pub(in crate::text) fn bytes(&self) -> Vec<u8> {
         let mut base = off32(self.glyphs.len()).to_vec();
         let mut paints: Vec<u8> = Vec::new();
         for (id, paint) in &self.glyphs {
