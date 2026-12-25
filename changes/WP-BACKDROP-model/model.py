@@ -12,7 +12,7 @@ Chạy (chỉ thư viện chuẩn, không ghi tệp):
     python3 changes/WP-BACKDROP-model/model.py --tables  # in mọi khối bảng sinh để chép vào kế hoạch
 Dòng cuối của --check: "MODEL OK: ..." (mã thoát 0) hoặc "MODEL FAIL: ..." (mã thoát 1).
 
-Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng đích); số kiểu Việt (dấu chấm ngăn nghìn, dấu phẩy
+Quy ước: pixel vật lý, toạ độ khung; byte là 4 B/px (định dạng đích), riêng target mờ của backdrop `BLUR_BPP`; số kiểu Việt (dấu chấm ngăn nghìn, dấu phẩy
 thập phân) chỉ dùng khi tìm trong tệp kế hoạch.
 """
 
@@ -85,6 +85,11 @@ def m_delta(sigma_px, m_c):
     return 0 if m_c == 0 else m_c + (1 if sigma_px < 0.25 else 0)
 
 
+# Byte mỗi texel của target `Down`, `H`, `V` của backdrop: `Rgba16Float` (ADR 0019 mục 12). `B̂`, `X` của đường 3d và target
+# nội dung giữ định dạng đích, 4 B.
+BLUR_BPP = 8
+
+
 def panel(box, dst, sigma_px, k=0, m_c=0, content=None):
     """Một lớp backdrop ở bậc `k` (P-K, WP-BACKDROP 3.4–3.5; K-4 của 3.7).
 
@@ -121,7 +126,7 @@ def panel(box, dst, sigma_px, k=0, m_c=0, content=None):
     a = align8(s_hat, r)
     aw, ah = size(a)
     lw, lh = aw // d, ah // d
-    lvl = 2 * 4 * lw * lh
+    lvl = 2 * BLUR_BPP * lw * lh
     kk = kernel(sigma_px, d)
     reads = (0 if d == 1 else aw * ah) + 2 * (2 * kk + 1) * lw * lh + sb * (1 + (1 if d == 1 else 4))
     return dict(path="3a" if d == 1 else "3b", d=d, ds=ds, r=r, A=(aw, ah), box_A=a, level=(lw, lh), lvl=lvl,
@@ -1746,7 +1751,7 @@ def hk_ladder(box, dst, sigma_b, m_c, t, sigma_c, budget):
 HK_BOX, HK_DST, HK_T, HK_SIGMA_C = (64, 64, 320, 320), (512, 512), (256, 256), 8
 # (σ_b px, `m_c`, ngân sách byte).
 HK_CASES = ((0, 16, 1200000), (0, 16, 1100000), (0, 16, 910000), (0, 16, 800000), (0, 16, 540000), (0, 16, 300000),
-            (0, 16, 200000), (24, 0, 700000))
+            (0, 16, 200000), (24, 0, 800000))
 
 MAX_BEVEL_DP = 1024.0  # `MAX_REFRACTION_BEVEL_DP` của WP-GLASS B.2 (review Codex r5)
 
@@ -1820,6 +1825,10 @@ SRGB_DECODE_MEASURED = (
     -0.156, -0.1539, -0.1516, -0.1491, -0.1465, -0.1436, -0.1406, -0.1374, -0.1339, -0.1303, -0.1265, -0.1226, -0.1184, -0.114, -0.1094, -0.1046,
     -0.0996, -0.0944, -0.089, -0.0834, -0.0776, -0.0716, -0.0654, -0.059, -0.0523, -0.0455, -0.0385, -0.0312, -0.0237, -0.016, -0.0081, -0.0,
 )
+# Sai số một lần ghi `Rgba16Float` (kể cả 0,02 ulp mỗi phía cho tổng `f32` của shader), `(dưới, trên)` theo `2^-10` của giá
+# trị, như `HalfErrors` của `backdrop_ref`. llvmpipe cắt về 0 (đo); WARP đo cũng cắt về 0 nhưng giữ ±1 ulp cho rộng.
+HALF_LLVMPIPE = (1.02, 0.02)
+HALF_WARP = (1.02, 1.02)
 INTERVAL_LIMIT = 24  # ngưỡng bề rộng của 6.1; không nới
 INTERVAL_DST = (0, 0, 128, 96)
 INTERVAL_MIDDLE = (40, 28, 88, 68)
@@ -1871,9 +1880,10 @@ def _decode_tables(delta):
     return tuple([srgb_decode(min(255.0, max(0.0, c + sign * delta))) for c in range(256)] for sign in (-1, 1))
 
 
-def _interval_blur(root, shape, sigma, decode, eps):
-    """`backdrop_ref::blurred` ở bậc đầy đủ: trả `[cận][kênh][hàng][cột]` trên `Ŝ`. Mỗi lần ghi là một lần làm tròn hai
-    phía, mỗi lần đọc lại là một lần giải mã hai cận."""
+def _interval_blur(root, shape, sigma, decode, eps, half):
+    """`backdrop_ref::blurred` ở bậc đầy đủ: trả `[cận][kênh][hàng][cột]` trên `Ŝ`. `half` là `None` (target mờ 8 bit): mỗi
+    lần ghi là một lần làm tròn hai phía, mỗi lần đọc lại là một lần giải mã hai cận. Ngược lại target mờ là
+    `Rgba16Float`, mỗi lần ghi nới hai cận theo `half`."""
     region, target, at, _shape = root
     sx0, sy0, sx1, sy1 = shape
     d = 1 if sigma < 0.25 else d_sigma(sigma)
@@ -1891,6 +1901,9 @@ def _interval_blur(root, shape, sigma, decode, eps):
         return code / 255 if c == 3 else decode[side][code]
 
     def write(side, c, v):
+        if half is not None:
+            slack = v * half[side] / 1024 + 2.0 ** -24
+            return v + slack if side else max(0.0, v - slack)
         code = 255 * min(1.0, max(0.0, v)) if c == 3 else _encode255(v)
         return load(side, c, _round_options(code, eps)[side])
 
@@ -1959,12 +1972,12 @@ def _tone_interval(lo, hi, sat, bright, tint):
 
 
 @functools.lru_cache(maxsize=None)
-def interval_case(name, sigma, delta, eps):
+def interval_case(name, sigma, delta, eps, half=None):
     """Một cảnh ở một σ: với mỗi lọc, (bề rộng lớn nhất theo mã, số pixel-kênh rộng hơn `INTERVAL_LIMIT`)."""
     root = INTERVAL_SCENES[name]
     region, target, at, shape = root
     decode = _decode_tables(delta)
-    n0 = _interval_blur(root, shape, sigma, decode, eps)
+    n0 = _interval_blur(root, shape, sigma, decode, eps, half)
     x0, y0, x1, y1 = shape
     hx, hy = (x1 - x0) / 2, (y1 - y0) / 2
     out = []
@@ -2011,13 +2024,36 @@ def interval_rows():
     return tuple(rows)
 
 
+def interval_half_rows():
+    """Cổng của `bk6`: như bốn số cuối của `interval_rows` nhưng target mờ là `Rgba16Float` (cặp của llvmpipe rồi WARP)."""
+    rows = []
+    for name in INTERVAL_SCENES:
+        row = (name,)
+        for pair in ((SRGB_DECODE_DELTA, INTERVAL_EPS_Q, HALF_LLVMPIPE), (WARP_DECODE_DELTA, WARP_EPS_Q, HALF_WARP)):
+            cases = [(w, n, s, t) for s in INTERVAL_SIGMAS
+                     for (w, n), (t, *_rest) in zip(interval_case(name, s, *pair), INTERVAL_TONES)]
+            worst = max(cases, key=lambda c: c[0])
+            row += (worst[0], int(worst[2]), worst[3], sum(c[1] for c in cases))
+        rows.append(row)
+    return tuple(rows)
+
+
+def interval_half_table(r):
+    """Bề rộng khoảng của cổng G-K2 khi target mờ là `Rgba16Float` (WP-BACKDROP 6.1, khoá `interval_half_rows`)."""
+    return md_table(["Cảnh", "cổng llvmpipe (mã)", "σ px (llvmpipe)", "lọc (llvmpipe)",
+                     "pixel-kênh rộng hơn 24 mã (llvmpipe)", "cổng WARP (mã)", "σ px (WARP)", "lọc (WARP)",
+                     "pixel-kênh rộng hơn 24 mã (WARP)"],
+                    [[n, str(c), str(s), t, vi_int(k), str(c2), str(s2), t2, vi_int(k2)]
+                     for n, c, s, t, k, c2, s2, t2, k2 in r["interval_half_rows"]])
+
+
 def interval_table(r):
-    """Bề rộng khoảng 8 bit (WP-BACKDROP 6.1, khoá `interval_rows`)."""
+    """Bề rộng khoảng khi mọi target mờ là 8 bit, cách vẽ đã bỏ (WP-BACKDROP 6.1, khoá `interval_rows`)."""
     return md_table(["Cảnh", "trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã)",
-                     "đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã)",
-                     "cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã)", "σ px (llvmpipe)", "lọc (llvmpipe)",
+                     "đã bác: bảng giải mã từng mã, `ε_q` = 0,16 (mã)",
+                     "llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã)", "σ px (llvmpipe)", "lọc (llvmpipe)",
                      "pixel-kênh rộng hơn 24 mã (llvmpipe)",
-                     "cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã)", "σ px (WARP)", "lọc (WARP)",
+                     "WARP: `δ` = 0,001, `ε_q` = 0,35 (mã)", "σ px (WARP)", "lọc (WARP)",
                      "pixel-kênh rộng hơn 24 mã (WARP)"],
                     [[n, str(a), str(b), str(c), str(s), t, vi_int(k), str(c2), str(s2), t2, vi_int(k2)]
                      for n, a, b, c, s, t, k, c2, s2, t2, k2 in r["interval_rows"]])
@@ -2044,6 +2080,10 @@ def compute():
                 put(pre + "_effect_passes", sum_key(ps, "passes"))
                 put(pre + "_capture_copy_per_panel", 4 * ps[0]["A"][0] * ps[0]["A"][1])
     p1080 = panel(quadrants(1920, 1080)[0], (1920, 1080), 24)
+    # Số trước khi target mờ thành `Rgba16Float`: chỉ để kiểm câu trích nguyên văn của Q-K10.
+    old = out["sbd4_1080_k0_bhat_sum"] + out["sbd4_1080_k0_lvl_sum"] * 4 // BLUR_BPP
+    put("sbd4_1080_k0_total_8bit", old)
+    put("sbd4_1080_mib_8bit", round(old / 2 ** 20, 2))
     put("sbd4_1080_mib", round(out["sbd4_1080_k0_total"] / 2 ** 20, 2))
     put("sbd4_1440_mib", round(out["sbd4_1440_k0_total"] / 2 ** 20, 2))
     put("sbd4_1080_bhat_share_k0_pct", round(100 * out["sbd4_1080_k0_bhat_sum"] / out["sbd4_1080_k0_total"]))
@@ -2294,6 +2334,7 @@ def compute():
     put("interval_exact_decode_c", tuple(max(w for w, _n in interval_case("c: sát mép đích", s, 0.0, INTERVAL_EPS_Q_REF)[1:2])
                                          for s in (4.0, 12.0)))
     put("interval_rows", interval_rows())
+    put("interval_half_rows", interval_half_rows())
     return out
 
 
@@ -2311,26 +2352,35 @@ PINNED = {
         ("e: gốc lớp có nội dung lệch", 20, 12, 19, 12, "`s` 1,8", 0, 20, 4, "không đổi", 0),
         ("f: dải hẹp", 3, 3, 12, 12, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
     ),
-    "sbd4_1080_k0_total": 10094080, "sbd4_1080_k1_total": 8744320, "sbd4_1080_k2_total": 8744320,
-    "sbd4_1080_k3_total": 8744320, "sbd4_1080_k0_reads": 36013440, "sbd4_1080_k1_reads": 16779360,
-    "sbd4_1080_k0_panel": (4, 107, (1184, 760), (296, 190), 449920, 2073600),
-    "sbd4_1080_k0_lvl_sum": 1799680, "sbd4_1080_k0_bhat_sum": 8294400, "sbd4_1080_k0_effect_passes": 12,
+    "interval_half_rows": (
+        ("a: bàn cờ", 3, 12, "`s` 1,8", 0, 4, 12, "`s` 1,8", 0),
+        ("b: gradient tối", 2, 0, "không đổi", 0, 1, 0, "không đổi", 0),
+        ("c: sát mép đích", 24, 12, "`s` 1,8", 0, 24, 12, "`s` 1,8", 0),
+        ("d: nền trong suốt một phần", 2, 0, "không đổi", 0, 3, 12, "`s` 1,8", 0),
+        ("e: gốc lớp có nội dung lệch", 6, 4, "`s` 1,8", 0, 5, 12, "`s` 1,8", 0),
+        ("f: dải hẹp", 3, 4, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
+    ),
+    "sbd4_1080_k0_total_8bit": 10094080, "sbd4_1080_mib_8bit": 9.63,
+    "sbd4_1080_k0_total": 11893760, "sbd4_1080_k1_total": 9194240, "sbd4_1080_k2_total": 9194240,
+    "sbd4_1080_k3_total": 9194240, "sbd4_1080_k0_reads": 36013440, "sbd4_1080_k1_reads": 16779360,
+    "sbd4_1080_k0_panel": (4, 107, (1184, 760), (296, 190), 899840, 2073600),
+    "sbd4_1080_k0_lvl_sum": 3599360, "sbd4_1080_k0_bhat_sum": 8294400, "sbd4_1080_k0_effect_passes": 12,
     "sbd4_1080_k0_capture_copy_per_panel": 3599360,
-    "sbd4_1440_k0_total": 17585152, "sbd4_1440_k1_total": 15455488, "sbd4_1440_k0_reads": 58895616,
+    "sbd4_1440_k0_total": 20424704, "sbd4_1440_k1_total": 16165376, "sbd4_1440_k0_reads": 58895616,
     "sbd4_1440_k1_reads": 28547904,
-    "sbd4_1080_mib": 9.63, "sbd4_1440_mib": 16.77, "sbd4_1080_lvl_mib": 1.72,
-    "sbd4_1080_bhat_share_k0_pct": 82, "sbd4_1080_bhat_share_k1_pct": 95,
+    "sbd4_1080_mib": 11.34, "sbd4_1440_mib": 19.48, "sbd4_1080_lvl_mib": 3.43,
+    "sbd4_1080_bhat_share_k0_pct": 70, "sbd4_1080_bhat_share_k1_pct": 90,
     "sbd4_render_passes": 17, "sbd4_extra_passes": 16, "sbd4_capture_copy_mb": 3.6,
     "sbd4_1080_bhat_per_sample": 33177600, "sbd4_1080_bhat_per_sample_extra": 24883200,
     "msaa_resolve_before": 0.5, "msaa_with_backdrop": 0.75, "msaa_without_backdrop": 1.0,
     "msaa_spill_case": ((0.65, 0.65, 0.65, 1.0), (0.65, 0.65, 0.65, 1.0), True),
     "r_1080": 8294400, "r_1440": 14745600,
-    "sgl1_s1_total": 622496, "sgl1_s1.5_total": 1393920, "sgl1_s2_total": 2057088,
-    "sbdfs_1080_total": 9637632, "sbdfs_1440_total": 16991232, "sbdfs_1080_reads": 26822592,
-    "sbd4s4_total": 27955200, "sbd4s4_mib": 26.66, "sbd4s4_reads": 166348800, "sbd4s4_reads_ratio": 4.6,
+    "sgl1_s1_total": 764992, "sgl1_s1.5_total": 1707840, "sgl1_s2_total": 2194176,
+    "sbdfs_1080_total": 10980864, "sbdfs_1440_total": 19236864, "sbdfs_1080_reads": 26822592,
+    "sbd4s4_total": 47616000, "sbd4s4_mib": 45.41, "sbd4s4_reads": 166348800, "sbd4s4_reads_ratio": 4.6,
     "sigma0_quadrant_total": 2073600,
     "ladder_r": 107, "ladder_A_box": (-112, -112, 368, 368), "ladder_A": (480, 480), "ladder_bhat": 262144,
-    "ladder_lvl": (115200, 28800, 28800, 28800), "ladder_total": (377344, 290944, 290944, 290944),
+    "ladder_lvl": (230400, 57600, 57600, 57600), "ladder_total": (492544, 319744, 319744, 319744),
     "ladder_d": (4, 8, 8, 8), "ladder_uniform": 3072,
     "toolarge_s4": ((0, 1, 8256, 8256, False), (1, 2, 8256, 4128, True), (2, 4, 8256, 2064, True),
                     (3, 8, 8256, 1032, True)),
@@ -2359,11 +2409,11 @@ PINNED = {
         ("7", "4.962406015037595", "7.443609022556393", 8, 7, 7, 8, 8),
         ("8", "8.0", "16.0", 17, 16, 16, 16, 16),
     ),
-    "sgl1_s2_refr_d0": (16, (1184, 984), 2065632), "sgl1_s2_refr_d1": (25, (1200, 1000), 2070000),
+    "sgl1_s2_refr_d0": (16, (1184, 984), 2211264), "sgl1_s2_refr_d1": (25, (1200, 1000), 2220000),
     "sgl1_s2_sigma0_refr_d0": (17, (848, 648), 1920000, 2198016, 4118016, 2949504),
     "sgl1_s2_sigma0_refr_d1": (26, (864, 664), 1920000, 2294784, 4214784, 2973696),
     "sgl1_s2_sigma0_norefr": 1920000,
-    "r25_refr_d0": (8, 7630848, 91342080), "r25_refr_d1": (13, 7768064, 93571840), "r25_norefr": (7412736, 87797760),
+    "r25_refr_d0": (8, 13188096, 91342080), "r25_refr_d1": (13, 13462528, 93571840), "r25_norefr": (12751872, 87797760),
     "r25_sigma0_refr_d0": (9, (992, 568), 4327424, 3155456),
     "thickness_jump_old": (18.18, 11.64), "thickness_new_monotone": True, "thickness_new_inf_ior11": 64.0,
     "thickness_new_x17_5": 64.0,
@@ -2393,12 +2443,12 @@ PINNED = {
     "cm_then_identity_bitwise": (6, True),
     # glassplan-fix4 (review Codex r4): 18 kết quả trước đây không ghim, và các ca mới.
     "sbd4_1080_k2_reads": 16779360, "sbd4_1080_k3_reads": 16779360,
-    "sbd4_1440_k0_panel": (4, 107, (1504, 944), (376, 236), 709888, 3686400),
-    "sbd4_1440_k0_lvl_sum": 2839552, "sbd4_1440_k0_bhat_sum": 14745600, "sbd4_1440_k0_effect_passes": 12,
-    "sbd4_1440_k0_capture_copy_per_panel": 5679104, "sbd4_1440_k2_total": 15455488, "sbd4_1440_k2_reads": 28547904,
-    "sbd4_1440_k3_total": 15455488, "sbd4_1440_k3_reads": 28547904,
-    "sgl1_s1_panel": (4, 91, (584, 488), 142496, 480000, 3), "sgl1_s1.5_panel": (4, 131, (872, 720), 313920, 1080000, 3),
-    "sgl1_s2_panel": (8, 171, (1152, 952), 137088, 1920000, 3), "sbdfs_1440_reads": 45940992,
+    "sbd4_1440_k0_panel": (4, 107, (1504, 944), (376, 236), 1419776, 3686400),
+    "sbd4_1440_k0_lvl_sum": 5679104, "sbd4_1440_k0_bhat_sum": 14745600, "sbd4_1440_k0_effect_passes": 12,
+    "sbd4_1440_k0_capture_copy_per_panel": 5679104, "sbd4_1440_k2_total": 16165376, "sbd4_1440_k2_reads": 28547904,
+    "sbd4_1440_k3_total": 16165376, "sbd4_1440_k3_reads": 28547904,
+    "sgl1_s1_panel": (4, 91, (584, 488), 284992, 480000, 3), "sgl1_s1.5_panel": (4, 131, (872, 720), 627840, 1080000, 3),
+    "sgl1_s2_panel": (8, 171, (1152, 952), 274176, 1920000, 3), "sbdfs_1440_reads": 45940992,
     "sat18_rows": ((1.62992, -0.57216, -0.05776), (-0.17008, 1.22784, -0.05776), (-0.17008, -0.57216, 1.74224)),
     "noise_mean": -2.9802322387695312e-08,
     "rounding_rule_inputs": ((16.0, 16), (24.000000000000004, 25), (20.000000000000004, 21), (7.443609022556393, 8),
@@ -2414,11 +2464,11 @@ PINNED = {
     "x17_case2_factors": ("0.33333333333333337", "36.0", "12.0"),
     # glassplan-fix6 (review Codex r6): thang H-K tách bậc backdrop (σ 0 không hạ) và bậc `E*`.
     "hk_bytes": (("1 (3d)", 1156096, 1025024, 926720, 902144), ("2 (3c)", 786432, 655360, 557056, 532480),
-                 ("1 (σ_b 24 px)", 901632, 684160, 585856, 561280), ("3 (lùi đặc)", 524288, 393216, 294912, 270336)),
+                 ("1 (σ_b 24 px)", 1016832, 712960, 614656, 590080), ("3 (lùi đặc)", 524288, 393216, 294912, 270336)),
     "hk_cases": ((0, 16, 1200000, "1", 0, 1156096, 0, 0, ("1", 0)), (0, 16, 1100000, "1", 1, 1025024, 1, 0, ("2", 0)),
                  (0, 16, 910000, "1", 3, 902144, 3, 0, ("2", 0)), (0, 16, 800000, "2", 0, 786432, 0, 1, ("2", 0)),
                  (0, 16, 540000, "2", 3, 532480, 3, 1, ("2", 3)), (0, 16, 300000, "3", 2, 294912, 2, 2, ("3", 2)),
-                 (0, 16, 200000, "4", "—", 0, 0, 4, ("4", "—")), (24, 0, 700000, "1", 1, 684160, 2, 0, ("1", 1))),
+                 (0, 16, 200000, "4", "—", 0, 0, 4, ("4", "—")), (24, 0, 800000, "1", 1, 712960, 2, 0, ("1", 1))),
     "api_milestones": (
         ("bl9", ("Blur", "DropShadow"), (),
          ("`Effect`, `Blur`, `DropShadow`, `with_effects`, `effects()`, `MAX_EFFECTS_PER_LAYER`, "
@@ -2774,6 +2824,7 @@ GENERATED[("table", "api")] = ("WP-BACKDROP.md", api_table)
 GENERATED[("table", "flow")] = ("WP-BACKDROP.md", flow_table)
 GENERATED[("table", "test_api")] = ("WP-BACKDROP.md", test_api_table)
 GENERATED[("table", "interval")] = ("WP-BACKDROP.md", interval_table)
+GENERATED[("table", "interval_half")] = ("WP-BACKDROP.md", interval_half_table)
 GENERATED[("table", "effect_ram")] = ("WP-BACKDROP.md", effect_ram_table)
 GENERATED[("table", "refraction_margin")] = ("WP-GLASS.md", refraction_margin_table)
 
@@ -3020,7 +3071,8 @@ def doc_spec(r):
         (b, "- **S-BD4** (1920 × 1080 và 2560 × 1440"): [f"{r['sbd4_render_passes']} render pass"],
         (b, "| R-K4 |"): [f"+{r['sbd4_extra_passes']} so S-BD4-0"],
         (b, "| Q-K7 |"): [vi_float(r["sbd4_capture_copy_mb"], 1) + " MB"],
-        (b, "| Q-K10 |"): [i(r["sbd4_1080_k0_total"]), mib, mib],
+        (b, "| Q-K10 |"): [i(r["sbd4_1080_k0_total_8bit"]), i(r["sbd4_1080_k0_total"]), mib]
+        + [vi_float(r["sbd4_1080_mib_8bit"], 2) + " MiB"] * 2,
         (b, "| Q-K15 |"): ["+" + i(r["sbd4_1080_bhat_per_sample_extra"]) + " B",
                            "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
         (b, "- `size_of::<EffectEntry>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
@@ -3356,6 +3408,8 @@ MODEL_MUTANTS = [
      {"WARP_DECODE_DELTA": SRGB_DECODE_DELTA, "WARP_EPS_Q": INTERVAL_EPS_Q}),
     ("khoảng", "tham số trước khi đo cho WARP", {"WARP_DECODE_DELTA": 0.0, "WARP_EPS_Q": INTERVAL_EPS_Q_REF}),
     ("khoảng", "bảng giải mã từng mã bằng 0", {"SRGB_DECODE_MEASURED": (0.0,) * 256}),
+    ("khoảng", "f16 trên llvmpipe ghi lệch ±1 ulp hai phía (cảnh (c) vượt 24)", {"HALF_LLVMPIPE": HALF_WARP}),
+    ("tổng", "target mờ 4 B mỗi texel (cách vẽ 8 bit đã bỏ)", {"BLUR_BPP": 4}),
     ("offset", "trường không căn theo align", {"_field_offset": lambda off, al: off}),
     ("offset", "BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ)",
      {"STRUCTS": _structs_with("BackdropParamsGlass", _swap(STRUCTS["BackdropParamsGlass"], "anchor", "count"))}),
@@ -3436,7 +3490,7 @@ MODEL_MUTANTS = [
 
 # Đột biến văn bản có tên: (tệp, neo của khối, chuỗi cũ, chuỗi mới, nhãn). Mỗi cái phải làm bộ kiểm văn bản đỏ.
 NAMED_MUTANTS = [
-    (BACKDROP_MD, "| N-K2 |", "10.094.080 B (9,63 MiB)", "1 B (0 MiB)", "r3: N-K2 sửa thành 1 B (0 MiB)"),
+    (BACKDROP_MD, "| N-K2 |", "11.893.760 B (11,34 MiB)", "1 B (0 MiB)", "r3: N-K2 sửa thành 1 B (0 MiB)"),
     (GLASS_MD, "| `tail.params` | 208 |", "| 208 |", "| 209 |", "r4: BackdropParamsGlass tail.params 208 ⇒ 209"),
     (GLASS_MD, "`reach(σ_b) + 25`", "`reach(σ_b) + 25`", "`reach(σ_b) + 24`", "r5: X17 (2) backdrop_read +25 ⇒ +24"),
     (BACKDROP_MD, "| **bk2** |", "| `effect_entry_projection`,", "| `effect_variants_not_public_before_gl6`, "

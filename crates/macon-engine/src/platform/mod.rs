@@ -486,6 +486,9 @@ struct Runner<A: App> {
     /// Canvas của trang: còn để báo lỗi khi winit không tạo được cửa sổ trên nó.
     #[cfg(target_arch = "wasm32")]
     canvas: Option<wgpu::web_sys::HtmlCanvasElement>,
+    /// Chỗ con trỏ mà sự kiện cuộn của trình duyệt mang theo (winit không chuyển nó).
+    #[cfg(target_arch = "wasm32")]
+    wheel: Option<web::WheelPosition>,
 }
 
 impl<A: App> Runner<A> {
@@ -534,6 +537,8 @@ impl<A: App> Runner<A> {
             error: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            wheel: None,
         })
     }
 
@@ -619,6 +624,11 @@ impl<A: App> Runner<A> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
+        if self.config.damage_rendering {
+            renderer
+                .enable_damage_rendering()
+                .map_err(|e| Error::Budget(e.to_string()))?;
+        }
         // Mất device lúc rảnh: đánh thức vòng lặp để `drain_proxy` báo ngay. Vòng lặp đã đóng thì `Proxy` bỏ qua.
         let proxy = self.proxy.clone();
         renderer.on_device_lost(move || proxy.device_lost());
@@ -1374,6 +1384,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let at = self.wheel.as_ref().and_then(web::WheelPosition::take);
+                    self.pointer = page::wheel_position(self.pointer, at);
+                }
                 let event = PlatformEvent::Scroll {
                     delta: input::map_scroll(delta, gfx.window.scale_factor()),
                     position: self.pointer,

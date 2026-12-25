@@ -954,7 +954,9 @@ Số lệnh vẽ có thể TĂNG (terminal 1 → 4): mỗi vùng thêm một lư
 - Ảnh mới kiểm trên lavapipe. Trên GPU thật và WARP, lượt xoá dựa vào việc giá trị 8 bit đọc từ texture sRGB rồi ghi lại giữ nguyên.
 - Texture 1 × 1 (4 byte) không tính vào ngân sách, như pipeline.
 
-### 10.7 Kế hoạch phần cửa sổ (E-D4), chưa làm
+### 10.7 Kế hoạch phần cửa sổ (E-D4)
+
+Bước 1 đã làm, bước 2 mới khảo sát, bước 3 mới chuẩn bị bộ đo: xem mục 11.
 
 1. **Đường `R` cho cửa sổ, cờ nội bộ**: gọi `Gpu::scene_events` trước mọi đường trả sớm của khung cửa sổ; đưa texture surface vào
    `draw_frame`; chép bằng `copy_texture_to_texture` khi surface có `COPY_DST` và cùng định dạng, không thì blit 1:1; bề mặt
@@ -1006,3 +1008,96 @@ và glyph, bộ vẽ có `R` vẽ đủ vì đã thả `R` lúc xin ảnh đích
 4. **Damage là khối nguyên**: biên `paint` cũ ∪ mới của lớp, gồm cả phần tràn của hiệu ứng.
 5. **Test**: thêm lớp (có opacity, lồng ô 3D và viewport nếu được phép) vào `Extra` của `partial_tests.rs`; một ca như
    `a_partial_frame_leaves_the_cells_outside_the_damage_alone`, và một ca lớp lùi vì ngân sách ở ngoài vùng hỏng.
+
+## 11. E-D4 bước 1: `R` cho cửa sổ, sau cờ nội bộ (2026-12-25)
+
+Cờ là `WindowConfig::damage_rendering`, `pub(crate)`, mặc định **tắt**; chưa có API công khai. Chỉ test bật nó.
+
+### 11.1 Cách làm
+
+- **Mã mới ở `gpu/scene_output.rs`.** Cửa sổ gọi `draw_to_surface` thay cho `draw`; cờ tắt thì hàm này gọi thẳng `draw`.
+- **Đưa `R` lên bề mặt**: có `COPY_DST` thì `copy_texture_to_texture`, không thì một pass blit 1:1 bằng `textureLoad`, không trộn.
+  Canvas WebGPU luôn đi blit, vì wgpu 31 chỉ báo `RENDER_ATTACHMENT` cho nó.
+- **`PostMultiplied`**: `R` vào đích trung gian của bề mặt, rồi pass chia alpha chạy như cũ. Đích trung gian cần chỗ thì `R` nhường.
+- **Mất GPU**: bộ vẽ thay thế cũng bật cờ. Bề mặt tạo lại mà không còn nhận bản chép thì đổi cả bộ vẽ.
+- **Sửa kèm một lỗi có sẵn** (offscreen bật `R`): texture màu xoá 1 × 1 của P tạo lười. Nếu GPU lỗi đúng lúc tạo nó, bộ vẽ giữ texture hỏng
+  và **mọi khung P sau đó đều lỗi**, dù GPU đã khoẻ. Nay khung lỗi bỏ texture đó (`ClearState::distrust`). Pipeline blit của bước này cũng
+  tạo lười nên có cùng luật (`SceneOutput::distrust`). Test: `a_broken_clear_color_is_not_kept`, `a_broken_clear_color_fails_only_its_own_frame`
+  (offscreen), `a_broken_blit_pipeline_is_not_kept`. Test offscreen chép sang `main` (`fe7ee82e`, chỉ thêm móc tiêm lỗi `cfg(test)`) thì
+  đỏ: sau khung lỗi, khung 3, 5, 7 đi P và đều lỗi "TextureView is invalid"; khung 2, 4, 6 đi F và đúng ảnh.
+- **Mức đo `ProfileLevel::Off` không bao giờ đi P hay C**: ở mức đó engine không tính damage nên coi cả khung là hỏng. Bật cờ mà đo ở `Off` thì
+  chỉ có F, rồi D từ khung damage lớn thứ 4 liền nhau.
+
+### 11.2 Sự kiện của cửa sổ
+
+| Sự kiện | `R` | Khung vẽ được kế tiếp |
+|---|---|---|
+| Ẩn, thu nhỏ, `Lost`, `Outdated`, chưa lấy được bề mặt | Giữ | P hoặc C; thay đổi của khung bị bỏ vẫn nằm trong damage |
+| Khung lỗi | Cũ | F |
+| Đổi DPI | Ghi lại trong khung đó | F |
+| Đổi cỡ | Vắng, khung đó đi D | F |
+| Hết ngân sách | Vắng | D |
+| Mất GPU, kể cả lúc đang ẩn | Mất cùng device | F trên device mới |
+
+Dòng "Mất GPU" và "Hết ngân sách" có test riêng; các dòng còn lại ở `window_events_move_the_scene_as_the_adr_says`.
+
+### 11.3 Kiểm chứng (home1, llvmpipe)
+
+Không có cửa sổ: mỗi khung vẽ lên một texture đại diện, qua đúng các hàm và thứ tự của `Renderer::render`.
+
+- **Oracle từng byte** so với bộ vẽ cờ tắt: ba kiểu bề mặt (chép, blit, `PostMultiplied`), sáu định dạng, 12 chuỗi × 30 khung, xen đổi cỡ,
+  DPI, ẩn, mất bề mặt, khung lỗi, đổi màu xoá. Mỗi kiểu: P 116, C 56, F 87, D 10, lỗi 14, bỏ 77.
+- **Ngân sách chật**: blit P 49, C 24, F 72, D 136; `PostMultiplied` P 47, C 23, F 71, D 120. 23 khung `PostMultiplied` bị từ chối, bộ vẽ
+  cờ tắt cũng từ chối đúng các khung đó.
+- **Màu xoá** đúng từng bit ở cả sáu định dạng (`cleared_regions_have_the_exact_clear_color_in_every_format`).
+- **Cờ tắt**: bề mặt không xin thêm `COPY_DST`, và một test so khung với `draw` thuần.
+- **Đột biến**, đều bị bắt: `AlwaysCopy`, `NoBlit`, `NoEarlyEvents`, `IgnoreFailure`, `StagingKeepsScene`, `KeepBrokenClear`, `KeepBrokenBlit`.
+- **Cửa sổ thật**: `a_lost_gpu_is_replaced_with_damage_rendering_on` mất GPU hai lần với cờ bật. Trên home1 nó **SKIPPED** (không có
+  màn hình), nên chưa có kết quả tới khi CI Windows chạy.
+
+Số khung của oracle offscreen nay là P 625, C 374, F 201, khác mục 10.4 (571, 418, 211). Mục 10.4 viết trước khi oracle có ô 3D
+(10.8); số ở ngân sách chật vẫn đúng như 10.8. Chưa chạy lại oracle trên `main` để xác nhận nguyên nhân.
+
+### 11.4 Việc PR #379 phải ghép trong `draw.rs`
+
+Bước này sửa hai chỗ trong mã của `draw.rs`, còn lại là chú thích:
+
+1. `sealed_plan`: `copy_dst = output.is_some()`. Giữ điều kiện cũ (đọc `usage()` của texture) thì bề mặt chỉ blit được không bao giờ có `R`.
+2. `encode_plan`, nhánh `PassWork::Copy`: gọi `output_scene(&mut encoder, target, output)` thay cho `targets.copy_scene_to`.
+
+Oracle offscreen và cửa sổ dùng chung `Script` và `Extra` của `partial_tests.rs`: thêm lớp vào `Extra` một lần là cả hai cùng kiểm.
+
+### 11.5 Khảo sát `present_with_damage` (bước 2, chưa làm)
+
+Đọc mã nguồn wgpu 31.0.1; chưa chạy thử.
+
+- Có API công khai: `Queue::present_with_damage(surface_texture, &[Rect<u32>])`. Vùng tính bằng pixel; wgpu cắt theo bề mặt và bỏ vùng rỗng.
+- Danh sách rỗng nghĩa là **cả bề mặt đổi**. Vì vậy đường C không báo được "không có gì đổi".
+
+| Backend | Gợi ý |
+|---|---|
+| Vulkan (swapchain gốc) | Dùng, khi driver có `VK_KHR_incremental_present`; wgpu tự bật |
+| GLES qua EGL | Dùng, khi EGL có swap-buffers-with-damage |
+| DX12, Vulkan qua DXGI, Metal, WGL, WebGL, WebGPU | Bỏ qua, present như thường |
+
+Vậy bước 2 không có lợi trên Windows với DX12, chỉ có thể có lợi trên Linux và Android. Nó chỉ là gợi ý cho trình ghép: texture vẫn phải
+chứa đủ khung, nên lần chép cả khung không bớt được. Đề nghị để sau phép đo 11.6.
+
+### 11.6 Phép đo trên RTX 5060 (bước 3, đã chuẩn bị, CHƯA chạy)
+
+```sh
+bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-ed4a ed4a-window-scene "cargo test --release -p macon-engine --lib --locked gpu::window_scene_tests::timing_tests::window_scene_frame_times -- --ignored --exact --nocapture" 3600
+```
+
+- Đo D, F, P (chép) và P (blit) ở 1, 5, 25, 50, 100 % damage, và C, ở 1280 × 800 và 2560 × 1440.
+- Luật đọc đã ghi trước lần chạy đầu, ở đầu `window_scene_tests/timing_tests.rs`. `T_partial` là mức damage lớn nhất mà `done` của P không
+  lớn hơn của D ở cả hai cỡ. Không có mức nào thì không mở cờ.
+- Phép đo không gồm present và trình ghép. Nó không trả lời cho `N` (số khung liền trước khi về D).
+- `every_timed_case_takes_the_path_it_names` kiểm mỗi ca đi đúng đường nó ghi tên.
+
+### 11.7 Nợ và rủi ro
+
+- Chưa có số đo thời gian nào. Chép cả khung mỗi lần present vẫn có thể nuốt phần tiết kiệm.
+- Blit đọc rồi ghi lại màu sRGB; giá trị 8 bit giữ nguyên mới kiểm trên llvmpipe, chưa kiểm trên GPU thật hay trình duyệt.
+- Web và Android chỉ kiểm biên dịch. Trên Android, tạm dừng vẫn giữ `R`; chỉ áp lực bộ nhớ mới thả nó.
+- Ngưỡng 25 % và 4 khung vẫn là số tạm.

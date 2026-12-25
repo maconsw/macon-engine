@@ -2,7 +2,7 @@
 //! `fs_backdrop`, sáu cảnh của 6.1. Chưa nối vào bộ vẽ: gốc là texture cỡ vùng thu `A`, đã kẹp theo `read_P` ở CPU, vì cờ
 //! đọc gốc của shader thuộc bk6.
 //!
-//! So hai định dạng của target mờ: `Rgba8UnormSrgb` (cách vẽ hiện nay, chỉ báo số) và `Rgba16Float` (cách vẽ đề nghị,
+//! So hai định dạng của target mờ: `Rgba8UnormSrgb` (cách cũ, chỉ báo số) và `Rgba16Float` (ADR 0019 mục 12,
 //! cổng G-K2 với ngưỡng 24 mã). Xem số: `cargo test -p macon-engine --lib backdrop_chain -- --nocapture`.
 
 use std::sync::OnceLock;
