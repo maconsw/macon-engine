@@ -1,6 +1,6 @@
 # ADR 0016 — Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng
 
-- **Trạng thái:** Chấp nhận — 2026-12-13 (chủ dự án duyệt toàn bộ; xem mục 9.1)
+- **Trạng thái:** Chấp nhận — 2026-12-13 (chủ dự án duyệt toàn bộ; xem mục 9.1). Riêng mục 10 (canh lề, hướng đoạn; sửa đổi 2026-12-24): **Chấp nhận — 2026-12-25 (chủ dự án duyệt)**
 - **Ngày:** 2026-12-12
 - **Phạm vi:**
   - Quyết định kiến trúc cho API chữ mà lớp UI (macon-ui) và ứng dụng terminal (macon-term) cần từ engine: dàn chữ qua `Context`, font tuỳ ứng dụng và font hệ thống ở đường cửa sổ, clipboard văn bản, chữ đậm và nghiêng, bật/tắt IME. Mục 3.
@@ -76,7 +76,7 @@
 
 Quyết định trước đó của chủ dự án (sổ trạng thái PM, ngoài repo, trích theo [nháp]): bổ sung API engine, tối thiểu `Context::layout_text`, **trước** U8; không duy trì hai `TextSystem` lâu dài; clipboard/đậm/IME là WP engine riêng.
 
-**Phi mục tiêu:** không đổi đường vẽ chữ (atlas, rasterize); không rich text đầy đủ (weight/style theo span, gạch chân, ellipsis, căn lề); không hướng BiDi tường minh (`text/style.rs:10-12`); không clipboard ảnh/HTML/primary selection X11; không kéo thả; không `ImePurpose`; không gỡ `TextSystem` công khai (offscreen/golden vẫn dùng trực tiếp); không đổi bộ nhớ đệm bố cục (thuộc E-PERF-TXT, không cần ADR).
+**Phi mục tiêu:** không đổi đường vẽ chữ (atlas, rasterize); không rich text đầy đủ (weight/style theo span, gạch chân, ellipsis); không clipboard ảnh/HTML/primary selection X11; không kéo thả; không `ImePurpose`; không gỡ `TextSystem` công khai (offscreen/golden vẫn dùng trực tiếp); không đổi bộ nhớ đệm bố cục (thuộc E-PERF-TXT, không cần ADR). *Sửa đổi 2026-12-24 (đề xuất, chờ duyệt): bỏ "căn lề" và "không hướng BiDi tường minh" khỏi danh sách này; lý do ở mục 10.*
 
 ---
 
@@ -493,6 +493,95 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 12. **Q12** QĐ-6: `HeadlessRunner::with_text_system` — có/không.
 13. **Q13** (PM) Số hiệu: ADR này dùng 0016 trong khi 0015 (G3) chưa có văn bản; xác nhận cách đánh số (xem `docs/adr/README.md`).
 
+## 10. Sửa đổi 2026-12-24 — canh lề và hướng đoạn [Chấp nhận 2026-12-25]
+
+**Trạng thái: Chấp nhận (chủ dự án duyệt 2026-12-25).** Chưa có mã. Hình dạng hai API đã được một lượt soát độc lập chốt (issue #396, `changes/ISSUE-396.md` trong PR #404); đó không phải lời duyệt của chủ dự án. Mã đối chiếu: `46224794` của `main`; cosmic-text 0.19.0 đọc từ mã nguồn, chưa chạy thử.
+
+**Trái quyết định cũ.** Mục 2 từng xếp "căn lề" và "hướng BiDi tường minh" vào phi mục tiêu. Sửa đổi này bỏ hai mục đó, vì:
+- Canh giữa và canh phải là nhu cầu thường gặp của UI. Ứng dụng tự dời `origin` thì chỉ đúng với chữ một dòng; chữ nhiều dòng phải tự tách và đo từng dòng.
+- cosmic-text đã canh được từng dòng (`BufferLine::set_align`), không cần đổi atlas hay rasterize.
+- `TextStyle` đã `#[non_exhaustive]` (QĐ-10), nên thêm trường không phá API.
+- Hướng tự dò sai với đoạn RTL mở đầu bằng chữ Latin. Mục này vẫn phải chờ cosmic-text (QĐ-15).
+
+### QĐ-14 — Canh lề: `TextAlign` (làm trước)
+
+```rust
+// ĐỀ XUẤT, nhãn Experimental
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum TextAlign { #[default] Start, Left, Center, Right, End }
+
+impl TextStyle {
+    #[must_use]
+    pub const fn with_align(self, align: TextAlign) -> Self;
+}
+```
+
+Giá trị nằm ở trường mới `TextStyle::align`, `pub` như các trường hiện có. Canh lề áp cho cả đoạn chữ, không theo span.
+
+| Giá trị | Dòng LTR | Dòng RTL | `cosmic_text::Align` |
+|---|---|---|---|
+| `Start` (mặc định) | trái | phải | `None`, như hiện nay |
+| `Left` | trái | trái | `Left` |
+| `Center` | giữa | giữa | `Center` |
+| `Right` | phải | phải | `Right` |
+| `End` | phải | trái | `End` |
+
+- `Left`/`Right` theo mép vật lý. `Start`/`End` theo hướng của dòng cứng chứa nó; các dòng mềm trong một dòng cứng cùng hướng.
+- **Bề rộng để canh:** có `max_width` hợp lệ thì canh trong `max_width` (kể cả phần nới 1/16384 của `wrap_limit`). Không có thì canh theo dòng dài nhất của cả đoạn.
+- cosmic-text không tự làm được vế sau: thiếu bề rộng, nó canh mỗi dòng cứng theo dòng dài nhất của riêng dòng cứng đó. Engine phải dàn lại vị trí với bề rộng chung. PR #404 làm việc này cho RTL (`rtl_box_width`); QĐ-14 mở rộng điều kiện cho mọi giá trị canh lề.
+- Dòng rộng hơn giới hạn không bị đẩy ra ngoài thêm: dòng LTR bám mép trái, dòng RTL bám mép phải, ở mọi giá trị.
+
+**Ảnh hưởng:**
+
+| Phần | Kết quả |
+|---|---|
+| `measure`, `TextLayout::size` | Không đổi: bề rộng vẫn là dòng dài nhất, ngắt dòng và chiều cao như cũ. Có `max_width` thì chữ có thể nằm ngoài khoảng `0..size().width`, như chữ RTL hiện nay; người gọi chừa chỗ theo `max_width`. |
+| Con trỏ, `hit_test`, vùng chọn | Dòng có glyph: tự đúng, vì toạ độ lấy từ glyph đã dàn. **Dòng trống: phải thêm mã.** `RunIndex::x_at` trả 0 khi dòng không có glyph; con trỏ phải nằm ở mép canh (`Right`: mép phải, `Center`: giữa). |
+| Dòng trống với `Start`/`End` | Không có ký tự để dò hướng nên là LTR: `Start` ở mép trái (như hiện nay), `End` ở mép phải. |
+| Bộ nhớ đệm bố cục | `align` phải vào `LayoutKey`, `Entry`, `hash_all` và `Entry::matches`. Thiếu ở phép so sánh thì trả nhầm bố cục của giá trị khác. Đổi canh lề là một mục mới và một lần shaping. |
+| Biên chữ của lớp (`gpu/layer_bounds.rs`) | Trên `main`, `text_bounds` lấy `ox..ox + size.width` nới 1 em, không phủ chữ canh giữa/phải trong `max_width`. PR #404 đổi sang mép thật của glyph. **PR #404 đã merge; điều kiện trước QĐ-14 đã đủ.** |
+
+**Hành vi mặc định không đổi:** `Start` truyền `None` xuống cosmic-text, nên bố cục và ảnh golden của mã không gọi `with_align` giữ nguyên. Việc PR #404 dời dòng RTL ngắn khi không có `max_width` là sửa lỗi riêng, không thuộc sửa đổi này.
+
+**Test bắt buộc:**
+1. Năm giá trị × dòng LTR/RTL × có/không `max_width`: mép glyph đúng bảng trên, gồm nhiều dòng cứng dài ngắn khác nhau và ngắt dòng mềm.
+2. `Start` cho đúng vị trí glyph như khi không gọi `with_align`; golden hiện có không đổi.
+3. `size` và số dòng bằng nhau giữa năm giá trị.
+4. Con trỏ, `hit_test`, vùng chọn ở mỗi giá trị, gồm dòng trống đầu/giữa/cuối và chuỗi rỗng, có và không có `max_width`.
+5. Hai kiểu chỉ khác `align` không dùng chung mục cache; thêm `align` vào test khoá trong `text/cache_tests.rs`.
+6. Biên lớp phủ hết mực của chữ canh giữa và phải trong `max_width`, ở nhiều scale.
+7. Một test pixel cho chữ canh giữa và phải; `measure` và vẽ khớp nhau ở scale khác 1.
+8. Dòng rộng hơn `max_width`, và khoảng trắng cuối dòng (có tính vào bề rộng canh hay không: **chưa kiểm**, ghi kết quả vào tài liệu của `TextAlign`).
+
+### QĐ-15 — Hướng đoạn: `TextDirection` (làm sau)
+
+```rust
+// ĐỀ XUẤT, chưa làm được với cosmic-text 0.19
+#[non_exhaustive]
+pub enum TextDirection { #[default] Auto, Ltr, Rtl }
+impl TextStyle { pub const fn with_direction(self, direction: TextDirection) -> Self; }
+```
+
+- **Điều kiện bắt đầu:** cosmic-text nhận mức đoạn từ ngoài. Bản 0.19.0 gọi `BidiInfo::new(line, None)` (`src/shape.rs:1348`). Hướng đi là gửi bản vá lên cosmic-text. Không thêm API trước, vì `Ltr`/`Rtl` khi đó không có tác dụng.
+- `Auto` giữ cách dò hiện nay: ký tự có hướng đầu tiên, riêng từng dòng cứng.
+- Khi có, hướng đặt tường minh quyết định `Start`/`End`, kể cả ở dòng trống, và cũng phải vào khoá bộ nhớ đệm. Nó đổi thứ tự hiển thị, nên phải kiểm lại con trỏ và vùng chọn với chữ lẫn hai hướng.
+- **Không chèn LRM/RLM** vào chuỗi: ký tự thêm vào làm lệch chỉ số byte của con trỏ, vùng chọn và span.
+
+### 10.1 Phương án đã bỏ
+
+- **Ứng dụng tự dời `origin`:** xem lý do ở đầu mục 10.
+- **Chỉ `Left`/`Center`/`Right`:** không diễn đạt được "theo hướng đọc", và mặc định `Left` sẽ đổi hành vi của chữ RTL.
+- **Lộ `cosmic_text::Align`:** đưa kiểu của crate ngoài vào API công khai.
+- **Canh đều hai bên (`Justified`):** chưa có nhu cầu, và nó đổi khoảng cách từ cùng `line_w`. `#[non_exhaustive]` cho phép thêm sau.
+- **`size().width` bằng `max_width` khi có canh lề:** đổi nghĩa của `measure`, và làm số đo phụ thuộc canh lề.
+- **Làm hai API cùng lúc:** giữ `TextAlign` lại để chờ cosmic-text.
+
+### 10.2 Chủ dự án cần quyết
+
+1. **Q14** Duyệt QĐ-14, gồm việc bỏ "căn lề" khỏi phi mục tiêu.
+2. **Q15** Duyệt hướng của QĐ-15 (chờ cosmic-text, không chèn LRM/RLM), gồm việc bỏ "hướng BiDi tường minh" khỏi phi mục tiêu.
+
 ## Chưa kiểm chứng
 - Độ lệch caret (dàn ở dp) so với glyph vẽ (dàn ở px vật lý) ở HiDPI.
 - fontdb chọn đúng face đậm/nghiêng khi một họ có nhiều tệp (Consolas, BeVietnamPro hai tệp); `FaceInfo::monospaced` của Cascadia Mono/Consolas.
@@ -507,3 +596,4 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 - 2026-12-12: Đề xuất, nâng từ [nháp] (soạn trên `18ffc30`, số dòng đã cập nhật theo `1f6d193`) và bổ sung từ [kế hoạch]: `system_font`/`is_monospace` (QĐ-3), generic theo nền tảng (QĐ-5), nghiêng (QĐ-11), phương án giấy phép clipboard (QĐ-9), đặt deprecate sau bước chuyển người gọi (QĐ-12), headless rỗng trả `NotText` và `set_clipboard_text` trả `Result` cho `TooLarge` (QĐ-8).
 - 2026-12-23: Làm QĐ-10 và QĐ-11 (issue #294, PR-T3c), nhãn Experimental. Khác bản duyệt: (1) có thêm độ đậm và kiểu nghiêng theo span, vì issue #294 đòi; (2) `family()`/`wrapped()` CHƯA `#[deprecated]` (bước T3b ở macon-ui chưa xác nhận); (3) không truyền thẳng độ đậm đã xin xuống cosmic-text mà tìm face gần nhất trong họ trước, vì cosmic-text 0.19 bỏ qua cả họ khi không face nào có đúng độ đậm đó; (4) `NORMAL`/`Normal` nghĩa là giữ face mà `FontFamily` đã chọn; (5) chưa có golden GPU riêng cho đậm/nghiêng, thay bằng test pixel ở `tests/text_spans_render.rs`.
 - 2026-12-23: Làm Q9: `GlyphReport` và `TextStats` là `#[non_exhaustive]`. Hàm dựng là `Default` có sẵn, không thêm `new`. Mục 1.3 và QĐ-10 mô tả trạng thái trước đó. Chưa thêm bộ đếm "weight bị thay". Trong repo có một literal ngoài crate (`tests/font_resolution.rs`), đã sửa.
+- 2026-12-24: Đề xuất sửa đổi mục 10 (issue #396): `TextAlign` (QĐ-14), `TextDirection` (QĐ-15); bỏ hai mục tương ứng khỏi phi mục tiêu. Chủ dự án duyệt 2026-12-25, chưa có mã.
