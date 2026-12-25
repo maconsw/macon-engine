@@ -73,7 +73,7 @@ impl ClipPx {
     }
 
     /// Hình nằm trong miền số của mặt nạ (V8).
-    fn in_domain(&self) -> bool {
+    pub(crate) fn in_domain(&self) -> bool {
         let (right, bottom) = self.far();
         [self.x, self.y, self.w, self.h]
             .map(f64::from)
