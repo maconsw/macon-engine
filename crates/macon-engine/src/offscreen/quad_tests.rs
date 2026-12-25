@@ -11,6 +11,8 @@ use crate::graphics::texture::{linear_to_srgb, srgb_to_linear};
 use crate::profile::RenderPath;
 use crate::text::TextStyle;
 
+mod seamless;
+
 const SIZE: Size = Size::new(96.0, 64.0);
 const RED: Color = Color::rgb(1.0, 0.0, 0.0);
 const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);

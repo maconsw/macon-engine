@@ -17,6 +17,7 @@ struct View {
     scale: f64,
     screen: [f64; 2],
     size: [u32; 2],
+    seamless: bool,
 }
 
 /// `v` quay theo `angle`.
@@ -41,7 +42,18 @@ impl Scene {
         let [width, height] = view.size.map(f64::from);
         let (sin, cos) = view.turn.sin_cos();
         let record = [
-            0.0, 0.0, 0.0, 0.0, cos, sin, x, y, width, height, view.scale, 0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            cos,
+            sin,
+            x,
+            y,
+            width,
+            height,
+            view.scale,
+            f64::from(view.seamless),
         ]
         .map(|v| v as f32);
         let mut bytes = Vec::new();
@@ -183,6 +195,7 @@ fn the_single_sample_margin_changes_no_byte() {
                     scale: f64::from(rng.range(0.2, 5.0)),
                     screen: [0, 1].map(|_| f64::from(rng.range(0.0, SIDE as f32))),
                     size: [SIDE; 2],
+                    seamless: false,
                 };
                 let quads: Vec<_> = (0..40)
                     .map(|_| quad_on_target(&mut rng, view, low, high))
@@ -229,6 +242,7 @@ fn the_single_sample_margin_draws_fewer_fragments() {
         scale: 1080.0 / side,
         screen: [960.0, 540.0],
         size: [1920, 1080],
+        seamless: false,
     };
     let root = Image::new((1920, 1080), |_, _| [0; 4]);
     for rotation in [0.0, 0.3] {
@@ -238,15 +252,24 @@ fn the_single_sample_margin_draws_fewer_fragments() {
                 Quad::new(at, [10.0, 10.0], Color::BLACK).with_rotation(rotation)
             })
             .collect();
-        let scene = Scene::new(gpu, &quads, view);
-        let [new, old] = [1.0, 2.0].map(|reaches| {
-            let fragment = (source.as_str().into(), "fs_count");
-            let layout = camera_layout(&device);
-            let pipeline = build_pipeline(&device, UNORM, &layout, 1, None, reaches, fragment);
-            let codes = scene.draw(gpu, &root, UNORM, &pipeline);
-            codes.iter().map(|code| u64::from(code[0])).sum::<u64>()
-        });
-        println!("xoay {rotation}: {old} fragment trước, {new} sau");
+        let exact = Scene::new(gpu, &quads, view);
+        let seamless = Scene::new(
+            gpu,
+            &quads,
+            View {
+                seamless: true,
+                ..view
+            },
+        );
+        let [new, old, closed] =
+            [(&exact, 1.0), (&exact, 2.0), (&seamless, 1.0)].map(|(scene, reaches)| {
+                let fragment = (source.as_str().into(), "fs_count");
+                let layout = camera_layout(&device);
+                let pipeline = build_pipeline(&device, UNORM, &layout, 1, None, reaches, fragment);
+                let codes = scene.draw(gpu, &root, UNORM, &pipeline);
+                codes.iter().map(|code| u64::from(code[0])).sum::<u64>()
+            });
+        println!("xoay {rotation}: {old} fragment trước, {new} sau, {closed} khi seamless");
         assert!(
             new * 10 < old * 8,
             "xoay {rotation}: {old} trước, {new} sau"

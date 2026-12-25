@@ -189,6 +189,9 @@ pub struct QuadGroupPrimitive {
     pub rect: Rect,
     /// The camera.
     pub camera: Camera2d,
+    /// Whether opaque quads that share an edge hide the background there. `false` by default. See
+    /// [`QuadGroupPrimitive::with_seamless`].
+    pub seamless: bool,
 }
 
 impl QuadGroupPrimitive {
@@ -198,7 +201,28 @@ impl QuadGroupPrimitive {
             group,
             rect,
             camera,
+            seamless: false,
         }
+    }
+
+    /// Sets [`QuadGroupPrimitive::seamless`].
+    ///
+    /// By default a quad covers the exact part of each pixel that it fills. Two quads that share an edge then both cover a
+    /// part of the pixels on that edge, and up to a quarter of the background shows through (more where corners meet, or where
+    /// quads are smaller than a pixel).
+    ///
+    /// With `seamless`, an opaque quad fully covers every pixel whose center it contains and fades out just outside its
+    /// edges, so quads that tile an area leave no background visible, at any rotation and zoom. In exchange:
+    ///
+    /// - quads look about 0.3 px larger on each side;
+    /// - a side shorter than 2 px grows more, up to 0.6 px on each side for a side of 1 px or less. Small quads with gaps
+    ///   between them therefore close those gaps: leave the option off for them.
+    ///
+    /// Quads that are not opaque, or that have a zero size, are drawn as without the option. It costs no extra pass, memory
+    /// or upload, and it can change from frame to frame.
+    pub const fn with_seamless(mut self, seamless: bool) -> Self {
+        self.seamless = seamless;
+        self
     }
 }
 

@@ -8,7 +8,7 @@ struct QuadCamera {
     screen: vec2<f32>,  // tâm camera trên đích (px)
     size: vec2<f32>,    // cỡ đích (px)
     scale: f32,         // px mỗi đơn vị bản đồ
-    pad: f32,
+    seamless: f32,      // 1: hình đục chung cạnh không lộ nền
 };
 
 @group(0) @binding(0) var<uniform> camera: QuadCamera;
@@ -27,6 +27,7 @@ struct QuadOut {
     @location(1) @interpolate(flat) turn: vec2<f32>,
     @location(2) @interpolate(flat) extent: vec2<f32>,
     @location(3) @interpolate(flat) color: vec4<f32>,  // tuyến tính, đã nhân alpha
+    @location(4) @interpolate(flat) fade: vec2<f32>,   // bề rộng dải mờ ngoài mỗi cạnh (px); 0: độ phủ là diện tích
 };
 
 const CORNERS = array<vec2<f32>, 6>(
@@ -40,6 +41,9 @@ const SNAP: f32 = 0.0625;
 // Phần nới của hình, tính bằng `pixel_reach`. Pass 1 mẫu chỉ hỏi tâm pixel: 1 là vừa đủ cho mọi pixel chạm hình. Pass 4 mẫu
 // bỏ mẫu nằm ngoài tam giác nên phải phủ TRỌN mọi pixel đó: 2. `create_quad_group_pipeline` đặt theo số mẫu.
 override margin_reaches: f32 = 2.0;
+
+// Chế độ không khe: tâm pixel lệch ra ngoài cạnh tới mức này (px) vẫn tính là ở trong. Bù làm tròn `f32` của hai hình chung cạnh.
+const SLACK: f32 = 0.0625;
 
 // `v` quay theo góc có (cos, sin) = `turn`.
 fn turned(v: vec2<f32>, turn: vec2<f32>) -> vec2<f32> {
@@ -61,7 +65,15 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
     let extent = inst.extent * camera.scale;
-    let margin = margin_reaches * pixel_reach(turn) + SNAP;
+    var fade = vec2(0.0);
+    var margin = vec2(margin_reaches * pixel_reach(turn) + SNAP);
+    // Hình bán trong suốt sẽ đậm lên ở chỗ hai dải chồng nhau, hình cỡ 0 phải ẩn: cả hai giữ diện tích chính xác.
+    if camera.seamless > 0.0 && inst.color.a >= 1.0 && all(extent > vec2(0.0)) {
+        // Cạnh từ 2 px: dải 0,5 px, mép ngoài to thêm ít nhất. Cạnh tới 1 px: dải 1 px, để dịch camera không nhấp nháy.
+        fade = 1.0 - 0.5 * clamp(2.0 * extent - 1.0, vec2(0.0), vec2(1.0));
+        // Phủ mọi tâm pixel có màu; ở 4 mẫu thì phủ trọn các pixel đó.
+        margin = (margin_reaches - 1.0) * pixel_reach(turn) + fade + SLACK + SNAP;
+    }
     let pos = center + turned(CORNERS[index] * (extent + margin), turn);
     var out: QuadOut;
     out.position = vec4(pos.x / camera.size.x * 2.0 - 1.0, 1.0 - pos.y / camera.size.y * 2.0, 0.0, 1.0);
@@ -69,6 +81,7 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     out.turn = turn;
     out.extent = extent;
     out.color = vec4(to_linear(inst.color.rgb) * inst.color.a, inst.color.a);
+    out.fade = fade;
     return out;
 }
 
@@ -105,6 +118,13 @@ fn fs_quads(in: QuadOut) -> @location(0) vec4<f32> {
     // Đa số pixel của hình lớn nằm trọn bên trong.
     if all(local + reach <= in.extent) {
         return in.color;
+    }
+    // Không khe: độ phủ là 1 khi tâm pixel nằm trong hình. Trong vùng lát kín, tâm pixel nào cũng thuộc một hình, nên hình đó
+    // che hết nền.
+    if in.fade.x > 0.0 {
+        let past = max(local - in.extent - SLACK, vec2(0.0)) / in.fade;
+        let cover = 1.0 - min(past, vec2(1.0));
+        return in.color * (cover.x * cover.y);
     }
     if any(local - reach >= in.extent) {
         return vec4(0.0);

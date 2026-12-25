@@ -4605,13 +4605,13 @@
             },
             {
               "class": "production",
-              "line": 124,
+              "line": 116,
               "name": "prepare_quads",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 159,
+              "line": 151,
               "name": "draw_quads",
               "vis": "pub(super)"
             }
@@ -9508,12 +9508,18 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 194,
+          "line": 197,
           "methods": [
             {
               "class": "production",
-              "line": 196,
+              "line": 199,
               "name": "new",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 223,
+              "name": "with_seamless",
               "vis": "pub"
             }
           ],
@@ -10962,6 +10968,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "`QuadGroupPrimitive::seamless` (ADR 0023, mục 6): hình đục chung cạnh không lộ nền, và những gì tuỳ chọn không được đổi.",
+          "doc_items": [],
+          "path": "src/offscreen/quad_tests/seamless.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.",
           "doc_items": [],
           "path": "src/offscreen/retained_tests.rs"
@@ -11376,7 +11389,7 @@
             "tests": 4
           }
         ],
-        "unit": 357
+        "unit": 362
       },
       "used_by": [
         "headless"
@@ -16648,12 +16661,12 @@
       "doc": "Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0023, `gpu/quads.rs`). Kết quả ở pixel vật lý.",
       "entry_points": [
         {
-          "line": 59,
+          "line": 63,
           "name": "vs_quads",
           "stage": "vertex"
         },
         {
-          "line": 101,
+          "line": 114,
           "name": "fs_quads",
           "stage": "fragment"
         }
@@ -16670,14 +16683,14 @@
         {
           "class": "production",
           "item": "pipeline",
-          "line": 92,
+          "line": 104,
           "module": "gpu",
           "path": "src/gpu/quads/margin_tests.rs"
         },
         {
           "class": "production",
           "item": "the_single_sample_margin_draws_fewer_fragments",
-          "line": 222,
+          "line": 235,
           "module": "gpu",
           "path": "src/gpu/quads/margin_tests.rs"
         },
@@ -16971,7 +16984,7 @@
       ]
     }
   ],
-  "src_tests": 2247,
+  "src_tests": 2252,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

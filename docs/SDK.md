@@ -669,7 +669,8 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 - Tốn 28 byte GPU mỗi hình (2,8 MB cho 100.000), tính vào `ResourceBudget` và `gpu_bytes_held`. `update_quads` tải 28 byte mỗi hình, `set_quad_colors` tải 4 byte.
 - Nhóm rỗng, số không hữu hạn, cỡ âm, đoạn vượt nhóm ⇒ `Error::InvalidSize`; thiếu ngân sách ⇒ `Error::Budget`; tay cầm đã huỷ hay của bộ vẽ khác ⇒ `Error::InvalidHandle`; mất device ⇒ `Error::DeviceLost`. Lệnh vẽ nhóm không vẽ được thì bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`.
 - Mất GPU: tạo lại nhóm khi nhận `PlatformEvent::GpuRestored`, như texture.
-- Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì cho hai hình chồng lên nhau khoảng 1 px. Chưa đo tốc độ trên card thật, chưa chạy trên trình duyệt.
+- Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì bật `.with_seamless(true)` (dưới đây) hoặc cho hai hình chồng lên nhau khoảng 1 px. Chưa đo tốc độ trên card thật, chưa chạy trên trình duyệt.
+- `QuadGroupPrimitive::with_seamless(true)` (đề nghị, chưa chốt): hình **đục** chung cạnh không lộ nền, ở mọi góc xoay và mức phóng; không thêm pass, bộ nhớ hay byte tải. Đổi lại mỗi cạnh to thêm khoảng 0,3 px, cạnh dưới 2 px to thêm tới khoảng 0,6 px, nên các lô nhỏ có khoảng hở sẽ dính vào nhau: khi thu nhỏ tới mức đó thì tắt. Hình bán trong suốt không đổi (vẫn có vạch ở cạnh chung). Không chữa vân moiré của lô dưới 1 px.
 
 Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn).
 

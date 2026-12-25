@@ -3,7 +3,7 @@
 
 use crate::damage::PixelBox;
 use crate::geometry::Rect;
-use crate::graphics::quads::{Camera2d, QuadGroupHandle, QuadGroupPrimitive, middle};
+use crate::graphics::quads::{QuadGroupHandle, QuadGroupPrimitive, middle};
 
 use super::super::batch::{BatchKind, filled_buffer};
 use super::super::clip::{ClipState, PixelRect};
@@ -29,12 +29,12 @@ impl QuadDraws {
 
 /// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin`; `None` nếu có số tràn `f32`.
 fn camera_record(
-    camera: &Camera2d,
-    rect: Rect,
+    quads: &QuadGroupPrimitive,
     origin: [f64; 2],
     scale: f32,
     target: (u32, u32),
 ) -> Option<[f32; 12]> {
+    let (camera, rect) = (&quads.camera, quads.rect);
     let center = [0, 1].map(|axis| camera.center[axis] - origin[axis]);
     let high = center.map(|c| c as f32);
     let low = [0, 1].map(|axis| (center[axis] - f64::from(high[axis])) as f32);
@@ -52,7 +52,7 @@ fn camera_record(
         target.0 as f32,
         target.1 as f32,
         (camera.zoom * f64::from(scale)) as f32,
-        0.0,
+        f32::from(quads.seamless),
     ];
     record.iter().all(|v| v.is_finite()).then_some(record)
 }
@@ -90,15 +90,7 @@ impl Gpu {
             .quads
             .drawable(quads.group)
             .filter(|_| quads.camera.is_valid())
-            .and_then(|group| {
-                camera_record(
-                    &quads.camera,
-                    quads.rect,
-                    group.origin(),
-                    build.scale,
-                    build.physical,
-                )
-            });
+            .and_then(|group| camera_record(quads, group.origin(), build.scale, build.physical));
         let Some(record) = record else {
             self.acct.diagnostics.quad_groups_skipped += 1;
             return None;

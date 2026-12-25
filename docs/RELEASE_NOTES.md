@@ -83,7 +83,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 Không có trong `v0.1.0-beta.1`.
 
 **Tính năng mới**
-- **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Chưa đo trên card thật, chưa chạy trên trình duyệt (`docs/SDK.md` mục 4).
+- **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`; tuỳ chọn `QuadGroupPrimitive::with_seamless` (mặc định tắt) để hình đục chung cạnh không lộ nền. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Chưa đo trên card thật, chưa chạy trên trình duyệt (`docs/SDK.md` mục 4).
 
 ## Thay đổi so với `v0.1.0-alpha.1`
 
