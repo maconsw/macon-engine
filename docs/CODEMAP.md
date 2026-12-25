@@ -622,7 +622,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Dash` (`src/graphics/path/dash.rs:51`): `new` L56, `with_offset` L78
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
-  - `QuadGroupPrimitive` (`src/graphics/quads.rs:205`): `new` L207, `with_seamless` L240, `with_min_size` L280, `with_outline` L299
+  - `QuadGroupPrimitive` (`src/graphics/quads.rs:205`): `new` L207, `with_seamless` L240, `with_min_size` L283, `with_outline` L302
   - `MeshData` (`src/graphics/scene3d.rs:134`): `new` L145
   - `Camera3d` (`src/graphics/scene3d.rs:612`): `new` L623
   - `Light3d` (`src/graphics/scene3d.rs:665`): `new` L667
@@ -787,7 +787,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:115`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 394
+- Test đơn vị trong module (`#[test]`): 395
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

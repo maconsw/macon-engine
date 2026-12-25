@@ -162,6 +162,8 @@ Chi phí của `seamless`:
   camera xoay, ba tỷ lệ màn hình, riêng từng tuỳ chọn và gộp cả với `seamless`. `margin_tests.rs` thử cả hai tuỳ chọn với phần nới hẹp.
 - **Khi tắt:** một test tạm (không giữ trong repo) vẽ 960 cảnh ngẫu nhiên, 40 hình mỗi cảnh, bằng `quads.wgsl` của `0c60ce3c` và bản mới, ở
   đích 1 mẫu, sRGB và thường, `seamless` tắt và bật: giống từng byte. Byte mỗi khung vẫn 256, cùng số lượt và buffer.
+  Test thường trực là `quads_without_options_match_rects_byte_for_byte`: hình không xoay giống từng byte cùng cảnh vẽ bằng `Primitive::Rect`, vốn
+  không dùng `quads.wgsl`. Hình xoay khi tắt do `quad_pixels_match_the_cpu_reference` giữ, với dung sai 2/255.
 - **Đột biến:** 12 bản sửa sai một chỗ, chạy mọi test có tên chứa `quad` trên llvmpipe. Lần đầu 10 bản bị bắt; số 8 và 10 sống, nên thêm test
   `seamless_follows_the_drawn_size_and_its_own_coverage`, sau đó cả hai bị bắt.
 

@@ -163,6 +163,58 @@ fn options_without_effect_change_no_byte() {
     }
 }
 
+/// Khi tắt: nhóm không xoay giống TỪNG BYTE cùng cảnh vẽ bằng `Primitive::Rect`, là mã không dùng `quads.wgsl`.
+///
+/// Cảnh chọn để hai công thức độ phủ bằng nhau và tính đúng trong `f32`, nên không phụ thuộc card: kênh màu là 0 hay 1, toạ độ là
+/// bội của 1/8, và hình từ 1 px trở lên chỉ lẻ pixel trên một trục (ở góc lẻ cả hai trục, SDF của rect khác diện tích).
+#[test]
+fn quads_without_options_match_rects_byte_for_byte() {
+    // Trái, trên, rộng, cao (đơn vị bản đồ) và màu.
+    let shapes = [
+        ([8.0, 8.0, 24.0, 16.0], RED),
+        ([20.5, 12.0, 20.0, 20.0], BLUE),
+        ([44.0, 6.25, 16.0, 13.5], Color::BLACK),
+        ([28.0, 4.0, 24.5, 40.0], Color::new(0.0, 1.0, 0.0, 0.6)),
+        // Mảnh hay nhỏ hơn 1 px.
+        ([4.0, 50.25, 80.0, 0.5], Color::BLACK),
+        ([70.25, 4.0, 0.25, 48.0], RED),
+        ([76.5, 20.25, 0.5, 0.25], BLUE),
+    ];
+    let quads = shapes.map(|([x, y, w, h], color)| {
+        let center = [f64::from(x + w / 2.0), f64::from(y + h / 2.0)];
+        Quad::new(center, [w, h], color)
+    });
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let Some(mut r) = renderer_with(false, msaa) else {
+            return;
+        };
+        let group = r.create_quads(&quads).expect("create");
+        for (zoom, scale) in [(1.0, 1.0), (0.5, 1.0), (0.5, 2.0), (2.0, 1.0)] {
+            let camera = Camera2d::new([48.0, 32.0], zoom);
+            let list = list_of(QuadGroupPrimitive::new(group, full(), camera));
+            let image = r
+                .render(&list, SIZE, scale, Color::WHITE, None)
+                .expect("render quads");
+            let mut rects = DisplayList::new();
+            for ([x, y, w, h], color) in shapes {
+                let at = camera.to_screen(full(), [f64::from(x), f64::from(y)]);
+                let size = Size::new(w * zoom as f32, h * zoom as f32);
+                rects.push_rect(RectPrimitive::new(Rect::new(at, size), color));
+            }
+            let expected = r
+                .render(&rects, SIZE, scale, Color::WHITE, None)
+                .expect("render rects");
+            assert!(expected.rgba.chunks(4).any(|p| p != [255; 4]), "cảnh trống");
+            assert_eq!(
+                image.max_channel_diff(&expected),
+                Some(0),
+                "{msaa:?} zoom {zoom} x{scale}"
+            );
+        }
+        assert_eq!(skipped(&r), (0, 0));
+    }
+}
+
 /// Số âm hay không hữu hạn, và số tràn khi nhân tỷ lệ: bỏ lệnh vẽ và đếm. Kênh màu viền sai thì kẹp như màu hình.
 #[test]
 fn bad_options_skip_the_group() {

@@ -10074,13 +10074,13 @@
             },
             {
               "class": "production",
-              "line": 280,
+              "line": 283,
               "name": "with_min_size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 299,
+              "line": 302,
               "name": "with_outline",
               "vis": "pub"
             }
@@ -12190,7 +12190,7 @@
             "tests": 4
           }
         ],
-        "unit": 394
+        "unit": 395
       },
       "used_by": [
         "headless"
@@ -18153,7 +18153,7 @@
       ]
     }
   ],
-  "src_tests": 2439,
+  "src_tests": 2440,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
