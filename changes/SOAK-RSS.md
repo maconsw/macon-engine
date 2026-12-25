@@ -2,6 +2,9 @@
 
 Trạng thái: **chưa đạt** tiêu chí "bộ nhớ không tăng dần". Đo ngày 2026-12-23. Không sửa mã engine, không đổi ngưỡng 32 MiB.
 
+Cập nhật 2026-12-25 (issue #283): phép đo của mục 5 đã chạy; mục 7 là kết quả của nó, phần rà mã engine, test đếm mới và phép
+kiểm còn lại. Mục 1-6 giữ nguyên như lúc viết.
+
 ## 1. Kết luận
 
 - Trên Windows (RTX 5060, `soak`, HEAD `867aa8c`), RSS tăng **16,05 byte mỗi khung**, theo số khung chứ không theo thời gian.
@@ -95,3 +98,84 @@ như vậy hay không; đó mới là đường người dùng gặp.
 - llvmpipe không phải driver NVIDIA. Kết quả Linux không nói gì về rò riêng của Windows.
 - Các lượt đếm byte trên Linux dài 3.500-12.000 khung (wgpu thuần: tới 20.000). Chúng loại được rò đều mỗi khung, không loại
   được sự kiện hiếm.
+
+## 7. Cập nhật 2026-12-25: engine không giữ gì theo khung
+
+### 7.1 Kết quả Windows đã có
+
+RTX 5060, driver 621.47, đầu dò của mục 5. Số cấp phát Rust còn sống là giá trị nhỏ nhất của cửa sổ.
+
+| Lượt | Khoảng | Cấp phát Rust còn sống | `private` |
+|---|---|---|---|
+| engine, cảnh của `soak` (Vulkan) | 10.000 → 40.000 khung | 55.550 → 55.121 | không tăng |
+| engine, danh sách rỗng (Vulkan) | 5.000 → 160.000 khung | 2.090 → 2.090 | +5,5 MiB |
+| wgpu thuần, submit một encoder rỗng (Vulkan) | 5.000 → 800.000 submit | 279 → 279 | +47,2 MiB |
+
+Chương trình gọi thẳng Vulkan, không có wgpu, cũng tăng như vậy (bình luận của issue #283). Vậy phần tăng nằm dưới wgpu, trong
+ngăn xếp Vulkan của NVIDIA. **Chưa chứng minh** được là DLL nào; `nvspcap64.dll` chưa tắt được để loại trừ.
+
+### 7.2 Rà mã engine
+
+Đọc mọi chỗ tạo đối tượng wgpu, đăng ký callback, và mọi bảng hay hàng đợi sống qua khung. Không thấy chỗ nào lớn không trần:
+
+| Chỗ | Vì sao có trần |
+|---|---|
+| Encoder, target và buffer đọc về của offscreen, buffer instance | biến cục bộ của khung; một submit mỗi khung |
+| `FrameTimer` | số bộ query cố định; bộ được trả về rảnh khi thu mẫu |
+| `on_submitted_work_done` | chỉ đăng ký khi còn byte chờ; callback chỉ ghi một ô nguyên tử |
+| `SubmitMarks::uploads`, `TextureEntry::outstanding` | bỏ khi GPU xong; có trần byte và trần số thao tác |
+| `ByTexture`, `Reports` | nén khi nửa là bia mộ; mỗi texture tối đa một báo cáo |
+| `ClipInterner`, `RetryBook`, `PathCache::deferrals` | xoá theo giới hạn, trần số mục, hoặc bỏ khi khung không dùng |
+| `PathCache::entries` | trần 8 MiB (`PATH_CACHE_BYTES`), thu hồi LRU |
+
+`PathCache` là chỗ duy nhất nhìn giống rò: khoá dùng `PathId` tăng dần, nên ứng dụng dựng lại `Path` mỗi khung thêm một mục mỗi
+path mỗi khung (đo được 2 cấp phát mỗi path) cho tới khi chạm trần. Dùng lại `Path` thì không tăng. `soak` không vẽ path, nên
+chuyện này không liên quan tới 16 byte/khung.
+
+### 7.3 Test đếm
+
+`gpu/growth_tests.rs` (đường cửa sổ, không có swapchain thật) và `offscreen/growth_tests.rs`: 1.000 khung mỗi đường, có chữ,
+emoji, bóng, gradient, path, ảnh, viewport, clip bo góc, `X4`, timer GPU, ghi texture và tạo rồi huỷ texture mỗi khung. Mọi lần
+đếm sau khởi động phải bằng nhau. Lệnh có đủ bộ đếm của wgpu, không đổi `Cargo.toml`:
+
+```sh
+MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked --features wgpu/counters growth_tests -- --nocapture --test-threads=1
+```
+
+CI chạy test này không có bộ đếm: khi đó chỉ so cấp phát GPU và số liệu của engine, không thấy bind group, view hay sampler bị giữ.
+
+Kết quả trên home1 (llvmpipe) với `FRAMES = 2000`, `WINDOW = 400`, có thêm allocator đếm tạm (không commit, vì
+`unsafe_code = "forbid"`). Đối tượng wgpu cũng bằng nhau ở lượt 8.000 khung:
+
+| Lượt | Đối tượng wgpu và cấp phát GPU | Cấp phát Rust còn sống, khung 800 → 2.000 |
+|---|---|---|
+| cửa sổ | bằng nhau ở mọi lần đếm | 5.816 → 5.819 |
+| offscreen | bằng nhau ở mọi lần đếm | 5.754 → 5.757 |
+| cố ý giữ một buffer mỗi khung (lượt 8.000 khung) | test đỏ | tăng |
+| cố ý giữ một sampler mỗi khung | test đỏ | tăng |
+| cố ý giữ 16 byte heap mỗi khung | không thấy, như dự tính | +1 mỗi khung |
+
+Ba cấp phát tăng thêm qua ba lần đếm là kết quả của chính phép đếm (456 byte mỗi lần).
+
+### 7.4 Phép kiểm còn lại trên Windows
+
+Mọi phép thử cũ dùng cùng một driver. Phép thử nhỏ nhất còn cho thông tin mới: **cập nhật driver NVIDIA (hoặc dùng máy có GPU
+hãng khác)**, rồi chạy một lệnh. Biên dịch khoảng 9 phút (2 job), đo 2-6 phút, không cần người ngồi máy:
+
+```sh
+bash <workspace>/pm/tools/gpu-run.sh <workspace>/pm/tmp/soak-rss-kit/b rss-new-driver "export RUSTFLAGS=--cap-lints=warn; cargo build --release --locked -p macon-engine --example tmp_soak_alloc && target-gpu/release/examples/tmp_soak_alloc.exe --mode raw-s --backend vulkan --seconds 900 --frames 900000 --every 5000" 2400
+```
+
+Lấy `private` ở n=900000 trừ `private` ở n=5000 trong `gpu-rss-new-driver.log`, và đọc `driver_info` để chắc là driver mới:
+
+| Hiệu | Kết luận |
+|---|---|
+| ≤ 4 MiB | driver đó không tăng: ghi phiên bản tối thiểu vào giới hạn đã biết, rồi chạy lại lượt 8 giờ |
+| ≥ 12 MiB | vẫn tăng như 621.47 (đã đo 16-47 MiB ở 800.000-900.000 submit): giữ giới hạn đã biết, báo lỗi cho NVIDIA |
+| ở giữa, hoặc chưa tới n=900000 | chưa kết luận: chạy lại với `--frames 2000000 --seconds 1500` |
+
+### 7.5 Chưa chứng minh
+
+- Không lượt nào của mục này chạy trên Windows hay driver NVIDIA; phần Windows chỉ đọc lại log cũ.
+- Đường cửa sổ chưa đo với swapchain thật (issue #284). Test thay nó bằng một texture mới mỗi khung.
+- Test đếm không thấy bộ nhớ của driver, và vài nghìn khung không loại được sự kiện hiếm.
