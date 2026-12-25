@@ -1391,6 +1391,8 @@ mod fault_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod growth_tests;
 #[cfg(test)]
+mod idle_budget_tests;
+#[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
 mod image_tests;

@@ -251,7 +251,7 @@ fn a_depth_hold_survives_whatever_happens_to_its_slot() {
     let sums = |book: &Book, pins: &FramePins| {
         let bytes = book.transient_bytes(pins).unwrap();
         assert_eq!(bytes.total, book.bytes_transient());
-        assert_eq!(bytes.idle, book.idle_reclaimable(4, pins));
+        assert_eq!(bytes.idle, book.idle_reclaimable(pins));
         (bytes.total, bytes.idle)
     };
 

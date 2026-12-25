@@ -368,8 +368,6 @@ impl Retained {
 pub(crate) struct SceneHold<'a> {
     pub(crate) retained: &'a mut Retained,
     pub(crate) pool: ScenePool<'a>,
-    /// Số mẫu mà bộ vẽ xin (`Gpu::samples`): chọn bậc ô rảnh được thả (`TargetPool::release_next_idle`).
-    pub(crate) samples: u32,
 }
 
 /// Móc test (luồng này): cấp `R` theo thứ tự "đặt trước ở sổ rồi mới kiểm trần cứng" (ADR 0017 7.5 hàng
@@ -395,7 +393,7 @@ impl super::admit::SceneHolder for SceneHold<'_> {
 
     fn shed_idle(&mut self) -> u64 {
         let ScenePool { targets, pins } = self.pool.pool();
-        targets.release_next_idle(self.samples, pins)
+        targets.release_next_idle(pins)
     }
 }
 
