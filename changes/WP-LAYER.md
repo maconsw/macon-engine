@@ -4639,9 +4639,61 @@ python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r3-n2" ddaf44dc
 
 ### Đăng ký N-1 (ghi TRƯỚC mọi số đo của cây này)
 
-- Hai cây đối chứng: `4d8ff350` (mốc đã đăng ký từ đầu, giữ nguyên) và `53c3fd77` (main hiện tại, thay `e387be5a`).
+- Hai cây đối chứng: `4d8ff350` (mốc đã đăng ký từ đầu, giữ nguyên) và `07ae06e3` (main hiện tại `53c3fd77`, thay `e387be5a`, cộng đúng
+  một commit chỉ đổi mã test; lý do ở mục "Bộ đếm chi phí của test"). Commit mã cuối của nhánh: `1a2df43f`.
+- Bản đăng ký đầu (`1685bf9c`) ghi `53c3fd77` trần. Đổi sang `07ae06e3` cũng trước mọi số đo, và làm mốc chặt hơn: bản test của nó ít lệnh
+  hơn `53c3fd77`, mã phát hành thì y hệt.
 - **Đạt chỉ khi cả tám số đo đạt với cả hai cây (16 trên 16).** Trần +2 %, cảnh, số vòng, điều kiện loại vòng và công cụ không đổi. Một lượt
   CHƯA ĐẠT thì dừng; lượt không kết luận được thì chạy lại đúng lượt đó, không gộp số giữa các lượt.
 - `53c3fd77` đã có `write_quad` (#447), nên tối ưu đó không còn là lợi thế riêng của nhánh khi so với main hiện tại. So với `4d8ff350` thì vẫn còn.
 - **`BuildSpare` (giữ `Vec` instance của lớp chính giữa các khung) là tối ưu chung mà chỉ nhánh có.** Nó làm nhanh cả khung không lớp, nên có
   thể che một phần chi phí của lớp. Kết quả đạt phải nêu điều này; số lệnh khi tắt `BuildSpare` ghi ở bảng bên dưới.
+
+### Gộp `origin/main` `53c3fd77` (`7c46d2e2`)
+
+Xung đột văn bản ở `gpu/draw.rs`, `gpu/context.rs`, `gpu/mod.rs`, CODEMAP. Những chỗ trình biên dịch không báo, đã đối chiếu bằng mã:
+
+- **3D (#436):** `Nesting::draws` có nhánh cho ô 3D: ô chỉ vẽ ở tầng chính, ô nằm trong lớp bị bỏ và đếm vào `nested_skipped`.
+- **Mục 10.9 của `changes/E-D3.md` (#448):** (1) lớp có target ghép bằng đúng một lượt `Viewport`, nên hai dãy số thứ tự con khớp;
+  (2) giữ `lost = skipped != culled`, không bộ đếm lớp nào đọc `skipped`; (3) lớp lùi vì ngân sách góp vào dấu thả của khung, nên khung đó
+  là toàn khung, và không góp vào `effects_degraded`; (4) damage của lớp là khối nguyên; (5) test bên dưới.
+- **Sổ pool (#442):** target của lớp vào sổ ở loại `EffectTransient`.
+- **#263:** `BatchKind::Rect` chỉ được đẩy qua `push_rect`.
+
+Test mới (`caf22985`): oracle của `partial_tests` thêm ba loại lớp; lớp ngoài vùng hỏng không bị vẽ lại; lớp lùi vì ngân sách ở ngoài vùng hỏng
+làm khung thành toàn khung; kế hoạch P mất một lớp thì khung sau là toàn khung; target của lớp có trong sổ.
+
+### Bộ đếm chi phí của test (`1a2df43f`, trên main là `07ae06e3`)
+
+- #448 cho bản `cfg(test)` tính `partial::Cost` ở mọi khung. Phần này không có trong bản phát hành, nhưng N-1 đo cả bản test. Trước khi sửa,
+  `encode` bản test của nhánh hơn `4d8ff350` 3,1 % (`s0`) và 5,2 % (`direct`), dù vẫn ít hơn main hiện tại 2,2 % và 3,2 %.
+- Bản sửa chỉ đếm khi một test yêu cầu. Nó là việc chung, không thuộc lớp: commit tách riêng ở nhánh `perf/opt-in-draw-cost` (gốc `53c3fd77`)
+  để vào main trước. Cây đối chứng main hiện tại có cùng bản sửa, nên nó không che chi phí của lớp.
+
+### Số lệnh
+
+Cách đếm của nhật ký trước (bỏ `[vdso]`; `render` là trung bình hai lượt, luồng gọi). Đây là số lệnh, không phải thời gian.
+
+| nhị phân, cảnh | main cũ `4d8ff350` | main mới `07ae06e3` | nhánh `1a2df43f` | nhánh, tắt `BuildSpare` | nhánh so main cũ | nhánh so main mới | tắt `BuildSpare` so main mới |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `encode` test `s0` | 545.786 | 501.872 | 489.340 | 496.016 | −10,3 % | −2,5 % | −1,2 % |
+| `encode` test `direct` | 780.911 | 718.905 | 690.931 | 708.781 | −11,5 % | −3,9 % | −1,4 % |
+| `encode` exe `s0` | 544.235 | 475.278 | 458.680 | 465.101 | −15,7 % | −3,5 % | −2,1 % |
+| `encode` exe `direct` | 747.296 | 656.379 | 624.302 | 643.544 | −16,5 % | −4,9 % | −2,0 % |
+| `render` test `s0` | 1.039.072 | 996.626 | 982.816 | 990.848 | −5,4 % | −1,4 % | −0,6 % |
+| `render` test `direct` | 1.996.926 | 1.934.996 | 1.904.792 | 1.925.762 | −4,6 % | −1,6 % | −0,5 % |
+| `render` exe `s0` | 1.034.430 | 965.304 | 950.345 | 956.093 | −8,1 % | −1,5 % | −1,0 % |
+| `render` exe `direct` | 1.958.220 | 1.864.808 | 1.834.210 | 1.854.052 | −6,3 % | −1,6 % | −0,6 % |
+
+- `encode` không vượt ngưỡng +1 % so main mới ở dòng nào, kể cả khi tắt `BuildSpare`. Vì vậy không thêm tối ưu.
+- `BuildSpare` chiếm 40 tới 64 % phần giảm của `encode` so main mới. Phần giảm còn lại chưa tách theo nguyên nhân.
+
+### Lệnh đo cho PM (chưa chạy)
+
+`bash /d/maconsw/pm/tmp/b4r4-measure.sh` (năm lượt, khoảng 10 giờ, độc quyền home1, tự dừng khi máy bận). Ba cây dựng bằng:
+
+```sh
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1old" 1a2df43f 4d8ff350
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1" 1a2df43f 07ae06e3
+python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r4-n2" 1a2df43f
+```
