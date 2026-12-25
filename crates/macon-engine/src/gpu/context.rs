@@ -87,6 +87,8 @@ pub(crate) struct Gpu {
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
+    /// Nhóm tứ giác của ứng dụng (ADR 0022).
+    pub(crate) quads: super::quads::QuadState,
     /// Kho lưới 3D (chỉ test tới khi mở API, WP-3D bước 8): byte vào `fixed_bytes`.
     #[cfg(test)]
     pub(super) meshes: super::meshes::MeshStore,
@@ -226,6 +228,7 @@ impl Gpu {
         let paint = PaintState::new(&device, format);
         #[cfg(test)]
         let meshes = super::meshes::MeshStore::new(&device, Arc::clone(&health));
+        let quads = super::quads::QuadState::new(&device, format, Arc::clone(&health));
         let textures = TextureStore::new(
             &device,
             super::target::scene_texture_limit(&device.limits()),
@@ -250,6 +253,7 @@ impl Gpu {
             clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
+            quads,
             #[cfg(test)]
             meshes,
             timer: None,
@@ -466,6 +470,7 @@ impl Gpu {
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.textures.note_submit(&self.core.queue);
+        self.quads.note_submit(&self.core.queue);
         #[cfg(test)]
         self.meshes.note_submit(&self.core.queue);
         self.targets.note_submit(&self.frame_pins);
@@ -841,13 +846,14 @@ impl Gpu {
         self.fixed_bytes().saturating_add(self.textures.bytes())
     }
 
-    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging; trong test
+    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging, nhóm tứ giác; trong test
     /// gồm cả kho lưới 3D.
     fn fixed_bytes(&self) -> u64 {
         let fixed = super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
             .saturating_add(self.acct.surface_bytes)
-            .saturating_add(self.acct.staging_bytes);
+            .saturating_add(self.acct.staging_bytes)
+            .saturating_add(self.quads.bytes());
         #[cfg(test)]
         let fixed = fixed.saturating_add(self.meshes.bytes());
         fixed
@@ -1359,6 +1365,7 @@ mod tests {
             [
                 "gpu/context.rs::submit_frame",
                 "gpu/meshes.rs::submit_release",
+                "gpu/quads.rs::submit_release",
                 "gpu/textures.rs::submit_release",
                 "gpu/textures.rs::wait_idle"
             ],

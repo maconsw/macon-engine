@@ -5,6 +5,7 @@ pub mod gradient;
 pub mod image;
 pub mod msaa;
 pub mod path;
+pub mod quads;
 // Texture của ứng dụng: kiểu công khai và kho thuần CPU (ADR 0013). Kho thật trong `Gpu` dùng một
 // phần các mục `pub(crate)`; phần còn lại có người gọi ở đường cửa sổ (WP-T3) và vẽ ảnh (WP-IMG).
 #[cfg_attr(not(test), allow(dead_code))]

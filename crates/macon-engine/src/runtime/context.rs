@@ -6,6 +6,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, EdgeInsets, Rect, Size};
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::{
     CacheDesc, CacheError, CacheHandle, MemoryLedger, MemoryPressure, MemoryProfile, MemoryStats,
@@ -266,6 +267,55 @@ impl Context<'_> {
     /// ```
     pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
         self.service()?.destroy_texture(texture)?;
+        self.commands.freed = true;
+        Ok(())
+    }
+
+    /// Creates a group of quads that stays on the GPU (**Experimental**). Draw it with
+    /// [`DisplayList::push_quads`](crate::display_list::DisplayList::push_quads); see [`graphics::quads`](crate::graphics::quads).
+    ///
+    /// It takes 28 bytes per quad from the [`ResourceBudget`] until it is destroyed. The number of quads is fixed: to add
+    /// or remove some, create another group. When the GPU is lost the group is gone; create it again on
+    /// [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored).
+    ///
+    /// Errors, which change nothing: `Error::InvalidSize` for an empty slice, a number that is not finite or a negative
+    /// size; `Error::Budget` when it does not fit the budget or the device; `Error::DeviceLost`;
+    /// `Error::Device` when there is no renderer yet.
+    pub fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        self.service()?.create_quads(quads)
+    }
+
+    /// Replaces the quads of `group` starting at index `first` (**Experimental**). Uploads only those quads.
+    ///
+    /// Coordinates keep the precision of the area the group covered when it was created. Errors: `Error::InvalidSize` when
+    /// the range does not fit the group or a quad is not valid, `Error::InvalidHandle` for a dead or foreign handle,
+    /// `Error::Budget` when the GPU does not take earlier uploads in time, `Error::DeviceLost`;
+    /// `Error::Device` when there is no renderer yet. Ask for a
+    /// frame with [`request_redraw`](Self::request_redraw) to see the change.
+    pub fn update_quads(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        quads: &[Quad],
+    ) -> Result<(), Error> {
+        self.service()?.update_quads(group, first, quads)
+    }
+
+    /// Replaces only the colors of the quads of `group` starting at index `first` (**Experimental**): 4 bytes per quad.
+    /// Errors as in [`update_quads`](Self::update_quads).
+    pub fn set_quad_colors(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        colors: &[Color],
+    ) -> Result<(), Error> {
+        self.service()?.set_quad_colors(group, first, colors)
+    }
+
+    /// Destroys `group` (**Experimental**), also after the GPU was lost. The handle is dead at once; its bytes return to
+    /// the budget when the GPU is done with it. A second call gives `Error::InvalidHandle`.
+    pub fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
+        self.service()?.destroy_quads(group)?;
         self.commands.freed = true;
         Ok(())
     }

@@ -31,6 +31,7 @@ fn clipped_sources_replace_exactly_one_entry() {
         ("viewport", include_str!("../../blit.wgsl"), "fs_main"),
         ("lớp có hình", LAYER_WGSL, "fs_main"),
         ("ảnh", include_str!("../../image.wgsl"), "fs_image"),
+        ("nhóm tứ giác", include_str!("../../quads.wgsl"), "fs_quads"),
     ];
     for (name, wgsl, entry) in shaders {
         let unix = wgsl.replace("\r\n", "\n");

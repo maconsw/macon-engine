@@ -17,6 +17,7 @@ use super::pipeline::{
     create_textured_quad_pipeline, created_pipelines, image_sampler_layout, image_texture_layout,
     paint_buffer_layout, texture_sampler_layout,
 };
+use super::quads::{camera_layout, create_quad_group_pipeline};
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
 use crate::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
@@ -304,6 +305,7 @@ fn pipelines_in_pass(
                 clip,
             ),
             create_image_pipeline(device, FORMAT, images.each_ref(), samples, clip),
+            create_quad_group_pipeline(device, FORMAT, &camera_layout(device), samples, clip),
         ];
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("pipeline samples target"),

@@ -51,7 +51,7 @@ impl Quads<'_> {
             BatchKind::Viewport => sized(self.viewports, 0.0),
             BatchKind::Shadow => floats(self.shadows, index, BYTES_PER_SHADOW, SHADOW_QUAD_AT),
             BatchKind::Image { .. } => floats(self.images, index, BYTES_PER_IMAGE, 0),
-            BatchKind::Path | BatchKind::Clear => None,
+            BatchKind::Path | BatchKind::QuadGroup | BatchKind::Clear => None,
         }
     }
 

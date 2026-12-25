@@ -198,6 +198,7 @@ impl PostMultipliedOutput {
         while over(gpu) && gpu.release_next_idle() > 0 {}
         if over(gpu) {
             gpu.textures.submit_release(&gpu.core.queue);
+            gpu.quads.submit_release(&gpu.core.queue);
             #[cfg(test)]
             gpu.meshes.submit_release(&gpu.core.queue);
             if over(gpu) {

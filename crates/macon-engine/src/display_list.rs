@@ -30,6 +30,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
+use crate::graphics::quads::QuadGroupPrimitive;
 use crate::graphics::texture::{PixelRegion, TextureHandle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
@@ -929,6 +930,8 @@ pub enum Primitive {
     Path(PathPrimitive),
     /// Ảnh: texture của ứng dụng.
     Image(ImagePrimitive),
+    /// A retained group of quads seen through a 2D camera (**Experimental**).
+    Quads(QuadGroupPrimitive),
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
@@ -945,9 +948,11 @@ impl Primitive {
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
             Primitive::Layer(layer) => Some(&layer.content),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                None
-            }
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => None,
             #[cfg(test)]
             Primitive::Scene3d(_) => None,
         }
@@ -1039,7 +1044,11 @@ impl Primitive {
                     layer.depth = 1 + layer.content.layer_depth;
                 }
             }
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {}
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => {}
             #[cfg(test)]
             Primitive::Scene3d(_) => {}
         }
@@ -1092,7 +1101,8 @@ impl Drop for DisplayList {
                 Primitive::Rect(_)
                 | Primitive::Text(_)
                 | Primitive::Path(_)
-                | Primitive::Image(_) => None,
+                | Primitive::Image(_)
+                | Primitive::Quads(_) => None,
                 #[cfg(test)]
                 Primitive::Scene3d(_) => None,
             };
@@ -1122,6 +1132,7 @@ impl PartialEq for DisplayList {
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
                     Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
+                    Primitive::Quads(a) => matches!(b, Primitive::Quads(b) if a == b),
                     #[cfg(test)]
                     Primitive::Scene3d(a) => matches!(b, Primitive::Scene3d(b) if a == b),
                     Primitive::Viewport(a) => match b {
@@ -1245,6 +1256,11 @@ impl DisplayList {
     /// ```
     pub fn push_image(&mut self, image: ImagePrimitive) {
         self.push(Primitive::Image(image));
+    }
+
+    /// Adds a retained group of quads on top (**Experimental**, see [`QuadGroupPrimitive`]).
+    pub fn push_quads(&mut self, quads: QuadGroupPrimitive) {
+        self.push(Primitive::Quads(quads));
     }
 
     /// Thêm một viewport lên trên cùng.
@@ -2466,9 +2482,11 @@ pub(crate) mod deep {
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
             Primitive::Layer(l) => Some((Kind::Layer, &*l.content)),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                None
-            }
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => None,
             #[cfg(test)]
             Primitive::Scene3d(_) => None,
         }

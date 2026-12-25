@@ -162,6 +162,10 @@ pub struct Diagnostics {
     /// ngân sách (cộng `over_budget`, offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng, opacity 0, ngoài clip hay
     /// ngoài đích) thì KHÔNG đếm.
     pub images_skipped: u64,
+    /// Visible quad groups (`Primitive::Quads`) that were not drawn, counted once per draw: the group was destroyed or
+    /// belongs to another renderer, the camera is not usable (neither is an error, the frame is still `Ok`), or the
+    /// budget has no room (also counted in `over_budget`). **Experimental.**
+    pub quad_groups_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -264,6 +268,7 @@ impl Diagnostics {
             paths_dropped,
             paths_deferred,
             images_skipped,
+            quad_groups_skipped,
         } = *earlier;
         Self {
             glyphs_dropped: self.glyphs_dropped + glyphs_dropped,
@@ -278,6 +283,7 @@ impl Diagnostics {
             paths_dropped: self.paths_dropped + paths_dropped,
             paths_deferred: self.paths_deferred + paths_deferred,
             images_skipped: self.images_skipped + images_skipped,
+            quad_groups_skipped: self.quad_groups_skipped + quad_groups_skipped,
         }
     }
 }
@@ -683,6 +689,7 @@ mod tests {
                 paths_dropped: 14 * k,
                 paths_deferred: 15 * k,
                 images_skipped: 22 * k,
+                quad_groups_skipped: 26 * k,
             },
             gpu_bytes_held: 16 * k,
             scene_target_bytes: 17 * k,
