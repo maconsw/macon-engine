@@ -802,7 +802,6 @@ fn retained_equals_direct_with_paths_off() {
             retained += 1;
         }
     }
-    // Đường vẽ phần (P) chưa bật ở bản này (`PathCaps::default()`): F vẽ lên `R` qua đường toàn khung hay chỉ chép.
     assert!(retained > 0, "F phải vẽ qua `R` ít nhất một khung");
     // Có mực của path (khung cuối): ngôi sao dịch (10,5; 3,25) dp, tâm (30,5; 23,25) dp.
     let last = d

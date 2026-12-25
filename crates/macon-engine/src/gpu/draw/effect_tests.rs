@@ -146,7 +146,9 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
     let before = gpu.work.passes;
     let direct = Decision::direct(DirectReason::Disabled);
     let skipped = vec![false; nodes.len()];
-    gpu.encode_plan(&plan, &surface, None, direct, root, children, &skipped);
+    gpu.encode_plan(
+        &plan, &surface, None, direct, root, children, &skipped, None,
+    );
     let passes = gpu.work.passes - before;
     let (width, height) = SIZE;
     let mut buffers = Vec::new();

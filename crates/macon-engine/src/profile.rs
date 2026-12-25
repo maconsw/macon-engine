@@ -145,11 +145,10 @@ impl FrameAttemptOutcome {
     }
 }
 
-/// Đường vẽ của một lần vẽ khung (ADR 0017 QĐ-9). Mọi đường đều đưa ĐỦ khung vào đích.
+/// How one frame was drawn (ADR 0017 QĐ-9). Every path puts the WHOLE frame in the destination.
 ///
-/// Render target bền vững `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (cửa sổ chưa có cờ
-/// này, luôn đi [`RenderPath::Direct`]). Bản này chưa có đường P và C: khung mà ADR cho vẽ một phần hay
-/// chỉ chép đi [`RenderPath::RetainedFull`].
+/// The retained target `R` exists only with `OffscreenConfig::with_retained_target` (windows have no such
+/// flag yet and always use [`RenderPath::Direct`]).
 ///
 /// ```
 /// use macon_engine::profile::RenderPath;
@@ -159,14 +158,14 @@ impl FrameAttemptOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum RenderPath {
-    /// D: vẽ cả list thẳng lên đích (`LoadOp::Clear`), như trước khi có `R`. Không chép.
+    /// D: draws the whole list straight to the destination (`LoadOp::Clear`). No copy.
     #[default]
     Direct,
-    /// F: vẽ cả list lên `R` (`LoadOp::Clear`) rồi chép `R` sang đích. `R` thành Hợp lệ.
+    /// F: draws the whole list to `R` (`LoadOp::Clear`), then copies `R` to the destination. `R` becomes valid.
     RetainedFull,
-    /// P: vẽ lại các vùng hỏng lên `R` (`LoadOp::Load`) rồi chép. Chưa có ở bản này.
+    /// P: clears and redraws only the damaged regions of `R` (`LoadOp::Load`), then copies `R`.
     RetainedPartial,
-    /// C: không vẽ, chỉ chép `R` (damage rỗng). Chưa có ở bản này.
+    /// C: draws nothing and only copies `R` (nothing changed).
     RetainedCopyOnly,
 }
 

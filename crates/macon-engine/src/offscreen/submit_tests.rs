@@ -311,7 +311,7 @@ fn atlas_scene() -> DisplayList {
     list
 }
 
-/// Có `R` (đường F, E-D3a): chép `R` → đích là pass `Copy` trong cùng encoder, không thêm submit.
+/// Có `R` (F, và C khi khung không đổi): chép `R` → đích là pass `Copy` trong cùng encoder, không thêm submit.
 #[test]
 fn offscreen_submits_with_the_scene_target() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -327,7 +327,11 @@ fn offscreen_submits_with_the_scene_target() {
                 "MEASURED rt1 submits path=offscreen m={m} frame={frame} retained=true path={:?} submits={}",
                 work.render_path, work.submits
             );
-            assert_eq!(work.render_path, Some(RenderPath::RetainedFull));
+            if frame == "again" {
+                assert_eq!(work.render_path, Some(RenderPath::RetainedCopyOnly));
+            } else {
+                assert_ne!(work.render_path, Some(RenderPath::Direct));
+            }
             assert_eq!(work.submits, SUBMITS, "m={m} frame={frame}");
         }
     }

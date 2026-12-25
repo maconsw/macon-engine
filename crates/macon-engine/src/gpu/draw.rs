@@ -76,13 +76,14 @@ use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, encode_translated, exceeds_frame_cap,
     paint_instance, write_words,
 };
+use super::partial::{self, PartialDraw, Quads};
 use super::path::{
     Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, frame_bytes,
     write_mesh,
 };
 use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassGroup, PassWork, PlanEnv, PlanError,
-    PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
+    DeclareError, FramePlan, LayerIndex, Load, MAX_TRANSIENTS, NodeKind, PassGroup, PassWork,
+    PlanEnv, PlanError, PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
@@ -474,18 +475,60 @@ pub(super) fn store_op(store: Store) -> wgpu::StoreOp {
     }
 }
 
-/// Đường của lớp chính trong kế hoạch theo quyết định của máy trạng thái `R`. E-D3a chưa có P, C
-/// (`PathCaps::default()`): hai nhánh đó chỉ để khớp kiểu, vùng hỏng của P đến ở E-D3b.
-fn plan_path(decision: Decision, physical: (u32, u32)) -> PlanPath {
+/// Nút con không phải vẽ ở khung này vì `R` đã có nội dung của nó: C không vẽ gì; P chỉ vẽ viewport được ghép trong vùng
+/// hỏng. Con cháu theo nút cha. Đường khác: vẽ hết.
+fn culled_children(
+    children: &[ChildLayer],
+    decision: Decision,
+    partial: Option<&PartialDraw>,
+) -> Vec<bool> {
+    let mut culled = vec![decision.path == RenderPath::RetainedCopyOnly; children.len()];
+    let (Some(partial), Some(parents)) = (
+        partial,
+        tree_parents(children.iter().map(|child| child.children)),
+    ) else {
+        return culled;
+    };
+    #[cfg(test)]
+    let keep_old = partial::mutated(partial::Mutation::KeepOldViewports);
+    #[cfg(not(test))]
+    let keep_old = false;
+    let mut number = parents.iter().filter(|parent| parent.is_none()).count();
+    for i in (0..children.len()).rev() {
+        culled[i] = if let Some(parent) = parents[i] {
+            culled[parent]
+        } else {
+            number -= 1;
+            keep_old || !partial.viewports.contains(&number)
+        };
+    }
+    culled
+}
+
+/// Đường của lớp chính trong kế hoạch theo quyết định của máy trạng thái `R`. `damaged`: hộp bao vùng hỏng của P.
+fn plan_path(decision: Decision, damaged: PixelRect) -> PlanPath {
     match decision.path {
         RenderPath::Direct => PlanPath::Direct,
         RenderPath::RetainedFull => PlanPath::Full,
-        RenderPath::RetainedPartial => PlanPath::Partial(PixelRect::full(physical)),
+        RenderPath::RetainedPartial => PlanPath::Partial(damaged),
         RenderPath::RetainedCopyOnly => PlanPath::Cached,
     }
 }
 
 impl BuiltLayer {
+    /// Quad của từng instance, cho đường P.
+    fn quads(&self) -> Quads<'_> {
+        Quads {
+            rects: &self.rect_bytes,
+            paint_rects: &self.paint_rect_bytes,
+            shadows: &self.shadow_bytes,
+            glyphs: &self.glyph_bytes,
+            color_glyphs: &self.color_bytes,
+            viewports: &self.blit_bytes,
+            images: &self.image_bytes,
+        }
+    }
+
     /// Byte instance của lớp, gồm buffer paint, instance bóng, đỉnh và chỉ số path (bản CPU và buffer GPU cùng cỡ).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
@@ -662,6 +705,7 @@ impl Gpu {
         let total = u64::from(physical.0) * u64::from(physical.1);
         // Không biết damage (mức `Off`) hoặc kích hoạt toàn khung: `a = 1`.
         let mut frame_damage = FrameDamage::full(total);
+        let mut regions = Vec::new();
         if tracking {
             let damage = self.damage.finish(list, events);
             self.work.add_damage(&damage);
@@ -671,6 +715,7 @@ impl Gpu {
                     px: damage.px_merged,
                     total,
                 };
+                regions.clone_from(&damage.rects);
             }
             #[cfg(test)]
             {
@@ -680,13 +725,44 @@ impl Gpu {
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
         let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         let decision = if retained {
-            self.choose_path(frame_damage, built.used(), samples)
+            let whole = self.keeps_samples(children.len() + attachments.len());
+            self.choose_path(frame_damage, built.used(), samples, whole)
         } else {
             Decision::direct(DirectReason::Disabled)
         };
         self.work.damage_fraction = frame_damage.fraction();
-        let (plan, decision, skipped) =
-            self.sealed_plan(&children, decision, output, color, physical, &attachments);
+        // Đường P: lượt vẽ theo vùng hỏng, và viewport nào còn được ghép (viewport khác không vẽ lại, QĐ-10).
+        let partial = (decision.path == RenderPath::RetainedPartial)
+            .then(|| partial::prepare(&built.plan, &built.quads(), &regions, physical));
+        let culled = culled_children(&children, decision, partial.as_ref());
+        #[cfg(test)]
+        {
+            let quads = built.quads();
+            let whole = partial::Cost::of(&built.plan.batches, &quads);
+            self.draw_cost = [
+                whole,
+                match (decision.path, &partial) {
+                    (RenderPath::RetainedCopyOnly, _) => partial::Cost::default(),
+                    (_, Some(partial)) => partial::Cost::of(&partial.batches, &quads),
+                    _ => whole,
+                },
+            ];
+        }
+        let damaged = partial
+            .as_ref()
+            .map_or(PixelRect::full(physical), |p| p.bounds);
+        let (plan, decision, skipped) = self.sealed_plan(
+            &children,
+            decision,
+            output,
+            color,
+            physical,
+            &attachments,
+            (damaged, &culled),
+        );
+        let partial = partial.filter(|_| decision.path == RenderPath::RetainedPartial);
+        // Màu xoá, đúng giá trị mà pass của lớp chính ở D và F nhận.
+        let partial = partial.map(|partial| (partial, load_op(Load::Clear(clear_rgba(color)))));
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
         #[cfg(test)]
@@ -694,16 +770,20 @@ impl Gpu {
             hook();
         }
         let root_samples = plan.root_samples();
-        self.encode_plan(&plan, target, output, decision, built, children, &skipped);
+        self.encode_plan(
+            &plan, target, output, decision, built, children, &skipped, partial,
+        );
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
         if retained {
             // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
-            // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
+            // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`. Viewport mà kế
+            // hoạch bỏ (khác viewport ngoài vùng hỏng) cũng là nội dung thiếu.
             self.retained.record(
                 decision,
-                events.dropped || self.text.overflowed(),
+                events.dropped || self.text.overflowed() || skipped != culled,
                 root_samples,
             );
+            self.partial.degraded = self.work.effects_degraded != 0;
         }
         if let Some(started) = started {
             let upload = self
@@ -856,9 +936,25 @@ impl Gpu {
     /// Kiểm cuối qua phép nhận chỗ (trước khi encode tạo buffer instance GPU): tổng (phần giữ + `R` +
     /// instance vừa dựng) vượt `ResourceBudget` thì thả `R`. Mỗi bước dựng đã xin chỗ có tính `R`, nên đây
     /// chỉ là lưới an toàn.
-    /// `samples`: số mẫu HIỆU LỰC của pass lớp chính (I-9, I-10).
-    fn choose_path(&mut self, damage: FrameDamage, live: u64, samples: u32) -> Decision {
+    /// `samples`: số mẫu HIỆU LỰC của pass lớp chính (I-9, I-10). `whole`: phần không hỏng của `R` dùng lại được
+    /// ([`Gpu::keeps_samples`]); không thì khung vẽ đủ (F).
+    fn choose_path(
+        &mut self,
+        damage: FrameDamage,
+        live: u64,
+        samples: u32,
+        whole: bool,
+    ) -> Decision {
         self.admit(Item::Frame, live, Demand::default());
+        let caps = PathCaps {
+            partial: whole,
+            copy_only: whole,
+        };
+        #[cfg(test)]
+        let caps = PathCaps {
+            partial: caps.partial && self.path_caps.partial,
+            copy_only: caps.copy_only && self.path_caps.copy_only,
+        };
         let rest = self
             .held_without_scene()
             .saturating_sub(self.targets.bytes_transient());
@@ -871,10 +967,6 @@ impl Gpu {
             rest,
             live,
         };
-        #[cfg(not(test))]
-        let caps = PathCaps::default();
-        #[cfg(test)]
-        let caps: PathCaps = self.path_caps;
         let input = FrameInput {
             damage,
             samples,
@@ -889,6 +981,21 @@ impl Gpu {
         decision
     }
 
+    /// Mọi pass của khung này có cùng đáp án số mẫu với khung đã ghi `R` không. Hạ mẫu áp cho CẢ khung, kể cả viewport ngoài
+    /// vùng hỏng (nội dung không đổi, số mẫu đổi), nên đáp án khác nhau thì phần không hỏng của `R` khác ảnh vẽ thẳng.
+    /// `targets`: số target tạm nhiều nhất của kế hoạch; vượt trần thì kế hoạch hạ mẫu SAU khi chọn đường, nên coi như khác.
+    fn keeps_samples(&self, targets: usize) -> bool {
+        #[cfg(test)]
+        if partial::mutated(partial::Mutation::IgnoreDegraded) {
+            return true;
+        }
+        #[cfg(not(test))]
+        let limit = MAX_TRANSIENTS;
+        #[cfg(test)]
+        let limit = self.target_ids.unwrap_or(MAX_TRANSIENTS);
+        targets <= limit && self.partial.degraded == (self.work.effects_degraded != 0)
+    }
+
     /// Kế hoạch của khung đã qua `FramePlan::validate` (3.3, PL-1), cùng quyết định cuối và viewport bị bỏ.
     /// Kế hoạch bị từ chối là lỗi của bộ vẽ: bản debug `debug_assert`; bản phát hành bỏ NHÓM chứa pass lỗi
     /// (viewport: pass của nó và lượt ghép trong lớp chính, đếm `viewports_skipped`; lớp chính hoặc chép `R`:
@@ -897,6 +1004,9 @@ impl Gpu {
     /// `attachments`: attachment nhiều mẫu của khung; lỗi ở lớp chính thì kế hoạch lùi bỏ hết (D và cả khung 1 mẫu,
     /// WP-MSAA 3.4), lỗi ở một viewport thì các pass còn lại giữ số mẫu. Khai không được một target của kế hoạch nhiều mẫu
     /// thì `frame_plan` bỏ `attachments` cho mọi kế hoạch còn lại của khung: khung có MỘT quyết định số mẫu.
+    /// `(damaged, culled)`: hộp bao vùng hỏng của P, và nút con không vẽ ở đường P, C ([`culled_children`]); khung lùi về D
+    /// thì vẽ lại chúng.
+    #[allow(clippy::too_many_arguments)]
     fn sealed_plan(
         &mut self,
         children: &[ChildLayer],
@@ -905,10 +1015,11 @@ impl Gpu {
         color: Color,
         physical: (u32, u32),
         attachments: &[MsaaAttachment],
+        (damaged, culled): (PixelRect, &[bool]),
     ) -> (FramePlan, Decision, Vec<bool>) {
         let mut attachments = attachments;
         let mut decision = decision;
-        let mut skipped = vec![false; children.len()];
+        let mut skipped = culled.to_vec();
         let copy_dst =
             output.is_some_and(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_DST));
         let surface = TargetDesc {
@@ -921,7 +1032,7 @@ impl Gpu {
                 TargetUsage::ATTACHMENT
             },
         };
-        let path = plan_path(decision, physical);
+        let path = plan_path(decision, damaged);
         let mut plan = self.frame_plan(
             children,
             &mut skipped,
@@ -962,13 +1073,18 @@ impl Gpu {
                     self.acct.diagnostics.viewports_skipped += 1;
                 }
             }
-            None => decision = Decision::direct(DirectReason::Disabled),
+            None => {
+                decision = Decision::direct(DirectReason::Disabled);
+                for (skip, culled) in skipped.iter_mut().zip(culled) {
+                    *skip &= !culled;
+                }
+            }
         }
         // Lỗi ở lớp chính: kế hoạch lùi 1 mẫu, để nó là kế hoạch đơn giản nhất (WP-MSAA 3.4).
         if child.is_none() {
             attachments = &[];
         }
-        let path = plan_path(decision, physical);
+        let path = plan_path(decision, damaged);
         plan = self.frame_plan(
             children,
             &mut skipped,
@@ -981,8 +1097,8 @@ impl Gpu {
             Ok(peak) => self.note_transient_peak(peak),
             Err(error) => {
                 debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
-                for (skip, child) in skipped.iter_mut().zip(children) {
-                    if !*skip && child.kind == NodeKind::Viewport {
+                for ((skip, culled), child) in skipped.iter_mut().zip(culled).zip(children) {
+                    if (!*skip || *culled) && child.kind == NodeKind::Viewport {
                         self.acct.diagnostics.viewports_skipped += 1;
                     }
                     *skip = true;
@@ -1164,7 +1280,8 @@ impl Gpu {
 
     /// Encode mọi pass của `plan` (đã kiểm) vào encoder của khung theo thứ tự (3.4) rồi giữ encoder ở
     /// `Gpu::frame` (chưa submit). Lớp `i < children.len()` là viewport con thứ `i`; lớp cuối là lớp chính, mà
-    /// lượt ghép viewport thứ `k` vẽ texture của con thứ `k` (bỏ qua nếu con đó bị bỏ, `skipped`).
+    /// lượt ghép viewport thứ `k` vẽ texture của con thứ `k` (bỏ qua nếu con đó bị bỏ, `skipped`). `partial`: lượt vẽ của
+    /// đường P, thay cho các lượt của lớp chính, và phép xoá mà D, F dùng.
     #[allow(clippy::too_many_arguments)]
     fn encode_plan(
         &mut self,
@@ -1172,9 +1289,10 @@ impl Gpu {
         target: &wgpu::TextureView,
         output: Option<&wgpu::Texture>,
         decision: Decision,
-        built: BuiltLayer,
+        mut built: BuiltLayer,
         children: Vec<ChildLayer>,
         skipped: &[bool],
+        partial: Option<(PartialDraw, wgpu::LoadOp<wgpu::Color>)>,
     ) {
         let root = children.len();
         // Lượt ghép thứ `k` của một lớp vẽ target của con trực tiếp thứ `k` của nó (cây hậu tố, WP-LAYER 3.5); con bị
@@ -1184,6 +1302,17 @@ impl Gpu {
         let mut blits: Vec<Vec<Option<PoolSlot>>> = vec![Vec::new(); root + 1];
         for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
             blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
+        }
+        let mut cleared = None;
+        if let Some((partial, load)) = partial {
+            cleared = Some(load);
+            built.plan.batches = partial.batches;
+            let slots = &blits[root];
+            blits[root] = partial
+                .viewports
+                .iter()
+                .map(|&k| slots.get(k).copied().flatten())
+                .collect();
         }
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
@@ -1203,6 +1332,10 @@ impl Gpu {
         let uniforms = self.effect_uniforms(plan);
         let mark = self.timer_mark();
         let mut encoder = self.open_frame(u32::try_from(draws).unwrap_or(u32::MAX));
+        if let Some(wgpu::LoadOp::Clear(color)) = cleared {
+            self.partial.begin(&self.core.device, &mut encoder, color);
+            self.work.passes += 1;
+        }
         for pass in plan.passes() {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
@@ -1607,6 +1740,7 @@ impl Gpu {
                             }
                         }
                     }
+                    (BatchKind::Clear, _, _) => self.partial.draw(&mut pass),
                     // Lớp không có buffer của loại đó. Không dùng `_`: loại lượt mới phải có nhánh ở trên.
                     (BatchKind::Rect | BatchKind::ThinRect | BatchKind::Glyph, _, _) => {}
                 }

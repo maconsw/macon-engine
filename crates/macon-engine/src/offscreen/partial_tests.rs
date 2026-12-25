@@ -1,0 +1,718 @@
+//! Đường P (chỉ vẽ lại vùng hỏng) và C (chỉ chép `R`) trên adapter thật (E-D3b, ADR 0017 QĐ-9, QĐ-10): mỗi khung phải bằng
+//! TỪNG BYTE ảnh của bộ vẽ cờ tắt vẽ cả list. Cảnh ngẫu nhiên có mọi loại lệnh: hình, viền, bóng ngoài/trong, gradient, path,
+//! ảnh, chữ, chữ màu, clip chữ nhật và bo góc, viewport (có path trong đó), segment lồng.
+//!
+//! Đột biến ([`PartialMutation`], và đột biến damage) chứng minh oracle bắt được vùng hỏng thiếu. Mỗi test bật `test_watchdog` ở
+//! dòng đầu.
+
+use super::path_tests::polygon;
+use super::*;
+use crate::damage::model::{Rng, Scene};
+use crate::display_list::{
+    ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, RectPrimitive, SegmentKey,
+    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
+};
+use crate::geometry::{Point, Rect};
+use crate::gpu::damage_tests::FONT;
+use crate::gpu::{PARTIAL_MUTATION, PartialMutation};
+use crate::graphics::effect::BoxShadow;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
+use crate::graphics::path::FillRule;
+use crate::graphics::texture::TextureHandle;
+use crate::profile::RenderPath;
+use crate::text::TextStyle;
+
+/// Font chỉ có emoji màu (CBDT): glyph đi atlas màu.
+const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+const AREA: Size = Size::new(260.0, 200.0);
+/// Số loại phần tử của [`Extra`].
+const KINDS: usize = 10;
+
+fn renderer(retained: bool, msaa: Msaa) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(ProfileLevel::Counters)
+        .with_retained_target(retained)
+        .with_msaa(msaa);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+/// Phần tử nhỏ của mọi loại lệnh, đặt trong segment riêng để damage của nó nhỏ.
+#[derive(Clone)]
+struct Extra {
+    kind: usize,
+    x: f32,
+    y: f32,
+    color: Color,
+    shown: bool,
+}
+
+impl Extra {
+    fn random(rng: &mut Rng, kind: usize) -> Self {
+        let mut extra = Self {
+            kind,
+            x: rng.range(-10.0, AREA.width - 20.0),
+            y: rng.range(-10.0, AREA.height - 15.0),
+            color: Color::BLACK,
+            shown: true,
+        };
+        extra.recolor(rng);
+        extra
+    }
+
+    fn recolor(&mut self, rng: &mut Rng) {
+        let alpha = [1.0, 0.55][rng.below(2)];
+        self.color = Color::new(
+            rng.range(0.0, 1.0),
+            rng.range(0.0, 1.0),
+            rng.range(0.0, 1.0),
+            alpha,
+        );
+    }
+
+    fn list(&self, texture: TextureHandle, word: &str) -> DisplayList {
+        let mut list = DisplayList::new();
+        if !self.shown {
+            return list;
+        }
+        let (x, y, color) = (self.x, self.y, self.color);
+        let shape = RectPrimitive::new(rect(x, y, 31.3, 18.6), color);
+        let shadow = BoxShadow::new(Point::new(2.0, 3.0), 2.5, color);
+        let text = |x: f32, y: f32| {
+            TextPrimitive::new(Point::new(x, y), word, color, TextStyle::new(13.0))
+        };
+        let corners = |x: f32, y: f32| {
+            let path = polygon(&[[x, y + 4.0], [x + 27.0, y], [x + 19.5, y + 21.0]]);
+            PathPrimitive::fill(path, FillRule::NonZero, color)
+        };
+        match self.kind {
+            0 => list.push_rect(shape.rounded(5.0).bordered(1.5, Color::WHITE)),
+            1 => list.push_rect(shape.rounded(4.0).with_shadow(shadow)),
+            2 => list.push_rect(shape.with_inner_shadow(shadow)),
+            3 => {
+                let ramp = LinearGradient::new(
+                    Point::new(x, y),
+                    Point::new(x + 30.0, y + 9.0),
+                    vec![
+                        GradientStop::new(0.0, color),
+                        GradientStop::new(1.0, Color::rgb(0.9, 0.8, 0.3)),
+                    ],
+                    Spread::Clamp,
+                );
+                list.push_rect(shape.with_paint(Paint::Linear(ramp.expect("gradient"))));
+            }
+            4 => list.push_path(corners(x, y)),
+            5 => {
+                let mut content = DisplayList::new();
+                content.push_rect(shape);
+                content.push_text(text(x + 1.0, y));
+                let clip = ClipShape::rounded_rect(rect(x + 2.4, y + 1.7, 24.0, 15.0), 6.0);
+                list.push_clip(ClipGroup::new(clip, content).expect("clip"));
+            }
+            6 => {
+                let mut content = DisplayList::new();
+                content.push_path(corners(3.0, 1.0));
+                content.push_text(text(2.0, 2.0));
+                list.push_viewport(ViewportPrimitive::new(
+                    rect(x, y, 36.0, 24.0),
+                    Color::new(0.1, 0.2, 0.3, 0.5),
+                    content,
+                ));
+            }
+            7 => list.push_image(
+                ImagePrimitive::new(texture, rect(x, y, 22.7, 17.2)).with_opacity(color.a),
+            ),
+            8 => list.push_text(text(x, y)),
+            _ => {
+                let mut content = DisplayList::new();
+                content.push_rect(RectPrimitive::new(rect(x, y, 40.0, 0.4), color));
+                content.push_text(text(x, y + 1.0));
+                let clip = ClipShape::Rect(rect(x + 3.0, y - 2.0, 20.0, 14.5));
+                list.push_clip(ClipGroup::new(clip, content).expect("clip"));
+            }
+        }
+        list
+    }
+}
+
+/// Bộ vẽ được thử (có `R`, P và C bật) và bộ vẽ cờ tắt; mỗi bên có texture và `TextSystem` riêng.
+struct Twin {
+    r: OffscreenRenderer,
+    text: TextSystem,
+    texture: TextureHandle,
+}
+
+fn texels(shade: u8) -> DecodedImage {
+    let pixels = (0..16_u8).flat_map(|i| [shade, i * 15, 255 - shade, 255]);
+    DecodedImage::from_rgba8(4, 4, pixels.collect()).expect("image")
+}
+
+impl Twin {
+    fn new(retained: bool, msaa: Msaa, font: &[u8]) -> Option<Self> {
+        let mut r = renderer(retained, msaa)?;
+        let texture = r.create_texture(&texels(40)).expect("texture");
+        let text = TextSystem::with_font_data(font.to_vec()).expect("font");
+        Some(Self { r, text, texture })
+    }
+
+    fn render(&mut self, list: &DisplayList, scale: f32, clear: Color) -> Result<Image, String> {
+        self.r
+            .render(list, AREA, scale, clear, Some(&mut self.text))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Số khung theo đường.
+#[derive(Debug, Default, Clone, Copy)]
+struct Paths {
+    partial: u32,
+    copied: u32,
+    full: u32,
+    direct: u32,
+}
+
+/// Pixel khác nhau đầu tiên của hai ảnh cùng cỡ.
+fn first_difference(a: &Image, b: &Image) -> Option<(u32, u32)> {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let (left, right) = (a.rgba.as_chunks::<4>().0, b.rgba.as_chunks::<4>().0);
+    let at = left.iter().zip(right).position(|(a, b)| a != b)? as u32;
+    Some((at % a.width, at / a.width))
+}
+
+/// Chạy chuỗi `steps` khung của hạt `seed` trên hai bộ vẽ mới. `Err`: khung đầu tiên khác ảnh vẽ thẳng.
+fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
+    let emoji = seed % 4 == 3;
+    let font = if emoji { EMOJI } else { FONT };
+    // `Auto`: pass của viewport có path vẽ 4 mẫu, lớp chính về 4 mẫu khi path nằm ở đó.
+    let msaa = if seed % 5 == 4 { Msaa::Auto } else { Msaa::Off };
+    let (Some(on), Some(off)) = (Twin::new(true, msaa, font), Twin::new(false, msaa, font)) else {
+        return Ok(None);
+    };
+    let mut twins = [on, off];
+    let scale = [1.0, 1.25, 2.0][(seed % 3) as usize];
+    let mut rng = Rng::new(0xED3B + seed);
+    let mut part = || rng.range(0.0, 1.0);
+    let clear = Color::new(part(), part(), part(), [1.0, 0.3][(seed % 2) as usize]);
+    let mut scene = Scene::random(&mut rng, AREA, true);
+    let mut extras: Vec<Extra> = (0..KINDS + 4)
+        .map(|i| Extra::random(&mut rng, i % KINDS))
+        .collect();
+    let mut paths = Paths::default();
+    for step in 0..steps {
+        let op = rng.below(14);
+        let at = rng.below(extras.len());
+        let name = match op {
+            _ if step == 0 => "đầu",
+            0..=2 => {
+                extras[at].x += rng.range(-3.0, 3.0);
+                extras[at].y += rng.range(-3.0, 3.0);
+                "dời"
+            }
+            3 | 4 => {
+                extras[at].recolor(&mut rng);
+                "đổi màu"
+            }
+            5 | 6 => {
+                extras[at].shown = !extras[at].shown;
+                "hiện/ẩn"
+            }
+            7 => {
+                let other = rng.below(extras.len());
+                extras.swap(at, other);
+                "đổi thứ tự"
+            }
+            8 => {
+                let shade = rng.below(256) as u8;
+                for t in &mut twins {
+                    let done = t.r.update_texture(t.texture, (0, 0), &texels(shade));
+                    done.expect("update");
+                }
+                "đổi texture"
+            }
+            9 | 10 => "không đổi",
+            _ => scene.mutate(&mut rng),
+        };
+        let middle = std::sync::Arc::new(scene.list());
+        let word = if emoji { "😀😀" } else { "Hàm gỡ" };
+        let [now, want] = twins.each_mut().map(|t| {
+            let mut list = DisplayList::new();
+            for (i, extra) in extras.iter().enumerate() {
+                if i == extras.len() / 2 {
+                    list.push_segment(SegmentPrimitive::new(
+                        SegmentKey(20_000),
+                        std::sync::Arc::clone(&middle),
+                    ));
+                }
+                let content = extra.list(t.texture, word);
+                list.push_segment(SegmentPrimitive::new(
+                    SegmentKey(10_000 + i as u64),
+                    content,
+                ));
+            }
+            t.render(&list, scale, clear)
+        });
+        let stats = twins[0].r.last_frame_stats();
+        let at = format!(
+            "hạt {seed} khung {step} ({name}, scale {scale}, {msaa:?}, {:?}, vùng {:?})",
+            stats.render_path,
+            twins[0].r.last_damage().rects
+        );
+        let (now, want) = (
+            now.map_err(|e| format!("{at}: {e}"))?,
+            want.map_err(|e| format!("{at}: {e}"))?,
+        );
+        if let Some(pixel) = first_difference(&now, &want) {
+            return Err(format!("{at}: khác ảnh vẽ thẳng ở {pixel:?}"));
+        }
+        match stats.render_path {
+            Some(RenderPath::RetainedPartial) => paths.partial += 1,
+            Some(RenderPath::RetainedCopyOnly) => paths.copied += 1,
+            Some(RenderPath::RetainedFull) => paths.full += 1,
+            _ => paths.direct += 1,
+        }
+    }
+    Ok(Some(paths))
+}
+
+/// Oracle P/C == D (QĐ-10): 30 chuỗi 40 khung, mỗi khung bằng từng byte ảnh vẽ thẳng. Mọi đường phải thật sự được đi.
+#[test]
+fn partial_and_copied_frames_equal_direct_frames() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let mut total = Paths::default();
+    for seed in 0..30 {
+        match run(seed, 40) {
+            Ok(None) => return,
+            Ok(Some(paths)) => {
+                total.partial += paths.partial;
+                total.copied += paths.copied;
+                total.full += paths.full;
+                total.direct += paths.direct;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    eprintln!("khung theo đường: {total:?}");
+    assert!(
+        total.partial > 400 && total.copied > 100 && total.full > 30,
+        "{total:?}"
+    );
+}
+
+/// Hạt đầu tiên mà oracle đỏ, và thông báo của nó; `Ok(true)`: không hạt nào đỏ; `Ok(false)`: không có adapter.
+fn first_failure() -> Result<bool, String> {
+    for seed in 0..30 {
+        if run(seed, 40)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Oracle đỏ với mỗi đột biến của đường P, và với mỗi đột biến làm damage thiếu vùng.
+#[test]
+fn every_partial_mutation_is_caught() {
+    use crate::damage::{MUTATION as DAMAGE_MUTATION, Mutation as DamageMutation};
+    let _watchdog = crate::gpu::test_watchdog();
+    for mutation in [
+        PartialMutation::SkipLastRegion,
+        PartialMutation::RegionLosesColumns,
+        PartialMutation::NoClear,
+        PartialMutation::TrimTooMuch,
+        PartialMutation::IgnoreClip,
+        PartialMutation::ViewportsInSequence,
+        PartialMutation::KeepOldViewports,
+    ] {
+        PARTIAL_MUTATION.with(|c| c.set(mutation));
+        let result = first_failure();
+        PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+        match result {
+            Ok(false) => return,
+            Ok(true) => panic!("{mutation:?}: oracle không bắt được"),
+            Err(e) => eprintln!("{mutation:?}: {e}"),
+        }
+    }
+    for mutation in [
+        DamageMutation::NoOldBounds,
+        DamageMutation::NoGlyphInk,
+        DamageMutation::NoTextureDamage,
+    ] {
+        DAMAGE_MUTATION.with(|c| c.set(mutation));
+        let result = first_failure();
+        DAMAGE_MUTATION.with(|c| c.set(DamageMutation::None));
+        assert!(
+            result.is_err(),
+            "damage {mutation:?}: oracle không bắt được"
+        );
+        eprintln!("damage {mutation:?}: {}", result.unwrap_err());
+    }
+}
+
+/// Mỗi phần của `parts` là một segment có khoá riêng.
+fn segments(parts: Vec<DisplayList>) -> DisplayList {
+    let mut list = DisplayList::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        list.push_segment(SegmentPrimitive::new(SegmentKey(i as u64), part));
+    }
+    list
+}
+
+fn only(rect: RectPrimitive) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(rect);
+    list
+}
+
+/// Viewport có path ở (`x`, 20) và một dấu nhỏ màu `shade` ở (`mark`, 100).
+fn views(xs: &[f32], mark: (f32, f32), shade: f32) -> DisplayList {
+    let mut parts: Vec<DisplayList> = xs
+        .iter()
+        .map(|&x| {
+            let mut content = DisplayList::new();
+            content.push_path(PathPrimitive::fill(
+                polygon(&[[2.0, 3.0], [31.0, 9.0], [12.0, 28.0]]),
+                FillRule::NonZero,
+                Color::WHITE,
+            ));
+            let mut list = DisplayList::new();
+            list.push_viewport(ViewportPrimitive::new(
+                rect(x, 20.0, 36.0, 32.0),
+                Color::rgb(0.1, 0.2, 0.6),
+                content,
+            ));
+            list
+        })
+        .collect();
+    parts.push(only(RectPrimitive::new(
+        rect(mark.0, mark.1, 9.0, 9.0),
+        Color::rgb(shade, 0.4, 0.2),
+    )));
+    segments(parts)
+}
+
+/// Bốn khung ở `Msaa::Auto`: khung thứ ba không cấp được attachment nên cả khung hạ về 1 mẫu, kể cả viewport KHÔNG nằm
+/// trong vùng hỏng. Trả đường của từng khung, hay khung đầu tiên khác ảnh vẽ thẳng.
+fn degraded_frames() -> Result<Option<Vec<Option<RenderPath>>>, String> {
+    let (Some(on), Some(off)) = (
+        Twin::new(true, Msaa::Auto, FONT),
+        Twin::new(false, Msaa::Auto, FONT),
+    ) else {
+        return Ok(None);
+    };
+    let mut twins = [on, off];
+    let mut paths = Vec::new();
+    for frame in 0..4 {
+        let list = views(&[20.0], (150.0, 100.0), frame as f32 / 4.0);
+        let [now, want] = twins.each_mut().map(|t| {
+            t.r.gpu.attachment_fault = (frame == 2).then_some(0);
+            t.render(&list, 1.0, Color::BLACK)
+        });
+        if let Some(pixel) = first_difference(&now?, &want?) {
+            return Err(format!("khung {frame}: khác ảnh vẽ thẳng ở {pixel:?}"));
+        }
+        paths.push(twins[0].r.last_frame_stats().render_path);
+    }
+    Ok(Some(paths))
+}
+
+/// Khung bị hạ mẫu, và khung hết hạ mẫu, vẽ đủ: viewport ngoài vùng hỏng đổi số mẫu mà damage không thấy.
+#[test]
+fn a_change_of_samples_outside_the_damage_redraws_everything() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(paths) = degraded_frames().unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
+    let (full, partial) = (RenderPath::RetainedFull, RenderPath::RetainedPartial);
+    assert_eq!(paths[..3], [full, partial, full].map(Some));
+    PARTIAL_MUTATION.with(|c| c.set(PartialMutation::IgnoreDegraded));
+    let mutated = degraded_frames();
+    PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+    assert!(mutated.is_err(), "đột biến không bị bắt: {mutated:?}");
+}
+
+/// Khung P chỉ vẽ lại viewport nằm trong vùng hỏng; khung C không có pass vẽ nào.
+#[test]
+fn only_damaged_viewports_are_redrawn() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut twin) = Twin::new(true, Msaa::Off, FONT) else {
+        return;
+    };
+    // (vị trí dấu, màu dấu, số pass (P có thêm pass ghi màu xoá), đường).
+    let frames = [
+        ((150.0, 100.0), 0.0, 4, RenderPath::RetainedFull),
+        ((150.0, 100.0), 0.5, 2, RenderPath::RetainedPartial),
+        ((150.0, 100.0), 0.5, 0, RenderPath::RetainedCopyOnly),
+        ((90.0, 30.0), 0.5, 3, RenderPath::RetainedPartial),
+    ];
+    for (i, (mark, shade, passes, path)) in frames.into_iter().enumerate() {
+        let list = views(&[20.0, 80.0, 200.0], mark, shade);
+        twin.render(&list, 1.0, Color::BLACK).expect("render");
+        let stats = twin.r.last_frame_stats();
+        assert_eq!(stats.render_path, Some(path), "khung {i}");
+        assert_eq!(stats.passes, passes, "khung {i}");
+        assert_eq!(twin.r.resource_stats().diagnostics.viewports_skipped, 0);
+    }
+}
+
+/// Vùng xoá của P có đúng byte mà `LoadOp::Clear` ghi, với mọi mức sRGB của từng kênh và nhiều alpha: hai phép đổi sang 8 bit
+/// của GPU được phép làm tròn khác nhau.
+#[test]
+fn cleared_regions_have_the_exact_clear_color() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (renderer(true, Msaa::Off), renderer(false, Msaa::Off))
+    else {
+        return;
+    };
+    let size = Size::new(48.0, 48.0);
+    let mark = |x: f32| only(RectPrimitive::new(rect(x, 4.0, 3.0, 3.0), Color::WHITE));
+    let linear = |level: u32| ((level as f32 + 0.37) / 255.5).powf(2.2);
+    let mut partial = 0;
+    for level in 0..256_u32 {
+        let clear = Color::new(
+            linear(level),
+            linear((level * 7 + 3) % 256),
+            linear((level * 31 + 101) % 256),
+            [1.0, 0.75, 0.3, 0.0][(level % 4) as usize],
+        );
+        for x in [2.0, 9.0] {
+            let [now, want] = [&mut on, &mut off]
+                .map(|r| r.render(&mark(x), size, 1.0, clear, None).expect("render"));
+            assert_eq!(
+                first_difference(&now, &want),
+                None,
+                "mức {level}: {clear:?}"
+            );
+        }
+        let path = on.last_frame_stats().render_path;
+        partial += u32::from(path == Some(RenderPath::RetainedPartial));
+    }
+    assert_eq!(partial, 256, "khung thứ hai của mỗi màu phải đi P");
+}
+
+/// Lỗi scope ở khung P: khung đó báo lỗi hoặc bỏ `R`, khung kế vẽ đủ và đúng ảnh.
+#[test]
+fn a_failed_partial_frame_is_followed_by_a_full_one() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    let list = |frame: f32| views(&[20.0], (150.0, 100.0), frame / 4.0);
+    on.render(&list(0.0), 1.0, Color::BLACK).expect("render");
+    OffscreenRenderer::force_scope_error();
+    let _ = on.render(&list(1.0), 1.0, Color::BLACK);
+    let failed = on.r.last_frame_stats().render_path;
+    assert_eq!(failed, Some(RenderPath::RetainedPartial));
+    let now = on.render(&list(1.0), 1.0, Color::BLACK).expect("render");
+    let want = off.render(&list(1.0), 1.0, Color::BLACK).expect("render");
+    assert_eq!(first_difference(&now, &want), None);
+    let after = on.r.last_frame_stats().render_path;
+    assert_eq!(after, Some(RenderPath::RetainedFull));
+}
+
+/// Kế hoạch của khung P bị từ chối: khung lùi về D vẽ đủ mọi viewport, kể cả viewport ngoài vùng hỏng.
+#[test]
+fn a_refused_partial_plan_draws_every_viewport() {
+    use crate::gpu::PlanFault;
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    for (frame, path) in [
+        RenderPath::RetainedFull,
+        RenderPath::Direct,
+        RenderPath::RetainedFull,
+        RenderPath::RetainedPartial,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let list = views(&[20.0, 80.0], (150.0, 100.0), frame as f32 / 4.0);
+        on.r.gpu.plan_fault = (frame == 1).then_some(PlanFault::Root);
+        let now = on.render(&list, 1.0, Color::BLACK).expect("render");
+        let want = off.render(&list, 1.0, Color::BLACK).expect("render");
+        assert_eq!(on.r.last_frame_stats().render_path, Some(path), "{frame}");
+        assert_eq!(first_difference(&now, &want), None, "khung {frame}");
+        assert_eq!(on.r.resource_stats().diagnostics.viewports_skipped, 0);
+    }
+}
+
+// ------------------------------------------------------------------ số đo tất định
+
+/// Màn hình cài đặt: nền, 14 mục bên trái, 12 thẻ có bóng, mỗi thẻ có hai dòng chữ và một nút. `hot`: thẻ có nút sáng;
+/// `caret`: con trỏ hiện; `note`: chữ ở thẻ cuối.
+fn settings(hot: usize, caret: bool, note: &str) -> DisplayList {
+    let ink = Color::rgb(0.1, 0.1, 0.15);
+    let label = |x: f32, y: f32, s: &str, size: f32| {
+        TextPrimitive::new(Point::new(x, y), s, ink, TextStyle::new(size))
+    };
+    let mut parts = vec![only(RectPrimitive::new(
+        rect(0.0, 0.0, 220.0, 800.0),
+        Color::rgb(0.93, 0.93, 0.95),
+    ))];
+    for i in 0..14 {
+        let mut row = DisplayList::new();
+        let line = format!("Mục cài đặt {i}");
+        row.push_text(label(20.0, 20.0 + 36.0 * i as f32, &line, 15.0));
+        parts.push(row);
+    }
+    for i in 0..12_usize {
+        let (x, y) = (
+            250.0 + 510.0 * (i % 2) as f32,
+            20.0 + 128.0 * (i / 2) as f32,
+        );
+        let mut card = only(
+            RectPrimitive::new(rect(x, y, 490.0, 110.0), Color::WHITE)
+                .rounded(10.0)
+                .with_shadow(BoxShadow::css(
+                    0.0,
+                    2.0,
+                    8.0,
+                    0.0,
+                    Color::new(0.0, 0.0, 0.0, 0.2),
+                )),
+        );
+        let body = if i == 11 {
+            note
+        } else {
+            "Mô tả ngắn của mục này"
+        };
+        card.push_text(label(x + 16.0, y + 12.0, "Tiêu đề thẻ", 18.0));
+        card.push_text(label(x + 16.0, y + 44.0, body, 14.0));
+        parts.push(card);
+        let color = if i == hot {
+            Color::rgb(0.2, 0.5, 1.0)
+        } else {
+            Color::rgb(0.6, 0.7, 0.9)
+        };
+        let button = RectPrimitive::new(rect(x + 390.0, y + 70.0, 84.0, 28.0), color);
+        parts.push(only(button.rounded(6.0)));
+    }
+    let shown = if caret {
+        ink
+    } else {
+        Color::new(0.0, 0.0, 0.0, 0.0)
+    };
+    parts.push(only(RectPrimitive::new(
+        rect(600.0, 64.0, 2.0, 18.0),
+        shown,
+    )));
+    segments(parts)
+}
+
+/// Terminal 40 dòng × 120 cột, mỗi dòng một segment; dòng `at` có nội dung khác.
+fn terminal(at: usize, text: &str) -> DisplayList {
+    let line = "0123456789".repeat(12);
+    let row = |i: usize| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(4.0, 19.0 * i as f32),
+            if i == at { text } else { &line },
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+        list
+    };
+    segments((0..40).map(row).collect())
+}
+
+/// Số lệnh vẽ, instance, pixel phủ và pass của P/C so với vẽ cả list, ở vài thay đổi thường gặp trên 1280 × 800 (E-D3b; số
+/// tất định, KHÔNG phải thời gian). Ảnh vẫn so với vẽ thẳng.
+#[test]
+fn small_changes_draw_a_small_part_of_the_screen() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    let size = Size::new(1280.0, 800.0);
+    let plain = "Mô tả ngắn của mục này";
+    let line = "0123456789".repeat(12);
+    let cases = [
+        (
+            "nút sáng chuyển thẻ",
+            settings(3, true, plain),
+            settings(4, true, plain),
+        ),
+        (
+            "con trỏ nháy",
+            settings(3, true, plain),
+            settings(3, false, plain),
+        ),
+        (
+            "một thẻ đổi chữ",
+            settings(3, true, plain),
+            settings(3, true, "Đã lưu"),
+        ),
+        (
+            "terminal một dòng",
+            terminal(20, &line),
+            terminal(20, "$ cargo test"),
+        ),
+        (
+            "không đổi",
+            settings(3, true, plain),
+            settings(3, true, plain),
+        ),
+    ];
+    for (name, before, after) in cases {
+        let mut frame = |list: &DisplayList| {
+            let [now, want] = [&mut on, &mut off].map(|t| {
+                t.r.render(list, size, 1.0, Color::BLACK, Some(&mut t.text))
+                    .expect("render")
+            });
+            assert_eq!(first_difference(&now, &want), None, "{name}");
+        };
+        frame(&before);
+        frame(&before);
+        frame(&after);
+        let stats = on.r.last_frame_stats();
+        let [whole, drawn] = on.r.gpu.draw_cost;
+        let screen = 1280 * 800;
+        eprintln!(
+            "MEASURED ed3b \"{name}\" {:?}: damage {} px ({:.2} %), lệnh {} -> {}, instance {} -> {}, pixel phủ {} -> {} \
+             ({:.2} %)",
+            stats.render_path,
+            stats.damage_px_merged,
+            stats.damage_px_merged as f64 * 100.0 / f64::from(screen),
+            whole.draws,
+            drawn.draws,
+            whole.instances,
+            drawn.instances,
+            whole.pixels,
+            drawn.pixels,
+            drawn.pixels as f64 * 100.0 / whole.pixels as f64,
+        );
+        let expected = if name == "không đổi" {
+            RenderPath::RetainedCopyOnly
+        } else {
+            RenderPath::RetainedPartial
+        };
+        assert_eq!(stats.render_path, Some(expected), "{name}");
+        assert!(
+            drawn.pixels * 4 < whole.pixels,
+            "{name}: {drawn:?} / {whole:?}"
+        );
+        assert!(
+            drawn.instances < whole.instances,
+            "{name}: {drawn:?} / {whole:?}"
+        );
+    }
+}

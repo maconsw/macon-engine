@@ -73,7 +73,6 @@ fn near_ceil_size(px: f32) -> i64 {
 }
 
 impl PixelRect {
-    #[cfg(test)]
     pub(crate) const fn new(x0: i64, y0: i64, x1: i64, y1: i64) -> Self {
         Self { x0, y0, x1, y1 }
     }
