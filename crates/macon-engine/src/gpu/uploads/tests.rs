@@ -32,18 +32,16 @@ fn read(gpu: &Gpu, texture: TextureHandle) -> Vec<u8> {
     read_rgba(&gpu.core.device, &gpu.core.queue, texture)
 }
 
-/// Nạp ổn định mỗi khung, cả thay ảnh (huỷ rồi tạo) lẫn cập nhật: sau khởi động không bộ đệm nào được tạo.
+/// Nạp ổn định mỗi khung, cả thay ảnh (huỷ rồi tạo) lẫn cập nhật: hai lần nạp mỗi khung không bao giờ cần quá hai bộ đệm. Có thể
+/// chỉ cần một, nếu GPU xong lần nạp đầu trước lần thứ hai; bộ đệm thứ hai có thể tới ở bất kỳ khung nào.
 #[test]
-fn steady_large_uploads_create_no_buffer() {
+fn steady_large_uploads_reuse_two_buffers() {
     let _gpu = crate::gpu::test_gpu();
     let Some(mut gpu) = window() else { return };
     let kept = gpu.create_texture(&image(1024, [9, 9, 9, 255])).expect("a");
     let mut replaced = gpu.create_texture(&image(1024, [1, 1, 1, 255])).expect("b");
-    let mut warm = 0;
+    gpu_done(&gpu);
     for step in 0..40_u8 {
-        if step == 8 {
-            warm = buffers_made(&gpu);
-        }
         gpu.destroy_texture(replaced).expect("destroy");
         let next = image(1024, [step, 1, 1, 255]);
         replaced = gpu.create_texture(&next).expect("create");
@@ -51,8 +49,8 @@ fn steady_large_uploads_create_no_buffer() {
         frame(&mut gpu);
         gpu_done(&gpu);
     }
-    assert!(warm > 0, "lần nạp đầu phải tạo bộ đệm");
-    assert_eq!(buffers_made(&gpu) - warm, 0, "bộ đệm mới sau khởi động");
+    let made = buffers_made(&gpu);
+    assert!((1..=2).contains(&made), "{made} bộ đệm cho 82 lần nạp");
 }
 
 /// Lần nạp nhỏ không đụng tới vòng.
