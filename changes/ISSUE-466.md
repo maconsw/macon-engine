@@ -35,7 +35,7 @@ nhóm biến thiên. Nó không tính toạ độ. **Chỗ nào nó không đọ
 | Chương trình con cục bộ và chung, FDSelect, CFF2 `blend`/`vsindex` | Đi theo như `read-fonts`, kể cả số còn sót ở đáy ngăn xếp |
 | `endchar` kiểu cũ và `seac` | Đi vào cả hai glyph được ghép; ghép lồng nhau và ghép trong CFF2 thì từ chối |
 | DICT | Dài nhất 65536 byte; mỗi `FontMatrix` tính thêm cả cỡ DICT; Top DICT có phần công riêng |
-| Hinting của CFF | Mỗi mặt nạ tính thêm n²/4 với n nét gợi ý (tối đa 96) |
+| Hinting của CFF | Mỗi mặt nạ (`hintmask`, `cntrmask`) tính thêm 64 + n²/4 với n nét gợi ý (tối đa 96). Phần 64 là giá dựng lại `HintMap`, có cả khi n = 0; ước lượng, chưa đo, thêm sau lượt quét ở mục 3 |
 | Dựng hinting cho mọi Font DICT | Xét một lần cho mỗi font; quá trần hoặc có DICT không đọc được thì tắt hinting cho font đó |
 | Lớp COLR v0 trên nền CFF | Mọi lớp dùng chung một phần công |
 | Nét của COLR v1 trên nền CFF | Mỗi nét phải vừa trần theo luật của cả hai bản `read-fonts` (0.37 và 0.41), tính theo bản tốn hơn; cả emoji chung một trần 2^22 |

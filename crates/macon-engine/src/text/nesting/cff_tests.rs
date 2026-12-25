@@ -231,9 +231,13 @@ fn work_that_does_not_show_in_the_byte_count_is_charged() {
         (cost.0 - base.0, cost.1 - base.1)
     };
     assert_eq!(extra(&Cff::with_glyph(&[139, 14])), (1, 0));
-    // Bốn mươi nét gợi ý: 40 * 40 / 4 cho mỗi mặt nạ năm byte.
+    // Mặt nạ không có nét gợi ý nào vẫn làm bộ hinting dựng lại bảng cạnh.
+    for mask in [19, 20] {
+        assert_eq!(extra(&Cff::with_glyph(&[mask, 14])), (1 + 64, 0), "{mask}");
+    }
+    // Bốn mươi nét gợi ý: thêm 40 * 40 / 4 cho mỗi mặt nạ năm byte.
     let stems = [vec![139; 80], vec![18, 19, 0, 0, 0, 0, 0, 14]].concat();
-    assert_eq!(extra(&Cff::with_glyph(&stems)), (80 + 2 + 400, 0));
+    assert_eq!(extra(&Cff::with_glyph(&stems)), (80 + 2 + 64 + 400, 0));
     // Hai đường cong của flex, một điểm dời bút, bốn đường ngang dọc, một đường cong sáu số.
     let points = [&[12, 35, 21][..], &[139; 4], &[6], &[139; 6], &[8, 14]];
     assert_eq!(extra(&Cff::with_glyph(&points.concat())).1, 6 + 1 + 4 + 4);

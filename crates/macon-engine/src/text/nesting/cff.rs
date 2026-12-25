@@ -28,6 +28,8 @@ const MAX_STACK: usize = 513;
 const CALL_COST: usize = 8;
 /// Bộ hinting chỉ giữ ngần này nét gợi ý.
 const MAX_STEMS: usize = 96;
+/// Giá cố định của một mặt nạ: `skrifa` dựng lại cả `HintMap` (96 cạnh), dù không có nét gợi ý nào. Ước lượng, chưa đo.
+const MASK_COST: usize = 64;
 /// `read-fonts` tính sẵn hệ số của ngần này vùng biến thiên; các vùng sau tính lại ở mỗi `blend`.
 const CACHED_REGIONS: usize = 16;
 
@@ -534,7 +536,7 @@ impl<'a> Walker<'_, 'a> {
                     take(self.stems.div_ceil(8))?;
                     // Bộ hinting xếp lại các nét đang bật, chèn từng nét vào một dãy có thứ tự.
                     let stems = self.stems.min(MAX_STEMS);
-                    self.work.charge(stems * stems / 4)?;
+                    self.work.charge(MASK_COST + stems * stems / 4)?;
                 }
                 // rmoveto
                 21 => {
