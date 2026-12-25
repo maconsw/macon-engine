@@ -94,6 +94,7 @@ Phương thức của `Context`:
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `set_clipboard_text(text)` | Ghi văn bản vào clipboard sau khi `event` trả về; lần gọi cuối thắng; chỉ áp khi cửa sổ có focus; `Err(ClipboardError::TooLarge)` ngay nếu quá 16 MiB. Xem "Clipboard" dưới. |
 | `request_clipboard_text()` | Xin đọc clipboard; kết quả đến bằng `PlatformEvent::ClipboardText` ngay sau sự kiện này; chỉ đọc khi đang xử lý `Key`/`PointerButton` và cửa sổ có focus. |
+| `request_clipboard_files()` | **Experimental.** Như trên, cho danh sách tệp đã chép trong trình quản lý tệp; kết quả đến bằng `PlatformEvent::ClipboardFiles`. |
 | `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
 | `load_font(bytes)` / `font_by_name(name)` | Nạp font từ bộ nhớ vào hệ thống chữ của vòng lặp, có hiệu lực ngay; tìm lại theo tên họ. Nên gọi ở sự kiện đầu (mỗi lần nạp xoá cache bố cục). |
 | `system_font(family)` / `is_monospace(id)` | Xin `FontId` cho font của hệ điều hành theo tên họ (vd. `"Consolas"`); face có tự khai báo đơn cách không. |
@@ -106,7 +107,7 @@ Phương thức của `Context`:
 | `create_texture_blocking(&image)` / `update_texture_blocking(texture, (x, y), &image)` | Như trên nhưng trả kết quả GPU ngay trong lời gọi; chỉ native. |
 | `texture_info(texture)` / `texture_status(texture)` / `max_texture_dimension()` | Đọc kích thước, byte, trạng thái của texture; cạnh lớn nhất (`None` khi chưa có bộ vẽ). |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `SafeAreaChanged { insets }` (**Experimental**), `SystemThemeChanged { theme }` (**Experimental**), `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Pinch { phase, center, scale }` (**Experimental**), `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`, `TextureStatus { texture, status }` (thao tác GPU của một texture đã có kết quả: `Ready` hoặc `Failed`; phát sau khi `App::event` trả về, không cần vẽ khung, tối đa một sự kiện mỗi texture mỗi lượt, không phát cho texture đã huỷ và không tự xin khung; xem "Texture của ứng dụng (cửa sổ và headless)" ở mục 5), `GpuRestored` và `GpuUnavailable(Error)` (sau khi mất thiết bị GPU; xem "Mất GPU ở cửa sổ" ở mục 8 và "Mất GPU ở headless" ở mục 5). Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `SafeAreaChanged { insets }` (**Experimental**), `SystemThemeChanged { theme }` (**Experimental**), `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Pinch { phase, center, scale }` (**Experimental**), `FilesHovered { paths }`, `FilesDropped { paths }`, `FilesHoverCancelled` (**Experimental**), `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`, `ClipboardFiles(Result<Vec<PathBuf>, ClipboardError>)` (**Experimental**), `TextureStatus { texture, status }` (thao tác GPU của một texture đã có kết quả: `Ready` hoặc `Failed`; phát sau khi `App::event` trả về, không cần vẽ khung, tối đa một sự kiện mỗi texture mỗi lượt, không phát cho texture đã huỷ và không tự xin khung; xem "Texture của ứng dụng (cửa sổ và headless)" ở mục 5), `GpuRestored` và `GpuUnavailable(Error)` (sau khi mất thiết bị GPU; xem "Mất GPU ở cửa sổ" ở mục 8 và "Mất GPU ở headless" ở mục 5). Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
 
 **Cảm ứng và bút.** Trên Windows, Android, iOS và web, ngón chạm đầu tiên đóng vai con trỏ và nút chính của chuột; trên Windows đầu bút cũng vậy. Không có sự kiện chạm riêng:
 
@@ -125,6 +126,13 @@ Phương thức của `Context`:
 Dựng sự kiện trong test bằng `PlatformEvent::pinch(..)`; pattern phải có `..`. Mã mẫu ở rustdoc của `PlatformEvent::Pinch`; ví dụ chạy được: `web_map`, `map_quads`. Chưa thử trên màn cảm ứng hay touchpad thật. Luật đầy đủ và giới hạn: `changes/ISSUE-459-PINCH.md`.
 
 Riêng Windows, engine tự huỷ lần chạm khi cửa sổ mất focus (trước `FocusChanged(false)`), khi ứng dụng mở menu hệ thống bằng `WindowCommand::show_menu`, và khi người dùng nhấn Alt+Space (trước `Key` của Space), vì khi đó lần nhấc ngón có thể không tới. Giới hạn: vuốt không cuộn; không có sự kiện chạm thô từng ngón hay lực bút; nút bên thân bút không thành nút phụ; bút lơ lửng không phát `PointerMoved`; `WindowCommand::Drag` và dải đổi cỡ của `WindowFrame::Custom` chỉ dùng được bằng chuột; khi Windows huỷ một lần chạm (vd. nhận ra lòng bàn tay), winit có thể báo như nhấc ngón, tức là thành một lần bấm; chuột rê trong lúc chạm vẫn phát `PointerMoved`, còn chuột rời cửa sổ thì không phát `PointerLeft` (`PointerLeft` lúc đang chạm luôn là của lần chạm). Linux và macOS chưa hỗ trợ. Chưa thử trên máy có màn cảm ứng hay bút; các bước kiểm tay ở `changes/ISSUE-242.md` (issue #242).
+
+**Kéo thả tệp (Experimental).** Kéo tệp từ trình quản lý tệp vào cửa sổ thì ứng dụng nhận, không cần bật gì:
+
+- `FilesHovered { paths, .. }`: tệp vừa rê vào cửa sổ. Một sự kiện cho cả lần kéo, dù có nhiều tệp;
+- rồi `FilesDropped { paths, .. }` khi thả, hoặc `FilesHoverCancelled` khi rê ra hay huỷ. Không sự kiện nào tự xin khung.
+
+Không có vị trí thả: winit 0.30 không báo, và không có `PointerMoved` trong lúc kéo. Nên coi cả cửa sổ là một vùng nhận. Đường dẫn có thể là thư mục, và tệp có thể không mở được. Có trên Windows, X11 và macOS; Wayland, web và di động thì không. Trong test, dựng bằng `PlatformEvent::files_hovered(..)` và `files_dropped(..)`; pattern phải có `..`. Mã mẫu ở rustdoc của `PlatformEvent::FilesHovered`. Chưa thử kéo thật: `changes/ISSUE-467-DESKTOP.md`.
 
 **Phím logic và phím vật lý.** `PlatformEvent::Key { key, physical, state, repeat, modifiers, .. }` có hai định danh:
 
@@ -244,7 +252,8 @@ fn dialog() -> WindowConfig {
 - **Không đổi cỡ** (`with_resizable(false)`): không kéo mép và không phóng to được; `WindowCommand::Maximize` bị bỏ qua, `ToggleMaximize` chỉ còn bỏ phóng to. Cỡ vẫn có thể đổi khi sang màn hình khác tỷ lệ.
 - Cả hai áp cho khung hệ thống lẫn khung tự vẽ. Khung tự vẽ không đổi cỡ được thì không có dải 4 dp ở mép: chuột ở đó thuộc về ứng dụng.
 - **Biểu tượng** (`with_icon`): ảnh RGBA8 đã giải mã (`DecodedImage::from_rgba8`, hoặc `decode_png`), vuông, cạnh 16 đến 256 pixel. Hệ thống tự thu phóng.
-- **Giá trị xấu** (cỡ nhỏ nhất âm hay không hữu hạn, biểu tượng sai cỡ): `platform::run` trả `Error::InvalidSize` trước khi mở cửa sổ, trên mọi nền tảng.
+- **Mã ứng dụng** (`with_app_id("org.example.Viewer")`), chỉ có tác dụng trên Linux: `app_id` của Wayland, `WM_CLASS` của X11. Đặt bằng tên tệp `.desktop`, bỏ đuôi, để màn hình nền lấy đúng tên và biểu tượng. Không đặt thì như trước.
+- **Giá trị xấu**: `platform::run` trả lỗi trước khi mở cửa sổ, trên mọi nền tảng. Cỡ nhỏ nhất âm hay không hữu hạn, biểu tượng sai cỡ: `Error::InvalidSize`. Mã ứng dụng sai quy tắc (xem rustdoc của `with_app_id`): `Error::Window`.
 - **Theme hệ thống**: `ctx.system_theme()` trả `Some(SystemTheme::Light)`, `Some(SystemTheme::Dark)`, hoặc `None` khi hệ thống không cho biết. Có giá trị từ sự kiện đầu tiên; `PlatformEvent::SystemThemeChanged { theme }` phát khi người dùng đổi, và không tự xin khung. Engine chỉ báo, không đổi màu gì hộ ứng dụng.
 
 | Nền tảng | Cỡ nhỏ nhất, không đổi cỡ | Biểu tượng | Theme hệ thống |
@@ -313,7 +322,7 @@ fn title_bar(event: &PlatformEvent, press: &mut Option<Point>, ctx: &mut Context
 
 ### Clipboard
 
-Chỉ văn bản UTF-8 (không ảnh, HTML, primary selection X11). Kiểu ở `macon_engine::clipboard`: `ClipboardError` (`#[non_exhaustive]`: `Unavailable`, `NotAllowed`, `NotText`, `TooLarge { len }`, `Os(String)`) và `MAX_CLIPBOARD_TEXT_BYTES` = 16 MiB (cho cả ghi và đọc).
+Văn bản UTF-8, và đọc danh sách tệp (cuối mục này). Không có ảnh, HTML, primary selection X11. Kiểu ở `macon_engine::clipboard`: `ClipboardError` (`#[non_exhaustive]`: `Unavailable`, `NotAllowed`, `NotText`, `NoFiles`, `TooLarge { len }`, `Os(String)`) và `MAX_CLIPBOARD_TEXT_BYTES` = 16 MiB (cho cả ghi và đọc).
 
 - **Ghi** là lệnh hoãn: `ctx.set_clipboard_text(text)` kiểm độ dài ngay (`Err(TooLarge)`, lệnh trước đó giữ nguyên), áp sau `event`, lần gọi cuối thắng, chỉ áp khi cửa sổ có focus (theo `FocusChanged` cuối cùng; chưa nhận `FocusChanged` nào thì coi là có). Lỗi ghi của hệ điều hành KHÔNG được báo. Ghi rồi xin đọc trong cùng sự kiện chỉ chắc chắn đọc thấy văn bản vừa ghi khi hệ điều hành ghi thành công. Nếu hệ điều hành từ chối ghi (lỗi không được báo) mà yêu cầu đọc đủ điều kiện (cử chỉ `Key`/`PointerButton` và cửa sổ có focus), đọc trả nội dung clipboard lúc đó, có thể là nội dung cũ. Ghi bị bỏ vì không focus thì yêu cầu đọc cùng sự kiện cũng không đủ điều kiện (cùng cổng focus): kết quả là `Err(NotAllowed)`, không thấy nội dung cũ.
 - **Đọc** là yêu cầu: `ctx.request_clipboard_text()`, rồi nhận `PlatformEvent::ClipboardText(result)` ngay sau sự kiện đã xin, trước mọi sự kiện input/hẹn giờ kế tiếp và (nếu sự kiện đã xin là `RedrawRequested` có `Frame`) TRƯỚC `Frame` của chính khung đó. Phản hồi không mang mã yêu cầu, nên thứ tự là thứ duy nhất để ghép: các phản hồi luôn đến theo đúng thứ tự yêu cầu. Nếu cả callback `RedrawRequested` và callback `Frame` cùng xin đọc thì app nhận `ClipboardText` (của `RedrawRequested`), `Frame`, rồi `ClipboardText` (của `Frame`). Gọi `exit` thì không nhận thêm sự kiện nào, kể cả phản hồi đang chờ.
@@ -336,6 +345,13 @@ match event {
     _ => {}
 }
 ```
+
+**Danh sách tệp (Experimental).** `ctx.request_clipboard_files()`, rồi nhận `PlatformEvent::ClipboardFiles(result)`. Cùng cổng cử chỉ và focus với văn bản.
+
+- `Ok(paths)` không rỗng, đường dẫn tuyệt đối, có thể là thư mục; `Err(NoFiles)` khi clipboard không có tệp. Không giới hạn số tệp.
+- Muốn nhận cả chữ lẫn tệp khi dán: xin cả hai trong cùng sự kiện, `ClipboardText` tới trước. Xin trong chính phản hồi thì bị bỏ qua.
+- Không biết người dùng đã chép hay cắt: đừng xoá tệp gốc. Chưa ghi được danh sách tệp.
+- Windows, macOS, X11 (Wayland qua XWayland). Web và di động: `Err(Unavailable)`; headless: `Err(NoFiles)`. Chưa thử với trình quản lý tệp thật.
 
 ### Android (Experimental)
 
@@ -1144,6 +1160,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   6. Biểu tượng: hình tròn cam, góc trong suốt, ở thanh tác vụ và Alt+Tab; với `--system` thì cả ở góc trái thanh tiêu đề. Nét ở tỷ lệ 100 % và 150 %.
   7. Theme: console in `Theme lúc mở` đúng với Settings > Personalization > Colors > "Choose your default app mode". Đổi chế độ khi ví dụ đang chạy: đúng một `SystemThemeChanged` mỗi lần đổi, kể cả khi cửa sổ đang thu nhỏ. Màu của ví dụ không đổi.
   8. Trên Linux: console in `None`; ghi tên trình quản lý cửa sổ cùng kết quả bước 1 đến 6.
+- **Kéo thả tệp, mã ứng dụng, tệp từ clipboard** (Windows 11, Linux X11 và Wayland, macOS), qua `cargo run -p macon-engine --example clipboard_probe`: các bước ở `changes/ISSUE-467-DESKTOP.md`. Chưa kiểm mục nào.
 - **Thanh tiêu đề tự vẽ (`WindowFrame::Custom`), Windows 11**, qua `cargo run -p macon-engine --example custom_frame` (in sự kiện chuột ra console; `-- --system` để so với khung gốc). Đã đạt ngày 2026-12-24 (`4d8ff350`, [`research/core-acceptance-status.md`](research/core-acceptance-status.md)): không chớp trắng lúc mở; kéo, nhấp đúp, menu chuột phải; đổi cỡ bằng mép và góc; ba nút; Alt+Space > Close. Trên `0ff74dc1` (#116): các bước 1-4 dưới đây đạt, bước 5-6 chưa kết luận. Các điểm chi tiết khác dưới đây chưa có kết quả ghi lại:
   - Bóng, góc bo, vạch 1 px ở mép trên; hàng pixel cuối.
   - Kéo thanh rồi thả: console có đúng một `Primary Released` cho mỗi `Primary Pressed`, hover không kẹt, nút thu nhỏ/đóng không nháy, bấm lại ngay không thành phóng to. Lúc bắt đầu kéo, con trỏ không nháy sang hình đổi cỡ.
