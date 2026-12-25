@@ -150,5 +150,6 @@ Hoàn thành chung: ảnh render web **khớp** ảnh native trong ngưỡng đ�
 
 ## Lịch sử sửa
 
+- 2026-12-25 (issue #459, E1 và E5): **không thêm API**. Dữ liệu từ trang vào ứng dụng đi bằng hàm `wasm-bindgen` của chính ứng dụng cộng `Context::proxy()`/`Proxy::wake` (sự kiện `Woken`); mã của hình được bấm đi ra bằng lời gọi hàm JS từ `App`. Lý do: `Proxy` đã làm đúng việc này trên native, và engine không phải biết kiểu dữ liệu của ứng dụng. Ví dụ `web_map`. Kèm một sửa hành vi: `wheel` của `winit` web không mang vị trí, engine tự đọc `offsetX`/`offsetY` cho `PlatformEvent::Scroll` (`platform/web.rs`, `WheelPosition`). Chưa chạy trên trình duyệt.
 - 2026-12-14: **issue #112, chỉ sửa chữ** (không đổi quyết định). **QĐ-9 mục 6:** "kích hoạt hạ cấp của `MemoryLedger`" thành "kích hoạt hạ ngân sách", trỏ tới cơ chế `B_eff` ở `FramePlan` của ADR 0019 mục 8.2 (chủ dự án chấp nhận 2026-12-14; M-25 của ADR 0019 đã ghi chỗ lệch). Lý do: target hiệu ứng thuộc nhóm Khung, không báo vào `MemoryLedger` (ADR 0015 QĐ-4), nên chữ cũ không chỉ được cơ chế nào.
 - 2026-12-23 (**chấp nhận**): QĐ-9 mục 5 và QĐ-12 dùng chung tên sự kiện với native (`Frame(GpuError(DeviceLost))`, `GpuRestored`, `GpuUnavailable`), bỏ `GpuLost` (ADR 0014 9.13). Chưa có mã.
