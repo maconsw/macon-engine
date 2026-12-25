@@ -2378,6 +2378,7 @@
             "src/gpu/effect_bounds.rs",
             "src/gpu/effect_bounds/tests.rs",
             "src/gpu/effect_draw.rs",
+            "src/gpu/effect_draw/backdrop_tests.rs",
             "src/gpu/effect_draw/tests.rs",
             "src/gpu/effect_passes.rs",
             "src/gpu/effect_passes/tests.rs",
@@ -2637,6 +2638,13 @@
           "doc": "Vẽ pass hiệu ứng của kế hoạch khung (WP-BLUR 3.7): tham số mỗi pass, bố trí ô uniform U-B, pipeline tạo lười, và encode một `PassWork::Effect`. Danh sách pass: `gpu/effect_passes.rs`; shader: `gpu/effect.wgsl`.",
           "doc_items": [],
           "path": "src/gpu/effect_draw.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Chuỗi nền mờ thật trên GPU với texture dựng sẵn (#384, WP-BACKDROP 11.4): `Down`, `H`, `V` của `effect.wgsl` rồi `fs_backdrop`, sáu cảnh của 6.1. Chưa nối vào bộ vẽ: gốc là texture cỡ vùng thu `A`, đã kẹp theo `read_P` ở CPU, vì cờ đọc gốc của shader thuộc bk6.",
+          "doc_items": [],
+          "path": "src/gpu/effect_draw/backdrop_tests.rs"
         },
         {
           "class": "test-only",
@@ -3042,7 +3050,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb`, `ε_q` khi ghi target `*Srgb` không trộn và có trộn. Đây là đầu vào của các mô hình khoảng 8 bit; test nào so ảnh GPU với một mô hình lấy bộ số của adapter đang chạy ở [`adapter_errors`].",
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb`, `ε_q` khi ghi target `*Srgb` không trộn và có trộn. Đây là đầu vào của các mô hình khoảng 8 bit; test nào so ảnh GPU với một mô hình lấy bộ số của adapter đang chạy ở [`adapter_errors`]. Cách vẽ có target mờ `Rgba16Float` (WP-BACKDROP 11.4) thêm sai số ghi của định dạng đó ([`half_errors`]).",
           "doc_items": [],
           "path": "src/gpu/srgb_probe_tests.rs"
         },
@@ -3260,45 +3268,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 39,
+          "line": 86,
           "methods": [
             {
               "class": "production",
-              "line": 42,
-              "name": "rect",
-              "vis": "pub(super)"
-            }
-          ],
-          "path": "src/gpu/batch.rs",
-          "trait": null,
-          "type": "BatchKind"
-        },
-        {
-          "class": "production",
-          "impl": "inherent",
-          "line": 97,
-          "methods": [
-            {
-              "class": "production",
-              "line": 99,
+              "line": 88,
               "name": "has_path",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 105,
+              "line": 94,
               "name": "push_image",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 114,
+              "line": 103,
               "name": "image_source",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 110,
+              "name": "push_rect",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 120,
               "name": "push",
               "vis": "pub(super)"
             }
@@ -3310,17 +3308,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 249,
+          "line": 251,
           "methods": [
             {
               "class": "production",
-              "line": 252,
+              "line": 254,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 277,
+              "line": 279,
               "name": "draw",
               "vis": "pub(super)"
             }
@@ -4386,11 +4384,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 268,
+          "line": 270,
           "methods": [
             {
               "class": "production",
-              "line": 269,
+              "line": 271,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -4402,17 +4400,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 297,
+          "line": 299,
           "methods": [
             {
               "class": "production",
-              "line": 300,
+              "line": 302,
               "name": "effect_uniforms",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 346,
+              "line": 348,
               "name": "encode_effect",
               "vis": "pub(super)"
             }
@@ -5971,26 +5969,32 @@
               "vis": "pub(crate)"
             },
             {
+              "class": "test-only",
+              "line": 371,
+              "name": "lose",
+              "vis": "pub(crate)"
+            },
+            {
               "class": "production",
-              "line": 369,
+              "line": 384,
               "name": "take_loss_report",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 374,
+              "line": 389,
               "name": "surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 381,
+              "line": 396,
               "name": "refused",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 391,
+              "line": 406,
               "name": "render",
               "vis": "pub(crate)"
             }
@@ -7587,7 +7591,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 667
+        "unit": 670
       },
       "used_by": [
         "offscreen",
@@ -7661,6 +7665,13 @@
           "doc": "Tham chiếu CPU của `Backdrop` (WP-BACKDROP 6.2; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch (3.3–3.8) và ADR 0019. Phần mờ và target nội dung dùng lại `blur_ref`.",
           "doc_items": [],
           "path": "src/graphics/backdrop_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Sáu cảnh, bốn lọc màu và chấm nội dung của cổng G-K2 (WP-BACKDROP 6.1), dùng chung cho test của tham chiếu và test GPU.",
+          "doc_items": [],
+          "path": "src/graphics/backdrop_ref/scenes.rs"
         },
         {
           "class": "test-only",
@@ -8659,7 +8670,7 @@
             "tests": 5
           }
         ],
-        "unit": 379
+        "unit": 380
       },
       "used_by": [
         "damage",
@@ -10096,7 +10107,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 326,
+          "line": 329,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10112,7 +10123,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 51,
+          "line": 54,
           "name": "App",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10120,7 +10131,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 49,
+          "line": 52,
           "name": "Context",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10128,7 +10139,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 51,
+          "line": 54,
           "name": "PlatformEvent",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10136,7 +10147,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 51,
+          "line": 54,
           "name": "RedrawMode",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10144,7 +10155,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 58,
+          "line": 61,
           "name": "SystemTheme",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10152,7 +10163,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 58,
+          "line": 61,
           "name": "WindowCommand",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10160,7 +10171,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 51,
+          "line": 54,
           "name": "WindowConfig",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10168,7 +10179,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 58,
+          "line": 61,
           "name": "WindowFrame",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10176,7 +10187,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 41,
+          "line": 44,
           "name": "run_on_canvas",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -10316,6 +10327,13 @@
           "doc": "Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.",
           "doc_items": [],
           "path": "src/platform/window_frame_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Mất GPU với cửa sổ thật (issue #311): vòng lặp `Runner` thật, `Renderer::new` thật, bề mặt thật. Chỉ việc mất device là giả lập (`device.destroy()`), nên driver bên dưới vẫn khoẻ.",
+          "doc_items": [],
+          "path": "src/platform/window_loss_tests.rs"
         },
         {
           "class": "production",
@@ -10567,11 +10585,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 368,
+          "line": 371,
           "methods": [
             {
               "class": "production",
-              "line": 369,
+              "line": 372,
               "name": "wake",
               "vis": ""
             }
@@ -10583,11 +10601,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 378,
+          "line": 381,
           "methods": [
             {
               "class": "production",
-              "line": 379,
+              "line": 382,
               "name": "wake",
               "vis": ""
             }
@@ -10599,41 +10617,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1011,
+          "line": 1014,
           "methods": [
             {
               "class": "production",
-              "line": 1014,
+              "line": 1017,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1018,
+              "line": 1021,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1022,
+              "line": 1025,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1026,
+              "line": 1029,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1042,
+              "line": 1045,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1046,
+              "line": 1049,
               "name": "request_frame",
               "vis": ""
             }
@@ -10645,41 +10663,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1051,
+          "line": 1054,
           "methods": [
             {
               "class": "production",
-              "line": 1052,
+              "line": 1055,
               "name": "mark_suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1056,
+              "line": 1059,
               "name": "cancel_touch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1060,
+              "line": 1063,
               "name": "restart_opening",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1064,
+              "line": 1067,
               "name": "measure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1079,
+              "line": 1082,
               "name": "update_pressure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1083,
+              "line": 1086,
               "name": "arm_alarm",
               "vis": ""
             }
@@ -10691,35 +10709,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1088,
+          "line": 1091,
           "methods": [
             {
               "class": "production",
-              "line": 1091,
+              "line": 1094,
               "name": "menu",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1095,
+              "line": 1098,
               "name": "take_requests",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1100,
+              "line": 1103,
               "name": "leaving",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1104,
+              "line": 1107,
               "name": "serve_deadlines",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1111,
+              "line": 1114,
               "name": "set_alarm",
               "vis": ""
             }
@@ -10731,41 +10749,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1126,
+          "line": 1129,
           "methods": [
             {
               "class": "production",
-              "line": 1127,
+              "line": 1130,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1146,
+              "line": 1149,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1150,
+              "line": 1153,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1154,
+              "line": 1157,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1162,
+              "line": 1165,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1194,
+              "line": 1197,
               "name": "window_event",
               "vis": ""
             }
@@ -10880,7 +10898,7 @@
             "tests": 5
           }
         ],
-        "unit": 223
+        "unit": 225
       },
       "used_by": [],
       "visibility": "pub"
@@ -14976,7 +14994,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 24,
+          "line": 26,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         }
@@ -14997,7 +15015,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 24,
+          "line": 26,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         },
@@ -15401,7 +15419,7 @@
       ]
     }
   ],
-  "src_tests": 2088,
+  "src_tests": 2094,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

@@ -29,6 +29,9 @@ mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window_frame;
+#[cfg(test)]
+#[cfg(any(windows, target_os = "linux"))]
+mod window_loss_tests;
 mod window_options;
 
 use self::alarm::Alarm;

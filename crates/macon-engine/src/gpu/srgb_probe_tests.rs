@@ -1,13 +1,14 @@
 //! Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã
 //! một texel `*Srgb`, `ε_q` khi ghi target `*Srgb` không trộn và có trộn. Đây là đầu vào của các mô hình khoảng 8 bit; test nào
-//! so ảnh GPU với một mô hình lấy bộ số của adapter đang chạy ở [`adapter_errors`].
+//! so ảnh GPU với một mô hình lấy bộ số của adapter đang chạy ở [`adapter_errors`]. Cách vẽ có target mờ `Rgba16Float`
+//! (WP-BACKDROP 11.4) thêm sai số ghi của định dạng đó ([`half_errors`]).
 //!
 //! Xem số đo: `cargo test -p macon-engine --lib software_adapter -- --nocapture`.
 //! Cổng G-B2 so ảnh của lớp nên tới cùng bộ vẽ lớp (PR #379); trần của nó đã được canh ở đây.
 
 use super::format_tests::software_device;
 use super::lock::lock_gpu;
-use crate::graphics::backdrop_ref::SrgbErrors;
+use crate::graphics::backdrop_ref::{HalfErrors, SrgbErrors};
 use crate::graphics::{blur_ref, layer_ref};
 
 /// `ε_q` khi ghi kênh alpha (lưu tuyến tính) không trộn; đo 0 trên cả llvmpipe lẫn WARP, trần là một bước quét.
@@ -83,6 +84,26 @@ pub(crate) fn adapter_errors(info: &wgpu::AdapterInfo) -> AdapterLimits {
             info.name, info.backend, info.device_type
         )
     })
+}
+
+/// Trần sai số ghi `Rgba16Float` của adapter đang chạy; nhận diện như [`adapter_errors`].
+pub(in crate::gpu) fn half_errors(info: &wgpu::AdapterInfo) -> HalfErrors {
+    if adapter_errors(info) == AdapterLimits::WARP {
+        HalfErrors::WARP
+    } else {
+        HalfErrors::LLVMPIPE
+    }
+}
+
+/// Giá trị của một `f16` hữu hạn không âm.
+fn half_value(bits: u16) -> f64 {
+    let (exponent, fraction) = (i32::from(bits >> 10), f64::from(bits & 1023));
+    assert!(exponent < 31, "âm hoặc không hữu hạn: {bits:#06x}");
+    if exponent == 0 {
+        fraction * 2_f64.powi(-24)
+    } else {
+        (1.0 + fraction / 1024.0) * 2_f64.powi(exponent - 15)
+    }
 }
 
 /// Độ lệch có dấu (mã) của giá trị tuyến tính `value` đọc từ texel mã `code`.
@@ -523,6 +544,48 @@ fn srgb_errors_of_the_software_adapter() {
         limits.blur.cover(store, decode, 0.0),
         "G-B2: ghi {store:.5}, đọc {decode:.5} (trần {:?})",
         limits.blur
+    );
+}
+
+/// Sai số ghi `Rgba16Float` không trộn: mỗi quãng nhị phân từ `2^-14` tới 1 quét 1.024 bước `f16`, bốn điểm lệch nhau mỗi
+/// bước. Đơn vị `2^-10` của giá trị, như [`HalfErrors`]. Đọc lại `f16` là phép đổi chính xác nên không đo.
+#[test]
+fn half_store_errors_of_the_software_adapter() {
+    let _gpu = lock_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let size = (1024, 14);
+    let source: Vec<f32> = (1..=size.1 as i32)
+        .flat_map(|e| {
+            (0..size.0).flat_map(move |i| {
+                [0.002, 0.49, 0.51, 0.998]
+                    .map(|t| ((1.0 + (f64::from(i) + t) / 1024.0) * 2_f64.powi(-e)) as f32)
+            })
+        })
+        .collect();
+    let bytes: Vec<u8> = source.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let stored = copy(
+        (&device, &queue),
+        size,
+        (wgpu::TextureFormat::Rgba32Float, &bytes),
+        wgpu::TextureFormat::Rgba16Float,
+        None,
+    );
+    let errors = source.iter().zip(stored.as_chunks::<2>().0).map(|(v, b)| {
+        let v = f64::from(*v);
+        (half_value(u16::from_le_bytes(*b)) / v - 1.0) * 1024.0
+    });
+    let (lo, hi) = range(errors);
+    let info = device.adapter_info();
+    println!(
+        "MEASURED store Rgba16Float trên \"{}\": lệch [{lo:+.5}, {hi:+.5}] × 2^-10",
+        info.name
+    );
+    let limit = half_errors(&info);
+    assert!(
+        limit.cover(-lo, hi),
+        "lệch [{lo:+.5}, {hi:+.5}], trần {limit:?}"
     );
 }
 
