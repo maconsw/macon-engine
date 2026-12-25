@@ -137,6 +137,7 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanFault {
     FirstViewport,
+    FirstLayer,
     FirstScene3d,
     Root,
     Copy,
@@ -1508,6 +1509,9 @@ impl Gpu {
                 PlanFault::FirstViewport => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::FirstLayer => passes
+                    .iter_mut()
+                    .find(|pass| pass.group == super::plan::PassGroup::Layer),
                 PlanFault::Copy => passes
                     .iter_mut()
                     .find(|pass| matches!(pass.work, PassWork::Copy { .. })),

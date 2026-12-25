@@ -1012,6 +1012,12 @@ impl Gpu {
         self.targets.book().slots_scanned()
     }
 
+    /// Byte sổ của pool theo `ResourceKind::index` (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn pool_ledger_held(&self) -> [u64; crate::resource::ledger::KIND_COUNT] {
+        self.targets.book().ledger().snapshot().held
+    }
+
     /// Byte ô `R` của pool, byte ô tạm và byte mọi ô (chỉ test, B-1).
     #[cfg(test)]
     pub(crate) fn pool_bytes(&self) -> (u64, u64, u64) {
