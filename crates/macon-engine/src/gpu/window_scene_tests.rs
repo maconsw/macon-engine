@@ -18,13 +18,16 @@ use super::scope::with_frame_scopes;
 use super::surface::{acquire_within_budget, begin_attempt, settle_frame};
 use super::test_gpu;
 use super::unpremultiply::{PostMultipliedOutput, software_device};
-use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+use crate::display_list::{
+    DisplayList, RectPrimitive, SegmentKey, SegmentPrimitive, ViewportPrimitive,
+};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::MeshHandle;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::texture::TextureHandle;
 use crate::offscreen::partial_tests::{Script, texels};
+use crate::offscreen::scene3d_tests::{scene3d, small_scene};
 use crate::profile::{
     DirectReason, FrameWork, ProfileLevel, RenderPath, SceneTargetState as SceneState,
 };
@@ -542,6 +545,245 @@ fn a_tight_budget_costs_the_scene_and_nothing_else() {
     for kind in [Kind::Blit, Kind::Post] {
         let paths = run_kind(&gpu, kind, true).unwrap_or_else(|e| panic!("{e}"));
         assert!(paths.partial > 10 && paths.no_room > 5, "{paths:?}");
+    }
+}
+
+/// Khung của phép kiểm ô 3D: nền, ô A và ô B (mỗi ô một lưới), một dải 2D đè lên ô A và lấn ra ngoài mép trái của nó, một dấu
+/// ngoài cả hai ô. Mỗi phần một segment.
+fn cells_list([a, b]: [MeshHandle; 2], turn: f32, dot: Color) -> DisplayList {
+    let fill = |at, color| {
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(at, color));
+        list
+    };
+    let cell = |mesh, at, turn| {
+        let mut list = DisplayList::new();
+        list.push(scene3d(small_scene(mesh, at, turn)));
+        list
+    };
+    let parts = [
+        fill(rect(0.0, 0.0, 128.0, 96.0), Color::rgb(0.2, 0.3, 0.4)),
+        cell(a, rect(8.0, 12.0, 30.0, 26.0), turn),
+        cell(b, rect(50.0, 12.0, 30.0, 26.0), 0.3),
+        fill(rect(3.0, 22.0, 18.0, 5.0), Color::rgb(0.85, 0.2, 0.25)),
+        fill(rect(60.0, 60.0, 8.0, 8.0), dot),
+    ];
+    let mut list = DisplayList::new();
+    for (key, part) in parts.into_iter().enumerate() {
+        list.push_segment(SegmentPrimitive::new(SegmentKey(key as u64), part));
+    }
+    list
+}
+
+/// Ô 3D qua bốn đường của cửa sổ: mỗi khung bằng từng byte khung của bộ vẽ cờ tắt, và đúng số ô có pass (D và F: cả hai; P: chỉ
+/// ô nằm trong vùng hỏng; C: không ô nào). `Err`: khung đầu tiên sai.
+fn cells_on_every_path(
+    gpu: &(wgpu::Device, wgpu::Queue),
+    kind: Kind,
+    format: wgpu::TextureFormat,
+    msaa: Msaa,
+    scale: f32,
+) -> Result<(), String> {
+    let mut sides = Pair::new(gpu, kind, format).sides.map(|mut side| {
+        side.gpu.set_msaa(msaa);
+        let mut mesh = || side.gpu.create_mesh(&cube(1.0)).expect("mesh");
+        let meshes = [mesh(), mesh()];
+        (side, meshes)
+    });
+    let (green, white) = (Color::rgb(0.1, 0.8, 0.2), Color::WHITE);
+    let px = |v: f32| (v * scale) as u32;
+    let (small, wide) = ((px(128.0), px(96.0)), (px(144.0), px(96.0)));
+    let mut before = None;
+    // (tên, góc camera ô A, màu dấu, cỡ, huỷ lưới của ô B trước khung, việc, đường, số ô có pass, ảnh phải đổi)
+    for (name, turn, dot, size, destroy, event, path, drawn, changed) in [
+        (
+            "đầu",
+            0.2,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            true,
+        ),
+        (
+            "không đổi",
+            0.2,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedCopyOnly,
+            0,
+            false,
+        ),
+        (
+            "camera",
+            0.9,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedPartial,
+            1,
+            true,
+        ),
+        (
+            "dấu",
+            0.9,
+            white,
+            small,
+            false,
+            Turn::Draw,
+            RetainedPartial,
+            0,
+            true,
+        ),
+        (
+            "khung lỗi",
+            0.4,
+            white,
+            small,
+            false,
+            Turn::Fails,
+            RetainedPartial,
+            1,
+            false,
+        ),
+        (
+            "sau lỗi",
+            0.4,
+            white,
+            small,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            true,
+        ),
+        (
+            "huỷ lưới",
+            0.4,
+            white,
+            small,
+            true,
+            Turn::Draw,
+            RetainedPartial,
+            1,
+            true,
+        ),
+        (
+            "đổi cỡ",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            Direct,
+            2,
+            true,
+        ),
+        (
+            "cỡ mới",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            false,
+        ),
+        (
+            "chép",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            RetainedCopyOnly,
+            0,
+            false,
+        ),
+    ] {
+        let at = format!("{kind:?} {format:?} {msaa:?} scale {scale}, {name}");
+        let [on, off] = sides.each_mut().map(|(side, meshes)| {
+            if destroy {
+                side.gpu.destroy_mesh(meshes[1]).expect("destroy");
+            }
+            let list = cells_list(*meshes, turn, dot);
+            let clear = Color::BLACK;
+            let shot = Shot {
+                list: &list,
+                size,
+                scale,
+                clear,
+            };
+            side.frame(event, shot, None)
+        });
+        if on.refused || off.refused || on.dropped + off.dropped != 0 {
+            return Err(format!("{at}: khung bị từ chối hay mất hình"));
+        }
+        if on.image != off.image {
+            return Err(format!("{at}: khác ảnh vẽ thẳng"));
+        }
+        let failed = event == Turn::Fails;
+        if [&on, &off].map(|s| (s.error.is_some(), s.image.is_none())) != [(failed, failed); 2] {
+            return Err(format!("{at}: lỗi {:?}, {:?}", on.error, off.error));
+        }
+        let counts = sides.each_ref().map(|(side, _)| side.gpu.scene_counts);
+        let have = (on.work.render_path, counts.map(|c| c.drawn));
+        if have != (Some(path), [drawn, 2]) {
+            return Err(format!("{at}: {have:?}, cần {path:?} và {drawn} ô"));
+        }
+        if counts.iter().any(|c| c.skipped + c.degraded != 0) {
+            return Err(format!("{at}: ô bị bỏ hay hạ mẫu: {counts:?}"));
+        }
+        if !failed {
+            if changed == (on.image == before) {
+                return Err(format!("{at}: ảnh đổi hay không là sai"));
+            }
+            before = on.image;
+        }
+    }
+    Ok(())
+}
+
+/// Mọi kiểu bề mặt, mọi định dạng, ba mức mẫu, hai scale.
+#[test]
+fn cells_3d_equal_direct_frames_on_every_window_path() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for kind in KINDS {
+        for (i, format) in FORMATS.into_iter().enumerate() {
+            let msaa = [Msaa::Off, Msaa::Auto, Msaa::X4][i % 3];
+            let scale = [1.0, 1.25][i / 3];
+            cells_on_every_path(&gpu, kind, format, msaa, scale).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+}
+
+/// Phép kiểm trên bắt được ô nằm trong vùng hỏng mà không vẽ lại, và vùng hỏng bị thiếu.
+#[test]
+fn a_3d_cell_left_stale_in_a_window_is_caught() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for mutation in [
+        PartialMutation::KeepOldViewports,
+        PartialMutation::SkipLastRegion,
+    ] {
+        for kind in KINDS {
+            PARTIAL_MUTATION.with(|c| c.set(mutation));
+            let result = cells_on_every_path(&gpu, kind, FORMATS[0], Msaa::Auto, 1.0);
+            PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+            let error = result.expect_err("đột biến phải bị bắt");
+            assert!(error.contains("khác ảnh"), "{mutation:?}: {error}");
+        }
     }
 }
 
