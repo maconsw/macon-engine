@@ -460,7 +460,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FramePlan` (`src/gpu/plan.rs:361`): `new` L363, `limited` L369 (test-only), `declare` L378, `push` L396, `passes` L401, `passes_mut` L407 (test-only), `transients` L412, `viewport` L420 (test-only), `node` L440, `tree` L472, `draw_last_through` L541, `root_samples` L549, `root` L566, `spans` L619, `validate` L654
   - `PlanPhase` (`src/gpu/plan.rs:987`): `step` L989
   - `FrameFailures` (`src/gpu/recovery.rs:84`): `before` L86, `note` L94, `exhausted` L102
-  - `Retired` (`src/gpu/release.rs:134`): `may_leave_thread` L138, `release` L143
+  - `Running` (`src/gpu/release.rs:101`): `start` L102
+  - `Retired` (`src/gpu/release.rs:137`): `may_leave_thread` L141, `release` L146
   - `Retained` (`src/gpu/retained.rs:93`): `new` L95, `set_enabled` L107, `enabled` L131, `state` L136, `bytes` L142, `counters` L146, `attach` L152, `detach` L161, `held_and_quota` L169, `over_quota` L175, `leave_ledger` L185, `event` L191, `fit_to_quota` L200, `frame_events` L217, `begin_frame` L246, `select` L259, `record` L295, `settle_pending` L305, `end_attempt` L320, `ledger_held` L356 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:152`): `direct` L154, `writes_scene` L171
@@ -475,7 +476,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Skip` (`src/gpu/shadow.rs:124`): `counted` L127
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365
   - `Card` (`src/gpu/surface.rs:45`): `of` L46
-  - `Renderer` (`src/gpu/surface.rs:117`): `new` L123, `may_leave_thread` L139, `retire` L144, `open` L154, `release_surface` L237, `restore_surface` L245, `resize` L261, `attach_memory` L290, `fit_memory` L298, `set_budget` L304, `handover` L309, `take_over` L314, `card` L319, `broken` L324, `resources` L330, `texture_turns` L335, `stats` L340, `begin_attempt` L345, `end_attempt` L351, `wants_path_frame` L357, `has_deferred_paths` L363, `on_device_lost` L369, `lose` L376 (test-only), `watch` L391 (test-only), `take_loss_report` L396, `surface_stalled` L401, `refused` L408, `render` L418
+  - `Renderer` (`src/gpu/surface.rs:117`): `new` L123, `may_leave_thread` L139, `retire` L144, `open` L155, `release_surface` L238, `restore_surface` L246, `resize` L262, `attach_memory` L291, `fit_memory` L299, `set_budget` L305, `handover` L310, `take_over` L315, `card` L320, `broken` L325, `resources` L331, `texture_turns` L336, `stats` L341, `begin_attempt` L346, `end_attempt` L352, `wants_path_frame` L358, `has_deferred_paths` L364, `on_device_lost` L370, `lose` L377 (test-only), `watch` L392 (test-only), `take_loss_report` L397, `surface_stalled` L402, `refused` L409, `render` L419
   - `TargetPool` (`src/gpu/targets.rs:106`): `new` L109, `ensure_pipeline` L138, `msaa_desc` L154, `attach` L165, `detach` L182, `begin_frame` L188, `acquire` L198, `ensure_scene` L221, `drop_scene` L254, `scene_bytes` L263, `scene_view` L275, `copy_scene_to` L281, `release_idle` L397, `release_next_idle` L406, `idle_reclaimable` L414, `release_idle_msaa` L419, `unreserve_msaa` L429, `end_frame` L437, `fit_to_quota` L449, `idle_deadline` L455, `over_quota` L461, `format` L466, `set_transient_attachments` L473 (test-only), `slot_of` L479 (test-only), `output` L489, `bytes` L494, `bytes_transient` L499, `viewport_count` L504, `created` L509, `viewport_created` L514, `book` L519, `view` L531, `bind_group` L536
   - `TargetFormat` (`src/gpu/targets/book.rs:57`): `bytes_per_pixel` L59
   - `TargetUsage` (`src/gpu/targets/book.rs:74`): `union` L92, `contains` L97
@@ -498,7 +499,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:301`) (test-only): `drop`
   - `Default for PerSamples` (`src/gpu/pipeline.rs:28`): `default`
-  - `Drop for Running` (`src/gpu/release.rs:107`): `drop`
+  - `Drop for Running` (`src/gpu/release.rs:108`): `drop`
   - `SceneBudget for ScenePool` (`src/gpu/retained.rs:44`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `SceneStore for ScenePool` (`src/gpu/retained.rs:58`): `pool`
   - `super::admit::SceneHolder for SceneHold` (`src/gpu/retained.rs:377`): `scene_bytes`, `shed_scene`, `shed_idle`
@@ -699,7 +700,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:166`): `new` L178, `with_prefer_software` L189, `with_profile_level` L207, `with_retained_target` L234, `with_msaa` L251
   - `Image` (`src/offscreen.rs:270`): `pixel` L272, `max_channel_diff` L287, `write_png` L299
-  - `OffscreenRenderer` (`src/offscreen.rs:322`): `new` L328, `set_profile_level` L439, `last_frame_stats` L446, `resource_stats` L451, `set_gpu_timing` L458, `take_gpu_time_ns` L469, `adapter_name` L474, `render` L497, `set_budget` L799, `create_texture` L837, `update_texture` L854, `destroy_texture` L867, `texture_info` L874, `texture_status` L899, `flush_resources` L934, `create_texture_blocking` L959, `update_texture_blocking` L997, `max_texture_dimension` L1008
+  - `OffscreenRenderer` (`src/offscreen.rs:322`): `new` L336, `set_profile_level` L447, `last_frame_stats` L454, `resource_stats` L459, `set_gpu_timing` L466, `take_gpu_time_ns` L477, `adapter_name` L482, `render` L505, `set_budget` L807, `create_texture` L845, `update_texture` L862, `destroy_texture` L875, `texture_info` L882, `texture_status` L907, `flush_resources` L942, `create_texture_blocking` L967, `update_texture_blocking` L1005, `max_texture_dimension` L1016
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:100`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:107`): `deref_mut`

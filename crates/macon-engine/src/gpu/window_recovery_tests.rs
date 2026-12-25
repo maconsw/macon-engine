@@ -9,7 +9,7 @@ use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
 use super::release::safe_to_drop;
 #[cfg(not(target_arch = "wasm32"))]
-use super::release::{REFUSE_DROP, Retired};
+use super::release::{REFUSE_DROP, Retired, Running};
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -129,6 +129,7 @@ impl Window {
             post: None,
             adapter: self.adapter,
             gpu: self.gpu,
+            running: Running::start(),
         };
         (retired, Arc::downgrade(&self.health))
     }
@@ -537,10 +538,11 @@ fn child_abandons_a_stuck_release() {
     let kept = OffscreenRenderer::new(config).expect("bộ vẽ offscreen");
     let (retired, device) = window.retire();
     let driver = STUCK_DRIVER.lock().expect("driver");
+    // Hết hạn chờ khi luồng thả còn xếp hàng sau một bộ vẽ khác.
+    let queue = super::lock::lock_gpu();
     let releasing = std::thread::spawn(move || retired.release());
-    while !abandon_release() {
-        std::thread::yield_now();
-    }
+    assert!(abandon_release(), "lần thả chưa tới lượt bị bỏ quên");
+    drop(queue);
     let next = OffscreenRenderer::new(config).err();
     assert!(matches!(next, Some(Error::Device(_))), "{next:?}");
     drop(kept);

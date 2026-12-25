@@ -87,18 +87,19 @@ pub(super) fn may_leave_thread(adapter: &wgpu::Adapter) -> bool {
         )
 }
 
-/// Tình trạng lần thả bộ vẽ cửa sổ đang giữ khoá GPU (mỗi tiến trình chỉ có một cửa sổ).
+/// Tình trạng lần thả bộ vẽ cửa sổ, kể cả khi nó còn chờ khoá GPU (mỗi tiến trình chỉ có một cửa sổ).
 static RELEASE: AtomicU8 = AtomicU8::new(IDLE);
 const IDLE: u8 = 0;
 const RUNNING: u8 = 1;
-/// Đang chạy, và vòng lặp cửa sổ đã thôi chờ nó.
+/// Chưa xong, và vòng lặp cửa sổ đã thôi chờ nó.
 const ABANDONED: u8 = 2;
 
-/// Còn sống là lần thả còn chạy; nằm trong khoá GPU.
-struct Running;
+/// Còn sống là lần thả chưa xong. Có từ lúc bỏ bộ vẽ, trước khi có luồng thả: hết hạn chờ lúc nào thì [`abandon_release`] cũng
+/// thấy nó.
+pub(super) struct Running;
 
 impl Running {
-    fn start(_gpu: &GpuLock) -> Self {
+    pub(super) fn start() -> Self {
         RELEASE.store(RUNNING, Ordering::Release);
         Self
     }
@@ -110,7 +111,7 @@ impl Drop for Running {
     }
 }
 
-/// Vòng lặp cửa sổ kết thúc: lần thả nào còn chạy thì không ai chờ nữa. Từ đây tới lúc nó xong, [`lock_gpu_unless_stuck`]
+/// Vòng lặp cửa sổ kết thúc: lần thả nào chưa xong thì không ai chờ nữa. Từ đây tới lúc nó xong, [`lock_gpu_unless_stuck`]
 /// không cho khoá. Trả có lần thả nào như vậy không.
 pub(crate) fn abandon_release() -> bool {
     RELEASE
@@ -118,7 +119,7 @@ pub(crate) fn abandon_release() -> bool {
         .is_ok()
 }
 
-/// Như [`lock_gpu`]; `None` nếu một lần thả đã bị bỏ mặc còn giữ khoá: chờ nó có thể là chờ mãi.
+/// Như [`lock_gpu`]; `None` nếu một lần thả đã bị bỏ mặc chưa xong: nó giữ hoặc sắp giữ khoá, chờ nó có thể là chờ mãi.
 pub(crate) fn lock_gpu_unless_stuck() -> Option<GpuLock> {
     (RELEASE.load(Ordering::Acquire) != ABANDONED).then(lock_gpu)
 }
@@ -129,6 +130,8 @@ pub(crate) struct Retired {
     pub(super) post: Option<PostMultipliedOutput>,
     pub(super) adapter: wgpu::Adapter,
     pub(super) gpu: Gpu,
+    /// Cuối cùng: bị huỷ sau device.
+    pub(super) running: Running,
 }
 
 impl Retired {
@@ -141,11 +144,12 @@ impl Retired {
 
     /// Thả, giữ khoá GPU suốt lúc huỷ device. Có thể chờ lâu trong driver, và có thể panic.
     pub(crate) fn release(self) -> Released {
-        let gpu_lock = lock_gpu();
-        let _running = Running::start(&gpu_lock);
+        let _gpu_lock = lock_gpu();
         #[cfg(test)]
         drop(STUCK_DRIVER.lock());
+        // `_running` đứng đầu để bị huỷ cuối, trước khi nhả khoá.
         let Self {
+            running: _running,
             surface,
             post,
             adapter,
