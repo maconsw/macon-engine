@@ -4658,23 +4658,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 60,
+          "line": 77,
           "methods": [
             {
               "class": "production",
-              "line": 62,
+              "line": 79,
               "name": "add_quads",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 116,
+              "line": 133,
               "name": "prepare_quads",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 151,
+              "line": 168,
               "name": "draw_quads",
               "vis": "pub(super)"
             }
@@ -10058,18 +10058,30 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 197,
+          "line": 205,
           "methods": [
             {
               "class": "production",
-              "line": 199,
+              "line": 207,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 229,
+              "line": 240,
               "name": "with_seamless",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 283,
+              "name": "with_min_size",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 302,
+              "name": "with_outline",
               "vis": "pub"
             }
           ],
@@ -11718,6 +11730,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Cỡ nhỏ nhất và viền của lệnh vẽ nhóm (`with_min_size`, `with_outline`, ADR 0023 mục 7), so với tham chiếu CPU `reference_with`.",
+          "doc_items": [],
+          "path": "src/offscreen/quad_tests/look.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "`QuadGroupPrimitive::seamless` (ADR 0023, mục 6): hình đục chung cạnh không lộ nền, và những gì tuỳ chọn không được đổi.",
           "doc_items": [],
           "path": "src/offscreen/quad_tests/seamless.rs"
@@ -12171,7 +12190,7 @@
             "tests": 4
           }
         ],
-        "unit": 385
+        "unit": 395
       },
       "used_by": [
         "headless"
@@ -17854,12 +17873,12 @@
       "doc": "Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0023, `gpu/quads.rs`). Kết quả ở pixel vật lý.",
       "entry_points": [
         {
-          "line": 63,
+          "line": 67,
           "name": "vs_quads",
           "stage": "vertex"
         },
         {
-          "line": 114,
+          "line": 137,
           "name": "fs_quads",
           "stage": "fragment"
         }
@@ -17876,14 +17895,14 @@
         {
           "class": "production",
           "item": "pipeline",
-          "line": 104,
+          "line": 114,
           "module": "gpu",
           "path": "src/gpu/quads/margin_tests.rs"
         },
         {
           "class": "production",
           "item": "the_single_sample_margin_draws_fewer_fragments",
-          "line": 235,
+          "line": 248,
           "module": "gpu",
           "path": "src/gpu/quads/margin_tests.rs"
         },
@@ -18177,7 +18196,7 @@
       ]
     }
   ],
-  "src_tests": 2448,
+  "src_tests": 2458,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

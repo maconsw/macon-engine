@@ -11,6 +11,7 @@ use crate::graphics::texture::{linear_to_srgb, srgb_to_linear};
 use crate::profile::RenderPath;
 use crate::text::TextStyle;
 
+mod look;
 mod seamless;
 
 const SIZE: Size = Size::new(96.0, 64.0);
@@ -105,8 +106,73 @@ fn area_in_pixel(corners: &[[f64; 2]; 4], p: [f64; 2]) -> f64 {
     twice.abs() / 2.0
 }
 
+/// Tuỳ chọn của lệnh vẽ trong ảnh tham chiếu; mặc định là tắt hết.
+#[derive(Debug, Clone, Copy, Default)]
+struct Look {
+    /// Cỡ nhỏ nhất (dp).
+    min_size: f64,
+    /// Bề rộng (dp) và màu viền.
+    outline: Option<(f64, Color)>,
+    seamless: bool,
+}
+
 /// Ảnh tham chiếu của `quads` trên nền `clear` đục: độ phủ là diện tích của tứ giác trong ô pixel, trộn tuyến tính, `f64`.
 fn reference(quads: &[Quad], view: Rect, camera: &Camera2d, scale: f32, clear: Color) -> Image {
+    reference_with(quads, view, camera, scale, clear, Look::default())
+}
+
+/// Tứ giác đã đặt lên ảnh tham chiếu, tính bằng px.
+struct Placed {
+    at: [f64; 2],
+    half: [f64; 2],
+    /// `(sin, cos)` của góc trên màn.
+    turn: (f64, f64),
+    color: [f64; 3],
+    alpha: f64,
+}
+
+impl Placed {
+    /// Diện tích trong ô pixel tâm `p` của hình thu vào `inset` mỗi cạnh.
+    fn area(&self, p: [f64; 2], inset: f64) -> f64 {
+        let half = self.half.map(|h| h - inset);
+        if half.iter().any(|&h| h <= 0.0) {
+            return 0.0;
+        }
+        let (sin, cos) = self.turn;
+        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|c| {
+            let v = [c[0] * half[0], c[1] * half[1]];
+            [
+                self.at[0] + v[0] * cos - v[1] * sin,
+                self.at[1] + v[0] * sin + v[1] * cos,
+            ]
+        });
+        area_in_pixel(&corners, p)
+    }
+
+    /// Độ phủ không khe ở pixel tâm `p` (ADR 0023 mục 6): 1 tới 1/16 px ngoài cạnh, rồi giảm thẳng về 0.
+    fn closed_cover(&self, p: [f64; 2]) -> f64 {
+        let (sin, cos) = self.turn;
+        let d = [p[0] - self.at[0], p[1] - self.at[1]];
+        let local = [d[0] * cos + d[1] * sin, d[1] * cos - d[0] * sin];
+        let along = |axis: usize| {
+            let side = 2.0 * self.half[axis];
+            let band = 1.0 - 0.5 * (side - 1.0).clamp(0.0, 1.0);
+            let past = local[axis].abs() - self.half[axis] - 1.0 / 16.0;
+            1.0 - (past / band).clamp(0.0, 1.0)
+        };
+        along(0) * along(1)
+    }
+}
+
+/// Như [`reference`], với các tuỳ chọn `look` của lệnh vẽ (ADR 0023 mục 6 và 7).
+fn reference_with(
+    quads: &[Quad],
+    view: Rect,
+    camera: &Camera2d,
+    scale: f32,
+    clear: Color,
+    look: Look,
+) -> Image {
     let s = f64::from(scale);
     let (width, height) = ((SIZE.width * scale) as u32, (SIZE.height * scale) as u32);
     let linear =
@@ -127,34 +193,52 @@ fn reference(quads: &[Quad], view: Rect, camera: &Camera2d, scale: f32, clear: C
                 (middle[1] + camera.zoom * (d[0] * sin + d[1] * cos)) * s,
             ];
             let turn = f64::from(quad.rotation) + f64::from(camera.rotation);
-            let half = quad.size.map(|v| f64::from(v) / 2.0 * camera.zoom * s);
-            let alpha = (f64::from(quad.color.a) * 255.0).round() / 255.0;
-            let (sin, cos) = turn.sin_cos();
-            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|c| {
-                let v = [c[0] * half[0], c[1] * half[1]];
-                [
-                    at[0] + v[0] * cos - v[1] * sin,
-                    at[1] + v[0] * sin + v[1] * cos,
-                ]
+            let hidden = quad.size.contains(&0.0);
+            let half = quad.size.map(|v| {
+                let side = f64::from(v) * camera.zoom;
+                let least = if hidden { 0.0 } else { look.min_size };
+                side.max(least) / 2.0 * s
             });
-            (corners, linear(quad.color), alpha)
+            let alpha = (f64::from(quad.color.a) * 255.0).round() / 255.0;
+            Placed {
+                at,
+                half,
+                turn: turn.sin_cos(),
+                color: linear(quad.color),
+                alpha,
+            }
         })
         .collect();
     for y in 0..height {
         for x in 0..width {
             let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             let mut pixel = linear(clear);
-            for (corners, color, alpha) in &placed {
-                let beside = |axis: usize| {
-                    corners.iter().all(|c| c[axis] <= p[axis] - 0.5)
-                        || corners.iter().all(|c| c[axis] >= p[axis] + 0.5)
-                };
-                if beside(0) || beside(1) {
+            for quad in &placed {
+                let far = quad.half[0] + quad.half[1] + 3.0;
+                if (0..2).any(|axis| (p[axis] - quad.at[axis]).abs() > far) {
                     continue;
                 }
-                let cover = area_in_pixel(corners, p);
-                for (out, c) in pixel.iter_mut().zip(color) {
-                    *out += (c - *out) * cover * alpha;
+                let closed =
+                    look.seamless && quad.alpha >= 1.0 && quad.half[0] * quad.half[1] > 0.0;
+                let cover = if closed {
+                    quad.closed_cover(p)
+                } else {
+                    quad.area(p, 0.0)
+                };
+                let (width, ink) = look.outline.unwrap_or((0.0, Color::BLACK));
+                let ink_alpha = (f64::from(ink.a) * 255.0).round() / 255.0;
+                let core = if look.outline.is_some() {
+                    quad.area(p, width * s).min(cover)
+                } else {
+                    cover
+                };
+                let ink = linear(ink);
+                for (channel, out) in pixel.iter_mut().enumerate() {
+                    let fill = quad.color[channel];
+                    // Viền phủ lên màu hình; alpha của hình giữ nguyên.
+                    let edge = fill + (ink[channel] - fill) * ink_alpha;
+                    let own = fill * core + edge * (cover - core);
+                    *out = *out * (1.0 - cover * quad.alpha) + own * quad.alpha;
                 }
             }
             rgba.extend(pixel.map(|c| (linear_to_srgb(c) * 255.0).round() as u8));

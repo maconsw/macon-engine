@@ -3,6 +3,9 @@
 //! Kéo để dịch, lăn chuột hoặc chụm hai ngón để phóng, nhấn phải để xoay bản đồ, nhấn trái một lô để tô vàng. Chỉ phần đổi được
 //! tải lên GPU: dịch và phóng không ghi lại lô nào.
 //!
+//! Phố giữa các khu không mảnh hơn 3 dp (`with_min_size`) nên vẫn thấy khi thu nhỏ. Lô có viền sẫm theo màu của nó
+//! (`with_outline`) khi phóng đủ lớn.
+//!
 //! Native: `cargo run -p macon-engine --release --example map_quads`. Web: như `web_canvas` (`changes/WP-WEB.md` mục 4), thay
 //! tên ví dụ bằng `map_quads`; trang là `index.html` cạnh tệp này.
 
@@ -20,12 +23,19 @@ const STEP: [f64; 2] = [12.0, 24.0];
 const LOT: [f32; 2] = [10.0, 20.0];
 /// Góc phần tư tây bắc của bản đồ: toạ độ lớn như hệ toạ độ quốc gia.
 const ORIGIN: [f64; 2] = [602_000.0, 1_192_000.0];
+/// Phố giữa hai khu: chỗ chừa ra và bề rộng mặt đường (mét), rồi bề rộng nhỏ nhất trên màn (dp).
+const STREET_GAP: f64 = 30.0;
+const STREET: f32 = 8.0;
+const STREET_MIN: f32 = 3.0;
+/// Từ mức phóng này (dp mỗi mét) lô có viền.
+const OUTLINE_FROM: f64 = 1.0;
 /// Kéo quá số dp này thì không còn là nhấn.
 const CLICK_SLOP: f32 = 4.0;
 
 struct Map {
     lots: Vec<Quad>,
     group: Option<QuadGroupHandle>,
+    streets: Option<QuadGroupHandle>,
     camera: Camera2d,
     size: Size,
     pointer: Point,
@@ -43,8 +53,8 @@ fn lot(i: usize) -> Quad {
     let green = 0.45 + (i * 7 % 10) as f32 * 0.03;
     Quad::new(
         [
-            ORIGIN[0] + column as f64 * STEP[0],
-            ORIGIN[1] + row as f64 * STEP[1],
+            ORIGIN[0] + column as f64 * STEP[0] + (column / 20) as f64 * STREET_GAP,
+            ORIGIN[1] + row as f64 * STEP[1] + (row / 10) as f64 * STREET_GAP,
         ],
         LOT,
         Color::rgb(0.25 + (block % 5) as f32 * 0.08, green, 0.4),
@@ -52,15 +62,41 @@ fn lot(i: usize) -> Quad {
     .with_rotation(angle)
 }
 
+/// Cỡ cả bản đồ (mét), từ tâm lô đầu tới hết khoảng chừa sau khu cuối.
+fn extent() -> [f64; 2] {
+    [
+        COLUMNS as f64 * STEP[0] + (COLUMNS / 20) as f64 * STREET_GAP,
+        ROWS as f64 * STEP[1] + (ROWS / 10) as f64 * STREET_GAP,
+    ]
+}
+
+/// Mỗi khoảng chừa giữa hai khu một phố thẳng, chạy hết bản đồ.
+fn streets() -> Vec<Quad> {
+    let size = extent();
+    let color = Color::rgb(0.55, 0.55, 0.58);
+    let along = |axis: usize, lots: usize, count: usize| {
+        (1..count).map(move |i| {
+            let block = lots as f64 * STEP[axis] + STREET_GAP;
+            let mut center = [ORIGIN[0] + size[0] / 2.0, ORIGIN[1] + size[1] / 2.0];
+            center[axis] = ORIGIN[axis] + i as f64 * block - (STEP[axis] + STREET_GAP) / 2.0;
+            let mut sides = size.map(|v| v as f32);
+            sides[axis] = STREET;
+            Quad::new(center, sides, color)
+        })
+    };
+    along(0, 20, COLUMNS / 20)
+        .chain(along(1, 10, ROWS / 10))
+        .collect()
+}
+
 impl Map {
     fn new() -> Self {
-        let middle = [
-            ORIGIN[0] + COLUMNS as f64 * STEP[0] / 2.0,
-            ORIGIN[1] + ROWS as f64 * STEP[1] / 2.0,
-        ];
+        let size = extent();
+        let middle = [0, 1].map(|axis| ORIGIN[axis] + size[axis] / 2.0);
         Self {
             lots: (0..COLUMNS * ROWS).map(lot).collect(),
             group: None,
+            streets: None,
             camera: Camera2d::new(middle, 0.15),
             size: SIZE,
             pointer: Point::new(0.0, 0.0),
@@ -80,7 +116,8 @@ impl Map {
         self.camera.center[1] += anchor[1] - now[1];
     }
 
-    /// Lô nằm dưới con trỏ, lô vẽ sau trước.
+    /// Lô nằm dưới con trỏ, lô vẽ sau trước. Nhóm lô không đặt cỡ nhỏ nhất nên so với cỡ thật; nếu đặt thì mỗi cạnh là
+    /// `max(cạnh, min_size / zoom)`.
     fn lot_under_pointer(&self) -> Option<usize> {
         let at = self.camera.to_map(self.view(), self.pointer);
         self.lots.iter().rposition(|lot| {
@@ -104,7 +141,15 @@ impl Map {
     fn scene(&self) -> DisplayList {
         let mut list = DisplayList::new();
         if let Some(group) = self.group {
-            list.push_quads(QuadGroupPrimitive::new(group, self.view(), self.camera));
+            let mut lots = QuadGroupPrimitive::new(group, self.view(), self.camera);
+            if self.camera.zoom >= OUTLINE_FROM {
+                lots = lots.with_outline(1.0, Color::new(0.0, 0.0, 0.0, 0.5));
+            }
+            list.push_quads(lots);
+        }
+        if let Some(streets) = self.streets {
+            let streets = QuadGroupPrimitive::new(streets, self.view(), self.camera);
+            list.push_quads(streets.with_min_size(STREET_MIN));
         }
         // Hình thường vẽ đè lên bản đồ: thước dài 100 m.
         let length = (100.0 * self.camera.zoom) as f32;
@@ -123,7 +168,7 @@ impl App for Map {
             PlatformEvent::CloseRequested => ctx.exit(),
             PlatformEvent::Resized { size, .. } => self.size = size,
             // GPU mới không có nhóm cũ: tạo lại ở khung kế tiếp.
-            PlatformEvent::GpuRestored => self.group = None,
+            PlatformEvent::GpuRestored => (self.group, self.streets) = (None, None),
             PlatformEvent::PointerMoved { position } => {
                 let anchor = self.camera.to_map(self.view(), self.pointer);
                 self.pointer = position;
@@ -195,6 +240,12 @@ impl App for Map {
                 if self.group.is_none() {
                     match ctx.create_quads(&self.lots) {
                         Ok(group) => self.group = Some(group),
+                        Err(e) => eprintln!("map_quads: {e}"),
+                    }
+                }
+                if self.streets.is_none() {
+                    match ctx.create_quads(&streets()) {
+                        Ok(group) => self.streets = Some(group),
                         Err(e) => eprintln!("map_quads: {e}"),
                     }
                 }

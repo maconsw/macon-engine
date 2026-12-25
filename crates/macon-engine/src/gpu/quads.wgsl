@@ -9,6 +9,9 @@ struct QuadCamera {
     size: vec2<f32>,    // cỡ đích (px)
     scale: f32,         // px mỗi đơn vị bản đồ
     seamless: f32,      // 1: hình đục chung cạnh không lộ nền
+    outline: vec4<f32>, // màu viền: sRGB, alpha thẳng
+    outline_width: f32, // px; 0: không viền
+    min_extent: f32,    // nửa cỡ nhỏ nhất của mỗi cạnh (px); 0: tắt
 };
 
 @group(0) @binding(0) var<uniform> camera: QuadCamera;
@@ -28,6 +31,7 @@ struct QuadOut {
     @location(2) @interpolate(flat) extent: vec2<f32>,
     @location(3) @interpolate(flat) color: vec4<f32>,  // tuyến tính, đã nhân alpha
     @location(4) @interpolate(flat) fade: vec2<f32>,   // bề rộng dải mờ ngoài mỗi cạnh (px); 0: độ phủ là diện tích
+    @location(5) @interpolate(flat) edge: vec4<f32>,   // màu dải viền, cùng dạng với `color`
 };
 
 const CORNERS = array<vec2<f32>, 6>(
@@ -64,7 +68,11 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     let offset = (inst.center - camera.center_high) - camera.center_low;
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
-    let extent = inst.extent * camera.scale;
+    var extent = inst.extent * camera.scale;
+    // Hình cỡ 0 phải ẩn.
+    if all(inst.extent > vec2(0.0)) {
+        extent = max(extent, vec2(camera.min_extent));
+    }
     var fade = vec2(0.0);
     var margin = vec2(margin_reaches * pixel_reach(turn) + SNAP);
     // Hình bán trong suốt sẽ đậm lên ở chỗ hai dải chồng nhau, hình cỡ 0 phải ẩn: cả hai giữ diện tích chính xác.
@@ -82,6 +90,9 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     out.extent = extent;
     out.color = vec4(to_linear(inst.color.rgb) * inst.color.a, inst.color.a);
     out.fade = fade;
+    // Viền phủ lên màu hình, alpha của hình giữ nguyên.
+    let ink = to_linear(camera.outline.rgb) * inst.color.a;
+    out.edge = vec4(mix(out.color.rgb, ink, camera.outline.a), inst.color.a);
     return out;
 }
 
@@ -110,33 +121,56 @@ fn edge_area(a: vec2<f32>, b: vec2<f32>) -> f32 {
     return (x1 - x0) * height;
 }
 
+// Đúng diện tích tứ giác nửa cỡ `extent` trong ô 1 px có tâm ở `from_center` so với tâm hình.
+fn quad_area(from_center: vec2<f32>, turn: vec2<f32>, extent: vec2<f32>) -> f32 {
+    let u = turned(vec2(extent.x, 0.0), turn);
+    let v = turned(vec2(0.0, extent.y), turn);
+    let a = -from_center - u - v;
+    let b = -from_center + u - v;
+    let c = -from_center + u + v;
+    let d = -from_center - u + v;
+    let area = edge_area(a, b) + edge_area(b, c) + edge_area(c, d) + edge_area(d, a);
+    return clamp(abs(area), 0.0, 1.0);
+}
+
 @fragment
 fn fs_quads(in: QuadOut) -> @location(0) vec4<f32> {
     let from_center = in.position.xy - in.center;
     let local = abs(turned(from_center, vec2(in.turn.x, -in.turn.y)));
     let reach = pixel_reach(in.turn);
+    // Phần ruột trong viền; không viền thì là cả hình.
+    let core = in.extent - camera.outline_width;
     // Đa số pixel của hình lớn nằm trọn bên trong.
-    if all(local + reach <= in.extent) {
+    if all(local + reach <= core) {
         return in.color;
+    }
+    let cover = shape_cover(in, from_center, local, reach);
+    if camera.outline_width <= 0.0 {
+        return in.color * cover;
+    }
+    var inside = 0.0;
+    if all(core > vec2(0.0)) && all(local - reach < core) {
+        inside = min(quad_area(from_center, in.turn, core), cover);
+    }
+    return in.color * inside + in.edge * (cover - inside);
+}
+
+// Độ phủ của cả hình, gồm viền.
+fn shape_cover(in: QuadOut, from_center: vec2<f32>, local: vec2<f32>, reach: f32) -> f32 {
+    if all(local + reach <= in.extent) {
+        return 1.0;
     }
     // Không khe: độ phủ là 1 khi tâm pixel nằm trong hình. Trong vùng lát kín, tâm pixel nào cũng thuộc một hình, nên hình đó
     // che hết nền.
     if in.fade.x > 0.0 {
         let past = max(local - in.extent - SLACK, vec2(0.0)) / in.fade;
         let cover = 1.0 - min(past, vec2(1.0));
-        return in.color * (cover.x * cover.y);
+        return cover.x * cover.y;
     }
     if any(local - reach >= in.extent) {
-        return vec4(0.0);
+        return 0.0;
     }
     // Độ phủ là đúng diện tích tứ giác trong ô pixel: cộng qua mọi pixel luôn ra diện tích của hình, nên hình nhỏ hay mảnh hơn
     // 1 px không nhấp nháy khi dịch, ở mọi góc xoay.
-    let u = turned(vec2(in.extent.x, 0.0), in.turn);
-    let v = turned(vec2(0.0, in.extent.y), in.turn);
-    let a = -from_center - u - v;
-    let b = -from_center + u - v;
-    let c = -from_center + u + v;
-    let d = -from_center - u + v;
-    let area = edge_area(a, b) + edge_area(b, c) + edge_area(c, d) + edge_area(d, a);
-    return in.color * clamp(abs(area), 0.0, 1.0);
+    return quad_area(from_center, in.turn, in.extent);
 }
