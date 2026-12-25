@@ -441,7 +441,13 @@ fn a_thin_rect_does_not_change_the_rects_drawn_with_it() {
     for clipped in [false, true] {
         let normal = draw(&mut r, &scene(false, true, false, clipped), 1.0);
         let alone = draw(&mut r, &scene(true, false, false, clipped), 1.0);
-        assert_eq!(alone.pixel(50, 220), [188, 188, 188, 255], "nửa pixel đen");
+        // Nửa pixel đen trên nền trắng là 187,52 mã, sát ranh làm tròn nên adapter ra 187 hoặc 188. Chọn nhầm pipeline
+        // (phủ 0,75) ra 137.
+        let half = alone.pixel(50, 220);
+        assert!(
+            half[3] == 255 && half[..3].iter().all(|c| c.abs_diff(188) <= 1),
+            "nửa pixel đen: {half:?}"
+        );
         for (before, after) in [(true, false), (false, true)] {
             let image = draw(&mut r, &scene(before, true, after, clipped), 1.0);
             let wrong = wrong_pixels(&image, |x, y, p| {
