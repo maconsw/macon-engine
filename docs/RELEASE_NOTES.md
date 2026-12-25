@@ -80,6 +80,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 ## Thay đổi so với `v0.1.0-alpha.1`
 
 **Tính năng mới**
+- **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Chưa đo trên card thật, chưa chạy trên trình duyệt (`docs/SDK.md` mục 4).
 - **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
 - **Experimental:** `headless::InputScript::with_gpu_loss(at)`: giả lập GPU mất rồi có lại trong lượt chạy headless, để kiểm việc nạp lại texture khi nhận `PlatformEvent::GpuRestored` (issue #299). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - **Experimental:** `headless::InputScript::with_texture_failure(at, failure)`: làm hỏng thao tác tạo hay cập nhật texture kế tiếp trong lượt chạy headless, để kiểm việc xử lý `TextureStatus::Failed` (macon-ui issue #110). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
