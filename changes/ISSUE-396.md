@@ -20,7 +20,7 @@ emoji của Windows không rơi vào trường hợp để trống. Không cần
 (`cosmic_text::skrifa`), và swash re-export `zeno`. Không đổi `Cargo.toml` hay `Cargo.lock`. `skrifa` đi cây paint, `zeno` tô mặt nạ, engine tự viết
 phần gradient (thẳng, tròn, quét), biến đổi, vùng cắt và 28 chế độ trộn. Đường vẽ của glyph khác không đổi; glyph có cả v0 và v1 vẫn dùng v0.
 
-Giới hạn (đề nghị ADR: `changes/ADR-COLR-V1.md`):
+Giới hạn (đề nghị ADR: `docs/adr/0022-colr-v1-emoji.md`):
 - Chỉ kiểm bằng font tổng hợp. Chưa thử bản COLRv1 thật của Noto Color Emoji ở 160–200 px: ngày 2026-12-25, home1 không có font emoji nào trong
   `/usr/share/fonts`, còn laptop chỉ có `NotoColorEmoji.ttf` bản CBDT (không có bảng `COLR`). Không cài và không tải thêm.
 - "Màu chữ" trong bảng màu là xám cố định, vì atlas màu không nhuộm theo màu chữ (COLR v0 cũng vậy).
@@ -67,8 +67,8 @@ impl TextStyle { pub const fn with_align(self, align: TextAlign) -> Self; }
 ```
 
 - `TextAlign` làm được ngay với cosmic-text 0.19 (`BufferLine::set_align`).
-- `TextDirection` cần cosmic-text nhận mức đoạn. Nên gửi bản vá lên cosmic-text; không chèn LRM/RLM vào chuỗi, vì làm lệch
-  chỉ số byte của con trỏ và span.
+- `TextDirection` cần cosmic-text nhận mức đoạn. `main` của họ đã có (`Buffer::set_direction`), chưa phát hành. Khảo sát và bản thử:
+  `changes/TEXT-DIRECTION.md`.
 - `TextAlign` làm trước: đã có mã (mục 5). `TextDirection` chưa: ADR 0016 QĐ-15 cấm thêm API khi cosmic-text chưa nhận mức đoạn.
 
 ## 3. Chi phí lần đầu của từng độ đậm và kiểu
@@ -114,14 +114,16 @@ không tính, dấu cách thêm ở đó tính khi còn vừa khung.
   riêng do chủ dự án duyệt trước khi viết mã.
 - COLR v1: để sau, khi hỗ trợ Linux; đổi đường rasterize nên cũng cần ADR. SVG: không làm.
   **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). Bản đề nghị ADR chờ chủ dự án quyết:
-  `changes/ADR-COLR-V1.md`.
+  `docs/adr/0022-colr-v1-emoji.md`.
 
 ## Trạng thái (2026-12-25): issue chưa đóng được
 
-| Phần | Còn lại |
-|---|---|
-| Hướng đoạn | `TextAlign`, `TextDirection`: PR ADR #407 chờ chủ dự án |
-| COLR v1 | Xong phần mã; còn thử với font Noto COLRv1 thật, và chủ dự án quyết ADR |
-| Atlas màu đầy, vẽ lại mỗi khung | Chưa sửa (mục 1) |
-| Chi phí lần đầu | Bench có sẵn, chưa chạy; chờ máy rảnh (#290) |
-| `#[deprecated]` | Chờ macon-ui đổi `tabs.rs:983` (mục 4) |
+| Phần | Còn lại | Chờ ai |
+|---|---|---|
+| Canh lề (`TextAlign`) | Xong, trên `main` (#450) | — |
+| Hướng đoạn (`TextDirection`) | Nối vào `Buffer::set_direction` | cosmic-text phát hành bản sau 0.19.0, rồi duyệt nâng phụ thuộc |
+| COLR v1 | Thử với font Noto COLRv1 thật; merge #437 | Chủ dự án: ba câu ở ADR 0022, và cho phép tải font về máy build |
+| Atlas màu đầy, vẽ lại mỗi khung | Chưa sửa (mục 1) | PM xếp việc riêng |
+| Chi phí lần đầu | Bench có sẵn, chưa chạy (mục 3) | PM chạy khi máy rảnh (#290) |
+| `#[deprecated]` cho `family`, `wrapped` | Gắn và sửa chỗ gọi trong repo (mục 4) | macon-ui đổi `tabs.rs:983` |
+| Emoji SVG | Không làm (đã quyết) | — |
