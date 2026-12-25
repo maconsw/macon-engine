@@ -561,7 +561,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1259`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 741
+- Test đơn vị trong module (`#[test]`): 742
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -761,6 +761,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/retained_tests.rs` (test-only): Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
   - `src/offscreen/scene3d_tests.rs` (test-only): Ô 3D (`Primitive::Scene3d`, ADR 0020) trong khung 2D thật: ảnh so với bộ vẽ chuẩn ở CPU, thứ tự với phần 2D, thang ngân sách, damage, bộ đếm, và khung không có 3D không đụng gì tới 3D. Dung sai ảnh là luật ở `//!` của `graphics/scene3d_ref.rs`, không nới thêm cho khung.
   - `src/offscreen/scene3d_tests/damage_tests.rs` (test-only): Damage của ô 3D (ADR 0020 QĐ-8, ADR 0015 QĐ-13 và QĐ-15): cảnh, lưới và số mẫu không đổi thì ô không hỏng và đường C không vẽ nó; đổi thì hỏng đúng hộp của ô (cũ ∪ mới). Mọi pixel đổi phải nằm trong damage đã gộp ([`assert_patch`]), và đường P thật (E-D3b) chỉ vẽ lại ô nằm trong đó. Chuỗi có cả ô 3D và mọi loại lệnh 2D: `offscreen/partial_tests.rs`.
+  - `src/offscreen/scene3d_tests/map_tests.rs` (test-only): Khung có cả bản đồ (`Primitive::Quads`, ADR 0023) và ô 3D (ADR 0020): thứ tự đè, bộ đếm, profiler, ngân sách, mất device. Cùng cặp đó qua mọi đường của cửa sổ: `gpu/window_scene_tests.rs`; byte chờ giữa các kho: `gpu/reclaim/tests.rs`.
   - `src/offscreen/scene3d_tests/thread_tests.rs` (test-only): Lưới 3D dùng từ nhiều luồng: nhiều `OffscreenRenderer` chung một GPU, mỗi bộ vẽ được nhiều luồng thay nhau dùng.
   - `src/offscreen/scene_pool_tests.rs` (test-only): `R` là ô bền của pool target (WP-RT1 b4, 3.9): byte `R` nằm trong pool và được đếm đúng một lần (B-1), `R` bị pin suốt khung dùng nó (C-18), yêu cầu thả hay đổi cỡ `R` lúc đang bị pin được hoãn tới khi pin nhả (3.8, P-12, `scene_release_pending`). Mỗi ca in một dòng `MEASURED rt1 b4` cho `changes/WP-RT1.md` mục 11.
   - `src/offscreen/shadow_random_tests.rs` (test-only): Ngẫu nhiên GPU của bóng (WP-SHADOW kế hoạch 4.4, SHADOW-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp, bọc trong một `ClipGroup` đúng bằng ô (phần bóng ra ngoài ô bị cắt nên các ô không ảnh hưởng nhau). Mỗi scale vẽ HAI lần: nền đục `BG` và nền trong suốt (alpha 0).
@@ -781,7 +782,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:115`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 378
+- Test đơn vị trong module (`#[test]`): 383
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

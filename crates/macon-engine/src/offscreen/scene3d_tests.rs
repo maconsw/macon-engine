@@ -25,6 +25,7 @@ use crate::resource::ResourceBudget;
 use super::{Image, OffscreenConfig, OffscreenRenderer};
 
 mod damage_tests;
+mod map_tests;
 /// Trên web bộ vẽ không `Send`.
 #[cfg(not(target_arch = "wasm32"))]
 mod thread_tests;

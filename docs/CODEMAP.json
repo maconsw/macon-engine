@@ -9141,7 +9141,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 741
+        "unit": 742
       },
       "used_by": [
         "offscreen",
@@ -11697,6 +11697,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Khung có cả bản đồ (`Primitive::Quads`, ADR 0023) và ô 3D (ADR 0020): thứ tự đè, bộ đếm, profiler, ngân sách, mất device. Cùng cặp đó qua mọi đường của cửa sổ: `gpu/window_scene_tests.rs`; byte chờ giữa các kho: `gpu/reclaim/tests.rs`.",
+          "doc_items": [],
+          "path": "src/offscreen/scene3d_tests/map_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Lưới 3D dùng từ nhiều luồng: nhiều `OffscreenRenderer` chung một GPU, mỗi bộ vẽ được nhiều luồng thay nhau dùng.",
           "doc_items": [],
           "path": "src/offscreen/scene3d_tests/thread_tests.rs"
@@ -12115,7 +12122,7 @@
             "tests": 4
           }
         ],
-        "unit": 378
+        "unit": 383
       },
       "used_by": [
         "headless"
@@ -17919,7 +17926,7 @@
       ]
     }
   ],
-  "src_tests": 2331,
+  "src_tests": 2337,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
