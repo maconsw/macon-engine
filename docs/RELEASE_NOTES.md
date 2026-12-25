@@ -3,6 +3,7 @@
 Bản beta cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn: lấy từ git tag, không có trên crates.io.
 
 - Nâng từ `0.1.0-alpha.1`: đọc "Thay đổi phá vỡ API" và "Thay đổi hành vi" trước.
+- Các câu "chưa thử", "chưa kiểm" trong tài liệu này tính tới 2026-12-25. Kết quả kiểm sau ngày đó: issue #116.
 - Cách dùng: `docs/SDK.md`. Ghi chú của alpha.1: xem tag `v0.1.0-alpha.1`.
 
 ## Giới hạn đã biết
@@ -41,7 +42,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Mỗi ứng dụng một cửa sổ. Không nhận tệp kéo thả.
 - Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên có tác dụng, như chuột. Vuốt không cuộn; không có đa chạm hay lực bút. Chưa thử trên máy có màn cảm ứng (issue #242).
 - Cỡ nhỏ nhất, cửa sổ không đổi cỡ, biểu tượng và theme hệ thống: chưa thử trên cửa sổ thật.
-- Chưa thử: tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
+- Chưa thử (tính tới 2026-12-25): tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
 - Một lần, khi UniKey đang chạy, ứng dụng không nhận sự kiện nhả của phím Shift. Chưa tái hiện được (issue #116).
 - Con trỏ chuột chỉ có năm hình; chưa đặt được ảnh riêng.
 - Đóng ứng dụng khi driver treo: cửa sổ ẩn ngay, tiến trình chờ tối đa 5 giây. Chưa thử với driver treo thật.
