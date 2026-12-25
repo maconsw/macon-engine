@@ -325,7 +325,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/scene3d/tests/fit.rs` (test-only): `SceneCell::fit` (ADR 0020 QĐ-6): mô hình cộng bằng `u128` quanh mọi ngưỡng của thang, tràn số, và số byte đã xin so với số byte pool cấp thật.
     - `src/gpu/scene3d/tests/timing_tests.rs` (test-only): Phép đo của mốc 1.5 (`changes/WP-GAME3D.md`): thời gian một ô 3D với 100, 1.000, 10.000 vật và với lưới ở trần 2²². Đăng ký 2026-12-24, TRƯỚC lần chạy đầu; đổi luật sau khi có số thì phải ghi vào `changes/WP-3D.md` mục 14.
   - Chữ (atlas glyph):
-    - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
+    - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR).
   - Pool target và MSAA:
     - `src/gpu/format_tests.rs` (test-only): Test GPU của byte theo định dạng thật (WP-MSAA b1, mục 7.1): bộ vẽ dựng thẳng bằng `Gpu::new` với đích `Rgba16Float` (8 byte mỗi pixel). Đích offscreen công khai luôn `Rgba8UnormSrgb` và chưa có máy nào cho surface 8 B/px (mục 9.3), nên đây là chỗ duy nhất kiểm trần cứng với đích rộng.
     - `src/gpu/msaa_probe_tests.rs` (test-only): WP-MSAA b0 (chỉ test; `changes/WP-MSAA.md` 3.9, mục 5): dò khả năng 4 mẫu của adapter bằng wgpu thuần, không gọi và không đổi mã sản phẩm. Mỗi phép dò chạy trên từng adapter mà bộ vẽ offscreen có thể chọn (cùng yêu cầu như `OffscreenRenderer::new`: `force_fallback_adapter` bật và tắt, bỏ trùng theo tên và backend) và in một dòng ổn định `MEASURED msaa-<phép dò> adapter="..." backend=...`, ghi thẳng vào stderr nên đọc được trong log CI cả khi không có `--nocapture` (lavapipe ở job `gpu-linux`, WARP ở job `check` Windows):
@@ -923,22 +923,24 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/cache.rs`: Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte thật; tra cứu không cấp phát. Gắn sổ cái bộ nhớ (ADR 0017 QĐ-12) thì đặt trước byte trước khi lưu mục, tự đuổi LRU khi bị từ chối, và vẫn bị từ chối thì không lưu.
   - `src/text/cache_tests.rs` (test-only): Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá, vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
   - `src/text/caret.rs`: Caret, hit test và vùng chọn tính từ glyph đã dàn của một `TextLayout` (cosmic-text không có caret theo affinity dùng được, xem `docs/research/e6-spike.md`).
-  - `src/text/color.rs`: Nhận biết glyph màu mà backend (swash) KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph có thuộc COLR v1 / SVG không, và đếm chúng là "không hỗ trợ" thay vì vẽ sai.
+  - `src/text/color.rs`: Nhận biết glyph màu mà swash KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph thuộc loại nào: COLR v1 vẽ bằng `colr.rs`, SVG đếm là "không hỗ trợ" thay vì vẽ sai.
+  - `src/text/colr.rs`: Vẽ glyph COLR v1 (cây paint: gradient, biến đổi, trộn lớp) thành ảnh RGBA8 đã nhân alpha, trên CPU. Swash chỉ vẽ COLR v0. Ở đây `skrifa` (cosmic-text re-export) đi cây paint, `zeno` (swash re-export) tô mặt nạ của từng hình.
+  - `src/text/colr_tests.rs` (test-only): Test glyph COLR v1 không có bản ghi v0 (cấu trúc của bản COLRv1 của Noto Color Emoji), vẽ bằng `colr.rs`. Font thử: `tests/fonts/synth_color_fonts.py`, mỗi ký tự một tính năng của cây paint.
   - `src/text/fallback.rs`: Danh sách font dự phòng của app và bảng tên họ font dùng chung.
   - `src/text/font.rs`: Nạp font, họ generic, cấu hình font và ngân sách byte font.
   - `src/text/footprint.rs`: Kế toán bộ nhớ THẬT của một bố cục chữ (ADR 0017 QĐ-13): cộng dung lượng các vùng nhớ bố cục giữ, đọc từ chính dữ liệu (dung lượng `Vec` của dòng, glyph đã shape, glyph đã dàn, điểm dừng caret, độ dài chuỗi), cộng phần đầu `Arc` và một phụ phí cố định mỗi khối cấp phát.
   - `src/text/generation_tests.rs` (test-only): Test thế hệ chữ (`TextSystem::generation`, E-TEXTGEN): tăng đơn điệu, tăng đúng ở các điểm đổi font, không tăng khi chỉ đo/vẽ/đổi scale/đuổi cache, và đột biến (bỏ một điểm tăng) làm test đỏ.
   - `src/text/layout.rs`: Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
   - `src/text/mod.rs`: (gốc module, mô tả ở trên)
-  - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash).
+  - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash; COLR v1 ở `colr.rs`).
   - `src/text/report.rs`: Báo cáo glyph (thiếu/dự phòng) và bộ đếm của hệ thống chữ.
   - `src/text/shaping.rs`: Shaping (cosmic-text): dựng `Buffer` từ văn bản, kiểu và span.
   - `src/text/style.rs`: Kiểu chữ và quy đổi cỡ chữ (dp).
   - `src/text/tests.rs` (test-only): (test đơn vị)
   - `src/text/weight_tests.rs` (test-only): Đậm/nghiêng (#294): chọn face theo `TextStyle` và span, face thiếu, font dự phòng, bộ nhớ đệm.
 - API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
-  - struct: `TextSystem` [L42](../crates/macon-engine/src/text/mod.rs#L42)
-  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontConfig` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontFamily` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontId` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontMode` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35), `FontWeight` [L35](../crates/macon-engine/src/text/mod.rs#L35), `GlyphReport` [L34](../crates/macon-engine/src/text/mod.rs#L34), `MAX_FONTS` [L30](../crates/macon-engine/src/text/mod.rs#L30), `MAX_FONT_DP` [L35](../crates/macon-engine/src/text/mod.rs#L35), `Span` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayout` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayoutError` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStats` [L34](../crates/macon-engine/src/text/mod.rs#L34), `TextStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35)
+  - struct: `TextSystem` [L43](../crates/macon-engine/src/text/mod.rs#L43)
+  - `pub use`: `Affinity` [L25](../crates/macon-engine/src/text/mod.rs#L25), `CaretPosition` [L25](../crates/macon-engine/src/text/mod.rs#L25), `DEFAULT_MAX_FONT_BYTES` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontConfig` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontFamily` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontId` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontMode` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontStyle` [L36](../crates/macon-engine/src/text/mod.rs#L36), `FontWeight` [L36](../crates/macon-engine/src/text/mod.rs#L36), `GlyphReport` [L35](../crates/macon-engine/src/text/mod.rs#L35), `MAX_FONTS` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONT_DP` [L36](../crates/macon-engine/src/text/mod.rs#L36), `Span` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextLayout` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextLayoutError` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextStats` [L35](../crates/macon-engine/src/text/mod.rs#L35), `TextStyle` [L36](../crates/macon-engine/src/text/mod.rs#L36)
 - Phương thức (`impl Type`):
   - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L303, `hit_test` L337, `selection_rects` L398
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
@@ -946,7 +948,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Span` (`src/text/layout.rs:45`): `new` L47, `with_size` L59, `with_color` L66, `with_weight` L73, `with_style` L80
   - `TextLayout` (`src/text/layout.rs:164`): `glyph_report` L166, `size` L172, `line_count` L177
   - `TextSystem` (`src/text/layout.rs:312`): `measure` L319, `layout_text` L471
-  - `TextSystem` (`src/text/mod.rs:75`): `new` L104, `deterministic` L134, `with_font_data` L150
+  - `TextSystem` (`src/text/mod.rs:76`): `new` L105, `deterministic` L135, `with_font_data` L151
   - `TextSystem` (`src/text/report.rs:82`): `stats` L84, `validate` L94
   - `TextStyle` (`src/text/style.rs:46`): `new` L48, `with_max_width` L60, `with_family` L67, `with_weight` L74, `with_style` L81, `wrapped` L89, `family` L96
   - `FontWeight` (`src/text/style.rs:119`): `new` L145, `value` L156
@@ -954,12 +956,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Hasher for FxHasher` (`src/text/cache.rs:70`): `write`, `write_u8`, `write_u32`, `write_u64`, `write_usize`, `finish`
   - `Hasher for PassThrough` (`src/text/cache.rs:111`): `write`, `write_u64`, `finish`
   - `Default for ScanResistantCache` (`src/text/cache.rs:652`): `default`
+  - `ColorPainter for Recorder` (`src/text/colr.rs:347`): `push_transform`, `pop_transform`, `push_clip_glyph`, `push_clip_box`, `pop_clip`, `fill`, `push_layer`, `pop_layer`
+  - `OutlinePen for PathPen` (`src/text/colr.rs:449`): `move_to`, `line_to`, `quad_to`, `curve_to`, `close`
   - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
   - `fmt::Display for TextLayoutError` (`src/text/layout.rs:113`): `fmt`
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 129
+- Test đơn vị trong module (`#[test]`): 142
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 15 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)

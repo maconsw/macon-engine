@@ -558,6 +558,7 @@ mod color_glyphs {
     fn every_colour_source_is_premultiplied() {
         for (font, text) in [
             (COLR_V0, BOX),
+            (COLR_V1, BOX),
             (SBIX, BOX),
             (EMOJI, "😀"),
             (EMOJI, "\u{1F1FB}\u{1F1F3}"),
@@ -640,17 +641,16 @@ mod color_glyphs {
         }
     }
 
-    /// COLR v1 và SVG: swash chỉ trả hình đơn sắc của glyph nền (ở đây là hình vuông đặc 29x29).
-    /// Phải được nhận ra là "không hỗ trợ" để đếm, KHÔNG vẽ hình sai im lặng.
+    /// SVG: swash chỉ trả hình đơn sắc của glyph nền (ở đây là hình vuông đặc 29x29). Phải được nhận ra
+    /// là "không hỗ trợ" để đếm, KHÔNG vẽ hình sai im lặng.
     #[test]
-    fn colr_v1_and_svg_glyphs_are_unsupported_not_a_silent_mono_box() {
-        assert!(matches!(raster(COLR_V1, BOX), Raster::Unsupported));
+    fn an_svg_glyph_is_unsupported_not_a_silent_mono_box() {
         assert!(matches!(raster(SVG, BOX), Raster::Unsupported));
     }
 
     /// Bảng COLR phiên bản 1 mà glyph có cả bản ghi v0 (cấu trúc của Segoe UI Emoji trên Windows 11):
     /// vẽ bằng lớp v0 (đỏ, xanh dương), không dùng paint v1 (xanh lá). Glyph chỉ có v1 trong cùng font
-    /// vẫn là "không hỗ trợ".
+    /// được vẽ bằng paint v1.
     #[test]
     fn a_colr_v1_table_with_v0_records_is_drawn_from_the_v0_layers() {
         let Raster::Color(bitmap) = raster(HYBRID, BOX) else {
@@ -660,7 +660,10 @@ mod color_glyphs {
         assert!(px.iter().any(|p| p[0] > 200 && p[3] > 200), "lớp đỏ");
         assert!(px.iter().any(|p| p[2] > 200 && p[3] > 200), "lớp xanh");
         assert!(px.iter().all(|p| p[1] == 0), "không dùng paint v1");
-        assert!(matches!(raster(HYBRID, "\u{E001}"), Raster::Unsupported));
+        let Raster::Color(only_v1) = raster(HYBRID, "\u{E001}") else {
+            panic!("glyph chỉ có paint v1 phải ra ảnh màu");
+        };
+        assert!(pixels(&only_v1).contains(&[0, 255, 0, 255]), "paint v1");
     }
 
     /// Không font nào có emoji: luôn đếm là thiếu, và vẽ glyph `.notdef` của font: ô vuông ở font Hebrew

@@ -12,6 +12,7 @@ use crate::memory::{CacheError, MemoryLedger};
 mod cache;
 mod caret;
 mod color;
+mod colr;
 mod fallback;
 mod font;
 mod footprint;
@@ -36,9 +37,9 @@ pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextStyle};
 
 /// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
 ///
-/// Glyph màu bitmap (CBDT, sbix) và COLR v0 được vẽ bằng atlas RGBA. Giới hạn: COLR v1 và SVG không
-/// vẽ được: chúng không được vẽ và được đếm trong `Diagnostics::glyphs_unsupported`. Chữ thường và
-/// emoji đơn sắc vẽ bình thường.
+/// Glyph màu bitmap (CBDT, sbix) và COLR (v0, v1) được vẽ bằng atlas RGBA. Giới hạn: glyph SVG không vẽ
+/// được: chúng không được vẽ và được đếm trong `Diagnostics::glyphs_unsupported`. Chữ thường và emoji
+/// đơn sắc vẽ bình thường.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
@@ -209,6 +210,8 @@ mod bench_draw;
 mod bench_first_use;
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod colr_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười,
-//! tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
+//! tính vào ngân sách) cho glyph màu (emoji bitmap, COLR).
 
 use std::collections::HashMap;
 
@@ -508,7 +508,7 @@ impl TextRenderer {
                 return None;
             }
             Raster::Unsupported => {
-                // Glyph màu định dạng không hỗ trợ (COLR v1, SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
+                // Glyph màu không vẽ được (vd. SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
                 if self.unsupported.len() < MAX_CACHE_ENTRIES {
                     self.unsupported.insert(key);
                 }

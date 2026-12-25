@@ -3090,7 +3090,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).",
+          "doc": "Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR).",
           "doc_items": [],
           "path": "src/gpu/text_render.rs"
         },
@@ -13456,7 +13456,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 42,
+          "line": 43,
           "name": "TextSystem",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13464,7 +13464,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 24,
+          "line": 25,
           "name": "Affinity",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13472,7 +13472,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 24,
+          "line": 25,
           "name": "CaretPosition",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13480,7 +13480,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "DEFAULT_MAX_FONT_BYTES",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13488,7 +13488,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontConfig",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13496,7 +13496,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontFamily",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13504,7 +13504,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontId",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13512,7 +13512,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontMode",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13520,7 +13520,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "FontStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13528,7 +13528,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "FontWeight",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13536,7 +13536,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 34,
+          "line": 35,
           "name": "GlyphReport",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13544,7 +13544,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "MAX_FONTS",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13552,7 +13552,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "MAX_FONT_DP",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13560,7 +13560,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "Span",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13568,7 +13568,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "TextLayout",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13576,7 +13576,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "TextLayoutError",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13584,7 +13584,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 34,
+          "line": 35,
           "name": "TextStats",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13592,7 +13592,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "TextStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -13653,9 +13653,23 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Nhận biết glyph màu mà backend (swash) KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph có thuộc COLR v1 / SVG không, và đếm chúng là \"không hỗ trợ\" thay vì vẽ sai.",
+          "doc": "Nhận biết glyph màu mà swash KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph thuộc loại nào: COLR v1 vẽ bằng `colr.rs`, SVG đếm là \"không hỗ trợ\" thay vì vẽ sai.",
           "doc_items": [],
           "path": "src/text/color.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Vẽ glyph COLR v1 (cây paint: gradient, biến đổi, trộn lớp) thành ảnh RGBA8 đã nhân alpha, trên CPU. Swash chỉ vẽ COLR v0. Ở đây `skrifa` (cosmic-text re-export) đi cây paint, `zeno` (swash re-export) tô mặt nạ của từng hình.",
+          "doc_items": [],
+          "path": "src/text/colr.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test glyph COLR v1 không có bản ghi v0 (cấu trúc của bản COLRv1 của Noto Color Emoji), vẽ bằng `colr.rs`. Font thử: `tests/fonts/synth_color_fonts.py`, mỗi ký tự một tính năng của cây paint.",
+          "doc_items": [],
+          "path": "src/text/colr_tests.rs"
         },
         {
           "class": "production",
@@ -13702,7 +13716,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Glyph đã dàn và rasterize glyph (swash).",
+          "doc": "Glyph đã dàn và rasterize glyph (swash; COLR v1 ở `colr.rs`).",
           "doc_items": [],
           "path": "src/text/raster.rs"
         },
@@ -13950,23 +13964,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 75,
+          "line": 76,
           "methods": [
             {
               "class": "production",
-              "line": 104,
+              "line": 105,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 134,
+              "line": 135,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 150,
+              "line": 151,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -14164,6 +14178,104 @@
         {
           "class": "production",
           "impl": "trait",
+          "line": 347,
+          "methods": [
+            {
+              "class": "production",
+              "line": 348,
+              "name": "push_transform",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 352,
+              "name": "pop_transform",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 356,
+              "name": "push_clip_glyph",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 366,
+              "name": "push_clip_box",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 376,
+              "name": "pop_clip",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 381,
+              "name": "fill",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 393,
+              "name": "push_layer",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 399,
+              "name": "pop_layer",
+              "vis": ""
+            }
+          ],
+          "path": "src/text/colr.rs",
+          "trait": "ColorPainter",
+          "type": "Recorder"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 449,
+          "methods": [
+            {
+              "class": "production",
+              "line": 450,
+              "name": "move_to",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 455,
+              "name": "line_to",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 460,
+              "name": "quad_to",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 466,
+              "name": "curve_to",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 473,
+              "name": "close",
+              "vis": ""
+            }
+          ],
+          "path": "src/text/colr.rs",
+          "trait": "OutlinePen",
+          "type": "PathPen"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
           "line": 22,
           "methods": [
             {
@@ -14346,7 +14458,7 @@
             "tests": 4
           }
         ],
-        "unit": 129
+        "unit": 142
       },
       "used_by": [
         "display_list",
@@ -15263,7 +15375,7 @@
       ]
     }
   ],
-  "src_tests": 2066,
+  "src_tests": 2079,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
