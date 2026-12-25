@@ -20,12 +20,23 @@ emoji của Windows không rơi vào trường hợp để trống. Không cần
 (`cosmic_text::skrifa`), và swash re-export `zeno`. Không đổi `Cargo.toml` hay `Cargo.lock`. `skrifa` đi cây paint, `zeno` tô mặt nạ, engine tự viết
 phần gradient (thẳng, tròn, quét), biến đổi, vùng cắt và 28 chế độ trộn. Đường vẽ của glyph khác không đổi; glyph có cả v0 và v1 vẫn dùng v0.
 
-Giới hạn:
-- Chỉ kiểm bằng font tổng hợp. Chưa chạy với bản COLRv1 thật của Noto Color Emoji.
+Giới hạn (đề nghị ADR: `changes/ADR-COLR-V1.md`):
+- Chỉ kiểm bằng font tổng hợp. Chưa thử bản COLRv1 thật của Noto Color Emoji ở 160–200 px: ngày 2026-12-25, home1 không có font emoji nào trong
+  `/usr/share/fonts`, còn laptop chỉ có `NotoColorEmoji.ttf` bản CBDT (không có bảng `COLR`). Không cài và không tải thêm.
 - "Màu chữ" trong bảng màu là xám cố định, vì atlas màu không nhuộm theo màu chữ (COLR v0 cũng vậy).
-- Glyph lớn hơn 1024 pixel, hỏng, không có biên, hoặc vượt trần công việc: để trống và đếm.
-- Trần công việc chặn bộ nhớ và phần tô, không chặn được thời gian `skrifa` đi một cây paint cố tình lặp theo cấp số nhân: API không cho dừng
-  giữa chừng. Chỉ đáng ngại khi ứng dụng nạp font không tin cậy.
+- Glyph lớn hơn 1024 pixel, hỏng, không có biên, hoặc vượt trần: để trống và đếm.
+- Font độc: `skrifa` 0.40 không dừng giữa chừng được, nên `text/colr/walk.rs` đi thử cây trước và từ chối ở 16384 bước (mỗi mốc màu một bước, cây con
+  `skrifa` đi hai lần thì tính hai lần). Test: `an_exploding_tree_is_refused_within_the_step_limit`,
+  `the_trial_walk_makes_the_same_calls_as_skrifa`.
+- Công tô tính theo diện tích vùng cắt của từng lệnh, không theo cả khung, nên lá cờ nhiều hình nhỏ vẽ được
+  (`thousands_of_small_shapes_are_drawn_at_200_px`).
+
+**Không sửa ở đây: atlas màu đầy.** Atlas màu là 1024×1024. Khi các glyph màu của một khung không vừa (khoảng 25 emoji cỡ 200 px), đầu khung sau cả
+atlas chữ lẫn atlas màu bị xoá, mọi glyph được rasterize lại, rồi atlas lại đầy: vòng này lặp ở mọi khung, và vài emoji vẫn thiếu. Với COLR v1 thì đắt
+nhất, vì vẽ bằng CPU. Hướng sửa: cache ảnh glyph màu ở CPU có trần byte, hoặc atlas màu lớn dần. Lỗi có từ trước, với mọi loại emoji màu.
+
+Trường hợp khác, đã sửa: atlas màu không vừa ngân sách GPU. Trước đây mỗi khung rasterize lại glyph rồi mới bị từ chối; nay khoá được nhớ và ngân
+sách được hỏi trước. Lần đầu gặp một glyph vẫn phải rasterize một lần, vì chỉ khi đó mới biết nó có màu (`offscreen::glyph_budget_tests`).
 
 **SVG:** không làm. Cần thêm một bộ vẽ SVG cho một định dạng ít dùng.
 
@@ -89,14 +100,15 @@ và sửa các chỗ gọi trong repo này (test, bench, ví dụ `clipboard_pro
 - `TextAlign` làm trước, `TextDirection` sau, khi cosmic-text nhận mức đoạn. Cả hai trái mục "Phi mục tiêu" của ADR 0016, nên cần PR ADR
   riêng do chủ dự án duyệt trước khi viết mã.
 - COLR v1: để sau, khi hỗ trợ Linux; đổi đường rasterize nên cũng cần ADR. SVG: không làm.
-  **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). Chưa có ADR; chủ dự án quyết có cần không khi
-  duyệt PR.
+  **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). Bản đề nghị ADR chờ chủ dự án quyết:
+  `changes/ADR-COLR-V1.md`.
 
 ## Trạng thái (2026-12-25): issue chưa đóng được
 
 | Phần | Còn lại |
 |---|---|
 | Hướng đoạn | `TextAlign`, `TextDirection`: PR ADR #407 chờ chủ dự án |
-| COLR v1 | Xong phần mã; còn thử với font Noto COLRv1 thật trên Linux |
+| COLR v1 | Xong phần mã; còn thử với font Noto COLRv1 thật, và chủ dự án quyết ADR |
+| Atlas màu đầy, vẽ lại mỗi khung | Chưa sửa (mục 1) |
 | Chi phí lần đầu | Bench có sẵn, chưa chạy; chờ máy rảnh (#290) |
 | `#[deprecated]` | Chờ macon-ui đổi `tabs.rs:983` (mục 4) |
