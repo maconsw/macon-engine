@@ -142,7 +142,9 @@ impl BatchPlan {
             BatchKind::Shadow => &mut self.shadows,
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
-            BatchKind::Viewport | BatchKind::MaskedLayer => &mut self.viewports,
+            BatchKind::Viewport | BatchKind::MaskedLayer => {
+                return self.push_composite(kind, count, clip);
+            }
             BatchKind::Path => &mut self.path_indices,
             BatchKind::Image { .. } => &mut self.images,
         };
@@ -150,10 +152,7 @@ impl BatchPlan {
         *total += count;
         match self.batches.last_mut() {
             Some(last)
-                if last.kind == kind
-                    && last.scissor == clip.scissor
-                    && last.clip == clip.set
-                    && !matches!(kind, BatchKind::Viewport | BatchKind::MaskedLayer) =>
+                if last.kind == kind && last.scissor == clip.scissor && last.clip == clip.set =>
             {
                 last.count += count;
             }
@@ -165,6 +164,20 @@ impl BatchPlan {
                 clip: clip.set,
             }),
         }
+    }
+
+    /// Lượt ghép target của viewport hay lớp: luôn là lượt mới, vì mỗi lượt đọc một texture riêng. Tách khỏi
+    /// [`BatchPlan::push`] để đường của mọi hình không phải hỏi loại lượt khi gộp.
+    fn push_composite(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
+        let first = self.viewports;
+        self.viewports += count;
+        self.batches.push(Batch {
+            kind,
+            first,
+            count,
+            scissor: clip.scissor,
+            clip: clip.set,
+        });
     }
 }
 
