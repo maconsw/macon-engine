@@ -226,6 +226,48 @@ fn ideal_line(src: &[f64], sigma_px: f64) -> Vec<f64> {
     conv_line(src, &kernel(sigma_px, IDEAL_CUT_SIGMAS))
 }
 
+/// Phần lẻ `m'` để dịch bóng `0 ≤ σ < 0,25` px theo WP-BLUR 11.8 (#325), thay phần lẻ `r ∈ [0, 1)` của offset. σ = 0
+/// cho đúng `r`; σ tiến tới 0,25 cho trọng số texel xa của nhân lệch pha ở 0,25 px. Trộn trong thang mũ 1/2,4 để mã
+/// sRGB đổi đều theo σ; `r > 0,5` lấy đối xứng. Chưa nối vào mô hình hay bộ vẽ (việc của `bl6`).
+fn shadow_fraction(sigma: f64, r: f64) -> f64 {
+    assert!((0.0..SIGMA_IDENTITY_PX).contains(&sigma), "σ {sigma}");
+    assert!((0.0..1.0).contains(&r), "phần lẻ {r}");
+    let m = r.min(1.0 - r);
+    if m == 0.0 {
+        return 0.0;
+    }
+    let t = sigma / SIGMA_IDENTITY_PX;
+    // Tỉ số hai trọng số ở σ = 0,25: exp((1 − 2m)/(2 · 0,25²)) = exp(8(1 − 2m)).
+    let q = 1.0 / (1.0 + (8.0 * (1.0 - 2.0 * m)).exp());
+    let v = ((1.0 - t) * m.powf(1.0 / 2.4) + t * q.powf(1.0 / 2.4)).powf(2.4);
+    if r <= 0.5 { v } else { 1.0 - v }
+}
+
+/// Nhân một trục của bóng `d = 1` có phần lẻ offset `r ∈ [0, 1)` (WP-BLUR 11.8): chỉ số `j + K`, `j ∈ −K..=K + 1`,
+/// tổng 1. Dưới 0,25 px là hai texel với [`shadow_fraction`] (`K = 0`); từ 0,25 px là Gaussian rời rạc lấy mẫu tại
+/// `j − r`, cắt `K = ⌈4σ⌉`.
+fn shadow_kernel(sigma: f64, r: f64) -> Vec<f64> {
+    if sigma < SIGMA_IDENTITY_PX {
+        let f = shadow_fraction(sigma, r);
+        return vec![1.0 - f, f];
+    }
+    assert_kernel_sigma(sigma);
+    assert!((0.0..1.0).contains(&r), "phần lẻ {r}");
+    let k = kernel_radius(sigma, CUT_SIGMAS) as i64;
+    let w: Vec<f64> = (-k..=k + 1)
+        .map(|j| {
+            let x = j as f64 - r;
+            if x.abs() <= k as f64 {
+                (-(x * x) / (2.0 * sigma * sigma)).exp()
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let sum: f64 = w.iter().sum();
+    w.into_iter().map(|v| v / sum).collect()
+}
+
 /// Lý tưởng một trục của ảnh bóng dịch `off`: `out(p) = Σ_q g(p − off − q)·src(q) / Σ_q g(p − off − q)`, `q` nguyên
 /// với `|p − off − q| ≤ ⌈6σ⌉`; `off` nguyên cho đúng [`ideal_line`] dịch `off`. Điều kiện trước: σ như
 /// [`assert_kernel_sigma`], `|off| ≤ OFFSET_CLAMP_PX` (nên hai cận của `q` ép kiểu đúng, tầm `2⌈6σ⌉ + 1`).

@@ -1,5 +1,7 @@
 //! Quyết định của `web.rs` về `<canvas>` của trang, tách ra để test được trên native (`web.rs` chỉ biên dịch cho `wasm32`).
 
+use std::collections::VecDeque;
+
 use crate::geometry::Point;
 
 /// Giá trị `touch-action` phải đặt lên canvas, biết giá trị đang khai trong thuộc tính `style` của nó (rỗng: chưa khai).
@@ -20,6 +22,28 @@ pub(super) fn wheel_position(known: Point, at: Option<(f64, f64)>) -> Point {
     match at {
         Some((x, y)) if x.is_finite() && y.is_finite() => Point::new(x as f32, y as f32),
         _ => known,
+    }
+}
+
+/// `WheelEvent.DOM_DELTA_PAGE`.
+const DELTA_PAGE: u32 = 2;
+
+/// Chỗ của các lần `wheel` mà winit chưa chuyển tới. winit xếp hàng sự kiện khi vòng lặp bận hoặc ở `ControlFlow::Poll`, và
+/// chuyển đúng thứ tự; mỗi `WindowEvent::MouseWheel` phải lấy đúng một lượt, kể cả khi engine bỏ sự kiện đó.
+#[derive(Default)]
+pub(super) struct WheelQueue(VecDeque<Option<(f64, f64)>>);
+
+impl WheelQueue {
+    /// Trình duyệt vừa báo một lần cuộn. Cuộn theo trang bị winit bỏ nên không có lượt.
+    pub(super) fn heard(&mut self, delta_mode: u32, at: Option<(f64, f64)>) {
+        if delta_mode != DELTA_PAGE {
+            self.0.push_back(at);
+        }
+    }
+
+    /// Chỗ của lần cuộn mà winit đang chuyển; `None` nếu không đọc được.
+    pub(super) fn next(&mut self) -> Option<(f64, f64)> {
+        self.0.pop_front().flatten()
     }
 }
 
@@ -51,5 +75,29 @@ mod tests {
         assert_eq!(wheel_position(known, None), known);
         assert_eq!(at(f64::NAN, 1.0), known);
         assert_eq!(at(1.0, f64::INFINITY), known);
+    }
+
+    /// Vòng lặp đang bận hay ở `ControlFlow::Poll` thì winit xếp hàng nhiều lần cuộn rồi mới chuyển.
+    #[test]
+    fn queued_wheels_keep_their_own_places() {
+        let mut queue = WheelQueue::default();
+        queue.heard(0, Some((1.0, 2.0)));
+        queue.heard(1, None);
+        queue.heard(0, Some((3.0, 4.0)));
+        assert_eq!(queue.next(), Some((1.0, 2.0)));
+        assert_eq!(queue.next(), None, "lần không đọc được chỗ vẫn chiếm lượt");
+        assert_eq!(queue.next(), Some((3.0, 4.0)));
+        assert_eq!(queue.next(), None);
+    }
+
+    /// winit không chuyển lần cuộn theo trang: giữ chỗ của nó thì mọi lần sau lệch một nhịp.
+    #[test]
+    fn a_wheel_that_winit_drops_takes_no_turn() {
+        let mut queue = WheelQueue::default();
+        queue.heard(2, Some((1.0, 2.0)));
+        assert_eq!(queue.next(), None);
+        queue.heard(2, Some((1.0, 2.0)));
+        queue.heard(0, Some((3.0, 4.0)));
+        assert_eq!(queue.next(), Some((3.0, 4.0)));
     }
 }

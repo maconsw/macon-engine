@@ -174,6 +174,72 @@ fn colr_v1_and_svg_are_counted_not_silently_drawn() {
     }
 }
 
+/// Font đầu tiên của mọi `TextSystem` có cùng id nội bộ, và các glyph trong `cases` cùng số 1, cùng cỡ: chỉ
+/// `TextSystem` phân biệt chúng. Luân phiên các hệ chữ trên một bộ vẽ phải cho đúng ảnh và đúng số đếm như
+/// khi mỗi hệ có bộ vẽ riêng, và sau mỗi lượt cache có đúng `entries` mục (lượt sau không nạp lại glyph).
+fn check_systems_sharing_a_renderer(cases: &[(&str, &[u8], &str)], entries: usize) {
+    let Some(mut shared) = common::renderer(true) else {
+        return;
+    };
+    let mut cases: Vec<_> = cases
+        .iter()
+        .map(|&(name, font, text)| {
+            let list = scene(text, 48.0, Color::BLACK);
+            let mut system = only_font(font);
+            let mut alone = common::renderer(true).expect("bộ vẽ riêng");
+            let img = render(&mut alone, &mut system, &list, 1.0);
+            let unsupported = alone.resource_stats().diagnostics.glyphs_unsupported;
+            (name, system, list, img, unsupported)
+        })
+        .collect();
+    let mut wrong = Vec::new();
+    let mut cached = Vec::new();
+    for round in 0..3 {
+        if round == 2 {
+            // Glyph lớn hơn atlas buộc xoá atlas: phải quên glyph của MỌI hệ, vì chúng chung atlas.
+            let big = scene("😀", 256.0, Color::BLACK);
+            let size = Size::new(400.0, 400.0);
+            let full = shared.render(&big, size, 8.0, WHITE, Some(&mut only_font(EMOJI)));
+            assert!(full.is_err(), "atlas phải đầy");
+            assert_eq!(shared.resource_stats().glyph_cache_entries, 0);
+        }
+        for (name, system, list, expected, unsupported) in &mut cases {
+            let before = shared.resource_stats().diagnostics.glyphs_unsupported;
+            let img = render(&mut shared, system, list, 1.0);
+            let counted = shared.resource_stats().diagnostics.glyphs_unsupported - before;
+            let diff = img.max_channel_diff(expected);
+            if diff != Some(0) || counted != *unsupported {
+                wrong.push(format!(
+                    "{name} lượt {round}: lệch {diff:?}, đếm {counted}/{unsupported}"
+                ));
+            }
+        }
+        cached.push(shared.resource_stats().glyph_cache_entries);
+    }
+    assert!(wrong.is_empty(), "lấy nhầm glyph của hệ khác: {wrong:?}");
+    assert_eq!(cached, [entries; 3]);
+}
+
+#[test]
+fn text_systems_sharing_a_renderer_never_draw_each_others_glyphs() {
+    let _watchdog = common::watchdog!();
+    check_systems_sharing_a_renderer(
+        &[
+            ("Latin", LATIN, "A"),
+            ("COLR v0", COLR_V0, BOX),
+            ("sbix", SBIX, BOX),
+        ],
+        3,
+    );
+}
+
+/// Glyph bị từ chối (COLR v1) của một hệ không làm mất glyph vẽ được của hệ khác, và ngược lại.
+#[test]
+fn a_glyph_refused_in_one_text_system_is_still_drawn_in_another() {
+    let _watchdog = common::watchdog!();
+    check_systems_sharing_a_renderer(&[("COLR v1", COLR_V1, BOX), ("Latin", LATIN, "A")], 1);
+}
+
 /// Chữ thường (Latin) và emoji dự phòng cùng một primitive: chữ vẫn theo màu chữ, emoji theo màu của nó.
 #[test]
 fn latin_text_keeps_its_colour_next_to_a_fallback_emoji() {

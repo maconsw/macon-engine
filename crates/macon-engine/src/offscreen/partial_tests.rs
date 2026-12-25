@@ -804,6 +804,7 @@ fn small_changes_draw_a_small_part_of_the_screen() {
     ) else {
         return;
     };
+    on.r.gpu.draw_cost = Some(Default::default());
     let size = Size::new(1280.0, 800.0);
     let plain = "Mô tả ngắn của mục này";
     let line = "0123456789".repeat(12);
@@ -846,7 +847,7 @@ fn small_changes_draw_a_small_part_of_the_screen() {
         frame(&before);
         frame(&after);
         let stats = on.r.last_frame_stats();
-        let [whole, drawn] = on.r.gpu.draw_cost;
+        let [whole, drawn] = on.r.gpu.draw_cost.expect("đã bật phép đếm");
         let screen = 1280 * 800;
         eprintln!(
             "MEASURED ed3b \"{name}\" {:?}: damage {} px ({:.2} %), lệnh {} -> {}, instance {} -> {}, pixel phủ {} -> {} \
