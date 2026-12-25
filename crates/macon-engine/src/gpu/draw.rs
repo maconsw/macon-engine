@@ -632,7 +632,7 @@ impl SceneBudget for SceneRoom<'_> {
 
 impl Gpu {
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) vào encoder của
-    /// khung, luôn theo đường D (bộ vẽ cửa sổ: không có `R`); người gọi submit (`Gpu::submit_frame`). Trả về
+    /// khung, luôn theo đường D (bộ vẽ cửa sổ khi cờ `R` tắt); người gọi submit (`Gpu::submit_frame`). Trả về
     /// `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
     ///
     /// Phần giữ đã vượt trần từ trước khung (trần giảm, bề mặt to ra) thì ô rảnh của pool nhường ngay, như lần kiểm đích của
@@ -651,7 +651,7 @@ impl Gpu {
     }
 
     /// Như [`Gpu::draw`]; `output` là texture của `target` khi bộ vẽ có `R` (bật
-    /// `OffscreenConfig::with_retained_target`, texture có `COPY_DST`). Khi đó khung đi qua máy trạng
+    /// `OffscreenConfig::with_retained_target`, hoặc cờ nội bộ của cửa sổ, `Gpu::draw_to_surface`). Khi đó khung đi qua máy trạng
     /// thái của `R` (ADR 0017 QĐ-9.1, QĐ-9.2): dựng instance, tính damage, chọn đường, rồi vẽ thẳng lên
     /// `target` (D) hoặc vẽ toàn khung lên `R` và chép `R` sang `output` trong cùng lần submit (F).
     /// `output = None`: luôn D, như trước E-D3.
@@ -1092,8 +1092,8 @@ impl Gpu {
         let mut attachments = attachments;
         let mut decision = decision;
         let mut skipped = culled.to_vec();
-        let copy_dst =
-            output.is_some_and(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_DST));
+        // Đích không nhận bản chép thì pass `Copy` là một blit (`Gpu::output_scene`), nên có `output` là đủ.
+        let copy_dst = output.is_some();
         let surface = TargetDesc {
             size: physical,
             format: self.targets.output(),
@@ -1464,7 +1464,7 @@ impl Gpu {
                 }
                 PassWork::Copy { .. } => {
                     if let Some(output) = output {
-                        self.targets.copy_scene_to(&mut encoder, output);
+                        self.output_scene(&mut encoder, target, output);
                     }
                 }
                 #[cfg(test)]

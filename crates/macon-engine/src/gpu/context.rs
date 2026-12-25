@@ -130,6 +130,8 @@ pub(crate) struct Gpu {
     pub(crate) retained: Retained,
     /// Đường P của `R` (E-D3b): pipeline xoá vùng, tạo lười.
     pub(super) partial: super::partial::ClearState,
+    /// Blit `R` lên đích không nhận bản chép.
+    pub(super) scene_output: super::scene_output::SceneOutput,
     /// Damage của lần vẽ gần nhất có ghi damage (mức đo khác `Off`): chỉ test đọc các hình chữ nhật ở
     /// đây (`FrameStats` chỉ có tổng).
     #[cfg(test)]
@@ -273,6 +275,7 @@ impl Gpu {
             damage: DamageTracker::default(),
             retained: Retained::new(output),
             partial: super::partial::ClearState::new(format),
+            scene_output: super::scene_output::SceneOutput::new(format),
             #[cfg(test)]
             last_damage: Damage::default(),
             #[cfg(test)]
@@ -792,6 +795,8 @@ impl Gpu {
     /// `finish_scene` xử lý.
     pub(crate) fn distrust_frame_resources(&mut self) {
         self.release_idle_viewports();
+        self.partial.distrust();
+        self.scene_output.distrust();
         self.text.distrust();
         if let Some(timer) = self.frame_timer.take() {
             self.work.gpu_samples_dropped += timer.in_flight();
