@@ -83,7 +83,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 Không có trong `v0.1.0-beta.1`.
 
 **Tính năng mới**
-- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ trong giới hạn (ADR 0022) thay vì để trống (issue #396). Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
+- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396); glyph hỏng, lớn hơn 1024 pixel hoặc quá phức tạp vẫn để trống và được đếm. Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
 - **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`; tuỳ chọn `QuadGroupPrimitive::with_seamless` (Experimental, mặc định tắt) để hình đục chung cạnh không lộ nền, bề rộng phần nới còn có thể đổi. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Mới thử trên một máy Windows (RTX 5060, Edge và bản desktop); chưa thử Chrome, card tích hợp và điện thoại (`docs/SDK.md` mục 4).
 
 **Sửa lỗi**
