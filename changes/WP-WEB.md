@@ -19,6 +19,9 @@ Trạng thái: **bước w1 đã viết.** Bản build từ `main` đã chạy t
 
 IME (QĐ-11) là E-W3, ngoài WP này.
 
+Gỡ một canvas khỏi trang (E6 của #459) và ví dụ font (E4) có kế hoạch riêng, không đợi w3/w4: `changes/WEB-E6-E4.md`. Lưu ý cho w3: với
+`winit` 0.30.13, thả một `Window` khi vòng lặp còn chạy không gỡ hàm nghe nào của canvas (mục 1.1 của tệp đó).
+
 ## 2. API và việc duyệt
 
 | # | Mục | Trạng thái |
