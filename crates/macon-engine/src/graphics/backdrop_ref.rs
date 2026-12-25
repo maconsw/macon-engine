@@ -97,11 +97,12 @@ impl HalfErrors {
         up: 0.02,
     };
 
-    /// WARP: đo trong CI Windows (`53c3fd77`): cắt về 0, như llvmpipe. Giữ ±1 ulp mỗi phía cho rộng vì mới một bản đo,
-    /// chưa siết theo số đo; phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
+    /// WARP: cắt về 0, như llvmpipe: −0,99708 tới −0,00098 trong CI Windows (driver 10.0.26100.33648), cộng cùng chỗ cho tổng
+    /// `f32`. Mới đo một bản, nhưng siết vẫn an toàn: trần hẹp chỉ làm cổng chặt hơn, và bản WARP ghi khác đi thì
+    /// `half_store_errors_of_the_software_adapter` đỏ ngay trên máy đó. Khi ấy đo lại, đừng nới sẵn.
     pub(crate) const WARP: Self = Self {
         down: 1.02,
-        up: 1.02,
+        up: 0.02,
     };
 
     /// Hai số đo có nằm trong trần này không.
@@ -138,7 +139,7 @@ pub(crate) enum Precision {
 
 impl Precision {
     /// `δ`; thuật toán giải mã chính xác.
-    fn delta(self) -> f64 {
+    pub(crate) fn delta(self) -> f64 {
         match self {
             Self::Exact => 0.0,
             Self::Interval { delta, .. } | Self::Wide { delta, .. } => delta,
@@ -172,7 +173,7 @@ pub(crate) fn load(code: Code, offset: f64) -> Lin {
 }
 
 /// Hai cận của ảnh `region` của gốc khi sai số giải mã là `delta`.
-fn read_bounds(root: &Root, region: &IRect, delta: f64) -> Bounds {
+pub(crate) fn read_bounds(root: &Root, region: &IRect, delta: f64) -> Bounds {
     Bounds {
         lo: read_image(root, region, -delta),
         hi: read_image(root, region, delta),
@@ -261,7 +262,7 @@ fn write(b: Bounds, precision: Precision) -> Bounds {
 }
 
 /// Giá trị trước làm tròn của kênh `c` trong target `*Srgb`.
-fn to_code(v: f64, c: usize) -> f64 {
+pub(crate) fn to_code(v: f64, c: usize) -> f64 {
     255.0
         * if c == 3 {
             v.clamp(0.0, 1.0)
@@ -280,6 +281,65 @@ fn from_code(code: u8, c: usize, offset: f64) -> f64 {
     }
 }
 
+/// Một pass mờ của bảng P-K.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlurPass {
+    /// Trung bình hộp `d × d`.
+    Down,
+    /// Nhân Gaussian theo hàng.
+    H,
+    /// Nhân Gaussian theo cột.
+    V,
+}
+
+impl BlurPass {
+    /// Các pass của bậc `d`, theo thứ tự chạy.
+    pub(crate) fn of(d: u32) -> &'static [Self] {
+        if d > 1 {
+            &[Self::Down, Self::H, Self::V]
+        } else {
+            &[Self::H, Self::V]
+        }
+    }
+
+    /// Đầu ra đã ghi của pass này khi đầu vào nằm trong `input`. Đầu vào đọc lại từ GPU là [`Bounds::exact`].
+    pub(crate) fn run(self, input: &Bounds, sigma: f64, d: u32, precision: Precision) -> Bounds {
+        let weights = blur_ref::kernel(sigma / f64::from(d), blur_ref::CUT_SIGMAS);
+        let one = |p: &Plane| match self {
+            Self::Down => p
+                .rows(|r| shrink(r, d as usize))
+                .cols(|c| shrink(c, d as usize)),
+            Self::H => p.rows(|r| conv(r, &weights)),
+            Self::V => p.cols(|c| conv(c, &weights)),
+        };
+        let all = |img: &Rgba| [0, 1, 2, 3].map(|c| one(&img[c]));
+        write(
+            Bounds {
+                lo: all(&input.lo),
+                hi: all(&input.hi),
+            },
+            precision,
+        )
+    }
+}
+
+/// Phép phóng song tuyến trong lệnh ghép: ảnh mờ `img` của vùng thu ở bậc `d` thành `N₀` trên `shape`. `d = 1`: `u = p` nên là
+/// cắt hộp `Ŝ` ra khỏi `A`.
+pub(crate) fn upsample(img: &Bounds, shape: &IRect, sigma: f64, d: u32) -> Bounds {
+    let a = capture(shape, sigma);
+    let crop = |img: &Rgba| {
+        [0, 1, 2, 3].map(|c| {
+            img[c]
+                .rows(|r| enlarge(r, i64::from(d), shape.x0 - a.x0, shape.x1 - a.x0))
+                .cols(|r| enlarge(r, i64::from(d), shape.y0 - a.y0, shape.y1 - a.y0))
+        })
+    };
+    Bounds {
+        lo: crop(&img.lo),
+        hi: crop(&img.hi),
+    }
+}
+
 /// Nền đã mờ `N₀` trên hộp ghép `shape` ở bậc `d` (bảng P-K): `σ < 0,25` là chính nền; `d = 1` là `H`, `V`; `d > 1` là
 /// `Down`, `H`, `V` rồi song tuyến ngay trong lệnh ghép (không có lần ghi nào sau phép phóng). (b) với
 /// [`Precision::Exact`], (c) với [`Precision::Interval`].
@@ -293,39 +353,12 @@ pub(crate) fn blurred(
     if sigma < blur_ref::SIGMA_IDENTITY_PX {
         return read_bounds(root, shape, precision.delta());
     }
-    let a = capture(shape, sigma);
-    let weights = blur_ref::kernel(sigma / f64::from(d), blur_ref::CUT_SIGMAS);
-    let pass = |b: &Bounds, f: &dyn Fn(&Plane) -> Plane| {
-        let apply = |img: &Rgba| [0, 1, 2, 3].map(|c| f(&img[c]));
-        write(
-            Bounds {
-                lo: apply(&b.lo),
-                hi: apply(&b.hi),
-            },
-            precision,
-        )
-    };
-    let mut img = read_bounds(root, &a, precision.delta());
-    if d > 1 {
-        img = pass(&img, &|p| {
-            p.rows(|r| shrink(r, d as usize))
-                .cols(|c| shrink(c, d as usize))
-        });
+    let area = capture(shape, sigma);
+    let mut img = read_bounds(root, &area, precision.delta());
+    for pass in BlurPass::of(d) {
+        img = pass.run(&img, sigma, d, precision);
     }
-    img = pass(&img, &|p| p.rows(|r| conv(r, &weights)));
-    img = pass(&img, &|p| p.cols(|c| conv(c, &weights)));
-    // `d = 1`: `u = p` nên phép phóng là cắt hộp `Ŝ` ra khỏi `A`.
-    let crop = |img: &Rgba| {
-        [0, 1, 2, 3].map(|c| {
-            img[c]
-                .rows(|r| enlarge(r, i64::from(d), shape.x0 - a.x0, shape.x1 - a.x0))
-                .cols(|r| enlarge(r, i64::from(d), shape.y0 - a.y0, shape.y1 - a.y0))
-        })
-    };
-    Bounds {
-        lo: crop(&img.lo),
-        hi: crop(&img.hi),
-    }
+    upsample(&img, shape, sigma, d)
 }
 
 /// Lý tưởng (a): Gaussian rời rạc cắt `6σ` ở độ phân giải đầy đủ trên mặt phẳng `read_P` vô hạn.

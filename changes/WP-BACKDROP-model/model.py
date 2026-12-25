@@ -1826,9 +1826,9 @@ SRGB_DECODE_MEASURED = (
     -0.0996, -0.0944, -0.089, -0.0834, -0.0776, -0.0716, -0.0654, -0.059, -0.0523, -0.0455, -0.0385, -0.0312, -0.0237, -0.016, -0.0081, -0.0,
 )
 # Sai số một lần ghi `Rgba16Float` (kể cả 0,02 ulp mỗi phía cho tổng `f32` của shader), `(dưới, trên)` theo `2^-10` của giá
-# trị, như `HalfErrors` của `backdrop_ref`. llvmpipe cắt về 0 (đo); WARP đo cũng cắt về 0 nhưng giữ ±1 ulp cho rộng.
+# trị, như `HalfErrors` của `backdrop_ref`. cả hai cắt về 0 (đo).
 HALF_LLVMPIPE = (1.02, 0.02)
-HALF_WARP = (1.02, 1.02)
+HALF_WARP = (1.02, 0.02)
 INTERVAL_LIMIT = 24  # ngưỡng bề rộng của 6.1; không nới
 INTERVAL_DST = (0, 0, 128, 96)
 INTERVAL_MIDDLE = (40, 28, 88, 68)
@@ -2353,12 +2353,12 @@ PINNED = {
         ("f: dải hẹp", 3, 3, 12, 12, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
     ),
     "interval_half_rows": (
-        ("a: bàn cờ", 3, 12, "`s` 1,8", 0, 4, 12, "`s` 1,8", 0),
+        ("a: bàn cờ", 3, 12, "`s` 1,8", 0, 3, 12, "`s` 1,8", 0),
         ("b: gradient tối", 2, 0, "không đổi", 0, 1, 0, "không đổi", 0),
-        ("c: sát mép đích", 24, 12, "`s` 1,8", 0, 24, 12, "`s` 1,8", 0),
-        ("d: nền trong suốt một phần", 2, 0, "không đổi", 0, 3, 12, "`s` 1,8", 0),
-        ("e: gốc lớp có nội dung lệch", 6, 4, "`s` 1,8", 0, 5, 12, "`s` 1,8", 0),
-        ("f: dải hẹp", 3, 4, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
+        ("c: sát mép đích", 24, 12, "`s` 1,8", 0, 14, 12, "`s` 1,8", 0),
+        ("d: nền trong suốt một phần", 2, 0, "không đổi", 0, 2, 4, "không đổi", 0),
+        ("e: gốc lớp có nội dung lệch", 6, 4, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
+        ("f: dải hẹp", 3, 4, "`s` 1,8", 0, 2, 4, "không đổi", 0),
     ),
     "sbd4_1080_k0_total_8bit": 10094080, "sbd4_1080_mib_8bit": 9.63,
     "sbd4_1080_k0_total": 11893760, "sbd4_1080_k1_total": 9194240, "sbd4_1080_k2_total": 9194240,
@@ -3408,7 +3408,8 @@ MODEL_MUTANTS = [
      {"WARP_DECODE_DELTA": SRGB_DECODE_DELTA, "WARP_EPS_Q": INTERVAL_EPS_Q}),
     ("khoảng", "tham số trước khi đo cho WARP", {"WARP_DECODE_DELTA": 0.0, "WARP_EPS_Q": INTERVAL_EPS_Q_REF}),
     ("khoảng", "bảng giải mã từng mã bằng 0", {"SRGB_DECODE_MEASURED": (0.0,) * 256}),
-    ("khoảng", "f16 trên llvmpipe ghi lệch ±1 ulp hai phía (cảnh (c) vượt 24)", {"HALF_LLVMPIPE": HALF_WARP}),
+    ("khoảng", "f16 trên llvmpipe ghi lệch ±1 ulp hai phía (cảnh (c) vượt 24)", {"HALF_LLVMPIPE": (1.02, 1.02)}),
+    ("khoảng", "f16 trên WARP ghi lệch ±1 ulp hai phía (trần trước khi siết)", {"HALF_WARP": (1.02, 1.02)}),
     ("tổng", "target mờ 4 B mỗi texel (cách vẽ 8 bit đã bỏ)", {"BLUR_BPP": 4}),
     ("offset", "trường không căn theo align", {"_field_offset": lambda off, al: off}),
     ("offset", "BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ)",
