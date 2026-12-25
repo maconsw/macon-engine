@@ -26,6 +26,9 @@ cargo run -p macon-engine --release --locked --example quad_bench -- --software 
   `camera_moves_upload_the_same_bytes_for_any_group_size` kiểm phần này.
 - Cột "Pass vẽ" đo trên `df574ab2`, trước khi `quads.wgsl` đổi sang tính diện tích chính xác (ADR 0023 QĐ-4) và nới hình rộng hơn.
   Hai cột còn lại không phụ thuộc shader.
+- So shader cũ và mới trên home1 (llvmpipe, `--frames 8`, xen kẽ cũ/mới hai lượt, cổng KHÔNG độc quyền nên nhiễu), pass vẽ, ms:
+  nhóm 100.000: cũ 145 và 189, mới 226 và 197; nhóm xoay 100.000: cũ 182 và 131, mới 219 và 232. Shader mới chậm hơn khoảng 25–45 % ở
+  mức này trên card phần mềm; trên card thật chưa đo.
 - Thời gian pass vẽ là do CPU giả làm card, hai cách vẽ ngang nhau trong nhiễu của máy. Nó **không** cho biết tốc độ trên card thật.
 
 ## 2. Đo trên RTX (chưa chạy)
