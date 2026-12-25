@@ -4425,7 +4425,7 @@ trình mỗi cây, µs. "Biên độ" là lớn nhất trừ nhỏ nhất giữa
 
 ## Nhật ký eng-n1-s0 (2026-12-25, issue #241)
 
-**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `fee012ea` (đã gộp `origin/main` `327f16f8`). Mục này không có số đo thời gian mới.
+(Cây đo đã đổi: xem nhật ký eng-379-main bên dưới.) **Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `fee012ea` (đã gộp `origin/main` `327f16f8`). Mục này không có số đo thời gian mới.
 
 ### Kết quả N-1 đã đăng ký (`370f43b2` so `4d8ff350`): KHÔNG ĐẠT
 
@@ -4521,3 +4521,69 @@ bash "$RC" "$TREES/<cây>" b4r2-measure-n1-exe "python3 kit/run.py n1-exe"
 
 N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng đường hình trong lớp đã đổi (`place_written_rect`) và N-2 **chưa đo lại**:
 `python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r-n2" fee012ea`, rồi `python3 kit/run.py n2`. Main đi tiếp thì đếm lại trước khi đo.
+
+## Nhật ký eng-379-main (2026-12-25, PR #379)
+
+**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `ddaf44dc`. Mục này chỉ đếm lệnh, không có số đo thời gian.
+
+### Gộp `origin/main` `e387be5a` (`3aa0644f`)
+
+- `gpu/draw.rs`: `BatchPlan::push_rect(instance[2], instance[3], clip)` của main (#434, #439) nằm trong `add_rect_shape_then`, nên mọi
+  đường ghi hình màu đặc (`add_rect_leaf`, `add_layer_rect`, hình có bóng) đều nhận ra hình mỏng. `place_written_rect` chỉ dời gốc và nhân
+  alpha, không đổi cỡ, nên loại lượt vẫn đúng. Gradient lùi về `fill` giữ `push_rect` của main.
+- `341812dc`: test `layer_thin_rects_cover_half_a_pixel` (lớp có target và lớp làm phẳng, có bóng hay không). Đẩy cố định
+  `BatchKind::Rect` thì test trượt: alpha 96 thay 64.
+- `docs/RELEASE_NOTES.md` bằng `origin/main`; CODEMAP sinh lại.
+
+### Giảm lệnh mỗi hình (`ddaf44dc`)
+
+- `write_floats` xét dung lượng `Vec` cho từng số trong 16 số, 12 lệnh mỗi số. `write_quad` thêm cả 64 byte một lần.
+- Cần nó: với bản gộp #434 chỉ sửa `push`, `encode` của bản test vẫn hơn main cũ 2,8 % ở `s0` (559.271 so với 543.883 lệnh).
+- **Đánh đổi:** `write_quad` đọc lại instance bằng bốn lần đọc 16 byte ngay sau các lần ghi 4 byte, nên có thêm bốn lần đọc bị chặn
+  mỗi hình (loại lỗi của nhật ký eng-n1-s0). Giá trị đọc chỉ để ghi đi, không phép tính nào chờ nó. Mô hình vẫn cho tổng chu kỳ giảm,
+  nhưng đó là suy luận; phép đo N-1 mới kết luận.
+
+### Số lệnh
+
+Cách đếm của eng-n1-s0, lần gọi thứ 26. Khác lần trước: bỏ lệnh trong `[vdso]` (đọc đồng hồ), vì khi chạy từng lệnh phần này lặp lại
+ngẫu nhiên, có lượt thêm 56 nghìn lệnh. `render` là `OffscreenRenderer::render` trên luồng gọi, trung bình hai lượt; không gồm luồng của
+adapter phần mềm.
+
+| nhị phân, cảnh | main cũ `4d8ff350` | main mới `e387be5a` | cuối `ddaf44dc` | so main cũ | so main mới |
+|---|---:|---:|---:|---:|---:|
+| `encode` test `s0` | 544.759 | 578.764 | 483.759 | −11,2 % | −16,4 % |
+| `encode` test `direct` | 779.837 | 831.626 | 680.971 | −12,7 % | −18,1 % |
+| `encode` exe `s0` | 544.515 | 547.649 | 460.020 | −15,5 % | −16,0 % |
+| `encode` exe `direct` | 748.218 | 752.460 | 624.738 | −16,5 % | −17,0 % |
+| `render` test `s0` | 1.037.744 | 1.071.811 | 977.866 | −5,8 % | −8,8 % |
+| `render` test `direct` | 1.997.978 | 2.048.750 | 1.896.444 | −5,1 % | −7,4 % |
+| `render` exe `s0` | 1.035.109 | 1.038.643 | 951.217 | −8,1 % | −8,4 % |
+| `render` exe `direct` | 1.955.764 | 1.960.227 | 1.831.789 | −6,3 % | −6,6 % |
+
+| chu kỳ mô hình của `encode` (phần do đọc bị chặn) | main cũ | main mới | cuối |
+|---|---:|---:|---:|
+| test `s0` | 149.561 (135) | 157.996 (128) | 136.314 (2.923) |
+| test `direct` | 210.788 (1.603) | 223.988 (1.556) | 189.491 (8.291) |
+| exe `s0` | 149.727 (132) | 150.823 (119) | 130.476 (2.922) |
+| exe `direct` | 202.492 (1.639) | 203.440 (1.671) | 173.327 (8.071) |
+
+- Số của bản test có thể đổi vài phần trăm theo lần dựng dù cùng mã: main `95481b9b` ở `direct` ra 851.943 tới 878.654.
+
+### Kiểm trên `ddaf44dc` (home1)
+
+- `cargo fmt --check`, clippy, `cargo doc`, ranh giới, CODEMAP, tài liệu người dùng, test Python của `tools`: đạt.
+- `MACON_REQUIRE_GPU=1 cargo test --workspace` (bỏ `offscreen_` và một test OOM): 2.596 đạt, 0 trượt.
+- A/B I-L1 (Phụ lục B, bản vá v3, thêm bước dựng hai cây song song; A = `e387be5a`): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng
+  `9a148d92…5b2906` ở cả hai.
+- **Chưa rõ:** trước đó hai trong bốn lượt `--lib`, trên các cây tạm cùng nội dung gộp #434, chết với `SIGABRT` khi home1 tải nặng. Bộ lọc
+  log bỏ mất tên test. Khả dĩ là watchdog của test (chờ khoá GPU quá 300 s), chưa chứng minh; chưa thử `main` trong cùng điều kiện.
+
+### Lệnh đo cho PM
+
+Quy tắc đã đăng ký giữ nguyên (16 trên 16, trần +2 %); chỉ thay commit của nhánh và của main hiện tại:
+
+```sh
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r3-n1old" ddaf44dc 4d8ff350
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r3-n1" ddaf44dc e387be5a
+python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r3-n2" ddaf44dc
+```
