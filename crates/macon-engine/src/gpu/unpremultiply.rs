@@ -179,9 +179,9 @@ impl PostMultipliedOutput {
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
     /// có ô rảnh của khung trước: thả từng bậc rồi kiểm lại (attachment nhiều mẫu, rồi texture viewport,
-    /// `TargetPool::release_next_idle`), vì từ chối ở đây là bỏ cả khung. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
-    /// (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa về (issue #281). `None` nếu
-    /// vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
+    /// `TargetPool::release_next_idle`; sau cùng là `R`), vì từ chối ở đây là bỏ cả khung. Vẫn không vừa thì hẹn trả
+    /// byte của texture đã huỷ (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa
+    /// về (issue #281). `None` nếu vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
         if let Some((texture, view)) = &self.staging
             && (texture.width(), texture.height()) == size
