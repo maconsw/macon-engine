@@ -195,7 +195,11 @@ impl PostMultipliedOutput {
                 .gpu_over_budget(gpu.gpu_bytes_held().saturating_add(bytes))
         };
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
-        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
+        // `R` nhường chỗ sau chúng (ADR 0015 QĐ-4): nó là tối ưu, không được làm khung bị từ chối.
+        if over(gpu)
+            && (gpu.release_idle_attachments() == 0 || over(gpu))
+            && (!gpu.yield_scene() || over(gpu))
+        {
             gpu.textures.submit_release(&gpu.core.queue);
             #[cfg(test)]
             gpu.meshes.submit_release(&gpu.core.queue);
@@ -208,6 +212,11 @@ impl PostMultipliedOutput {
             self.peak_bytes = self.peak_bytes.max(self.held_bytes().saturating_add(bytes));
             self.created += 1;
         }
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if gpu.retained.enabled() {
+            usage |= wgpu::TextureUsages::COPY_DST;
+        }
         let texture = gpu.core.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("post-multiplied staging"),
             size: wgpu::Extent3d {
@@ -219,7 +228,7 @@ impl PostMultipliedOutput {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -265,7 +274,9 @@ impl PostMultipliedOutput {
         physical: (u32, u32),
     ) -> Option<bool> {
         let staging = self.staging(gpu, size)?;
-        let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
+        let (texture, _) = self.staging.as_ref()?;
+        let overflowed =
+            gpu.draw_to_surface(&staging, texture, color, list, text_system, scale, physical);
         // Pass cuối của cảnh: nhóm `Scene` (WP-RT1 3.7).
         let timed = gpu.next_timed_pass(super::plan::PassGroup::Scene);
         // Cùng encoder với các pass của khung (WP-RT1 3.6): người gọi submit một lần (`Gpu::submit_frame`).

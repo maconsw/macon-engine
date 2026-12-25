@@ -1,0 +1,789 @@
+//! Đường cửa sổ có `R` (E-D4 bước 1, `gpu/scene_output.rs`): mỗi khung phải bằng TỪNG BYTE khung của bộ vẽ cờ tắt.
+//!
+//! Không có cửa sổ: mỗi khung vẽ lên một texture đại diện cho texture của bề mặt, qua đúng các hàm mà `Renderer::render` gọi,
+//! theo đúng thứ tự (`begin_attempt`, `begin_window_scene`, `acquire_within_budget`, `draw_to_surface` hoặc
+//! `PostMultipliedOutput::draw`, `submit_frame`, `settle_frame`, `end_attempt`). Ba kiểu bề mặt: nhận bản chép, không nhận
+//! (blit, như canvas WebGPU), và `PostMultiplied`. Cảnh ngẫu nhiên là cảnh của oracle offscreen (`Script`).
+//!
+//! Cửa sổ thật có cờ bật: `platform::window_loss_tests`. Phép đo thời gian: [`timing_tests`] (chạy tay).
+
+mod timing_tests;
+
+use super::context::Gpu;
+use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
+use super::partial::{MUTATION as PARTIAL_MUTATION, Mutation as PartialMutation};
+use super::scene_output::{MUTATION, Mutation, surface_usage};
+use super::scope::with_frame_scopes;
+use super::surface::{acquire_within_budget, begin_attempt, settle_frame};
+use super::test_gpu;
+use super::unpremultiply::{PostMultipliedOutput, software_device};
+use crate::display_list::{DisplayList, RectPrimitive};
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::msaa::Msaa;
+use crate::graphics::scene3d::MeshHandle;
+use crate::graphics::scene3d::tests::cube;
+use crate::graphics::texture::TextureHandle;
+use crate::offscreen::partial_tests::{Script, texels};
+use crate::profile::{
+    DirectReason, FrameWork, ProfileLevel, RenderPath, SceneTargetState as SceneState,
+};
+use crate::resource::ResourceBudget;
+use crate::text::TextSystem;
+use crate::time::Instant;
+
+use RenderPath::{Direct, RetainedCopyOnly, RetainedFull, RetainedPartial};
+
+/// Mọi định dạng mà `surface_format` có thể chọn ở các backend của engine: có sRGB, không sRGB, dấu phẩy động, 10 bit.
+const FORMATS: [wgpu::TextureFormat; 6] = [
+    wgpu::TextureFormat::Bgra8UnormSrgb,
+    wgpu::TextureFormat::Rgba8UnormSrgb,
+    wgpu::TextureFormat::Bgra8Unorm,
+    wgpu::TextureFormat::Rgba8Unorm,
+    wgpu::TextureFormat::Rgba16Float,
+    wgpu::TextureFormat::Rgb10a2Unorm,
+];
+
+/// Kiểu bề mặt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Nhận `copy_texture_to_texture`.
+    Copy,
+    /// Chỉ là đích vẽ.
+    Blit,
+    /// Chỉ là đích vẽ, alpha không nhân trước.
+    Post,
+}
+
+const KINDS: [Kind; 3] = [Kind::Copy, Kind::Blit, Kind::Post];
+
+/// Việc xảy ra trong một lần thử khung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Draw,
+    /// Cửa sổ thu nhỏ: cỡ 0.
+    Hidden,
+    /// Bề mặt mất hoặc lỗi thời: không có texture để vẽ.
+    NoSurface,
+    /// Lệnh của khung hỏng, không lệnh nào chạy.
+    Fails,
+}
+
+/// Một khung của cửa sổ.
+#[derive(Clone, Copy)]
+struct Shot<'a> {
+    list: &'a DisplayList,
+    size: (u32, u32),
+    scale: f32,
+    clear: Color,
+}
+
+/// Kết quả một lần thử.
+struct Shown {
+    /// Byte của bề mặt; `None`: không có khung, hoặc khung lỗi.
+    image: Option<Vec<u8>>,
+    work: FrameWork,
+    /// Đích trung gian không vừa ngân sách.
+    refused: bool,
+    /// Lỗi GPU của khung.
+    error: Option<String>,
+    /// Hình bị bỏ vì ngân sách trong khung.
+    dropped: u64,
+    /// Phần giữ vượt trần sau khung (`FrameOutcome::ResourceExhausted`).
+    over: bool,
+}
+
+/// Bộ vẽ của một cửa sổ, không có cửa sổ.
+struct Side {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    gpu: Gpu,
+    post: Option<PostMultipliedOutput>,
+    kind: Kind,
+    format: wgpu::TextureFormat,
+    attempt: u64,
+}
+
+impl Side {
+    fn new(
+        (device, queue): &(wgpu::Device, wgpu::Queue),
+        retained: bool,
+        kind: Kind,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), format).expect("bộ vẽ");
+        gpu.retained.set_enabled(retained).expect("cờ");
+        let post = (kind == Kind::Post)
+            .then(|| PostMultipliedOutput::new(device, format).expect("PostMultiplied"));
+        Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            gpu,
+            post,
+            kind,
+            format,
+            attempt: 0,
+        }
+    }
+
+    fn bytes(&self, (w, h): (u32, u32)) -> u64 {
+        let pixel = self.format.block_copy_size(None).expect("byte mỗi pixel");
+        u64::from(w) * u64::from(h) * u64::from(pixel)
+    }
+
+    /// Texture mà bề mặt đưa ra cho một khung.
+    fn surface(&self, size: (u32, u32)) -> wgpu::Texture {
+        let supported = match self.kind {
+            Kind::Copy => wgpu::TextureUsages::all(),
+            Kind::Blit | Kind::Post => wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+        // Như `Renderer`: cờ tắt thì bề mặt không xin thêm gì.
+        let usage = if self.gpu.retained.enabled() {
+            surface_usage(supported, self.post.is_some())
+        } else {
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+        };
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("surface stand-in"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: usage | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Một lần thử khung, theo thứ tự của `Renderer::render`.
+    fn frame(&mut self, turn: Turn, shot: Shot<'_>, text: Option<&mut TextSystem>) -> Shown {
+        let level = ProfileLevel::Counters;
+        self.frame_at(level, turn, shot, text)
+    }
+
+    fn frame_at(
+        &mut self,
+        level: ProfileLevel,
+        turn: Turn,
+        shot: Shot<'_>,
+        text: Option<&mut TextSystem>,
+    ) -> Shown {
+        self.attempt += 1;
+        let health = self.gpu.textures.health();
+        begin_attempt(&mut self.gpu, &health, self.attempt, level);
+        self.gpu.begin_window_scene();
+        let mut shown = Shown {
+            image: None,
+            work: FrameWork::default(),
+            refused: false,
+            error: None,
+            dropped: 0,
+            over: false,
+        };
+        if turn == Turn::Hidden {
+            shown.work = self.gpu.end_attempt();
+            return shown;
+        }
+        self.gpu.open_texture_attempt();
+        // `Renderer::apply_config`.
+        if let Some(post) = &mut self.post {
+            post.resized(shot.size, &mut self.gpu.acct);
+        }
+        self.gpu.acct.surface_bytes = 3 * self.bytes(shot.size);
+        if turn == Turn::Fails {
+            arm(Stage::Submit, FrameFault::Validation, health);
+        }
+        let over_budget = |gpu: &Gpu| gpu.acct.diagnostics.over_budget;
+        let before = over_budget(&self.gpu);
+        let device = self.device.clone();
+        let (drawn, errors) = with_frame_scopes(&device, || self.draw(turn, shot, text));
+        disarm();
+        let failed = errors.out_of_memory || errors.validation.is_some();
+        settle_frame(&mut self.gpu, self.post.as_mut(), failed);
+        shown.dropped = over_budget(&self.gpu) - before;
+        shown.over = self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held());
+        shown.work = self.gpu.end_attempt();
+        shown.error = errors.validation;
+        match drawn {
+            Ok(Some(target)) if !failed => shown.image = Some(self.read(&target)),
+            Ok(_) => {}
+            Err(()) => shown.refused = true,
+        }
+        shown
+    }
+
+    /// `Renderer::prepare_and_draw`. `Err`: khung bị từ chối; `Ok(None)`: bề mặt không có texture.
+    fn draw(
+        &mut self,
+        turn: Turn,
+        shot: Shot<'_>,
+        text: Option<&mut TextSystem>,
+    ) -> Result<Option<wgpu::Texture>, ()> {
+        let Shot {
+            list,
+            size,
+            scale,
+            clear,
+        } = shot;
+        let target = self.surface(size);
+        acquire_within_budget(&mut self.gpu, self.post.as_mut(), size, || ()).map_err(|_| ())?;
+        if turn == Turn::NoSurface {
+            return Ok(None);
+        }
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let gpu = &mut self.gpu;
+        match &mut self.post {
+            None => {
+                gpu.draw_to_surface(&view, &target, clear, list, text, scale, size);
+            }
+            Some(post) => {
+                post.draw(gpu, &view, size, clear, list, text, scale, size)
+                    .ok_or(())?;
+            }
+        }
+        gpu.submit_frame(&Instant::now);
+        Ok(Some(target))
+    }
+
+    /// Byte của `texture`, chờ GPU xong.
+    fn read(&self, texture: &wgpu::Texture) -> Vec<u8> {
+        let (w, h) = (texture.width(), texture.height());
+        let row = (self.bytes((w, 1)) as usize).next_multiple_of(256);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: row as u64 * u64::from(h),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: Some(h),
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+        let used = self.bytes((w, 1)) as usize;
+        let mapped = buffer.slice(..).get_mapped_range().expect("mapped");
+        mapped
+            .chunks(row)
+            .flat_map(|r| r[..used].to_vec())
+            .collect()
+    }
+}
+
+/// Bộ vẽ cờ bật và bộ vẽ cờ tắt trên cùng device.
+struct Pair {
+    sides: [Side; 2],
+}
+
+impl Pair {
+    fn new(gpu: &(wgpu::Device, wgpu::Queue), kind: Kind, format: wgpu::TextureFormat) -> Self {
+        Self {
+            sides: [true, false].map(|retained| Side::new(gpu, retained, kind, format)),
+        }
+    }
+
+    /// Một lần thử ở cả hai bên; trả việc của bên có `R`. Ảnh khác nhau thì panic.
+    fn turn(&mut self, turn: Turn, shot: Shot<'_>) -> FrameWork {
+        let [on, off] = self.sides.each_mut().map(|s| s.frame(turn, shot, None));
+        assert_eq!(on.error.is_some(), turn == Turn::Fails, "{:?}", on.error);
+        assert!(!on.refused && !off.refused, "khung bị từ chối");
+        assert!(on.image == off.image, "{turn:?}: khác ảnh vẽ thẳng");
+        on.work
+    }
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+/// Một hình trắng nhỏ ở hoành độ `x`.
+fn mark(x: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(rect(x, 4.0, 3.0, 3.0), Color::WHITE));
+    list
+}
+
+fn shot(list: &DisplayList) -> Shot<'_> {
+    Shot {
+        list,
+        size: (64, 48),
+        scale: 1.0,
+        clear: Color::rgb(0.2, 0.3, 0.4),
+    }
+}
+
+/// Số khung theo đường, và theo cách đưa `R` lên đích.
+#[derive(Debug, Default, Clone, Copy)]
+struct Paths {
+    partial: u32,
+    copy_only: u32,
+    full: u32,
+    direct: u32,
+    no_room: u32,
+    refused: u32,
+    failed: u32,
+    skipped: u32,
+    outputs: (u64, u64),
+}
+
+/// Chạy chuỗi `steps` khung của hạt `seed`, xen đổi cỡ, đổi DPI, thu nhỏ, mất bề mặt, khung lỗi và đổi màu nền. `Err`: khung
+/// đầu tiên sai. `tight`: thỉnh thoảng đổi ngân sách chung sang một mức quanh phần đang giữ.
+fn run(
+    gpu: &(wgpu::Device, wgpu::Queue),
+    kind: Kind,
+    seed: u64,
+    steps: usize,
+    tight: bool,
+    paths: &mut Paths,
+) -> Result<(), String> {
+    let format = FORMATS[seed as usize % FORMATS.len()];
+    let msaa = if seed % 5 == 4 { Msaa::Auto } else { Msaa::Off };
+    let mut script = Script::new(seed);
+    let mut sides = Pair::new(gpu, kind, format).sides.map(|mut side| {
+        side.gpu.set_msaa(msaa);
+        let texture = side.gpu.create_texture_blocking(&texels(40));
+        let mesh = side.gpu.create_mesh(&cube(1.0)).expect("mesh");
+        let text = TextSystem::with_font_data(script.font.to_vec()).expect("font");
+        (side, texture.expect("texture"), mesh, text)
+    });
+    let mut scale = [1.0, 1.25, 2.0][(seed % 3) as usize];
+    let mut grow = (0, 0);
+    let mut clear = script.clear;
+    for step in 0..steps {
+        let size = (
+            (260.0 * scale) as u32 + grow.0,
+            (200.0 * scale) as u32 + grow.1,
+        );
+        let mut turn = Turn::Draw;
+        let mut change = "";
+        if step > 0 {
+            match script.rng.below(24) {
+                0 | 1 => turn = Turn::Hidden,
+                2 | 3 => turn = Turn::NoSurface,
+                4 => turn = Turn::Fails,
+                5 => {
+                    grow = [(0, 0), (13, 5), (31, 0)][script.rng.below(3)];
+                    change = "đổi cỡ, ";
+                }
+                6 => {
+                    scale = [1.0, 1.25, 2.0][script.rng.below(3)];
+                    change = "đổi DPI, ";
+                }
+                7 => {
+                    let rng = &mut script.rng;
+                    let mut part = || rng.range(0.0, 1.0);
+                    clear = Color::new(part(), part(), part(), part());
+                    change = "đổi nền, ";
+                }
+                _ => {}
+            }
+        }
+        if tight && step > 0 && script.rng.chance(1, 4) {
+            // Phần giữ của bộ vẽ thẳng, trừ một ít tới thừa cho `R`.
+            let one = sides[1].0.bytes(size);
+            let base = sides[1].0.gpu.gpu_bytes_held();
+            let room = script.rng.below(5 * one as usize / 2) as u64;
+            let budget = ResourceBudget::new(base - one / 8 + room, 1 << 30);
+            for (side, ..) in &mut sides {
+                side.gpu.acct.budget = budget;
+            }
+        }
+        let (name, shade) = script.step(step == 0);
+        if let Some(shade) = shade {
+            for (side, texture, ..) in &mut sides {
+                // Ngân sách chật thì lần cập nhật có thể bị từ chối, ở cả hai bên hay chỉ một bên: khi đó bỏ chuỗi còn lại.
+                let done = side
+                    .gpu
+                    .update_texture_blocking(*texture, (0, 0), &texels(shade));
+                if tight && done.is_err() {
+                    return Ok(());
+                }
+                done.expect("update");
+            }
+        }
+        let [on, off] = sides.each_mut().map(|(side, texture, mesh, text)| {
+            let (texture, mesh): (TextureHandle, MeshHandle) = (*texture, *mesh);
+            let list = script.list(texture, mesh);
+            let shot = Shot {
+                list: &list,
+                size,
+                scale,
+                clear,
+            };
+            side.frame(turn, shot, Some(text))
+        });
+        let at = format!(
+            "{kind:?} {format:?} hạt {seed} khung {step} ({change}{name}, {turn:?}, {size:?}, scale {scale}, {msaa:?}, {:?})",
+            on.work.render_path
+        );
+        if on.refused && !off.refused {
+            return Err(format!("{at}: `R` làm khung bị từ chối"));
+        }
+        if on.over && !off.over {
+            return Err(format!("{at}: `R` làm phần giữ vượt trần"));
+        }
+        if off.refused {
+            paths.refused += 1;
+            continue;
+        }
+        match turn {
+            Turn::Hidden | Turn::NoSurface => {
+                paths.skipped += 1;
+                continue;
+            }
+            Turn::Fails => {
+                paths.failed += 1;
+                if on.error.is_none() || off.error.is_none() {
+                    return Err(format!("{at}: lỗi tiêm không tới khung"));
+                }
+                continue;
+            }
+            Turn::Draw => {}
+        }
+        if let Some(error) = on.error.as_ref().or(off.error.as_ref()) {
+            return Err(format!("{at}: lỗi GPU {error}"));
+        }
+        if on.dropped > off.dropped {
+            return Err(format!("{at}: `R` làm mất hình"));
+        }
+        // Bộ vẽ thẳng bỏ hình vì ngân sách mà bộ vẽ kia giữ được thì hai ảnh không so được.
+        if on.dropped == off.dropped && on.image != off.image {
+            return Err(format!("{at}: khác ảnh vẽ thẳng"));
+        }
+        match on.work.render_path {
+            Some(RetainedPartial) => paths.partial += 1,
+            Some(RetainedCopyOnly) => paths.copy_only += 1,
+            Some(RetainedFull) => paths.full += 1,
+            _ => paths.direct += 1,
+        }
+        paths.no_room += u32::from(on.work.direct_reason == Some(DirectReason::NoBudget));
+    }
+    let (copied, blitted) = sides[0].0.gpu.scene_output.outputs;
+    paths.outputs.0 += copied;
+    paths.outputs.1 += blitted;
+    Ok(())
+}
+
+const SEEDS: u64 = 12;
+const STEPS: usize = 30;
+
+/// Mọi hạt của một kiểu bề mặt.
+fn run_kind(gpu: &(wgpu::Device, wgpu::Queue), kind: Kind, tight: bool) -> Result<Paths, String> {
+    let mut paths = Paths::default();
+    for seed in 0..SEEDS {
+        run(gpu, kind, seed, STEPS, tight, &mut paths)?;
+    }
+    eprintln!("{kind:?}, ngân sách chật {tight}: {paths:?}");
+    Ok(paths)
+}
+
+/// Oracle của một kiểu bề mặt: mọi đường và mọi biến cố đều phải thật sự xảy ra, và `R` lên đích đúng cách của kiểu đó.
+fn check_kind(kind: Kind) {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let paths = run_kind(&gpu, kind, false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        paths.partial > 60 && paths.copy_only > 15 && paths.full > 20 && paths.direct > 5,
+        "{paths:?}"
+    );
+    assert!(paths.failed > 3 && paths.skipped > 20, "{paths:?}");
+    let (copied, blitted) = paths.outputs;
+    if kind == Kind::Blit {
+        assert!(copied == 0 && blitted > 100, "{paths:?}");
+    } else {
+        // `PostMultiplied`: chép vào đích trung gian.
+        assert!(copied > 100 && blitted == 0, "{paths:?}");
+    }
+}
+
+#[test]
+fn frames_copied_to_the_surface_equal_direct_frames() {
+    check_kind(Kind::Copy);
+}
+
+#[test]
+fn frames_blitted_to_the_surface_equal_direct_frames() {
+    check_kind(Kind::Blit);
+}
+
+#[test]
+fn frames_of_a_post_multiplied_surface_equal_direct_frames() {
+    check_kind(Kind::Post);
+}
+
+/// Ngân sách chật: `R` nhường chỗ, không khung nào bị từ chối, mất hình hay vượt trần vì nó.
+#[test]
+fn a_tight_budget_costs_the_scene_and_nothing_else() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for kind in [Kind::Blit, Kind::Post] {
+        let paths = run_kind(&gpu, kind, true).unwrap_or_else(|e| panic!("{e}"));
+        assert!(paths.partial > 10 && paths.no_room > 5, "{paths:?}");
+    }
+}
+
+/// Lần thử không vẽ (thu nhỏ, mất bề mặt) giữ `R`; khung lỗi, đổi cỡ và đổi DPI thì không dùng lại nội dung cũ.
+#[test]
+fn window_events_move_the_scene_as_the_adr_says() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let (a, b) = (mark(4.0), mark(20.0));
+    for kind in KINDS {
+        let mut pair = Pair::new(&gpu, kind, FORMATS[0]);
+        let mut step = |turn, shot: Shot<'_>, path: Option<RenderPath>, state| {
+            let work = pair.turn(turn, shot);
+            assert_eq!(work.render_path, path, "{kind:?} {turn:?}");
+            assert_eq!(work.scene_target, state, "{kind:?} {turn:?} {path:?}");
+        };
+        let valid = SceneState::Valid;
+        step(Turn::Draw, shot(&a), Some(RetainedFull), valid);
+        step(Turn::Draw, shot(&a), Some(RetainedCopyOnly), valid);
+        step(Turn::Hidden, shot(&a), None, valid);
+        step(Turn::NoSurface, shot(&b), None, valid);
+        // Thay đổi của khung bị bỏ vẫn nằm trong damage của khung này.
+        step(Turn::Draw, shot(&b), Some(RetainedPartial), valid);
+        step(
+            Turn::Fails,
+            shot(&a),
+            Some(RetainedPartial),
+            SceneState::Stale,
+        );
+        step(Turn::Draw, shot(&a), Some(RetainedFull), valid);
+        let dpi = Shot {
+            scale: 1.5,
+            ..shot(&a)
+        };
+        step(Turn::Draw, dpi, Some(RetainedFull), valid);
+        step(Turn::Draw, dpi, Some(RetainedCopyOnly), valid);
+        let wide = Shot {
+            size: (80, 48),
+            ..dpi
+        };
+        step(Turn::Draw, wide, Some(Direct), SceneState::Absent);
+        step(Turn::Draw, wide, Some(RetainedFull), valid);
+        step(Turn::Draw, wide, Some(RetainedCopyOnly), valid);
+    }
+}
+
+/// Mất GPU khi cửa sổ thu nhỏ: `R` được thả ngay ở lần thử đó, dù nó không vẽ gì.
+fn a_lost_device_while_hidden() -> Option<bool> {
+    let gpu = software_device()?;
+    let mut side = Side::new(&gpu, true, Kind::Copy, FORMATS[0]);
+    let list = mark(4.0);
+    side.frame(Turn::Draw, shot(&list), None);
+    assert!(side.gpu.targets.scene_bytes() > 0);
+    lose(&gpu.0, &side.gpu.textures.health());
+    let shown = side.frame(Turn::Hidden, shot(&list), None);
+    Some(shown.work.scene_target == SceneState::Absent && side.gpu.targets.scene_bytes() == 0)
+}
+
+/// Đích trung gian cỡ mới chỉ vừa khi `R` cỡ cũ nhường chỗ. `true`: khung được vẽ.
+fn a_larger_staging_needs_the_room_of_the_scene(gpu: &(wgpu::Device, wgpu::Queue)) -> bool {
+    let mut side = Side::new(gpu, true, Kind::Post, FORMATS[0]);
+    let list = mark(4.0);
+    let old = shot(&list);
+    side.frame(Turn::Draw, old, None);
+    let new = Shot {
+        size: (128, 48),
+        ..old
+    };
+    let scene = side.gpu.targets.scene_bytes();
+    assert_eq!(scene, side.bytes(old.size));
+    // Bề mặt (3 ảnh) và đích trung gian đổi cỡ; phần còn lại như cũ.
+    let rest = side.gpu.gpu_bytes_held() - scene - 4 * side.bytes(old.size);
+    let room = rest + 4 * side.bytes(new.size) + scene / 2;
+    side.gpu.acct.budget = ResourceBudget::new(room, 1 << 30);
+    let shown = side.frame(Turn::Draw, new, None);
+    assert_eq!(shown.error, None);
+    !shown.refused && shown.image.is_some()
+}
+
+/// Texture màu xoá hỏng trong một khung P: khung lỗi đó không được làm hỏng khung P sau. Trả lỗi của khung P sau.
+fn after_a_broken_clear_color(gpu: &(wgpu::Device, wgpu::Queue)) -> Option<String> {
+    let mut side = Side::new(gpu, true, Kind::Copy, FORMATS[0]);
+    let (a, b) = (mark(4.0), mark(20.0));
+    side.frame(Turn::Draw, shot(&a), None);
+    let health = side.gpu.textures.health();
+    arm(Stage::ClearColor, FrameFault::Validation, health);
+    // `frame` gỡ lỗi chưa dùng, nên `error` cho biết lỗi đã tới.
+    let broken = side.frame(Turn::Draw, shot(&b), None);
+    assert!(broken.error.is_some(), "lỗi tiêm không tới khung P");
+    assert_eq!(broken.work.render_path, Some(RetainedPartial));
+    let full = side.frame(Turn::Draw, shot(&a), None);
+    assert_eq!(full.work.render_path, Some(RetainedFull));
+    let partial = side.frame(Turn::Draw, shot(&b), None);
+    assert_eq!(partial.work.render_path, Some(RetainedPartial));
+    partial.error
+}
+
+#[test]
+fn a_hidden_window_drops_the_scene_of_a_lost_device() {
+    let _gpu = test_gpu();
+    assert_ne!(a_lost_device_while_hidden(), Some(false));
+}
+
+#[test]
+fn the_scene_makes_room_for_a_larger_staging() {
+    let _gpu = test_gpu();
+    if let Some(gpu) = software_device() {
+        assert!(a_larger_staging_needs_the_room_of_the_scene(&gpu));
+    }
+}
+
+#[test]
+fn a_broken_clear_color_is_not_kept() {
+    let _gpu = test_gpu();
+    if let Some(gpu) = software_device() {
+        assert_eq!(after_a_broken_clear_color(&gpu), None);
+    }
+}
+
+/// Mỗi luật của đường cửa sổ có một đột biến, và mỗi đột biến bị một phép kiểm ở trên bắt.
+#[test]
+fn every_window_mutation_is_caught() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let with = |mutation, check: &dyn Fn() -> Result<(), String>| {
+        MUTATION.with(|c| c.set(mutation));
+        let result = check();
+        MUTATION.with(|c| c.set(Mutation::None));
+        match result {
+            Ok(()) => panic!("{mutation:?}: không phép kiểm nào bắt được"),
+            Err(e) => eprintln!("{mutation:?}: {e}"),
+        }
+    };
+    let oracle = |kind| run_kind(&gpu, kind, false).map(|_| ());
+    let holds = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_owned()) };
+    with(Mutation::AlwaysCopy, &|| oracle(Kind::Blit));
+    with(Mutation::NoBlit, &|| oracle(Kind::Blit));
+    for kind in KINDS {
+        with(Mutation::IgnoreFailure, &|| oracle(kind));
+    }
+    with(Mutation::NoEarlyEvents, &|| {
+        holds(a_lost_device_while_hidden() != Some(false), "R còn giữ")
+    });
+    with(Mutation::StagingKeepsScene, &|| {
+        let drawn = a_larger_staging_needs_the_room_of_the_scene(&gpu);
+        holds(drawn, "khung bị từ chối")
+    });
+    PARTIAL_MUTATION.with(|c| c.set(PartialMutation::KeepBrokenClear));
+    let error = after_a_broken_clear_color(&gpu);
+    PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+    assert!(error.is_some(), "KeepBrokenClear: không bắt được");
+    // Vùng hỏng thiếu cũng phải lộ qua đường cửa sổ, không chỉ qua offscreen.
+    for mutation in [PartialMutation::SkipLastRegion, PartialMutation::NoClear] {
+        PARTIAL_MUTATION.with(|c| c.set(mutation));
+        let result = oracle(Kind::Blit);
+        PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+        assert!(result.is_err(), "{mutation:?}: không bắt được");
+    }
+}
+
+/// Vùng được xoá ở khung P có đúng byte mà `LoadOp::Clear` ghi, và blit giữ nguyên byte đó, ở mọi định dạng bề mặt.
+#[test]
+fn cleared_regions_have_the_exact_clear_color_in_every_format() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let linear = |level: u32| ((level as f32 + 0.37) / 255.5).powf(2.2);
+    for format in FORMATS {
+        let mut pair = Pair::new(&gpu, Kind::Blit, format);
+        for level in (0..256_u32).step_by(3) {
+            let clear = Color::new(
+                linear(level),
+                linear((level * 7 + 3) % 256),
+                linear((level * 31 + 101) % 256),
+                [1.0, 0.75, 0.3, 0.0][(level % 4) as usize],
+            );
+            for (x, path) in [(2.0, None), (30.0, Some(RetainedPartial))] {
+                let list = mark(x);
+                let shot = Shot {
+                    clear,
+                    ..shot(&list)
+                };
+                let work = pair.turn(Turn::Draw, shot);
+                if path.is_some() {
+                    assert_eq!(work.render_path, path, "{format:?} mức {level}");
+                }
+            }
+        }
+    }
+}
+
+/// Cờ tắt: đường cửa sổ làm đúng việc của [`Gpu::draw`], không thêm lệnh, texture, `usage` hay đăng ký sổ nào.
+#[test]
+fn a_window_without_the_flag_does_the_work_of_a_plain_draw() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let mut plain = Gpu::new(gpu.0.clone(), gpu.1.clone(), FORMATS[0]).expect("bộ vẽ");
+    let mut side = Side::new(&gpu, false, Kind::Copy, FORMATS[0]);
+    let health = plain.textures.health();
+    for (attempt, x) in [4.0, 4.0, 20.0, 9.0].into_iter().enumerate() {
+        let list = mark(x);
+        let shot = shot(&list);
+        begin_attempt(
+            &mut plain,
+            &health,
+            attempt as u64 + 1,
+            ProfileLevel::Counters,
+        );
+        plain.open_texture_attempt();
+        let target = side.surface(shot.size);
+        assert_eq!(
+            target.usage(),
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        plain.draw(&view, shot.clear, &list, None, shot.scale, shot.size);
+        plain.submit_frame(&Instant::now);
+        let want = plain.end_attempt();
+        let shown = side.frame(Turn::Draw, shot, None);
+        assert_eq!(shown.work, want, "khung {attempt}");
+        assert_eq!(shown.work.direct_reason, Some(DirectReason::Disabled));
+        assert!(shown.image == Some(side.read(&target)), "khung {attempt}");
+        assert_eq!(side.gpu.last_plan, plain.last_plan);
+        assert_eq!(side.gpu.draw_cost, plain.draw_cost);
+    }
+    assert_eq!(side.gpu.targets.scene_bytes(), 0);
+    assert_eq!(side.gpu.retained.ledger_held(), None);
+    assert_eq!(side.gpu.scene_output.outputs, (0, 0));
+}
+
+/// Bề mặt chỉ được xin `COPY_DST` khi nó có, và không xin cho `PostMultiplied`.
+#[test]
+fn the_surface_is_asked_only_for_what_it_supports() {
+    use wgpu::TextureUsages as Usage;
+    let draw = Usage::RENDER_ATTACHMENT;
+    assert_eq!(surface_usage(draw, false), draw);
+    assert_eq!(surface_usage(Usage::all(), false), draw | Usage::COPY_DST);
+    assert_eq!(surface_usage(Usage::all(), true), draw);
+}
