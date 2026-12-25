@@ -18,7 +18,7 @@ pub(in crate::gpu) const CLIP_GROUP: u32 = 2;
 pub(in crate::gpu) const CLIPPED_ENTRY: &str = "fs_clipped";
 
 /// Số loại pipeline vẽ ([`slot`]).
-const KINDS: usize = 8;
+const KINDS: usize = 9;
 
 /// Mã nguồn `wgsl` với entry fragment `entry` đổi thành hàm thường `clip_content` (WGSL không cho gọi entry point), rồi
 /// `clip.wgsl`. `None` nếu không có đúng một entry dạng `@fragment fn entry(in: Kiểu) -> @location(0) Kiểu {`.
@@ -63,6 +63,7 @@ fn slot(kind: BatchKind) -> usize {
         BatchKind::Viewport => 5,
         BatchKind::Path => 6,
         BatchKind::Image { .. } => 7,
+        BatchKind::ThinRect => 8,
     }
 }
 
@@ -95,7 +96,16 @@ impl ClipPipelines {
             create_textured_quad_pipeline(device, format, layout, label, wgsl, samples, Some(clip))
         };
         let pipeline = match kind {
-            BatchKind::Rect => Some(create_rect_pipeline(device, format, samples, Some(clip))),
+            BatchKind::Rect | BatchKind::ThinRect => {
+                let thin = kind == BatchKind::ThinRect;
+                Some(create_rect_pipeline(
+                    device,
+                    format,
+                    samples,
+                    thin,
+                    Some(clip),
+                ))
+            }
             BatchKind::PaintRect => shared.paint.map(|paint| {
                 create_paint_rect_pipeline(device, format, samples, paint, Some(clip))
             }),

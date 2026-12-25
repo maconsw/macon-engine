@@ -390,3 +390,70 @@ fn a_nearly_empty_rect_neither_cuts_nor_shows_its_shadows() {
     }
     assert_no_failures(&failures);
 }
+
+/// #241: hình mỏng làm cả lượt vẽ đổi sang pipeline có nhánh hình mỏng. Hình thường trong lượt đó phải giống từng byte lúc
+/// không có hình mỏng, và hình mỏng vẽ như nhau dù đứng trước hay sau chúng, có hay không có clip bo góc.
+#[test]
+fn a_thin_rect_does_not_change_the_rects_drawn_with_it() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = renderer(true) else { return };
+    let mut shapes = Vec::new();
+    for (i, size) in [1.0, 1.01, 1.5, 2.0, 7.3, 18.0].into_iter().enumerate() {
+        for (j, (radius, border)) in [(0.0, 0.0), (0.4, 0.3), (3.0, 0.0), (3.0, 1.25)]
+            .into_iter()
+            .enumerate()
+        {
+            let area = rect(
+                3.0 + 23.0 * j as f32 + 0.13 * i as f32,
+                5.37 + 24.0 * i as f32,
+                18.6,
+                size,
+            );
+            let mut shape =
+                RectPrimitive::new(area, Color::new(0.1, 0.4, 0.8, 0.7)).rounded(radius);
+            if border > 0.0 {
+                shape = shape.bordered(border, RED);
+            }
+            shapes.push(shape);
+        }
+    }
+    // Hàng y = 200..241: chỉ hình mỏng, rộng 0,5 px, nằm giữa cột pixel 50.
+    let thin = RectPrimitive::new(rect(50.25, 200.0, 0.5, 41.0), Color::BLACK);
+    let scene = |before: bool, normal: bool, after: bool, clipped: bool| {
+        let mut list = DisplayList::new();
+        let thin_if = |wanted: bool| wanted.then(|| thin.clone());
+        for shape in thin_if(before)
+            .into_iter()
+            .chain(shapes.iter().filter(|_| normal).cloned())
+            .chain(thin_if(after))
+        {
+            list.push_rect(shape);
+        }
+        if !clipped {
+            return list;
+        }
+        let shape = ClipShape::rounded_rect(rect(0.0, 0.0, 100.0, 300.0), 9.0);
+        let mut outer = DisplayList::new();
+        outer.push_clip(ClipGroup::new(shape, list).expect("valid clip"));
+        outer
+    };
+    let mut failures = Vec::new();
+    for clipped in [false, true] {
+        let normal = draw(&mut r, &scene(false, true, false, clipped), 1.0);
+        let alone = draw(&mut r, &scene(true, false, false, clipped), 1.0);
+        assert_eq!(alone.pixel(50, 220), [188, 188, 188, 255], "nửa pixel đen");
+        for (before, after) in [(true, false), (false, true)] {
+            let image = draw(&mut r, &scene(before, true, after, clipped), 1.0);
+            let wrong = wrong_pixels(&image, |x, y, p| {
+                let want = if y >= 200 { &alone } else { &normal };
+                p == want.pixel(x, y)
+            });
+            if let Some((n, first)) = wrong {
+                failures.push(format!(
+                    "mỏng trước {before}, sau {after}, clip {clipped}: {n} pixel sai, đầu tiên {first:?}"
+                ));
+            }
+        }
+    }
+    assert_no_failures(&failures);
+}
