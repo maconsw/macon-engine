@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use super::backend::HINTS;
 use super::context::Gpu;
 use super::retained::policy::RETRY_AFTER_FRAMES;
 use super::scope::with_frame_scopes;
@@ -272,6 +273,33 @@ fn a_renderer_that_fails_to_build_is_an_error() {
         "được {built:?}"
     );
     assert_eq!(health.uncaptured_count(), 0, "lỗi phải nằm trong scope");
+}
+
+/// Device của cửa sổ xin khối bộ nhớ nhỏ như device offscreen (`backend::device_descriptor`), không theo mặc định của wgpu.
+#[test]
+fn the_window_device_reserves_small_memory_blocks() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(adapter) = software_adapter() else {
+        return;
+    };
+    let reserved = |hints: Option<wgpu::MemoryHints>| {
+        let health = Arc::new(GpuHealth::default());
+        let opaque = [wgpu::CompositeAlphaMode::Opaque];
+        HINTS.set(hints);
+        let built = window_gpu(&adapter, &[FORMAT], &opaque, Msaa::Off, &health);
+        HINTS.set(None);
+        let gpu = built.expect("bộ vẽ").gpu;
+        let report = gpu.core.device.generate_allocator_report()?;
+        Some(report.total_reserved_bytes)
+    };
+    // `None`: backend không có bộ cấp phát này. 0: driver không cho chia khối.
+    let large = reserved(Some(wgpu::MemoryHints::Performance));
+    let Some(large) = large.filter(|&bytes| bytes > 0) else {
+        println!("SKIPPED: backend không báo khối bộ nhớ");
+        return;
+    };
+    let small = reserved(None).expect("cùng backend");
+    assert!(small * 2 < large, "{small} so với {large}");
 }
 
 /// W-13: cửa sổ rộng hơn 8192 pixel (nhiều màn hình ghép) vẽ được nếu adapter cho phép. Chỉ bề mặt được lớn hơn: texture của

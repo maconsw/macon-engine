@@ -5,7 +5,11 @@ use crate::error::Error;
 
 /// Cỡ khối bộ nhớ mà wgpu xin của driver rồi chia nhỏ. Bộ cấp phát giữ ít nhất một khối cho mỗi loại bộ nhớ đã dùng tới khi
 /// device bị huỷ: mặc định của wgpu (`Performance`) là 128 MiB trên card và 64 MiB mỗi loại ở RAM, dù cảnh chỉ cần vài MiB.
-/// `MemoryUsage` bắt đầu ở 8 và 4 MiB rồi tăng dần; đổi lại, một lần nạp ảnh rất lớn phải xin driver một khối riêng.
+/// `MemoryUsage` bắt đầu ở 8 và 4 MiB, gấp đôi theo số khối chung đang có, tới 64 và 32 MiB.
+///
+/// Đổi lại, tài nguyên lớn hơn cỡ của khối chung KẾ TIẾP (không phải của khối lớn nhất) được cấp một khối riêng, trả ngay khi
+/// nó bị huỷ. Khi mới có một khối chung trên card thì ngưỡng là 16 MiB, nên một đích cỡ cửa sổ đã có thể vượt. Mỗi loại bộ nhớ
+/// có số khối, tức có ngưỡng, của riêng nó.
 const MEMORY_HINTS: wgpu::MemoryHints = wgpu::MemoryHints::MemoryUsage;
 
 #[cfg(test)]
