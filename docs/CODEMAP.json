@@ -1231,7 +1231,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/lifecycle.rs",
@@ -1411,7 +1411,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/image_decode.rs",
@@ -1702,7 +1702,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/lifecycle.rs",
@@ -5158,14 +5158,20 @@
               "vis": "pub(crate)"
             },
             {
+              "class": "test-only",
+              "line": 397,
+              "name": "set_mesh_status",
+              "vis": "pub(crate)"
+            },
+            {
               "class": "production",
-              "line": 395,
+              "line": 403,
               "name": "drain_meshes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 400,
+              "line": 408,
               "name": "mesh_status",
               "vis": "pub(crate)"
             }
@@ -9868,7 +9874,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/image_decode.rs",
@@ -10372,7 +10378,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/texture_context.rs",
@@ -11347,7 +11353,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/lifecycle.rs",
@@ -11385,7 +11391,7 @@
             "tests": 4
           }
         ],
-        "unit": 339
+        "unit": 341
       },
       "used_by": [
         "headless"
@@ -12238,7 +12244,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/texture_context.rs",
@@ -12427,6 +12433,11 @@
           },
           {
             "file": "tests/headless.rs",
+            "match": "import",
+            "tests": 8
+          },
+          {
+            "file": "tests/image.rs",
             "match": "import",
             "tests": 8
           },
@@ -13538,7 +13549,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 7
+            "tests": 8
           },
           {
             "file": "tests/lifecycle.rs",
@@ -16871,7 +16882,7 @@
       ]
     }
   ],
-  "src_tests": 2181,
+  "src_tests": 2183,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

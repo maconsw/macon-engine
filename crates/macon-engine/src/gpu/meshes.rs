@@ -391,6 +391,14 @@ impl Gpu {
         Ok(())
     }
 
+    /// Đặt trạng thái của một lưới đã tạo, và báo damage như chỗ đổi trạng thái thật phải làm (chỉ test: hiện không mã nào đổi
+    /// trạng thái sau lúc tạo).
+    #[cfg(test)]
+    pub(crate) fn set_mesh_status(&mut self, mesh: MeshHandle, status: MeshStatus) {
+        self.meshes.table.get_mut(mesh.raw()).unwrap().status = status;
+        self.damage.mesh_changed(mesh);
+    }
+
     /// Trả byte lưới mà GPU đã báo xong (xem [`MeshStore::drain_progress`]).
     pub(crate) fn drain_meshes(&mut self) {
         self.meshes.drain_progress();

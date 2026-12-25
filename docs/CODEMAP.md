@@ -142,7 +142,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -180,7 +180,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -222,7 +222,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -460,7 +460,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `LayerFacts` (`src/gpu/layer_decide.rs:152`): `geometry` L154, `effective_ink` L176
   - `GpuMesh` (`src/gpu/meshes.rs:44`): `vertices` L72, `indices` L77, `index_count` L81
   - `MeshStore` (`src/gpu/meshes.rs:106`): `new` L108, `bytes` L124, `create` L133, `poll_progress` L167, `helped_by_gpu_room` L176, `status` L230, `drawable` L239, `destroy` L252, `note_submit` L267, `pending_release` L279, `submit_release` L285, `drain_progress` L295, `gpu_idle` L304
-  - `Gpu` (`src/gpu/meshes.rs:328`): `create_mesh` L331, `reclaim_from` L356, `destroy_mesh` L383, `drain_meshes` L395, `mesh_status` L400
+  - `Gpu` (`src/gpu/meshes.rs:328`): `create_mesh` L331, `reclaim_from` L356, `destroy_mesh` L383, `set_mesh_status` L397 (test-only), `drain_meshes` L403, `mesh_status` L408
   - `PaintFallback` (`src/gpu/paint.rs:81`): `index` L83
   - `EncodedPaint` (`src/gpu/paint.rs:110`): `stop_count` L112, `bytes` L117, `flags` L122
   - `PaintLayer` (`src/gpu/paint.rs:281`): `find` L283, `push` L291, `len` L309, `push_record` L315
@@ -625,7 +625,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
   - `headless_script.rs` (theo import; 21 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `image_decode.rs` (theo import; 20 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `resource_snapshot.rs` (theo import; 4 test)
@@ -665,7 +665,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_script.rs` (theo tên; 21 test)
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `texture_context.rs` (theo import; 5 test)
 
 ## memory
@@ -744,7 +744,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:114`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 339
+- Test đơn vị trong module (`#[test]`): 341
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -754,7 +754,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -819,7 +819,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `texture_context.rs` (theo import; 5 test)
 
 ## profile
@@ -842,6 +842,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
+  - `image.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
 
@@ -901,7 +902,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 6 test)
   - `budget_total.rs` (theo import; 3 test)
-  - `image.rs` (theo import; 7 test)
+  - `image.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)

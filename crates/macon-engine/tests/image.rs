@@ -22,6 +22,7 @@ use macon_engine::graphics::{Camera3d, MeshData, MeshHandle, Object3d, Scene3dPr
 use macon_engine::headless::{HeadlessConfig, TimeMode, run};
 use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::profile::RenderPath;
 use macon_engine::{Error, ResourceBudget};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -444,6 +445,89 @@ fn scene3d_list(r: &mut OffscreenRenderer) -> (DisplayList, Vec<MeshHandle>) {
         Color::rgb(0.85, 0.2, 0.25),
     ));
     (list, meshes)
+}
+
+/// ADR 0020 QĐ-8 qua API công khai: đổi camera, ma trận hay màu của vật, hoặc huỷ lưới của nó, thì ô 3D được vẽ lại, chỉ một
+/// phần khung được vẽ, và ảnh bằng ảnh của bộ vẽ không giữ `R`. Khung không đổi thì chỉ chép, và không đếm gì.
+#[test]
+fn a_changed_3d_cell_is_redrawn_in_part() {
+    let _watchdog = common::watchdog!();
+    let (Some(mut kept), Some(mut plain)) = (retained(true), retained(false)) else {
+        return;
+    };
+    let solid = &scene3d_common::model()[0].shape;
+    let (positions, normals) = (solid.positions.clone(), solid.normals.clone());
+    let data = MeshData::new(positions, normals, solid.indices.clone()).expect("mesh");
+    let meshes = [&mut kept, &mut plain].map(|r| r.create_mesh(&data).expect("create mesh"));
+    let size = Size::new(200.0, 150.0);
+    let list = |mesh: MeshHandle, eye: [f32; 3], scale: f32, color: Color| {
+        let transform = [
+            [scale, 0.0, 0.0, 0.0],
+            [0.0, scale, 0.0, 0.0],
+            [0.0, 0.0, scale, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let camera = Camera3d::new(eye, [0.0; 3], [0.0, 1.0, 0.0], 0.8, 0.1, 50.0).expect("camera");
+        let object = Object3d::new(mesh, color).with_transform(transform);
+        let cell = rect(20.0, 20.0, 40.0, 40.0);
+        let light = scene3d_common::light();
+        // Mỗi phần một segment: damage so chung một khối mọi lệnh ngoài segment.
+        let mut back = DisplayList::new();
+        back.push_rect(RectPrimitive::new(
+            rect(0.0, 0.0, 200.0, 150.0),
+            Color::rgb(0.2, 0.3, 0.4),
+        ));
+        let mut scene = DisplayList::new();
+        scene.push(Primitive::Scene3d(Scene3dPrimitive::new(
+            cell,
+            camera,
+            light,
+            [object],
+        )));
+        let mut list = DisplayList::new();
+        list.push_segment(SegmentPrimitive::new(SegmentKey(0), back));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), scene));
+        list
+    };
+    let (near, side) = ([1.6, 1.5, 3.4], [-2.6, 0.9, 2.4]);
+    let (red, blue) = (Color::rgb(0.9, 0.1, 0.1), Color::rgb(0.1, 0.1, 0.9));
+    let mut before: Option<Image> = None;
+    for (case, eye, scale, color, destroy) in [
+        ("đầu", near, 1.0, red, false),
+        ("camera", side, 1.0, red, false),
+        ("ma trận", side, 0.5, red, false),
+        ("màu", side, 0.5, blue, false),
+        ("huỷ lưới", side, 0.5, blue, true),
+    ] {
+        let draw = |r: &mut OffscreenRenderer, mesh| {
+            let list = list(mesh, eye, scale, color);
+            let skipped = r.resource_stats().diagnostics.mesh_draws_skipped;
+            let image = r.render(&list, size, 1.0, Color::BLACK, None).expect("Ok");
+            let diagnostics = r.resource_stats().diagnostics;
+            assert_eq!(diagnostics.scenes_skipped, 0, "{case}");
+            let path = r.last_frame_stats().render_path;
+            (image, path, diagnostics.mesh_draws_skipped - skipped)
+        };
+        if destroy {
+            kept.destroy_mesh(meshes[0]).expect("destroy mesh");
+            plain.destroy_mesh(meshes[1]).expect("destroy mesh");
+        }
+        let (want, _, _) = draw(&mut plain, meshes[1]);
+        let (image, path, skipped) = draw(&mut kept, meshes[0]);
+        assert_eq!(skipped, u64::from(destroy), "{case}");
+        assert!(image == want, "{case}: khác ảnh vẽ thẳng");
+        if let Some(before) = before.replace(image) {
+            assert_eq!(path, Some(RenderPath::RetainedPartial), "{case}");
+            assert!(before != want, "{case}: ảnh phải đổi");
+        }
+        let (image, path, skipped) = draw(&mut kept, meshes[0]);
+        assert_eq!(
+            (path, skipped),
+            (Some(RenderPath::RetainedCopyOnly), 0),
+            "{case}"
+        );
+        assert!(image == want, "{case}: chép");
+    }
 }
 
 /// Golden của một ô 3D ở 1 và 4 mẫu, mỗi mức một ảnh, ghi từ adapter phần mềm. Dung sai của ADR 0020 QĐ-9: 1/255 ở 1 mẫu,

@@ -10,6 +10,7 @@ use super::*;
 use crate::damage::model::Rng;
 use crate::damage::quad_box;
 use crate::gpu::damage_tests::damage_mask;
+use crate::graphics::{MeshFailure, MeshStatus};
 use crate::profile::RenderPath;
 
 const RED: Color = Color::rgb(0.9, 0.1, 0.1);
@@ -604,6 +605,137 @@ fn a_partial_plan_that_loses_a_node_is_followed_by_a_full_frame() {
         let path = r.last_frame_stats().render_path;
         assert_eq!(path, Some(RenderPath::RetainedFull), "{case}");
         assert!(back == want, "{case}: khung sau còn thiếu");
+    }
+}
+
+/// `scenes_skipped` và `mesh_draws_skipped` công khai ở cả bốn đường D, F, P, C: chỉ ô mà kế hoạch bỏ và vật bị bỏ trong ô
+/// được vẽ ở khung này mới đếm. Ô không vẽ lại vì `R` đã có nó thì không đếm gì, kể cả khi khung đó còn mất một ô khác.
+#[test]
+fn skipped_counters_are_right_on_every_path() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (direct, full, partial, copied) = (
+        RenderPath::Direct,
+        RenderPath::RetainedFull,
+        RenderPath::RetainedPartial,
+        RenderPath::RetainedCopyOnly,
+    );
+    let (still, cell, mark) = ((0.3, RED), (0.8, RED), (0.3, BACK));
+    let lost = Some(PlanFault::FirstScene3d);
+    // (bộ vẽ có `R`, khung trước là khung nào, khung đo, lỗi của kế hoạch, đường, (ô bị bỏ, vật bị bỏ)). Hai ô, mỗi ô một vật
+    // có lưới đã huỷ; khung đo đổi camera của ô A hay màu của dấu nằm ngoài cả hai ô.
+    for (i, (retained, before, now, fault, path, want)) in [
+        (false, Some(still), still, None, direct, (0, 2)),
+        (false, Some(still), still, lost, direct, (1, 1)),
+        (true, None, still, None, full, (0, 2)),
+        (true, None, still, lost, full, (1, 1)),
+        (true, Some(still), cell, None, partial, (0, 1)),
+        (true, Some(still), cell, lost, partial, (1, 0)),
+        (true, Some(still), mark, None, partial, (0, 0)),
+        (true, Some(still), mark, lost, partial, (0, 0)),
+        (true, Some(still), still, None, copied, (0, 0)),
+        // Kế hoạch C hay P bị từ chối cả khung: D vẽ lại mọi ô.
+        (
+            true,
+            Some(still),
+            still,
+            Some(PlanFault::Copy),
+            direct,
+            (0, 2),
+        ),
+        (
+            true,
+            Some(still),
+            cell,
+            Some(PlanFault::Root),
+            direct,
+            (0, 2),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Some(mut r) = (if retained {
+            retaining()
+        } else {
+            renderer(counting())
+        }) else {
+            return;
+        };
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
+        let dead = r.create_mesh(&cube(1.0)).unwrap();
+        r.destroy_mesh(dead).unwrap();
+        let broken = |at, turn| {
+            let mut scene = small_scene(mesh, at, turn);
+            scene.objects = [Object3d::new(dead, BACK), scene.objects[0]].into();
+            list_of([scene3d(scene)])
+        };
+        let list = |(turn, color)| {
+            let dot = RectPrimitive::new(rect(220.0, 100.0, 9.0, 9.0), color);
+            list_of([
+                segment(0, broken(CELL_A, turn)),
+                segment(1, broken(CELL_B, 0.3)),
+                segment(2, list_of([Primitive::Rect(dot)])),
+            ])
+        };
+        let counted = |r: &OffscreenRenderer| {
+            let d = r.resource_stats().diagnostics;
+            assert_eq!(d.over_budget, 0, "ca {i}");
+            (d.scenes_skipped, d.mesh_draws_skipped)
+        };
+        if let Some(before) = before {
+            render(&mut r, &list(before));
+        } else {
+            // `R` có trước nhưng P bị tắt: khung đo là F.
+            render(&mut r, &DisplayList::new());
+            r.gpu.path_caps.partial = false;
+        }
+        let start = counted(&r);
+        r.gpu.plan_fault = fault;
+        render(&mut r, &list(now));
+        assert_eq!(r.last_frame_stats().render_path, Some(path), "ca {i}");
+        let end = counted(&r);
+        assert_eq!((end.0 - start.0, end.1 - start.1), want, "ca {i}");
+    }
+}
+
+/// Lưới đổi trạng thái sau lúc tạo, dưới danh sách không đổi: đúng ô vẽ nó được vẽ lại, một khung. `Pending` và `Ready` cho cùng
+/// ảnh; `Failed` thì vật biến mất. Hiện chưa mã nào đổi trạng thái sau lúc tạo, nên test đi qua `Gpu::set_mesh_status`.
+#[test]
+fn a_mesh_that_changes_status_redraws_its_cell() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = retaining() else {
+        return;
+    };
+    let [a, b] = [1.0, 0.6].map(|size| r.create_mesh(&cube(size)).unwrap());
+    r.gpu.set_mesh_status(a, MeshStatus::Pending);
+    let list = list_of([
+        scene3d(small_scene(a, CELL_A, 0.3)),
+        scene3d(small_scene(b, CELL_B, 0.3)),
+    ]);
+    let first = render(&mut r, &list);
+    let mut before = first;
+    for (status, same, skipped) in [
+        (MeshStatus::Ready, true, 0),
+        (MeshStatus::Failed(MeshFailure::OutOfMemory), false, 1),
+        (MeshStatus::Ready, false, 0),
+    ] {
+        let case = format!("{status:?}");
+        r.gpu.set_mesh_status(a, status);
+        let now = render(&mut r, &list);
+        assert_damage(&r, &[dirty(CELL_A, FRAME)], &case);
+        assert_patch(&r, &before, &now, &case);
+        let path = r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedPartial), "{case}");
+        let counts = r.gpu.scene_counts;
+        assert_eq!(
+            (counts.drawn, counts.objects_skipped),
+            (1, skipped),
+            "{case}"
+        );
+        assert_eq!(before == now, same, "{case}");
+        render(&mut r, &list);
+        assert_damage(&r, &[], &case);
+        before = now;
     }
 }
 
