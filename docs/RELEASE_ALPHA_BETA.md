@@ -50,7 +50,7 @@ Mã: `main` = `fe7ee82e`. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là �
 
 ### 0.2 Rủi ro với CI của commit đóng băng
 
-Bước "Test đơn vị cần font" của job GPU trên Windows (WARP) có hạn 20 phút và đã sát hạn. Lượt của `69217612` đỏ chỉ vì hết giờ ở bước này.
+Bước "Test đơn vị cần font" của job GPU trên Windows (WARP) từng có hạn 20 phút và đã sát hạn. Lượt của `69217612` đỏ chỉ vì hết giờ ở bước này.
 
 | Commit | Thời gian bước | Kết quả |
 |---|---|---|
@@ -61,7 +61,7 @@ Bước "Test đơn vị cần font" của job GPU trên Windows (WARP) có hạ
 | `69217612` | hết 20 phút | đỏ |
 | `fe7ee82e` | 19 phút 23 giây | xanh |
 
-Đề xuất: nâng hạn của bước lên 30 phút trong `.github/workflows/ci.yml`; hạn 45 phút của job vẫn đủ. Không nâng thì lượt CI của commit đóng băng có thể đỏ dù mã đúng.
+Hạn của bước đã nâng lên 30 phút (2026-12-25); hạn 45 phút của job giữ nguyên. Vì sao bước chậm dần thì chưa tìm.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
@@ -106,7 +106,7 @@ Nội dung của commit được tag không cần sửa vào phút chót: `READM
 
 | # | Việc | Ai làm |
 |---|---|---|
-| 1 | Nâng hạn bước WARP trong `ci.yml` (mục 0.2) | PM |
+| 1 | Xem thời gian bước WARP ở lượt CI gần nhất, hạn 30 phút (mục 0.2) | PM |
 | 2 | Chốt PR nào vào Beta, rồi ngừng merge. Đang mở ngày 2026-12-25: #449, #453, #454; bản nháp: #280, #379, #437, #446 | PM |
 | 3 | Có gì merge sau `fe7ee82e` thì rà lại "Giới hạn đã biết" trong `docs/RELEASE_NOTES.md` | PM |
 | 4 | Duyệt `README.md` (phần Status và Platforms) và `docs/RELEASE_NOTES.md` | Chủ dự án |
