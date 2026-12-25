@@ -97,13 +97,14 @@ Phương thức của `Context`:
 | `system_font(family)` / `is_monospace(id)` | Xin `FontId` cho font của hệ điều hành theo tên họ (vd. `"Consolas"`); face có tự khai báo đơn cách không. |
 | `set_generic(family, id)` / `set_font_config(config)` | Gán `SansSerif`/`Serif`/`Monospace` cho một font; đặt danh sách dự phòng và chế độ `Strict`/`Fallback`. |
 | `safe_area_insets()` | **Experimental.** Phần mỗi cạnh cửa sổ bị hệ thống che (`EdgeInsets`, dp); desktop và web luôn 0. Xem "Vùng an toàn" dưới. |
+| `system_theme()` | **Experimental.** Chế độ sáng/tối của hệ điều hành (`Option<SystemTheme>`); `None` là không biết. Xem "Tuỳ chọn cửa sổ" dưới. |
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung và lời gọi texture sau sự kiện này. |
 | `create_texture(&image)` / `update_texture(texture, (x, y), &image)` / `destroy_texture(texture)` | Tạo, cập nhật, huỷ texture của ứng dụng; có hiệu lực ngay, kết quả GPU tới bằng `TextureStatus`. Xem "Texture của ứng dụng (cửa sổ và headless)" ở mục 5. |
 | `create_texture_blocking(&image)` / `update_texture_blocking(texture, (x, y), &image)` | Như trên nhưng trả kết quả GPU ngay trong lời gọi; chỉ native. |
 | `texture_info(texture)` / `texture_status(texture)` / `max_texture_dimension()` | Đọc kích thước, byte, trạng thái của texture; cạnh lớn nhất (`None` khi chưa có bộ vẽ). |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `SafeAreaChanged { insets }` (**Experimental**), `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`, `TextureStatus { texture, status }` (thao tác GPU của một texture đã có kết quả: `Ready` hoặc `Failed`; phát sau khi `App::event` trả về, không cần vẽ khung, tối đa một sự kiện mỗi texture mỗi lượt, không phát cho texture đã huỷ và không tự xin khung; xem "Texture của ứng dụng (cửa sổ và headless)" ở mục 5), `GpuRestored` và `GpuUnavailable(Error)` (sau khi mất thiết bị GPU; xem "Mất GPU ở cửa sổ" ở mục 8 và "Mất GPU ở headless" ở mục 5). Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `SafeAreaChanged { insets }` (**Experimental**), `SystemThemeChanged { theme }` (**Experimental**), `RedrawRequested`, `FocusChanged`, `MaximizedChanged(bool)`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`, `TextureStatus { texture, status }` (thao tác GPU của một texture đã có kết quả: `Ready` hoặc `Failed`; phát sau khi `App::event` trả về, không cần vẽ khung, tối đa một sự kiện mỗi texture mỗi lượt, không phát cho texture đã huỷ và không tự xin khung; xem "Texture của ứng dụng (cửa sổ và headless)" ở mục 5), `GpuRestored` và `GpuUnavailable(Error)` (sau khi mất thiết bị GPU; xem "Mất GPU ở cửa sổ" ở mục 8 và "Mất GPU ở headless" ở mục 5). Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
 
 **Cảm ứng và bút.** Trên Windows, Android, iOS và web, ngón chạm đầu tiên đóng vai con trỏ và nút chính của chuột; trên Windows đầu bút cũng vậy. Không có sự kiện chạm riêng:
 
@@ -207,6 +208,45 @@ Trường `text` là cộng thêm (biến thể `Key` đã `#[non_exhaustive]`):
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó. Khung chỉ chờ GPU trả byte của texture đã huỷ thì engine tự thử lại, giãn nhịp dần, và `ResourceExhausted` chỉ phát một lần cho cả chuỗi chờ. Khung bị từ chối hẳn (không vừa ngân sách dù byte chờ đã về) thì lần thử nào cũng phát `ResourceExhausted`, nhưng lời xin khung sau đó được phục vụ giãn nhịp dần từ 8 tới 128 ms; huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ đưa nhịp về 8 ms và phục vụ ngay lời xin đang chờ. Bề mặt cửa sổ liên tiếp không cấp ảnh (`Lost`, `Outdated`) hay khung hỏng trước present (`Failed`) cũng vậy: lần thử lại đầu tiên ngay, các lần sau giãn nhịp từ 8 tới 128 ms, cho tới khi vẽ được, cửa sổ đổi cỡ, hoặc có bề mặt mới (ứng dụng chạy lại, `GpuRestored`). Ngoại lệ: ở đường cửa sổ, mất thiết bị GPU mà chưa khung nào báo thì `Frame(GpuError(Error::DeviceLost(..)))` đến ngay, không cần `RedrawRequested` (mục 8).
 
+### Tuỳ chọn cửa sổ (Experimental)
+
+API của mục này có thể đổi ở bản sau. Không đặt gì thì cửa sổ như trước.
+
+```rust
+use macon_engine::geometry::Size;
+use macon_engine::graphics::image::DecodedImage;
+use macon_engine::platform::WindowConfig;
+
+fn config(icon: DecodedImage) -> WindowConfig {
+    WindowConfig::new("App", Size::new(960.0, 600.0))
+        .with_min_size(Size::new(480.0, 320.0))
+        .with_icon(icon)
+}
+
+/// Hộp thoại cỡ cố định.
+fn dialog() -> WindowConfig {
+    WindowConfig::new("Tuỳ chọn", Size::new(420.0, 260.0)).with_resizable(false)
+}
+```
+
+- **Cỡ nhỏ nhất** (`with_min_size`, dp, vùng client): giới hạn cho người dùng khi kéo mép. Cạnh 0 là không giới hạn chiều đó. Lớn hơn `size` thì cửa sổ mở ở cỡ nhỏ nhất. `Resized` vẫn có thể nhỏ hơn (cửa sổ thu nhỏ, trình xếp ô của Linux), nên bố cục vẫn phải chịu được cỡ bé.
+- **Không đổi cỡ** (`with_resizable(false)`): không kéo mép và không phóng to được; `WindowCommand::Maximize` bị bỏ qua, `ToggleMaximize` chỉ còn bỏ phóng to. Cỡ vẫn có thể đổi khi sang màn hình khác tỷ lệ.
+- Cả hai áp cho khung hệ thống lẫn khung tự vẽ. Khung tự vẽ không đổi cỡ được thì không có dải 4 dp ở mép: chuột ở đó thuộc về ứng dụng.
+- **Biểu tượng** (`with_icon`): ảnh RGBA8 đã giải mã (`DecodedImage::from_rgba8`, hoặc `decode_png`), vuông, cạnh 16 đến 256 pixel. Hệ thống tự thu phóng.
+- **Giá trị xấu** (cỡ nhỏ nhất âm hay không hữu hạn, biểu tượng sai cỡ): `platform::run` trả `Error::InvalidSize` trước khi mở cửa sổ, trên mọi nền tảng.
+- **Theme hệ thống**: `ctx.system_theme()` trả `Some(SystemTheme::Light)`, `Some(SystemTheme::Dark)`, hoặc `None` khi hệ thống không cho biết. Có giá trị từ sự kiện đầu tiên; `PlatformEvent::SystemThemeChanged { theme }` phát khi người dùng đổi, và không tự xin khung. Engine chỉ báo, không đổi màu gì hộ ứng dụng.
+
+| Nền tảng | Cỡ nhỏ nhất, không đổi cỡ | Biểu tượng | Theme hệ thống |
+|---|---|---|---|
+| Windows | Có | Thanh tiêu đề, thanh tác vụ, Alt+Tab | Có; đang bật tương phản cao thì là `Light` |
+| macOS (chưa chạy) | Có | Không, lấy từ gói ứng dụng | Có |
+| Linux X11 | Có, tuỳ trình quản lý cửa sổ; Xfwm4 vẫn cho đổi cỡ và phóng to cửa sổ cố định | Có, tuỳ trình quản lý cửa sổ | `None` |
+| Linux Wayland | Có | Không, lấy từ tệp `.desktop` | `None` |
+| Web | Không, trang đặt cỡ canvas | Không, trang đặt favicon | Có |
+| Android, iOS | Không, cửa sổ phủ màn hình | Không | `None` |
+
+Tuỳ chọn không có tác dụng thì bị bỏ qua, không lỗi. Bảng suy từ mã, chưa kiểm trên cửa sổ thật: cách kiểm ở "Cần kiểm tay" (mục 9). Headless không có cửa sổ nên chỉ giả lập theme, bằng `InputScript` (mục 5).
+
 ### Thanh tiêu đề tự vẽ (Experimental)
 
 API của mục này có thể đổi ở bản sau. Mặc định không đổi gì: cửa sổ mở với khung của hệ điều hành.
@@ -253,7 +293,7 @@ fn title_bar(event: &PlatformEvent, press: &mut Option<Point>, ctx: &mut Context
 - Đang thu nhỏ thì mọi lệnh trừ `Minimize` bị bỏ qua. Gọi `exit` trong cùng sự kiện thì lệnh bị bỏ.
 - Cửa sổ chỉ hiện sau khung đầu tiên. Lệnh gửi trước đó (vd. `Maximize` ở `Resized` đầu tiên) được giữ lại, lệnh cuối thắng, và chạy ngay khi cửa sổ hiện.
 - `PlatformEvent::MaximizedChanged(bool)` đến ngay trước `Resized` khi cửa sổ được phóng to hoặc thôi phóng to: dùng nó để đổi biểu tượng nút. Cửa sổ mở ra coi như `false`. Sự kiện này có với cả khung hệ thống.
-- **Đổi cỡ do engine lo** (Windows, Linux): dải 4 dp sát mép, phần gần góc 12 dp đổi cỡ hai chiều. Chuột trong dải không tới ứng dụng: vào dải thì ứng dụng nhận `PointerLeft`, nhấn và cuộn trong dải bị bỏ. Đừng đặt thứ cần bấm ở đó; **thanh cuộn sát mép phải phải chừa lề ít nhất 4 dp**, nếu không nó bị che một phần. Không có dải khi đang phóng to.
+- **Đổi cỡ do engine lo** (Windows, Linux): dải 4 dp sát mép, phần gần góc 12 dp đổi cỡ hai chiều. Chuột trong dải không tới ứng dụng: vào dải thì ứng dụng nhận `PointerLeft`, nhấn và cuộn trong dải bị bỏ. Đừng đặt thứ cần bấm ở đó; **thanh cuộn sát mép phải phải chừa lề ít nhất 4 dp**, nếu không nó bị che một phần. Không có dải khi đang phóng to, hoặc khi cửa sổ mở với `with_resizable(false)`.
 - **Nút đóng**: gọi cùng một hàm với `PlatformEvent::CloseRequested`. `exit` thoát ngay, không phát `CloseRequested`, nên nút gọi thẳng `exit` sẽ bỏ qua hộp hỏi lưu của ứng dụng.
 - **Hộp thoại che thanh tiêu đề**: engine không biết hộp thoại nào đang mở. Muốn vẫn kéo được cửa sổ thì ứng dụng phải xét thanh tiêu đề trước hộp thoại.
 - **Windows**: vẫn có bóng và góc bo (Windows 11). Hệ điều hành vẽ một vạch 1 px ở mép trên và hàng pixel cuối bị cắt: đừng vẽ viền 1 px sát đáy. Trong lúc menu hệ thống mở hoặc đang kéo, vòng lặp do Windows giữ: khung có thể đứng. Hẹn giờ vẫn chạy khi đang kéo (issue #230) và khi menu hệ thống đang hiện, kể cả menu do `WindowCommand::show_menu` mở (issue #297; trên Windows 11 ngày 2026-12-24, hẹn `exit` chạy đúng khi menu chuột phải của `custom_frame` đang mở). Menu đó mở ngay sau khi ứng dụng xử lý xong sự kiện; lời xin mới trong lúc nó còn mở, trong lúc menu Alt+Space mở hoặc đang kéo cửa sổ thì bị bỏ. `exit` gọi trong những lúc đó đóng menu, dừng kéo rồi thoát ngay (issue #330; kiểm tay ngày 2026-12-24 đạt `exit` ở cả ba trường hợp và `show_menu` khi menu Alt+Space đang mở; `show_menu` khi đang kéo chưa kết luận). Bảng Snap Layouts khi rê lên nút phóng to chưa có.
@@ -604,6 +644,7 @@ assert_eq!(list.len(), 1);
   - `with_key(at, key, physical, state, modifiers)` thêm một sự kiện phím (không lặp) với phím vật lý tường minh, vd. mô phỏng nhấn Shift+1 (`"!"`, `Digit1`), `ModifiersChanged` thả Shift, rồi nhả phím 1 (`"1"`, `Digit1`). Lần nhấn có `text: None`.
   - `with_ime_commit(at, text)` thêm commit của IME: app nhận `TextInput(text)` nguyên văn, kịch bản đánh dấu nội bộ đó là commit (văn bản độc lập, không bao giờ là chữ của phím). Hai thứ tự mà Windows có thể sinh: phím chốt chữ không chữ (`with_key(.., Key::Unidentified, ..)`) rồi `with_ime_commit` cùng mốc; hoặc `with_ime_commit` rồi phím có cùng chữ với `text: None` (đường cửa sổ đã bỏ chữ trùng của phím). Kịch bản tự dựng lần nhấn có chữ thì dùng `PlatformEvent::key(..).with_text(..)` rồi `TextInput` cùng chuỗi, cùng mốc, liền sau.
   - `SafeAreaChanged { insets }` (**Experimental**) giả lập vùng an toàn: từ sự kiện đó `ctx.safe_area_insets()` trả `insets`; trước đó là 0. Đặt ở `Duration::ZERO` thì tới ngay sau `Resized` đầu tiên. Kịch bản được phát nguyên văn, nên giá trị trùng giá trị cũ vẫn được phát (cửa sổ thì không).
+  - `SystemThemeChanged { theme }` (**Experimental**) giả lập theme hệ thống: từ sự kiện đó `ctx.system_theme()` trả `Some(theme)`; trước đó là `None`. Cách đặt mốc và phát nguyên văn như `SafeAreaChanged`.
   - `with_gpu_loss(at)` (**Experimental**): GPU mất ở mốc `at` rồi có lại ngay. App nhận `Frame(GpuError(Error::DeviceLost(..)))`, `TextureStatus` của các texture còn chờ, `GpuRestored`, rồi một `RedrawRequested`; tay cầm texture cũ thành `Error::InvalidHandle`. Là một sự kiện của kịch bản (`len`). Không mô phỏng khoảng chờ, giới hạn số lần mất hay `GpuUnavailable`; app chưa vẽ và chưa tạo texture thì vẫn không cần adapter. GPU đang mất thật và chưa có lại ở mốc `at` thì sự kiện này bị bỏ qua.
   - `with_texture_failure(at, failure)` (**Experimental**): từ mốc `at`, thao tác tạo hay cập nhật texture kế tiếp mà engine nhận sẽ hỏng với `failure` (`TextureFailure::OutOfMemory` hoặc `Validation`), để kiểm app xử lý `TextureStatus::Failed`. Mỗi lần gọi làm hỏng một thao tác, dùng theo thứ tự trong kịch bản. App không nhận sự kiện riêng cho bước này, chỉ thấy kết quả như lỗi GPU thật: `Pending` rồi `Failed`; bản `*_blocking` trả `Err`. Lời gọi bị từ chối ngay và lỗi GPU thật không tiêu lỗi này; lỗi chưa dùng còn nguyên qua lần GPU mất rồi có lại. Các bước mốc 0 đứng đầu kịch bản có hiệu lực trước `Resized` đầu tiên, nên trúng cả texture tạo ở đó. Là một sự kiện của kịch bản (`len`), không tính vào `max_events`. `DeviceLost` trả `Error::InvalidEvent`: dùng `with_gpu_loss`. `OffscreenRenderer` dùng trực tiếp không có bước tương đương.
   - Kịch bản là NGUYÊN VĂN những gì app nhận: headless không sửa, không bỏ, không gán nguồn, không mô phỏng khử trùng của IME. Thay vào đó `run` KIỂM rằng đường cửa sổ có thể phát chuỗi `Key`/`TextInput` của kịch bản, và trả `Error::InvalidEvent` nêu vị trí sự kiện (không chứa văn bản) trước khi app nhận bất cứ gì: (a) `Key` nhấn có `text: Some(t)` phải có `TextInput(t)` (thêm bằng `with`/`push`) cùng mốc, đứng liền sau; (b) commit mà đường cửa sổ sẽ nuốt (cùng chuỗi với chữ của phím vừa tới, chưa qua lần nhả) bị từ chối: bỏ commit, hoặc đổi thứ tự hay chuỗi; (c) bộ lọc chữ của phím (kiểm ở `push`); (d) chữ mà kịch bản khai là có nhưng khử trùng của đường cửa sổ sẽ nuốt (vd. commit `a` rồi phím báo `text: Some("a")` trước lần nhả nào) thì lỗi. Mốc được kiểm trước (mốc tràn vẫn là `Error::Budget`), và kiểm trước khi dựng `TextSystem` nên không cần font. Bảng đầy đủ: rustdoc của `InputScript` (mục "Văn bản") và `docs/research/e-textsrc.md`.
@@ -962,6 +1003,15 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Chưa kiểm: mọi điều trên. Test tự động phủ mọi thứ tự qua đúng hàm của nhánh `KeyboardInput`/`Ime::Commit` (dữ liệu giả, không IME thật) và kịch bản headless; thứ tự thật của Windows chỉ kiểm tay (`docs/research/e-textsrc.md`).
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt (đạt ngày 2026-12-24, Windows 11). Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 - **Màn cảm ứng và bút, Windows 11** (cần máy có màn cảm ứng; bút nếu có): các bước ở `changes/ISSUE-242.md`. Chưa kiểm mục nào.
+- **Tuỳ chọn cửa sổ, Windows 11** (Linux X11, Wayland, macOS nếu có máy), qua `cargo run -p macon-engine --example custom_frame` (cỡ nhỏ nhất 480 x 240 dp, biểu tượng hình tròn cam; in `Resized` và theme ra console). Chưa kiểm mục nào. Làm mỗi bước hai lần: khung tự vẽ, rồi thêm `-- --system`:
+  1. Cỡ nhỏ nhất: kéo vào từ cả tám hướng tới khi cửa sổ dừng: `Resized` cuối là 480 x 240 (lệch dưới 1 dp do làm tròn), mép đối diện không bị đẩy đi. Lặp lại ở tỷ lệ 150 %, và sau khi kéo cửa sổ sang màn hình khác tỷ lệ.
+  2. Thu nhỏ xuống thanh tác vụ rồi mở lại: cỡ như cũ.
+  3. `-- --fixed`: con trỏ ở mép không thành hình đổi cỡ, kéo mép không đổi cỡ. Với khung tự vẽ, nhấn trái ở mép thì console in `Primary Pressed` và `Primary Released`.
+  4. `-- --fixed`: nhấp đúp thanh tiêu đề, nút phóng to, Win+mũi tên lên, kéo lên mép trên màn hình: cửa sổ không phóng to, console không có `MaximizedChanged`. Menu hệ thống (Alt+Space) có mục Size và Maximize bị mờ.
+  5. `-- --fixed`: kéo sang màn hình khác tỷ lệ: nội dung vẫn đủ, cỡ dp giữ nguyên.
+  6. Biểu tượng: hình tròn cam, góc trong suốt, ở thanh tác vụ và Alt+Tab; với `--system` thì cả ở góc trái thanh tiêu đề. Nét ở tỷ lệ 100 % và 150 %.
+  7. Theme: console in `Theme lúc mở` đúng với Settings > Personalization > Colors > "Choose your default app mode". Đổi chế độ khi ví dụ đang chạy: đúng một `SystemThemeChanged` mỗi lần đổi, kể cả khi cửa sổ đang thu nhỏ. Màu của ví dụ không đổi.
+  8. Trên Linux: console in `None`; ghi tên trình quản lý cửa sổ cùng kết quả bước 1 đến 6.
 - **Thanh tiêu đề tự vẽ (`WindowFrame::Custom`), Windows 11**, qua `cargo run -p macon-engine --example custom_frame` (in sự kiện chuột ra console; `-- --system` để so với khung gốc). Đã đạt ngày 2026-12-24 (`4d8ff350`, [`research/core-acceptance-status.md`](research/core-acceptance-status.md)): không chớp trắng lúc mở; kéo, nhấp đúp, menu chuột phải; đổi cỡ bằng mép và góc; ba nút; Alt+Space > Close. Trên `0ff74dc1` (#116): các bước 1-4 dưới đây đạt, bước 5-6 chưa kết luận. Các điểm chi tiết khác dưới đây chưa có kết quả ghi lại:
   - Bóng, góc bo, vạch 1 px ở mép trên; hàng pixel cuối.
   - Kéo thanh rồi thả: console có đúng một `Primary Released` cho mỗi `Primary Pressed`, hover không kẹt, nút thu nhỏ/đóng không nháy, bấm lại ngay không thành phóng to. Lúc bắt đầu kéo, con trỏ không nháy sang hình đổi cỡ.
@@ -987,7 +1037,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
 | `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
-| `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc. Cần màn hình; CI chỉ biên dịch. |
+| `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc, `-- --fixed` để kiểm cửa sổ không đổi cỡ. Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
 | `texture_window` | `cargo run -p macon-engine --example texture_window` | Kiểm tay texture của ứng dụng: mỗi phím một thao tác (tạo, cập nhật, huỷ, bản blocking, ảnh từ luồng nền); in sự kiện `TextureStatus` và `gpu_bytes_held`. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |

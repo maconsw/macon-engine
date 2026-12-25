@@ -191,6 +191,8 @@ pub(super) fn has_area(physical: PhysicalSize<u32>) -> bool {
 pub(super) struct FrameState {
     /// Engine lo dải đổi cỡ ở mép (khung tự vẽ trên Windows, Linux; macOS tự lo).
     edges: bool,
+    /// Ứng dụng không cho đổi cỡ (`WindowConfig::resizable`): lệnh phóng to bị bỏ qua.
+    fixed: bool,
     /// Hệ thống báo cỡ khác 0 khi cửa sổ thu nhỏ, nên phải hỏi riêng (xem `drawn_size`).
     minimized_has_area: bool,
     /// Con trỏ đang ở dải nào. Khi khác `None`, ứng dụng coi như con trỏ đã rời cửa sổ.
@@ -214,10 +216,11 @@ pub(super) struct FrameState {
 }
 
 impl FrameState {
-    pub(super) fn new(frame: WindowFrame) -> Self {
+    pub(super) fn new(frame: WindowFrame, resizable: bool) -> Self {
         let engine_resizes = !cfg!(any(target_os = "macos", target_arch = "wasm32"));
         Self {
-            edges: frame == WindowFrame::Custom && engine_resizes,
+            edges: frame == WindowFrame::Custom && engine_resizes && resizable,
+            fixed: !resizable,
             minimized_has_area: frame == WindowFrame::Custom && cfg!(target_os = "windows"),
             ..Self::default()
         }
@@ -311,9 +314,15 @@ impl FrameState {
                 return true;
             }
             WindowCommand::Minimize => window.minimize(),
+            WindowCommand::Maximize if self.fixed => {}
             WindowCommand::Maximize => window.set_maximized(true),
             WindowCommand::Restore => window.set_maximized(false),
-            WindowCommand::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+            WindowCommand::ToggleMaximize => {
+                let maximize = !window.is_maximized();
+                if !(maximize && self.fixed) {
+                    window.set_maximized(maximize);
+                }
+            }
             WindowCommand::ShowMenu { position } => {
                 if position.x.is_finite() && position.y.is_finite() {
                     window.show_menu(position);
