@@ -57,7 +57,9 @@ use crate::gpu::{CreateError, Renderer, abandon_release};
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
-use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
+use crate::runtime::clipboard::{
+    ClipboardBackend, EventOrigin, apply_clipboard, read_clipboard_files,
+};
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
@@ -97,7 +99,7 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 }
 
 /// Đưa `event` cho `app` qua `ctx` rồi áp lệnh clipboard của nó (ghi, rồi đọc theo cổng cử chỉ + focus).
-/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
+/// Trả các lệnh còn lại và phản hồi `ClipboardText`, `ClipboardFiles` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
 /// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
 /// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
 ///
@@ -111,7 +113,7 @@ fn deliver_to_app(
     clipboard: &mut impl ClipboardBackend,
     focused: bool,
     loop_state: &LoopState,
-) -> Option<(Commands, Option<PlatformEvent>)> {
+) -> Option<(Commands, Vec<PlatformEvent>)> {
     if loop_state.has_exited() {
         return None;
     }
@@ -126,7 +128,13 @@ fn deliver_to_app(
         origin,
         focused,
     );
-    Some((commands, reply))
+    let files = read_clipboard_files(
+        clipboard,
+        commands.clipboard_files && !commands.exit,
+        origin,
+        focused,
+    );
+    Some((commands, reply.into_iter().chain(files).collect()))
 }
 
 /// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
@@ -213,13 +221,13 @@ fn dispatch_start<T>(
 /// không mang mã yêu cầu, nên thứ tự này là thứ duy nhất phân biệt các phản hồi. `dispatch` trả `true` khi
 /// ứng dụng đã thoát; khi đó dừng ngay, không phát gì thêm, và hàm trả `true`.
 fn dispatch_follow_ups(
-    clipboard_reply: Option<PlatformEvent>,
+    clipboard_replies: Vec<PlatformEvent>,
     frame: Option<FrameOutcome>,
     drag_release: Option<PlatformEvent>,
     dispatch: impl FnMut(PlatformEvent) -> bool,
 ) -> bool {
     dispatch_in_order(
-        clipboard_reply
+        clipboard_replies
             .into_iter()
             .chain(frame.map(PlatformEvent::Frame))
             .chain(drag_release),
@@ -837,7 +845,7 @@ impl<A: App> Runner<A> {
         ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
-        let Some((mut commands, clipboard_reply)) = deliver_to_app(
+        let Some((mut commands, clipboard_replies)) = deliver_to_app(
             &mut self.app,
             event,
             ctx,
@@ -963,7 +971,7 @@ impl<A: App> Runner<A> {
         }
         let cancelled = self.touch.before_menu(self.menu.is_pending());
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
-        dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
+        dispatch_follow_ups(clipboard_replies, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)
         }) || dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event))
     }
@@ -1915,6 +1923,8 @@ mod tests {
     /// sự kiện mà nó gọi `exit`. Ghi lại mọi sự kiện đã nhận.
     struct ClipApp {
         requests: &'static [&'static str],
+        /// Như `requests`, cho danh sách tệp.
+        file_requests: &'static [&'static str],
         exit_on: &'static [&'static str],
         /// Trang gọi `stop_on_canvas` từ trong hàm mà app gọi ra ở các sự kiện này.
         stop_on: &'static [&'static str],
@@ -1929,6 +1939,7 @@ mod tests {
         fn new(requests: &'static [&'static str], exit_on: &'static [&'static str]) -> Self {
             Self {
                 requests,
+                file_requests: &[],
                 exit_on,
                 stop_on: &[],
                 window_commands: Vec::new(),
@@ -1943,6 +1954,7 @@ mod tests {
             PlatformEvent::RedrawRequested => "Redraw",
             PlatformEvent::Frame(_) => "Frame",
             PlatformEvent::ClipboardText(_) => "Clipboard",
+            PlatformEvent::ClipboardFiles(_) => "Files",
             PlatformEvent::Key { .. } => "Key",
             PlatformEvent::PointerButton {
                 button: PointerButton::Primary,
@@ -1967,6 +1979,9 @@ mod tests {
             let name = kind(&event);
             if self.requests.contains(&name) {
                 ctx.request_clipboard_text();
+            }
+            if self.file_requests.contains(&name) {
+                ctx.request_clipboard_files();
             }
             if self.exit_on.contains(&name) {
                 ctx.exit();
@@ -2319,6 +2334,22 @@ mod tests {
             sim.clipboard.gets, 0,
             "không phải cử chỉ: không đọc clipboard"
         );
+    }
+
+    #[test]
+    fn text_then_files_answer_one_event_before_the_next() {
+        for (exit_on, seen) in [
+            (&[][..], &["Key", "Clipboard", "Files", "Text"][..]),
+            (&["Clipboard"], &["Key", "Clipboard"]),
+            (&["Files"], &["Key", "Clipboard", "Files"]),
+        ] {
+            let mut app = ClipApp::new(&["Key"], exit_on);
+            // Xin lại trong chính phản hồi thì bị bỏ qua, không thành vòng lặp.
+            app.file_requests = &["Key", "Clipboard", "Files"];
+            let mut sim = ClipboardSim::new(app, "dán");
+            sim.key_with_text(key_press(), "v");
+            assert_eq!(sim.kinds(), seen, "{exit_on:?}");
+        }
     }
 
     #[test]
@@ -2818,7 +2849,7 @@ mod tests {
             &running,
         )
         .expect("app chưa thoát");
-        assert!(reply.is_none());
+        assert_eq!(reply, []);
         assert_eq!(backend.gets, 0);
         assert_eq!(backend.text, "ghi");
     }

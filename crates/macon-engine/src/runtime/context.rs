@@ -703,6 +703,43 @@ impl Context<'_> {
         self.commands.clipboard_read = true;
     }
 
+    /// **Experimental.** Asks for the files copied in a file manager. The answer is
+    /// [`PlatformEvent::ClipboardFiles`](crate::platform::PlatformEvent::ClipboardFiles), right after the current event.
+    ///
+    /// The rules are those of [`request_clipboard_text`](Self::request_clipboard_text): the clipboard is only read while
+    /// handling a `Key` or `PointerButton` event of a focused window, otherwise the answer is `Err(NotAllowed)`. A request made
+    /// while handling `ClipboardText` or `ClipboardFiles` is ignored, so to accept both kinds, ask for both in the same event:
+    /// the text answer comes first.
+    ///
+    /// `Ok` is never empty; no files gives `Err(NoFiles)`. The clipboard does not tell a copy from a cut, so never delete the
+    /// originals. The length of the list is not limited. Works on Windows, macOS and X11; a Wayland window reads through
+    /// XWayland. The web, Android and iOS give `Err(Unavailable)`, headless `Err(NoFiles)`. Not yet checked with a real file
+    /// manager. Images on the clipboard are not supported.
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer;
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::Key { key: Key::Character(c), state: ButtonState::Pressed, modifiers, .. }
+    ///                 if modifiers.ctrl && c.eq_ignore_ascii_case("v") =>
+    ///             {
+    ///                 ctx.request_clipboard_files();
+    ///             }
+    ///             PlatformEvent::ClipboardFiles(Ok(paths)) => println!("{} files", paths.len()),
+    ///             PlatformEvent::ClipboardFiles(Err(error)) => eprintln!("cannot paste: {error}"),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn request_clipboard_files(&mut self) {
+        self.commands.clipboard_files = true;
+    }
+
     /// Kích thước (dp) của `text` khi dàn theo `style`.
     pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
         self.text.measure(text, style)

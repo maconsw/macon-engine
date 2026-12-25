@@ -766,6 +766,9 @@ pub enum PlatformEvent {
     /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
     /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
     ClipboardText(Result<String, ClipboardError>),
+    /// **Experimental.** Answer to [`Context::request_clipboard_files`]: absolute paths of files and folders, never empty, or why
+    /// there are none. A path may no longer exist. Sent by the engine only, so headless scripts cannot contain it.
+    ClipboardFiles(Result<Vec<PathBuf>, ClipboardError>),
     /// Cửa sổ vừa được phóng to (`true`) hoặc thôi phóng to (`false`). **Experimental**: có thể đổi ở bản sau.
     ///
     /// Cửa sổ mở ra coi như `false`; sự kiện chỉ phát khi giá trị đổi, ngay trước `Resized` của lần đổi cỡ đó.
