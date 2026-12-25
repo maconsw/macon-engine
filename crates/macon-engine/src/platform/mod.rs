@@ -28,6 +28,9 @@ mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window_frame;
+#[cfg(test)]
+#[cfg(any(windows, target_os = "linux"))]
+mod window_loss_tests;
 
 use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
