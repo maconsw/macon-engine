@@ -259,8 +259,8 @@ impl QuadGroupPrimitive {
     /// use macon_engine::graphics::quads::{Camera2d, Quad};
     ///
     /// fn hit(quad: &Quad, at: [f64; 2], camera: &Camera2d, min_size: f32) -> bool {
-    ///     if quad.size[0] <= 0.0 || quad.size[1] <= 0.0 {
-    ///         return false;
+    ///     if quad.size[0] <= 0.0 || quad.size[1] <= 0.0 || quad.color.a <= 0.0 {
+    ///         return false; // hidden
     ///     }
     ///     let smallest = f64::from(min_size) / camera.zoom;
     ///     let half = quad.size.map(|side| f64::from(side).max(smallest) / 2.0);
@@ -275,6 +275,9 @@ impl QuadGroupPrimitive {
     /// let at = camera.to_map(view, Point::new(100.0, 51.0)); // 1 dp below its middle
     /// assert!(!hit(&road, at, &camera, 0.0));
     /// assert!(hit(&road, at, &camera, 3.0));
+    ///
+    /// let hidden = Quad::new([0.0, 0.0], [900.0, 8.0], Color::new(0.0, 0.0, 0.0, 0.0));
+    /// assert!(!hit(&hidden, at, &camera, 3.0));
     /// ```
     #[must_use]
     pub const fn with_min_size(mut self, size: f32) -> Self {
