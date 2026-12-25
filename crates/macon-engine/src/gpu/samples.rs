@@ -75,7 +75,7 @@ pub(crate) fn choose_samples<Q: Quota>(
         attachments.is_sorted_by(|a, b| a.size < b.size),
         "mỗi cỡ một mô tả, tăng dần: {attachments:?}"
     );
-    room_for(acct, book, pins, outside, live, attachments).unwrap_or(SampleChoice::Single)
+    room_for(acct, book, pins, outside, live, attachments, false).unwrap_or(SampleChoice::Single)
 }
 
 /// Các phần tử khác nhau của `items`, tăng dần: `O(n log n)` phép so, không so từng đôi (3.5: số viewport của một khung
@@ -88,6 +88,7 @@ pub(super) fn distinct<T: Ord>(mut items: Vec<T>) -> Vec<T> {
 
 /// Nhánh N1–N3 đầu tiên có chỗ cho mọi target của `targets` (khác nhau từng đôi, mỗi mô tả một ô); `None` là tràn số hoặc
 /// không vừa nhánh nào (N4). Tham số khác như [`choose_samples`]; ô 3D (`gpu/scene3d.rs`) cũng dùng hàm này.
+/// `scene_reads`: khung đọc `R` (backdrop), nên `R` là phần đang giữ và không nhánh nào thả nó (ADR 0015 QĐ-4 bước 3).
 pub(super) fn room_for<Q: Quota>(
     acct: &Accounting,
     book: &PoolBook<Q>,
@@ -95,6 +96,7 @@ pub(super) fn room_for<Q: Quota>(
     outside: u64,
     live: u64,
     targets: &[TargetDesc],
+    scene_reads: bool,
 ) -> Option<SampleChoice> {
     // `mới`: target chưa có ô rảnh cùng khoá; `đủ`: mọi target (sau khi thả ô rảnh thì phải tạo lại hết).
     let (mut missing, mut all) = (0_u64, 0_u64);
@@ -106,8 +108,12 @@ pub(super) fn room_for<Q: Quota>(
         }
     }
     let transient = book.transient_bytes(pins)?;
-    let scene = book.bytes_of(TargetOwner::Scene);
-    let held = outside.checked_add(transient.total)?;
+    let mut scene = book.bytes_of(TargetOwner::Scene);
+    let mut held = outside.checked_add(transient.total)?;
+    if scene_reads {
+        held = held.checked_add(scene)?;
+        scene = 0;
+    }
     let demand = |gpu| Demand { gpu, instance: 0 };
     if acct.checked_admission(held, scene, live, demand(missing))? == Admission::Fits {
         return Some(SampleChoice::Keep);
@@ -159,6 +165,12 @@ impl AttachmentRetry {
         self.wait = self.wait.saturating_sub(1);
         self.decided = Some(waiting);
         waiting
+    }
+
+    /// Còn phải chờ, nếu ngân sách không đổi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn waits(&self) -> bool {
+        self.wait > 0
     }
 
     /// Lần thử này vừa tạo một attachment mới.
