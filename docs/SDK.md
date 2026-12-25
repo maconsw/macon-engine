@@ -755,7 +755,7 @@ renderer.destroy_texture(texture)?;
 - **Byte sau khi huỷ, ở cửa sổ.** `gpu_bytes_held` chưa giảm ngay: cần ít nhất hai khung sau lần huỷ, và GPU đã xong khung đầu. Engine không tự xin khung để làm việc này, nên cửa sổ đứng yên giữ byte tới khi có thêm khung hoặc tới khi một lần tạo thiếu chỗ. Muốn byte về sớm thì tự xin vài khung.
 - **Lời gọi có thể chờ GPU** trên luồng UI, tối đa 10 giây: khi thiếu ngân sách mà byte của texture đã huỷ đủ bù, hoặc khi ghi quá 64 MiB mà GPU chưa chép xong (vd. ghi nhiều mà không vẽ khung nào). Cửa sổ vẽ đều và GPU theo kịp thì không chờ. Ảnh lớn nên giải mã ở luồng nền (mục 3).
 - **Mất device**: mọi lời gọi trả `Error::DeviceLost`, trừ `destroy_texture`. Texture còn thao tác chờ nhận một `TextureStatus` với `Failed(DeviceLost)`; texture đã `Ready` thì không. Ở cửa sổ, engine tự tạo lại GPU rồi phát `PlatformEvent::GpuRestored`: từ đó mọi tay cầm cũ là `Error::InvalidHandle` (kể cả với `destroy_texture`) và ứng dụng phải tạo lại texture của mình, xem "Mất GPU ở cửa sổ" ở mục 8.
-- Chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ đang dùng texture là **chưa kiểm**: cửa sổ không lấy khoá toàn cục mà các `OffscreenRenderer` dùng chung.
+- Chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ đang vẽ là **chưa kiểm**: cửa sổ chỉ lấy khoá toàn cục mà các `OffscreenRenderer` dùng chung lúc tạo và lúc thả GPU, không lấy khi vẽ khung hay dùng texture.
 
 Xem mã mẫu ở "Giải mã ảnh ở luồng nền" (mục 3) và ví dụ `texture_window`.
 
