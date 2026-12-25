@@ -1,4 +1,4 @@
-//! Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture đầu tiên của ứng dụng
+//! Bộ vẽ của một lần chạy headless, tạo lười: ở khung đầu, hoặc ở lời gọi tạo texture hay lưới 3D đầu tiên của ứng dụng
 //! (`changes/WP-T3.md` mục 4.1, H1 và H2). GPU mất thì bộ vẽ được thay theo quy tắc của cửa sổ (`platform/gpu_slot.rs`; ADR 0014
 //! mục 9.13): thả cái cũ TRƯỚC, tạo cái mới SAU, lúc nào thử là việc của [`GpuRecovery`].
 
@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Card, CreateError, OffscreenConfig, OffscreenRenderer};
@@ -245,7 +246,7 @@ impl HeadlessResources {
             }
             self.renderer = Some(self.create(true).map_err(|e| e.error)?);
         }
-        self.renderer.as_mut().ok_or_else(no_texture_yet)
+        self.renderer.as_mut().ok_or_else(nothing_yet)
     }
 
     /// Bộ vẽ mới theo cấu hình và ngân sách của lần chạy. `accept_software`: xem [`OffscreenRenderer::open`].
@@ -262,7 +263,7 @@ impl HeadlessResources {
 
     /// Lỗi của một lời gọi texture khi không có bộ vẽ.
     fn absent(&self) -> Error {
-        self.lost().unwrap_or_else(no_texture_yet)
+        self.lost().unwrap_or_else(nothing_yet)
     }
 
     /// Bộ vẽ đang có, cho lời gọi texture không tạo nó.
@@ -270,7 +271,7 @@ impl HeadlessResources {
         let absent = self.renderer.is_none().then(|| self.absent());
         self.renderer
             .as_mut()
-            .ok_or_else(|| absent.unwrap_or_else(no_texture_yet))
+            .ok_or_else(|| absent.unwrap_or_else(nothing_yet))
     }
 
     /// Chuyển bộ vẽ vừa tạo sang sổ cái của runner (H2). Không làm gì nếu chưa có bộ vẽ hoặc đã chuyển.
@@ -311,8 +312,8 @@ fn close(renderer: OffscreenRenderer) -> Result<(), String> {
 }
 
 /// Chưa có bộ vẽ thì mọi tay cầm chắc chắn không thuộc về nó.
-fn no_texture_yet() -> Error {
-    Error::InvalidHandle("this headless run has not created any texture yet".into())
+fn nothing_yet() -> Error {
+    Error::InvalidHandle("this headless run has not created any texture or mesh yet".into())
 }
 
 impl ResourceService for HeadlessResources {
@@ -372,6 +373,25 @@ impl ResourceService for HeadlessResources {
         self.renderer
             .as_ref()
             .map(OffscreenRenderer::max_texture_dimension)
+    }
+
+    fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error> {
+        self.renderer_or_create()?.create_mesh(mesh)
+    }
+
+    fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        // Như `destroy_texture`: lưới cũ đã đi cùng bộ vẽ cũ.
+        if self.renderer.is_none() && self.lost.is_some() {
+            return Ok(());
+        }
+        self.existing()?.destroy_mesh(mesh)
+    }
+
+    fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        self.renderer
+            .as_ref()
+            .ok_or_else(|| self.absent())?
+            .mesh_status(mesh)
     }
 
     fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {

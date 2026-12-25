@@ -1,9 +1,12 @@
 //! Test bộ đọc `.glb`. Mọi tệp mẫu được dựng tại chỗ từ chuỗi JSON và byte, không lấy mô hình của ai.
 
+use std::rc::Rc;
+
 use glam::{Mat4, Vec3};
 
-use super::{Limits, LoadError, Part, load, load_with};
-use crate::graphics::scene3d::{Camera, MeshError, pick};
+use super::viewer::glb::{Limits, LoadError, Part, load, load_with};
+use super::viewer::orbit::Orbit;
+use super::viewer::pick::{Mesh, Object, pick, scene_bounds};
 
 /// Hình vuông cạnh 1 trong mặt XY, nhìn từ +Z thấy ngược chiều kim đồng hồ.
 const QUAD: [[f32; 3]; 4] = [
@@ -68,6 +71,11 @@ fn quad(json: &str) -> Result<Vec<Part>, LoadError> {
     load(&glb(json, &quad_bin()))
 }
 
+/// Lỗi của một tệp bị từ chối (`Part` không so sánh được).
+fn refused(result: Result<Vec<Part>, LoadError>) -> LoadError {
+    result.expect_err("tệp phải bị từ chối")
+}
+
 fn one(json: &str, bin: &[u8]) -> Part {
     let parts = load(&glb(json, bin)).expect("tệp hợp lệ");
     assert_eq!(parts.len(), 1);
@@ -77,9 +85,9 @@ fn one(json: &str, bin: &[u8]) -> Part {
 #[test]
 fn a_quad_becomes_one_mesh() {
     let part = one(DOC, &quad_bin());
-    assert_eq!(part.mesh.positions(), QUAD);
-    assert_eq!(part.mesh.normals(), [[0.0, 0.0, 1.0]; 4]);
-    assert_eq!(part.mesh.triangles(), [[0, 1, 2], [0, 2, 3]]);
+    assert_eq!(part.shape.positions, QUAD);
+    assert_eq!(part.shape.normals, [[0.0, 0.0, 1.0]; 4]);
+    assert_eq!(part.shape.indices, [0, 1, 2, 0, 2, 3]);
     assert_eq!(part.transform, Mat4::IDENTITY);
     assert_eq!(part.base_color, [1.0; 4]);
 }
@@ -95,10 +103,7 @@ fn node_transforms_compose_and_instances_share_one_mesh() {
     let at = |i: usize| parts[i].transform.transform_point3(Vec3::ONE);
     assert_eq!(at(0), Vec3::new(2.0, 1.0, 1.0));
     assert_eq!(at(1), Vec3::new(3.0, 2.0, 2.0));
-    assert!(std::ptr::eq(
-        parts[0].mesh.positions(),
-        parts[1].mesh.positions()
-    ));
+    assert!(Rc::ptr_eq(&parts[0].shape, &parts[1].shape));
 }
 
 #[test]
@@ -139,11 +144,11 @@ fn indices_may_be_bytes_words_or_absent() {
                 &format!(r#""byteLength":{}}}"#, 6 * width),
             )
             .replace("108", &bin.len().to_string());
-        assert_eq!(one(&json, &bin).mesh.triangles(), [[0, 1, 2], [0, 2, 3]]);
+        assert_eq!(one(&json, &bin).shape.indices, [0, 1, 2, 0, 2, 3]);
     }
     // Không có `indices`: ba đỉnh liền nhau là một tam giác.
     let json = doc(r#","indices":2"#, "").replace(r#""count":4"#, r#""count":3"#);
-    assert_eq!(one(&json, &quad_bin()).mesh.triangles(), [[0, 1, 2]]);
+    assert_eq!(one(&json, &quad_bin()).shape.indices, [0, 1, 2]);
 }
 
 #[test]
@@ -162,8 +167,8 @@ fn interleaved_attributes_follow_the_stride() {
         r#"{"bufferView":1,"byteOffset":12,"#,
     );
     let part = one(&json, &bin);
-    assert_eq!(part.mesh.positions(), QUAD);
-    assert_eq!(part.mesh.normals(), [[0.0, 0.0, 1.0]; 4]);
+    assert_eq!(part.shape.positions, QUAD);
+    assert_eq!(part.shape.normals, [[0.0, 0.0, 1.0]; 4]);
 }
 
 #[test]
@@ -172,14 +177,15 @@ fn missing_normals_are_computed_flat_and_degenerate_triangles_are_dropped() {
     let mut bin = quad_bin();
     bin[102..].copy_from_slice(&[0; 6]);
     let part = one(&doc(r#","NORMAL":1"#, ""), &bin);
-    assert_eq!(part.mesh.positions(), &QUAD[..3]);
-    assert_eq!(part.mesh.normals(), [[0.0, 0.0, 1.0]; 3]);
-    assert_eq!(part.mesh.triangles(), [[0, 1, 2]]);
+    assert_eq!(part.shape.positions, QUAD[..3]);
+    assert_eq!(part.shape.normals, [[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(part.shape.indices, [0, 1, 2]);
 
     bin[96..].copy_from_slice(&[0; 12]);
+    let error = refused(load(&glb(&doc(r#","NORMAL":1"#, ""), &bin)));
     assert_eq!(
-        load(&glb(&doc(r#","NORMAL":1"#, ""), &bin)),
-        Err(LoadError::Mesh(MeshError::Empty))
+        error,
+        LoadError::Mesh("mesh has no vertices or no triangles".into())
     );
 }
 
@@ -189,24 +195,33 @@ fn winding_is_turned_to_match_the_normals() {
     let mut bin = quad_bin();
     bin[48..96].copy_from_slice(&floats(&[[0.0, 0.0, -1.0]; 4]));
     let part = one(DOC, &bin);
-    assert_eq!(part.mesh.triangles(), [[0, 2, 1], [0, 3, 2]]);
+    assert_eq!(part.shape.indices, [0, 2, 1, 0, 3, 2]);
 }
 
 #[test]
 fn a_loaded_part_can_be_picked() {
     let json = doc(r#"{"mesh":0}"#, r#"{"mesh":0,"translation":[-0.5,-0.5,0]}"#);
     let part = one(&json, &quad_bin());
-    let camera = Camera::look_at(Vec3::Z * 3.0, Vec3::ZERO, Vec3::Y, 1.0, 0.1, 10.0).unwrap();
-    let ray = camera.ray(32.0, 32.0, (64, 64)).unwrap();
-    let hit = pick(&part.mesh, &part.transform, &ray).expect("tia giữa khung trúng hình vuông");
-    assert!((hit.distance - 3.0).abs() < 1e-6, "{}", hit.distance);
+    let shape = &part.shape;
+    let mesh = Mesh::new(shape.positions.clone(), shape.indices.clone()).unwrap();
+    let object = Object {
+        mesh: &mesh,
+        transform: part.transform.to_cols_array_2d(),
+    };
+    let bounds = scene_bounds(&[object]).unwrap();
+    let view = Orbit::fit(bounds, (64, 64)).unwrap().view();
+    // Lệch khỏi đường chéo chung của hai tam giác.
+    let ray = view.ray(34.0, 33.0, (64, 64)).unwrap();
+    let hit = pick(&[object], &ray).expect("tia giữa khung trúng hình vuông");
+    assert_eq!((hit.object, hit.triangle), (0, 0));
+    assert!(hit.point.z.abs() < 1e-6, "{}", hit.point);
 }
 
 #[test]
 fn what_is_not_a_complete_glb_is_rejected() {
     let file = glb(DOC, &quad_bin());
-    assert_eq!(load(b""), Err(LoadError::NotGlb));
-    assert_eq!(load(DOC.as_bytes()), Err(LoadError::NotGlb));
+    assert_eq!(refused(load(b"")), LoadError::NotGlb);
+    assert_eq!(refused(load(DOC.as_bytes())), LoadError::NotGlb);
     for len in 0..file.len() {
         assert!(load(&file[..len]).is_err(), "cắt còn {len} byte");
     }
@@ -214,7 +229,7 @@ fn what_is_not_a_complete_glb_is_rejected() {
     let mut short = file.clone();
     for length in 0..12u32 {
         short[8..12].copy_from_slice(&length.to_le_bytes());
-        assert_eq!(load(&short), Err(LoadError::NotGlb), "length {length}");
+        assert_eq!(refused(load(&short)), LoadError::NotGlb, "length {length}");
     }
 }
 
@@ -252,9 +267,9 @@ fn data_outside_the_binary_chunk_is_rejected() {
         (r#""byteLength":108"#, r#""byteLength":200"#),
         (r#""byteLength":48}"#, r#""byteLength":48,"byteStride":8}"#),
     ] {
-        assert_eq!(quad(&doc(from, to)), Err(LoadError::Accessor), "{to}");
+        assert_eq!(refused(quad(&doc(from, to))), LoadError::Accessor, "{to}");
     }
-    assert_eq!(load(&glb(DOC, b"")), Err(LoadError::Accessor));
+    assert_eq!(refused(load(&glb(DOC, b""))), LoadError::Accessor);
 }
 
 #[test]
@@ -289,18 +304,17 @@ fn features_the_loader_does_not_read_are_refused() {
 fn bad_geometry_and_bad_graphs_are_errors() {
     let mut bin = quad_bin();
     bin[106] = 200;
-    assert_eq!(
-        load(&glb(DOC, &bin)),
-        Err(LoadError::Mesh(MeshError::IndexOutOfRange {
-            at: 5,
-            index: 200
-        }))
+    let error = refused(load(&glb(DOC, &bin)));
+    assert!(
+        matches!(&error, LoadError::Mesh(why) if why.contains("200")),
+        "{error}"
     );
     let mut bin = quad_bin();
     bin[..4].copy_from_slice(&f32::NAN.to_le_bytes());
-    assert_eq!(
-        load(&glb(DOC, &bin)),
-        Err(LoadError::Mesh(MeshError::BadPosition { vertex: 0 }))
+    let error = refused(load(&glb(DOC, &bin)));
+    assert!(
+        matches!(&error, LoadError::Mesh(why) if why.contains("position 0")),
+        "{error}"
     );
     for nodes in [
         r#"{"mesh":0,"children":[0]}"#,
@@ -308,8 +322,8 @@ fn bad_geometry_and_bad_graphs_are_errors() {
         r#"{"children":[1,1]},{"mesh":0}"#,
     ] {
         assert_eq!(
-            quad(&doc(r#"{"mesh":0}"#, nodes)),
-            Err(LoadError::NotATree),
+            refused(quad(&doc(r#"{"mesh":0}"#, nodes))),
+            LoadError::NotATree,
             "{nodes}"
         );
     }
@@ -319,14 +333,14 @@ fn bad_geometry_and_bad_graphs_are_errors() {
         r#"{"scale":[1e30,1e30,1e30],"children":[1]},{"mesh":0,"scale":[1e30,1e30,1e30]}"#,
     ] {
         assert_eq!(
-            quad(&doc(r#"{"mesh":0}"#, node)),
-            Err(LoadError::Transform),
+            refused(quad(&doc(r#"{"mesh":0}"#, node))),
+            LoadError::Transform,
             "{node}"
         );
     }
     assert_eq!(
-        quad(&doc(r#"{"mesh":0}"#, "{}")),
-        Err(LoadError::NoGeometry)
+        refused(quad(&doc(r#"{"mesh":0}"#, "{}"))),
+        LoadError::NoGeometry
     );
 }
 
@@ -361,8 +375,8 @@ fn limits_stop_a_file_before_it_grows() {
         },
     ] {
         assert_eq!(
-            load_with(&file, &limits),
-            Err(LoadError::TooLarge),
+            refused(load_with(&file, &limits)),
+            LoadError::TooLarge,
             "{limits:?}"
         );
     }
@@ -391,8 +405,8 @@ fn limits_stop_a_file_before_it_grows() {
         },
     ] {
         assert_eq!(
-            load_with(&twice, &limits),
-            Err(LoadError::TooLarge),
+            refused(load_with(&twice, &limits)),
+            LoadError::TooLarge,
             "{limits:?}"
         );
     }
@@ -403,7 +417,7 @@ fn an_oversized_json_chunk_is_rejected_before_it_is_parsed() {
     let cap = Limits::DEFAULT.json_bytes;
     // Không phải JSON: `TooLarge` thay vì `Invalid` nghĩa là chưa giải mã.
     let junk = glb(&"x".repeat(cap + 1), &quad_bin());
-    assert_eq!(load(&junk), Err(LoadError::TooLarge));
+    assert_eq!(refused(load(&junk)), LoadError::TooLarge);
     let at_cap = glb(
         &(DOC.to_owned() + &" ".repeat(cap - DOC.len())),
         &quad_bin(),

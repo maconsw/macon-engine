@@ -1,10 +1,11 @@
 //! `ResourceService`: seam giữa `Context` và bộ vẽ giữ texture của ứng dụng (`changes/WP-T3.md` mục 4.1). Chỉ kiểu dữ liệu
-//! thuần, không biết GPU: `gpu` (đường cửa sổ) và `headless` cài trait này.
+//! thuần, không biết GPU: `gpu` (đường cửa sổ) và `headless` cài trait này. Lưới 3D (ADR 0020 QĐ-4) đi cùng đường.
 
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
 
@@ -52,7 +53,8 @@ pub(crate) fn texture_turn<T>(
     turns(target).is_some_and(|t| t.has_work(until))
 }
 
-/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3) và bốn lời gọi nhóm tứ giác (ADR 0023) của `Context`.
+/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3), bốn lời gọi nhóm tứ giác (ADR 0023) và ba lời gọi lưới 3D của
+/// `Context`.
 pub(crate) trait ResourceService: Shareable {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 
@@ -100,9 +102,15 @@ pub(crate) trait ResourceService: Shareable {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error>;
+
+    fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error>;
+
+    fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error>;
+
+    fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
 }
 
-/// Phía bộ vẽ của `Context` từ lúc GPU của cửa sổ mất tới lúc có GPU mới: như một bộ vẽ đã mất device. Texture cũ đã đi cùng
+/// Phía bộ vẽ của `Context` từ lúc GPU của cửa sổ mất tới lúc có GPU mới: như một bộ vẽ đã mất device. Texture và lưới cũ đã đi cùng
 /// bộ vẽ cũ nên huỷ là xong việc.
 #[derive(Debug, Default)]
 pub(crate) struct LostGpu {
@@ -174,6 +182,18 @@ impl ResourceService for LostGpu {
         _: (u32, u32),
         _: &DecodedImage,
     ) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn create_mesh(&mut self, _: &MeshData) -> Result<MeshHandle, Error> {
+        self.error()
+    }
+
+    fn destroy_mesh(&mut self, _: MeshHandle) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn mesh_status(&self, _: MeshHandle) -> Result<MeshStatus, Error> {
         self.error()
     }
 }

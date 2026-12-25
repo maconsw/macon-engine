@@ -14,10 +14,11 @@ use crate::resource::Demand;
 pub(super) enum Store {
     Textures,
     Quads,
+    Meshes,
 }
 
 impl Store {
-    const ALL: [Self; 2] = [Self::Textures, Self::Quads];
+    const ALL: [Self; 3] = [Self::Textures, Self::Quads, Self::Meshes];
 }
 
 impl Gpu {
@@ -26,7 +27,13 @@ impl Gpu {
         match store {
             Store::Textures => self.textures.pending_release(),
             Store::Quads => self.quads.pending_release(),
+            Store::Meshes => self.meshes.pending_release(),
         }
+    }
+
+    /// Byte của tài nguyên đã huỷ trong mọi kho mà GPU có thể chưa xong.
+    pub(super) fn pending_in_stores(&self) -> u64 {
+        Store::ALL.map(|store| self.pending_in(store)).iter().sum()
     }
 
     /// Hỏi tiến độ GPU cho mọi kho, không chờ.
@@ -34,6 +41,7 @@ impl Gpu {
         let device = &self.core.device;
         self.textures.poll_progress(device);
         self.quads.poll_progress(device);
+        self.meshes.poll_progress(device);
     }
 
     /// Chờ GPU xong mọi việc đã gửi (một lần, có hạn); byte chờ của mọi kho về sổ.
@@ -41,6 +49,7 @@ impl Gpu {
         self.textures
             .wait_gpu(&self.core.device, &self.core.queue)?;
         self.quads.gpu_idle();
+        self.meshes.gpu_idle();
         Ok(())
     }
 
@@ -64,7 +73,7 @@ impl Gpu {
             return Ok(());
         }
         self.poll_stores();
-        let total = Store::ALL.map(|store| self.pending_in(store)).iter().sum();
+        let total = self.pending_in_stores();
         let mine = self.pending_in(own);
         if mine == total || fits(self, mine) || !fits(self, total) {
             return Ok(());

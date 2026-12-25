@@ -27,7 +27,7 @@
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
-//! - `meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
+//! - `meshes` (ADR 0020): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
 //!   `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
 //! - `quads` (ADR 0023): kho nhóm tứ giác của ứng dụng và pipeline của chúng (`quads.wgsl`); lệnh vẽ ở `draw/quads.rs`.
 //! - `reclaim`: kho texture và kho nhóm tứ giác lấy lại byte chờ GPU của nhau khi thiếu ngân sách.
@@ -107,7 +107,6 @@ mod layer_plan_tests;
 #[cfg(test)]
 mod limits_probe;
 mod lock;
-#[cfg(test)]
 mod meshes;
 #[cfg(test)]
 pub(crate) mod msaa_probe_tests;
@@ -127,7 +126,6 @@ mod release;
 mod retained;
 mod retry;
 mod samples;
-#[cfg(test)]
 mod scene3d;
 mod scene_output;
 mod scope;

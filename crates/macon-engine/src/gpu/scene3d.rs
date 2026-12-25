@@ -11,7 +11,7 @@
 //! - Buffer đó vượt `max_buffer_size` của device thì `SceneCell::check` từ chối cả ô, trước khi thả hay cấp target nào.
 //! - Vật có ma trận không dùng được, hay lưới không vẽ được, bị bỏ và đếm; phần còn lại vẫn vẽ (QĐ-7).
 //!
-//! Chỉ biên dịch trong test tới khi mở API (bước 8). Nối vào khung ở `gpu/draw/scene3d.rs`.
+//! Nối vào khung ở `gpu/draw/scene3d.rs`.
 
 use std::time::Duration;
 
@@ -23,15 +23,14 @@ use crate::time::Instant;
 
 use super::meshes::MeshStore;
 use super::pipeline::{PerSamples, multisample, pipeline_layout};
-use super::plan::{
-    DeclareError, FramePlan, LayerIndex, Load, NodeKind, PassDesc, Scene3dSlots, Store, TargetRef,
-    TreeNode,
-};
+#[cfg(test)]
+use super::plan::{DeclareError, LayerIndex, NodeKind, TreeNode};
+use super::plan::{FramePlan, Load, PassDesc, Scene3dSlots, Store, TargetRef};
 use super::samples::{SampleChoice, room_for};
 use super::targets::TargetPool;
-use super::targets::book::{
-    FramePins, MSAA_SAMPLES, PoolBook, PoolSlot, Quota, TargetDesc, TargetKind,
-};
+#[cfg(test)]
+use super::targets::book::MSAA_SAMPLES;
+use super::targets::book::{FramePins, PoolBook, PoolSlot, Quota, TargetDesc, TargetKind};
 
 #[cfg(test)]
 mod tests;
@@ -59,6 +58,7 @@ pub(super) struct SceneCell {
     /// 1 hoặc `MSAA_SAMPLES`.
     pub(super) samples: u32,
     /// Màu nền, tuyến tính, đã nhân alpha.
+    #[cfg(test)]
     pub(super) clear: [f64; 4],
     /// Số vật của cảnh, kể cả vật sẽ bị bỏ: `ScenePass::encode` phải nhận đúng cảnh này.
     pub(super) objects: usize,
@@ -193,6 +193,7 @@ impl SceneCell {
 
     /// Kiểm, cấp target rồi thêm pass của ô vào `plan` (đường của test không qua `Gpu`); trả ảnh kết quả. Lỗi thì `plan` có
     /// thể đã thêm khai báo thừa (K10): người gọi phải bỏ kế hoạch đó.
+    #[cfg(test)]
     pub(super) fn plan(
         &self,
         plan: &mut FramePlan,
@@ -223,6 +224,7 @@ pub(super) enum SceneTargetError {
     /// Buffer bản ghi của các vật vượt `max_buffer_size` của device.
     TooManyObjects,
     /// Kế hoạch không nhận target.
+    #[cfg(test)]
     Declare(DeclareError),
 }
 
@@ -283,6 +285,7 @@ impl ScenePass {
     }
 
     /// Đã tạo biến thể nào của pipeline chưa.
+    #[cfg(test)]
     pub(super) fn has_pipeline(&self) -> bool {
         [1, MSAA_SAMPLES]
             .into_iter()

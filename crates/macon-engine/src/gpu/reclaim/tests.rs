@@ -1,11 +1,15 @@
 //! Trong ngân sách đầy, huỷ tài nguyên của kho này rồi tạo ngay ở kho kia, không có khung nào ở giữa. Cùng các ca với
 //! `meshes/window_tests.rs` của lưới.
 
-use super::super::window_texture_tests::{image, window};
+use super::super::unpremultiply::{frame as post_frame, rgba_bytes};
+use super::super::window_texture_tests::{image, window, window_for};
 use super::*;
 use crate::geometry::Color;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::MeshData;
 use crate::resource::ResourceBudget;
+use crate::runtime::loop_state::Refusal;
+use crate::time::Instant;
 
 const TEXEL: [u8; 4] = [1, 2, 3, 255];
 
@@ -123,4 +127,94 @@ fn reclaiming_textures_returns_the_bytes_of_destroyed_groups() {
     assert_eq!(gpu.reclaim_textures(), Ok(true));
     assert_eq!(gpu.quads.bytes(), 0);
     assert_eq!(gpu.reclaim_textures(), Ok(false));
+}
+
+/// Lưới một tam giác có `vertices` đỉnh: 24 byte mỗi đỉnh, thêm 12 byte chỉ số.
+fn mesh(vertices: usize) -> MeshData {
+    let positions = (0..vertices).map(|i| [i as f32, 0.0, 0.0]).collect();
+    MeshData::new(positions, vec![[0.0, 0.0, 1.0]; vertices], vec![0, 1, 2]).unwrap()
+}
+
+/// Bản đồ và lưới 3D lấy lại byte của nhau, cả hai chiều.
+#[test]
+fn a_mesh_and_a_group_take_the_bytes_of_each_other() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let group = quads(&mut gpu, 100).unwrap();
+    fill(&mut gpu);
+    assert!(matches!(gpu.create_mesh(&mesh(100)), Err(Error::Budget(_))));
+    gpu.destroy_quads(group).unwrap();
+    let mesh = gpu.create_mesh(&mesh(100)).unwrap();
+    assert_eq!((gpu.quads.bytes(), gpu.meshes.bytes()), (0, 2_412));
+    fill(&mut gpu);
+    assert!(matches!(quads(&mut gpu, 80), Err(Error::Budget(_))));
+    gpu.destroy_mesh(mesh).unwrap();
+    quads(&mut gpu, 80).unwrap();
+    assert_eq!((gpu.quads.bytes(), gpu.meshes.bytes()), (2_240, 0));
+}
+
+/// Chỉ đủ khi cộng byte chờ của cả ba kho: chờ GPU một lần, và mọi kho đều trả byte.
+#[test]
+fn pending_bytes_of_all_stores_add_up() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let group = quads(&mut gpu, 100).unwrap();
+    let texture = gpu.create_texture(&image(20, TEXEL)).unwrap();
+    let mesh = gpu.create_mesh(&mesh(100)).unwrap();
+    fill(&mut gpu);
+    gpu.destroy_quads(group).unwrap();
+    gpu.destroy_texture(texture).unwrap();
+    gpu.destroy_mesh(mesh).unwrap();
+    assert_eq!(gpu.pending_in_stores(), 2_800 + 1_600 + 2_412);
+    let waits = gpu.textures.idle_count();
+    // 40 × 40 × 4 = 6.400 byte: hơn tổng của hai kho bất kỳ, dưới tổng 6.812.
+    gpu.create_texture(&image(40, TEXEL)).unwrap();
+    assert_eq!(gpu.textures.idle_count(), waits + 1, "chờ GPU một lần");
+    assert_eq!(gpu.pending_in_stores(), 0);
+    assert_eq!((gpu.quads.bytes(), gpu.meshes.bytes()), (0, 0));
+}
+
+#[test]
+fn reclaiming_textures_returns_the_bytes_of_destroyed_meshes() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let mesh = gpu.create_mesh(&mesh(100)).unwrap();
+    gpu.destroy_mesh(mesh).unwrap();
+    assert_eq!(gpu.reclaim_textures(), Ok(true));
+    assert_eq!(gpu.meshes.bytes(), 0);
+    assert_eq!(gpu.reclaim_textures(), Ok(false));
+}
+
+/// Như `a_refused_frame_still_returns_the_bytes_of_a_destroyed_mesh` (issue #276, #281) với nhóm tứ giác chiếm chỗ: khung bị từ
+/// chối vì byte chờ của nhóm chỉ là chờ GPU, không phải lỗi cứng làm vòng `Continuous` dừng.
+#[test]
+fn a_refused_frame_still_returns_the_bytes_of_a_destroyed_group() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(window) = window_for(wgpu::CompositeAlphaMode::PostMultiplied) else {
+        return;
+    };
+    let (mut gpu, mut post) = (window.gpu, window.post.expect("post-multiplied output"));
+    let device = gpu.core.device.clone();
+    let (small, large) = ((16, 16), (128, 128));
+    let mut attempt = |gpu: &mut Gpu, size| {
+        let _ = gpu.open_texture_attempt();
+        post.resized(size, &mut gpu.acct);
+        let (drawn, errors, _) = post_frame(&device, gpu, &mut post, size, false);
+        assert_eq!(errors, Default::default());
+        drawn.is_none().then(|| post.refusal(gpu, size))
+    };
+    let group = quads(&mut gpu, 600).unwrap();
+    assert_eq!(attempt(&mut gpu, small), None, "the small surface fits");
+    // Đủ cho đích trung gian lớn và cảnh của khung, không đủ khi còn cả nhóm (16.800 byte).
+    let without_group = gpu.gpu_bytes_held() - rgba_bytes(small) - 16_800;
+    gpu.acct.budget = ResourceBudget::new(without_group + rgba_bytes(large) + 8192, u64::MAX);
+    assert_eq!(attempt(&mut gpu, large), Some(Refusal::ForGood));
+    gpu.destroy_quads(group).unwrap();
+    assert_eq!(attempt(&mut gpu, large), Some(Refusal::WaitsForGpu));
+    let start = Instant::now();
+    while attempt(&mut gpu, large).is_some() {
+        assert!(start.elapsed().as_secs() < 10, "refused forever");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(gpu.quads.bytes(), 0);
 }

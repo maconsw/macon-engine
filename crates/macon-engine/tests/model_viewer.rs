@@ -1,9 +1,11 @@
-//! Phần thuần của ứng dụng mẫu xem mô hình (`examples/model_viewer/`): camera xoay quanh vật, bấm chọn, luật xin khung.
-//! Không cần GPU. Nằm ở `tests/` để chạy trong `cargo test --workspace` khi ứng dụng chưa có `main.rs`.
+//! Phần thuần của ứng dụng mẫu xem mô hình (`examples/model_viewer/`): đọc `.glb`, camera xoay quanh vật, bấm chọn, luật xin khung.
+//! Không cần GPU. Nằm ở `tests/` vì `cargo test --workspace` chỉ biên dịch ví dụ, không chạy test trong đó.
 
 #[path = "../examples/model_viewer/mod.rs"]
 mod viewer;
 
+#[path = "model_viewer/glb.rs"]
+mod glb;
 #[path = "model_viewer/orbit.rs"]
 mod orbit;
 #[path = "model_viewer/pick.rs"]
