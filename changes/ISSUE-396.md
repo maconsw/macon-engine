@@ -1,7 +1,7 @@
 # ISSUE-396: phần còn lại của chữ (hướng đoạn, emoji màu, chi phí lần đầu)
 
 Tiếp theo #294. PR #331 chỉ làm chữ đậm và nghiêng; bốn mục dưới đây chưa có trên `main` tại `bdab9512`.
-Mọi mục ghi **Đề xuất** đang chờ chủ dự án quyết, chưa có mã.
+Mục ghi **Đề xuất** đang chờ chủ dự án quyết, chưa có mã. Trạng thái từng mục: cuối tệp.
 
 ## 1. Emoji màu
 
@@ -9,18 +9,25 @@ Mọi mục ghi **Đề xuất** đang chờ chủ dự án quyết, chưa có m
 |---|---|---|
 | CBDT, sbix, COLR v0 | Vẽ màu | `text::tests::color_glyphs`, `tests/text_color.rs` |
 | COLR v1 kèm bản ghi v0 | Vẽ bằng lớp v0 | `a_colr_v1_table_with_v0_records_is_drawn_from_the_v0_layers` |
-| Chỉ COLR v1, SVG | Để trống, đếm ở `glyphs_unsupported` | `colr_v1_and_svg_are_counted_not_silently_drawn` |
+| Chỉ COLR v1 | Vẽ bằng `src/text/colr.rs` | `text::colr_tests`, `colr_and_sbix_glyphs_are_drawn` |
+| SVG | Để trống, đếm ở `glyphs_unsupported` | `svg_glyphs_are_counted_not_silently_drawn` |
 | Không font nào có | `.notdef` của font, đếm ở `GlyphReport::missing` | `an_emoji_no_font_has_is_counted_and_drawn_as_the_notdef_of_the_font` |
 
 Segoe UI Emoji trên máy dev (Windows 11, bản 1.70) có bảng COLR phiên bản 1, và cả 3487 glyph có paint v1 đều có bản ghi v0. Vì vậy
 emoji của Windows không rơi vào trường hợp để trống. Không cần sửa mã cho Windows.
 
-Còn hở: font chỉ có COLR v1 (ví dụ bản COLRv1 của Noto Color Emoji) và font SVG.
+**COLR v1 (làm 2026-12-25).** Ghi chú trước đây rằng phải thêm `skrifa` làm phụ thuộc trực tiếp là sai: cosmic-text 0.19 re-export nó
+(`cosmic_text::skrifa`), và swash re-export `zeno`. Không đổi `Cargo.toml` hay `Cargo.lock`. `skrifa` đi cây paint, `zeno` tô mặt nạ, engine tự viết
+phần gradient (thẳng, tròn, quét), biến đổi, vùng cắt và 28 chế độ trộn. Đường vẽ của glyph khác không đổi; glyph có cả v0 và v1 vẫn dùng v0.
 
-**Đề xuất:**
-- COLR v1: chưa làm cho Desktop Beta. Muốn vẽ thì phải thêm `skrifa` làm phụ thuộc trực tiếp (đã có trong `Cargo.lock` qua
-  cosmic-text và swash) để đọc cây paint, và tự viết phần tô gradient, biến đổi, trộn lớp. Làm khi Linux thành nền tảng được hỗ trợ.
-- SVG: không làm. Cần thêm một bộ vẽ SVG cho một định dạng ít dùng.
+Giới hạn:
+- Chỉ kiểm bằng font tổng hợp. Chưa chạy với bản COLRv1 thật của Noto Color Emoji.
+- "Màu chữ" trong bảng màu là xám cố định, vì atlas màu không nhuộm theo màu chữ (COLR v0 cũng vậy).
+- Glyph lớn hơn 1024 pixel, hỏng, không có biên, hoặc vượt trần công việc: để trống và đếm.
+- Trần công việc chặn bộ nhớ và phần tô, không chặn được thời gian `skrifa` đi một cây paint cố tình lặp theo cấp số nhân: API không cho dừng
+  giữa chừng. Chỉ đáng ngại khi ứng dụng nạp font không tin cậy.
+
+**SVG:** không làm. Cần thêm một bộ vẽ SVG cho một định dạng ít dùng.
 
 ## 2. Hướng đoạn
 
@@ -67,11 +74,29 @@ quyết định phần quét font.
 
 ## 4. `#[deprecated]` cho `TextStyle::family` và `wrapped`
 
-Chưa gắn. `main` của macon-ui (2026-12-24) còn một chỗ gọi `.family(`: `crates/macon-ui/src/widgets/tabs.rs`. Gắn sau khi chỗ đó và các
-ứng dụng dùng engine đã chuyển (ADR 0016 QĐ-12).
+Chưa gắn. Kiểm lại ngày 2026-12-25:
+
+| Repo | `main` | Chỗ còn gọi |
+|---|---|---|
+| macon-ui | `56ef2fc` | `crates/macon-ui/src/widgets/tabs.rs:983`, trong `paint_glyph` (mã chạy thật): `TextStyle::new(size).family(..)` |
+| macon-sdk | `b2c637c` | Không có |
+
+CI của macon-ui có `-D warnings`, nên gắn bây giờ thì lần nâng `rev` kế tiếp của họ đỏ. Cần đổi chỗ đó sang `.with_family(..)` trước, rồi gắn ở đây
+và sửa các chỗ gọi trong repo này (test, bench, ví dụ `clipboard_probe`, `frame_report`, `term_grid_bench`) (ADR 0016 QĐ-12).
 
 ## Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)
 
 - `TextAlign` làm trước, `TextDirection` sau, khi cosmic-text nhận mức đoạn. Cả hai trái mục "Phi mục tiêu" của ADR 0016, nên cần PR ADR
   riêng do chủ dự án duyệt trước khi viết mã.
 - COLR v1: để sau, khi hỗ trợ Linux; đổi đường rasterize nên cũng cần ADR. SVG: không làm.
+  **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). Chưa có ADR; chủ dự án quyết có cần không khi
+  duyệt PR.
+
+## Trạng thái (2026-12-25): issue chưa đóng được
+
+| Phần | Còn lại |
+|---|---|
+| Hướng đoạn | `TextAlign`, `TextDirection`: PR ADR #407 chờ chủ dự án |
+| COLR v1 | Xong phần mã; còn thử với font Noto COLRv1 thật trên Linux |
+| Chi phí lần đầu | Bench có sẵn, chưa chạy; chờ máy rảnh (#290) |
+| `#[deprecated]` | Chờ macon-ui đổi `tabs.rs:983` (mục 4) |
