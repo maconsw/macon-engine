@@ -26,34 +26,147 @@
     <button id="empty">Gửi danh sách rỗng</button>
     <button id="broken">Gửi JSON hỏng</button>
   </p>
+  <p>
+    <button id="close" disabled>Gỡ bản đồ</button>
+    <button id="open" disabled>Mở lại</button>
+    <button id="cycle" disabled>Thử 20 lần</button>
+  </p>
   <div id="frame"><canvas id="macon"></canvas></div>
   <p id="status" role="status">Đang tải…</p>
   <dl>
     <dt>Lô vừa bấm</dt><dd id="clicked">chưa bấm</dd>
     <dt>Lần gửi gần nhất</dt><dd id="sent">chưa gửi</dd>
     <dt>Canvas</dt><dd id="pixels"></dd>
+    <dt>Font</dt><dd id="font">đang tải…</dd>
   </dl>
+  <pre id="report"></pre>
   <p>Kéo để dịch, cuộn trên bản đồ để phóng quanh con trỏ, bấm một lô để chọn.</p>
   <div id="below">Phần trang bên dưới, để thử cuộn trang.</div>
 
+  <!-- Đếm thứ mà bản đồ mượn của trang, cho nút "Thử 20 lần". Phải chạy trước khi nạp module. Ứng dụng thật không cần đoạn này. -->
+  <script>
+    const usage = { created: 0, destroyed: 0, listeners: 0, observers: 0, frames: 0, errors: 0 };
+    {
+      // Không giữ đích trong một bảng thường: chính phép đếm sẽ giữ canvas đã gỡ.
+      const listeners = new WeakMap();
+      const change = (target, type, listener, options, add) => {
+        const counted = target === window || target === document
+          || target instanceof HTMLCanvasElement || target instanceof MediaQueryList;
+        if (!counted || !listener) return;
+        const capture = typeof options === "object" && options !== null ? !!options.capture : !!options;
+        const known = listeners.get(target) ?? [];
+        listeners.set(target, known);
+        const index = known.findIndex((k) => k.type === type && k.listener === listener && k.capture === capture);
+        if (add && index < 0) { known.push({ type, listener, capture }); usage.listeners += 1; }
+        if (!add && index >= 0) { known.splice(index, 1); usage.listeners -= 1; }
+      };
+      const wrap = (owner, name, before) => {
+        const original = owner[name];
+        owner[name] = function (...args) {
+          before(this, args);
+          return original.apply(this, args);
+        };
+      };
+      wrap(EventTarget.prototype, "addEventListener", (target, [type, listener, options]) =>
+        change(target ?? window, type, listener, options, true));
+      wrap(EventTarget.prototype, "removeEventListener", (target, [type, listener, options]) =>
+        change(target ?? window, type, listener, options, false));
+      // `winit` theo dõi tỷ lệ màn hình bằng hai hàm cũ này.
+      wrap(MediaQueryList.prototype, "addListener", (target, [listener]) => change(target, "change", listener, false, true));
+      wrap(MediaQueryList.prototype, "removeListener", (target, [listener]) => change(target, "change", listener, false, false));
+
+      const watching = new WeakSet();
+      for (const observer of [ResizeObserver, IntersectionObserver]) {
+        wrap(observer.prototype, "observe", (target) => {
+          if (!watching.has(target)) { watching.add(target); usage.observers += 1; }
+        });
+        wrap(observer.prototype, "disconnect", (target) => {
+          if (watching.delete(target)) usage.observers -= 1;
+        });
+      }
+
+      const frames = new Set();
+      const request = window.requestAnimationFrame.bind(window);
+      const cancel = window.cancelAnimationFrame.bind(window);
+      window.requestAnimationFrame = (callback) => {
+        const id = request((time) => {
+          frames.delete(id);
+          usage.frames = frames.size;
+          callback(time);
+        });
+        frames.add(id);
+        usage.frames = frames.size;
+        return id;
+      };
+      window.cancelAnimationFrame = (id) => {
+        cancel(id);
+        frames.delete(id);
+        usage.frames = frames.size;
+      };
+
+      if (window.GPUAdapter) {
+        const requestDevice = GPUAdapter.prototype.requestDevice;
+        GPUAdapter.prototype.requestDevice = async function (...args) {
+          const device = await requestDevice.apply(this, args);
+          usage.created += 1;
+          return device;
+        };
+        const destroyed = new WeakSet();
+        wrap(GPUDevice.prototype, "destroy", (device) => {
+          if (!destroyed.has(device)) { destroyed.add(device); usage.destroyed += 1; }
+        });
+      }
+      wrap(console, "error", () => { usage.errors += 1; });
+      window.addEventListener("error", () => { usage.errors += 1; });
+      window.addEventListener("unhandledrejection", () => { usage.errors += 1; });
+    }
+  </script>
+
   <script type="module">
+    const ID = "macon";
     const element = (id) => document.getElementById(id);
-    const canvas = element("macon");
     const status = element("status");
+    // Canvas đang ở trong trang; `null` khi bản đồ đã gỡ. Giữ chính phần tử, không tìm lại theo id: mở lại là một canvas khác cùng id.
+    let canvas = element(ID);
     const fail = (message) => {
       status.dataset.failed = "";
       status.textContent = `Lỗi: ${message}`;
     };
 
-    // Engine ghi trạng thái khởi tạo lên canvas (xem rustdoc của `platform::run_on_canvas`).
-    new MutationObserver(() => {
-      const state = canvas.dataset.maconState;
-      if (state === "failed") fail(canvas.dataset.maconError);
-      else status.textContent = state === "ready" ? "Đang chạy." : "Đang xin GPU…";
-    }).observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
+    // Engine ghi trạng thái của ứng dụng lên canvas (xem rustdoc của `platform::run_on_canvas`).
+    const alive = (canvas) => ["starting", "ready"].includes(canvas?.dataset.maconState);
+    /** Đợi canvas tới `wanted`. Kết thúc cả khi nó `failed` hay `stopped`, vì từ đó không còn thay đổi nào; trả trạng thái đã tới. */
+    const reached = (canvas, wanted) => new Promise((done) => {
+      const check = () => {
+        const state = canvas.dataset.maconState;
+        if (![wanted, "failed", "stopped"].includes(state)) return;
+        watch.disconnect();
+        done(state);
+      };
+      const watch = new MutationObserver(check);
+      watch.observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
+      check();
+    });
+
+    let testing = false;
+    const showState = () => {
+      const state = canvas?.dataset.maconState;
+      element("close").disabled = testing || !alive(canvas);
+      element("open").disabled = testing || alive(canvas);
+      element("cycle").disabled = testing || state === "starting";
+      if (state === "failed") return fail(canvas.dataset.maconError);
+      delete status.dataset.failed;
+      status.textContent = { starting: "Đang xin GPU…", ready: "Đang chạy." }[state] ?? "Đã gỡ.";
+    };
+    const watchState = (canvas) => new MutationObserver(showState)
+      .observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
 
     // Nét khi số pixel của canvas bằng cỡ hiển thị nhân tỷ lệ.
     const showPixels = () => {
+      if (!canvas) {
+        element("pixels").textContent = "không có";
+        return;
+      }
       const box = canvas.getBoundingClientRect();
       const ratio = window.devicePixelRatio;
       const want = `${Math.round(box.width * ratio)} × ${Math.round(box.height * ratio)}`;
@@ -76,15 +189,34 @@
         state: STATES[(index * 7 + row) % 3],
       };
     });
+    // `x`, `y` là tâm nhãn, `size` là cỡ chữ, đều bằng mét. NFC: mỗi chữ có dấu là một ký tự.
+    const LABELS = [
+      { text: "Bến Suối · Trạm y tế", x: 30, y: 39.5, size: 5 },
+      { text: "Trung tâm", x: 97, y: 39.5, size: 5 },
+      { text: "Bờ sông", x: 63.5, y: 8.5, size: 3 },
+      { text: "Khu công nghiệp", x: 63.5, y: 64, size: 4 },
+    ].map((label) => ({ ...label, text: label.text.normalize("NFC") }));
+
+    const loadFont = async () => {
+      const reply = await fetch("./BeVietnamPro-Regular.ttf");
+      if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
+      return new Uint8Array(await reply.arrayBuffer());
+    };
 
     if (!navigator.gpu) {
       fail("trình duyệt này không có WebGPU, hoặc trang không mở qua https hay localhost.");
     } else {
       try {
-        const { default: init, setLots, onLotClick } = await import("./web_map.js");
-        await init();
+        // Bắt đầu tải font song song với module; bản đồ không đợi nó.
+        const fontReply = loadFont();
+        fontReply.catch(() => {});
+        const { default: init, startMap, stopMap, setLots, setFont, onLotClick } = await import("./web_map.js");
+        const wasm = await init();
+        // Để gõ thử trong Console (README, phần kiểm tay).
+        window.macon = { startMap, stopMap };
 
         let lots = [];
+        let font = null;
         let times = 0;
         const send = (json) => {
           try {
@@ -98,7 +230,67 @@
           }
         };
         const show = (next) => {
-          if (send(JSON.stringify({ lots: next }))) lots = next;
+          if (send(JSON.stringify({ lots: next, labels: LABELS }))) lots = next;
+        };
+
+        /** Mở bản đồ trên một canvas mới. Mỗi lần mở là một ứng dụng mới: gửi lại dữ liệu và font. */
+        const openMap = () => {
+          canvas?.remove();
+          canvas = document.createElement("canvas");
+          canvas.id = ID;
+          element("frame").append(canvas);
+          watchState(canvas);
+          startMap(ID);
+          show(lots);
+          if (font) setFont(font);
+        };
+        /** Gỡ bản đồ, đợi engine trả xong mọi thứ rồi mới bỏ canvas. Trả trạng thái cuối. */
+        const closeMap = async () => {
+          const old = canvas;
+          let state = old.dataset.maconState;
+          if (stopMap(ID)) state = await reached(old, "stopped");
+          old.remove();
+          if (canvas === old) canvas = null;
+          showState();
+          return state;
+        };
+
+        const twoFrames = () => new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)));
+        const ROUNDS = 20;
+        const cycle = async () => {
+          if (canvas) await closeMap();
+          const before = { ...usage };
+          const left = { listeners: 0, observers: 0, frames: 0 };
+          const memory = [];
+          let done = 0;
+          for (; done < ROUNDS; done += 1) {
+            openMap();
+            if (await reached(canvas, "ready") !== "ready") break;
+            show(makeLots(60));
+            await twoFrames();
+            if (await closeMap() !== "stopped") break;
+            for (const name of Object.keys(left)) {
+              left[name] = Math.max(left[name], usage[name] - before[name]);
+            }
+            memory.push(wasm.memory.buffer.byteLength);
+            element("report").textContent = `vòng ${done + 1}/${ROUNDS}`;
+          }
+          const result = {
+            rounds: done,
+            devicesCreated: usage.created - before.created,
+            devicesDestroyed: usage.destroyed - before.destroyed,
+            listenersLeft: left.listeners,
+            observersLeft: left.observers,
+            framesLeft: left.frames,
+            wasmBytesRound5: memory[4],
+            wasmBytesRound20: memory[ROUNDS - 1],
+            consoleErrors: usage.errors - before.errors,
+          };
+          result.pass = done === ROUNDS && result.devicesCreated === ROUNDS && result.devicesDestroyed === ROUNDS
+            && !result.listenersLeft && !result.observersLeft && !result.framesLeft && !result.consoleErrors
+            && result.wasmBytesRound20 === result.wasmBytesRound5;
+          element("report").textContent = JSON.stringify(result, null, 2);
         };
 
         onLotClick((id) => {
@@ -111,8 +303,38 @@
           ({ ...lot, state: STATES[(STATES.indexOf(lot.state) + 1) % 3] })));
         element("empty").onclick = () => show([]);
         element("broken").onclick = () => send('{"lots":[{"id":"X"}]}');
-        // Gửi ngay, không đợi `ready`: gói này chờ tới khi ứng dụng chạy.
-        show(makeLots(60));
+        const guard = (action) => async () => {
+          try {
+            await action();
+          } catch (error) {
+            fail(error);
+          }
+        };
+        element("close").onclick = guard(closeMap);
+        element("open").onclick = guard(openMap);
+        element("cycle").onclick = guard(async () => {
+          testing = true;
+          showState();
+          try {
+            await cycle();
+          } finally {
+            testing = false;
+            showState();
+          }
+        });
+
+        // Dữ liệu gửi ngay, không đợi `ready`: gói này chờ tới khi ứng dụng chạy.
+        lots = makeLots(60);
+        openMap();
+        try {
+          font = await fontReply;
+          setFont(font);
+          element("font").textContent = `${font.length.toLocaleString("vi")} byte`;
+        } catch (error) {
+          font = null;
+          element("font").textContent = `không có, bản đồ không có nhãn (${error.message})`;
+          console.error("font:", error);
+        }
       } catch (error) {
         fail(error);
       }
