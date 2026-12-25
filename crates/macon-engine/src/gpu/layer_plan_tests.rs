@@ -1410,8 +1410,14 @@ fn content_bounds_contains_centered_and_right_aligned_ink() {
             let measured = system.measure("Mg\nM", &style).width;
             let origin = Point::new(10.0, 10.0);
             list.push_text(TextPrimitive::new(origin, "Mg\nM", Color::BLACK, style));
-            let bounds =
-                content_bounds(&list, s, pixel_box(clip).expect("clip"), Some(&mut system));
+            let bounds = content_bounds(
+                &list,
+                s,
+                pixel_box(clip).expect("clip"),
+                Some(&mut system),
+                UNLIMITED,
+                Nesting::Full,
+            );
             let mut oracle = InkOracle::default();
             oracle.walk(&list, s, clip, &mut system);
             assert_eq!(oracle.text.len(), 3);

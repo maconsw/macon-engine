@@ -4558,19 +4558,19 @@
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 174,
               "name": "begin_replay",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 205,
+              "line": 204,
               "name": "end_replay",
               "vis": "pub(in crate::gpu)"
             },
             {
               "class": "production",
-              "line": 223,
+              "line": 222,
               "name": "refund_frame_stops",
               "vis": "pub(in crate::gpu)"
             }

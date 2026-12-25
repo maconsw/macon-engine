@@ -104,7 +104,6 @@ impl Gpu {
             effects_mark: _,
             // Giữ: cấu hình MSAA và cờ pass (đặt sau phần dựng), lần chờ sau lỗi cấp attachment.
             msaa: _,
-            samples: _,
             msaa_layers: _,
             attachment_retry: _,
             // Giữ: số liệu của bộ vẽ trước (đặt một lần khi thay GPU, không đổi trong lúc dựng).
