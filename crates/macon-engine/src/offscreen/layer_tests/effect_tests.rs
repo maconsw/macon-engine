@@ -2,7 +2,7 @@
 //! pass, ô uniform của nhiều lớp, chia khối.
 //!
 //! Oracle của G-B2 là `graphics::blur_ref` (viết từ văn bản kế hoạch, không gọi mã `gpu/`): nội dung mép nguyên màu đục nên
-//! target nội dung là đúng mã đã cho, chạy bảng P-B với khoảng [`MODEL`] mỗi lần ghi và đọc, ghép lên nền đục. Nền đục cho alpha 255
+//! target nội dung là đúng mã đã cho, chạy bảng P-B với khoảng của [`adapter_limits`] mỗi lần ghi và đọc, ghép lên nền đục. Nền đục cho alpha 255
 //! nên mã đọc về là mã của target, so thẳng, không nới.
 
 use super::*;
@@ -17,16 +17,14 @@ const WHITE_BLACK: ([u8; 3], [u8; 3]) = ([255; 3], [0; 3]);
 /// σ của cổng (6.1), px ở scale 1.
 const SIGMAS: [f32; 7] = [1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0];
 
-/// Mô hình 8 bit của cổng (quyết 2026-12-24, issue #325): sai số ghi và đọc `*Srgb` của adapter;
-/// `adapter_srgb_error_within_model` canh hai hằng.
-const MODEL: Store = Store::Adapter {
-    eps: br::STORE_EPS,
-    load: br::LOAD_EPS,
-};
+/// Trần sai số sRGB của adapter đang chạy cổng (quyết 2026-12-25, issue #325); `adapter_srgb_error_within_model` canh nó.
+fn adapter_limits(rig: &Rig) -> br::AdapterErrors {
+    crate::gpu::adapter_errors(&rig.r.gpu.core.device.adapter_info()).blur
+}
 
-/// Khoảng của ảnh nội dung `w x h`: hình `r` màu đục `c`, như pass đầu đọc được.
-fn content_bounds(w: usize, h: usize, r: [usize; 4], c: [u8; 3]) -> Bounds {
-    let image = |upper| br::rect_image(w, h, r, br::read_color(opaque(c), upper, br::LOAD_EPS));
+/// Khoảng của ảnh nội dung `w x h`: hình `r` màu đục `c`, như pass đầu đọc được khi phép đọc lệch tối đa `load` mã.
+fn content_bounds(w: usize, h: usize, r: [usize; 4], c: [u8; 3], load: f64) -> Bounds {
+    let image = |upper| br::rect_image(w, h, r, br::read_color(opaque(c), upper, load));
     Bounds {
         lo: image(false),
         hi: image(true),
@@ -146,7 +144,11 @@ fn check_rect(rig: &mut Rig, (fg, bg): ([u8; 3], [u8; 3]), sigmas: &[f32], [rw, 
         assert_eq!(run.passes, passes, "{what}: mô hình");
         br::composite(opaque(bg), &run.image, 1.0, store).expect("ghép")
     };
-    let model = interval(&content_bounds(w, h, square, fg), MODEL);
+    let errors = adapter_limits(rig);
+    let model = interval(
+        &content_bounds(w, h, square, fg, errors.load),
+        errors.model(),
+    );
     let planned = interval(
         &Bounds::exact(content.clone()),
         Store::Quantize { eps: lr::EPS_Q },
@@ -589,8 +591,9 @@ fn rejected_effect_pass_drops_its_layer_only() {
     }
 }
 
-/// Hai hằng của [`MODEL`] đúng trên chính adapter chạy cổng G-B2: ghi 1.024 giá trị giữa mỗi cặp mã vào target `*Srgb` và
-/// đọc cả 256 mã, đối chiếu công thức sRGB `f64`. Đỏ thì mô hình không phủ adapter đó: báo, không tăng hằng.
+/// Trần của [`adapter_limits`] đúng trên chính adapter chạy cổng G-B2: ghi 1.024 giá trị giữa mỗi cặp mã vào target `*Srgb`
+/// và đọc cả 256 mã, đối chiếu công thức sRGB `f64`. Đỏ thì mô hình không phủ
+/// adapter đó: báo, không tăng hằng.
 #[test]
 fn adapter_srgb_error_within_model() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -598,27 +601,31 @@ fn adapter_srgb_error_within_model() {
         return;
     };
     let core = &rig.r.gpu.core;
+    let gpu = (&core.device, &core.queue);
     let info = core.device.adapter_info();
-    for format in [
+    // Đo và in cả hai định dạng trước khi tra trần, để adapter chưa đo cũng có số.
+    let measured = [
         wgpu::TextureFormat::Rgba8UnormSrgb,
         wgpu::TextureFormat::Bgra8UnormSrgb,
-    ] {
-        let [load, load_alpha, store, store_alpha] =
-            crate::gpu::measure_errors((&core.device, &core.queue), format);
+    ]
+    .map(|format| {
+        let [load, load_alpha, store, store_alpha] = crate::gpu::measure_errors(gpu, format);
         println!(
             "MEASURED sRGB \"{}\" {:?} {format:?}: đọc {load:.4} (alpha {load_alpha:.6}), ghi {store:.4} (alpha \
              {store_alpha:.6})",
             info.name, info.backend
         );
-        assert!(load <= br::LOAD_EPS, "{format:?}: đọc màu lệch {load} mã");
+        (format, (store, load), [load_alpha, store_alpha])
+    });
+    let limits = adapter_limits(&rig);
+    for (format, (store, load), alpha) in measured {
         assert!(
-            store <= br::STORE_EPS,
-            "{format:?}: ghi màu lệch {store} mã"
+            limits.cover(store, load, 0.0),
+            "{format:?}: ghi {store}, đọc {load} mã (trần {limits:?})"
         );
-        assert!(load_alpha < 1e-3, "{format:?}: đọc alpha lệch {load_alpha}");
         assert!(
-            store_alpha <= br::STORE_EPS,
-            "{format:?}: ghi alpha lệch {store_alpha}"
+            alpha[0] < 1e-3 && alpha[1] <= limits.store,
+            "{format:?}: alpha đọc, ghi lệch {alpha:?} (trần {limits:?})"
         );
     }
 }

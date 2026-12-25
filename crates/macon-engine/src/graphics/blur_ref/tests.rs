@@ -2576,21 +2576,50 @@ fn blur_golden_scenes_pinned() {
 #[test]
 fn adapter_composite_takes_exact_backgrounds_only() {
     let layer = Bounds::exact(rect_image(8, 8, [2, 2, 6, 6], opaque([220, 40, 40])));
-    let adapter = Store::Adapter {
-        eps: STORE_EPS,
-        load: LOAD_EPS,
+    for errors in [AdapterErrors::LLVMPIPE, AdapterErrors::WARP] {
+        let (adapter, exact_reads) = (errors.model(), Store::Quantize { eps: errors.store });
+        for bg in [[0, 0, 0, 255], [255; 4], [0, 255, 0, 255]] {
+            assert!(composite(bg, &layer, 1.0, adapter).is_ok(), "{bg:?}");
+        }
+        // Mỗi mã ở từng kênh riêng, hai kênh kia hợp lệ.
+        for code in [1, 30, 96, 254] {
+            for channel in 0..3 {
+                let mut bg = [0, 255, 0, 255];
+                bg[channel] = code;
+                assert_eq!(
+                    composite(bg, &layer, 1.0, adapter).err(),
+                    Some(RefError::InvalidInput),
+                    "{bg:?}"
+                );
+                assert!(composite(bg, &layer, 1.0, exact_reads).is_ok(), "{bg:?}");
+            }
+        }
+    }
+}
+
+/// Lần ghép cuối dùng `ε_q` có trộn, các pass dùng `ε_q` không trộn: đổi một hằng chỉ đổi đúng chỗ của nó.
+#[test]
+fn adapter_composite_uses_the_blend_error() {
+    let store = |eps, blend| Store::Adapter {
+        eps,
+        load: 0.0,
+        blend,
     };
-    for bg in [[0, 0, 0, 255], [255; 4], [0, 255, 0, 255]] {
-        assert!(composite(bg, &layer, 1.0, adapter).is_ok(), "{bg:?}");
-    }
-    for bg in [[1, 0, 0, 255], [255, 254, 255, 255], [30; 4]] {
-        assert_eq!(
-            composite(bg, &layer, 1.0, adapter).err(),
-            Some(RefError::InvalidInput),
-            "{bg:?}"
-        );
-        assert!(composite(bg, &layer, 1.0, Store::Quantize { eps: STORE_EPS }).is_ok());
-    }
+    // Trước làm tròn là mã 100,3: `ε_q` 0,25 cho cả 100 lẫn 101, `ε_q` 0 chỉ cho 100.
+    let v = layer_ref::decode(100.3 / 255.0);
+    let layer = Bounds::exact(filled(8, 8, [v, v, v, 1.0]));
+    let ends = |store| {
+        let image = composite([0, 0, 0, 255], &layer, 1.0, store).expect("ghép");
+        (image.lo[0][0], image.hi[0][0])
+    };
+    assert_eq!(ends(store(0.5, 0.0)), (100, 100));
+    assert_eq!(ends(store(0.0, 0.25)), (100, 101));
+    // Pass mờ của ảnh phẳng: chỉ `eps` tới được đây.
+    let content = Bounds::exact(filled(8, 8, [v, v, v, 1.0]));
+    let steps = [(StepPx::Blur { sigma: 1.0 }, 1)];
+    let image = |store| run(&content, None, &steps, store).expect("mô hình").image;
+    assert_eq!(image(store(0.1, 0.0)), image(store(0.1, 0.5)));
+    assert_ne!(image(store(0.0, 0.1)), image(store(0.5, 0.1)));
 }
 
 /// Khoảng của mô hình adapter phủ khoảng cùng `ε_q` đọc chính xác, và rộng hơn thật.
@@ -2599,11 +2628,9 @@ fn adapter_interval_contains_exact_reads() {
     let content = Bounds::exact(rect_image(48, 48, [16, 16, 32, 32], opaque([220, 40, 40])));
     let steps = [(StepPx::Blur { sigma: 3.0 }, 1)];
     let image = |store| run(&content, None, &steps, store).expect("mô hình").image;
-    let exact = image(Store::Quantize { eps: STORE_EPS });
-    let adapter = image(Store::Adapter {
-        eps: STORE_EPS,
-        load: LOAD_EPS,
-    });
+    let errors = AdapterErrors::LLVMPIPE;
+    let exact = image(Store::Quantize { eps: errors.store });
+    let adapter = image(errors.model());
     let mut wider = 0;
     for c in 0..4 {
         for i in 0..48 * 48 {

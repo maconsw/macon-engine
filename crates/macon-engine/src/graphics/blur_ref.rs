@@ -533,15 +533,52 @@ pub(crate) enum Store {
         eps: f64,
         /// Sai số đọc (mã).
         load: f64,
+        /// `ε_q` của lần ghép có trộn ([`composite`]) lên nền mã 0 hoặc 255.
+        blend: f64,
     },
 }
 
-/// Sai số ghi `*Srgb` của [`Store::Adapter`]: llvmpipe lệch tối đa 0,158 mã khỏi làm tròn gần nhất.
-/// `adapter_srgb_error_within_model` canh hằng này và [`LOAD_EPS`]; test đó đỏ thì báo, không tăng hằng.
-pub(crate) const STORE_EPS: f64 = 0.2;
-/// Sai số đọc `*Srgb` của [`Store::Adapter`]: llvmpipe giải mã sRGB bằng đa thức, lệch tối đa 0,342 mã (ở mã 30).
-/// `ε_q = 0,3997` của WP-PATH A.12 đo một lần trộn, tức gộp phép đọc đích và phép ghi.
-pub(crate) const LOAD_EPS: f64 = 0.35;
+/// Trần sai số `*Srgb` (mã) của một adapter **đã đo**, đầu vào của cổng G-B2 (quyết 2026-12-25, issue #325). Mỗi adapter
+/// một bộ, chọn ở `gpu::srgb_probe_tests::adapter_errors`. Số đo vượt trần thì báo, không tăng hằng.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AdapterErrors {
+    /// Ghi không trộn.
+    pub(crate) store: f64,
+    /// Đọc.
+    pub(crate) load: f64,
+    /// Ghi có trộn lên nền mã 0 hoặc 255.
+    pub(crate) blend: f64,
+}
+
+impl AdapterErrors {
+    /// llvmpipe và lavapipe. Đo: ghi 0,1587; đọc 0,3424 (giải mã sRGB bằng đa thức, lệch nhất ở mã 30).
+    pub(crate) const LLVMPIPE: Self = Self {
+        store: 0.2,
+        load: 0.35,
+        blend: 0.2,
+    };
+
+    /// WARP. Đo trong CI: ghi 0,34326; đọc 0,00004; ghi có trộn trên nền 0 0,34326.
+    pub(crate) const WARP: Self = Self {
+        store: 0.35,
+        load: 0.001,
+        blend: 0.35,
+    };
+
+    /// Mô hình 8 bit của cổng G-B2 trên adapter này.
+    pub(crate) const fn model(self) -> Store {
+        Store::Adapter {
+            eps: self.store,
+            load: self.load,
+            blend: self.blend,
+        }
+    }
+
+    /// Ba số đo có nằm trong trần này không.
+    pub(crate) fn cover(self, store: f64, load: f64, blend: f64) -> bool {
+        store <= self.store && load <= self.load && blend <= self.blend
+    }
+}
 
 /// Cận dưới và trên của mọi kênh (thuật toán: `lo == hi`).
 #[derive(Clone, Debug, PartialEq)]
@@ -609,7 +646,7 @@ fn store_plane(p: &Plane, alpha: bool, upper: bool, store: Store) -> Plane {
             let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
             code_value(if upper { hi } else { lo }, alpha)
         }),
-        Store::Adapter { eps, load } => p.map(|v| {
+        Store::Adapter { eps, load, .. } => p.map(|v| {
             let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
             read_value(if upper { hi } else { lo }, alpha, upper, load)
         }),
@@ -866,7 +903,9 @@ fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
     let store_ok = match input.store {
         Store::Exact => true,
         Store::Quantize { eps } => (0.0..=0.5).contains(&eps),
-        Store::Adapter { eps, load } => (0.0..=0.5).contains(&eps) && (0.0..=0.5).contains(&load),
+        Store::Adapter { eps, load, blend } => {
+            [eps, load, blend].iter().all(|e| (0.0..=0.5).contains(e))
+        }
     };
     let content_ok = || {
         [input.lo, input.hi]
@@ -1026,7 +1065,7 @@ pub(crate) fn composite(
         let pre = pre_code(v, ch == 3);
         match store {
             Store::Exact => layer_ref::round_exact(pre),
-            Store::Quantize { eps } | Store::Adapter { eps, .. } => {
+            Store::Quantize { eps } | Store::Adapter { blend: eps, .. } => {
                 let (lo, hi) = layer_ref::round_options(pre, eps);
                 if upper { hi } else { lo }
             }
