@@ -64,7 +64,9 @@ pub(crate) const EPS_Q_HIST: f64 = 0.4;
 pub(crate) const EPS_Q: f64 = EPS_Q_HIST;
 
 /// `ε_M` của mặt nạ hình (kế hoạch 6.1): `|M_gpu − M_f64|` lớn nhất được phép cho cảnh nằm trong 256 px mỗi trục. Chốt bằng
-/// `changes/WP-LAYER-b5/eps_mask.py` trước mọi test GPU có hình; không nới theo số đo.
+/// `changes/WP-LAYER-b5/eps_mask.py` trước mọi test GPU có hình; không nới theo số đo. **Chỉ dùng khi bán kính dưới 64 px**:
+/// từ 64 px, sai số mà WGSL cho phép ở `length` vượt số này. Cảnh lớn hơn phải chốt số riêng trước khi chạy GPU
+/// (`changes/WP-LAYER.md`, nhật ký eng-layer-b5b).
 pub(crate) const EPS_M: f64 = 7e-5;
 
 /// Mã trong suốt (khởi đầu của mọi target lớp).
@@ -583,7 +585,8 @@ impl RoundedBox {
         -(outside + inside - self.radius)
     }
 
-    /// Mặt nạ `M(p) = clamp(d_px(p) + 0,5, 0, 1)` tại `p` (tâm pixel).
+    /// Mặt nạ `M(p) = clamp(d_px(p) + 0,5, 0, 1)` tại `p` (tâm pixel). Cùng công thức với `shape_mask`, nên cùng sai với hình
+    /// có cạnh dưới 1 px (issue #263): so GPU với mô hình này không thấy lỗi đó.
     pub(crate) fn mask(&self, p: [f64; 2]) -> f64 {
         (self.inside_distance(p) + 0.5).clamp(0.0, 1.0)
     }

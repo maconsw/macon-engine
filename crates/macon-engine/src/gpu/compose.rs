@@ -104,7 +104,8 @@ pub(super) struct ShapeMask {
 impl ShapeMask {
     /// Mặt nạ của `shape` (dp) ở `scale` trong đích có gốc `origin` (pixel khung). Điểm duy nhất đổi hình của lớp sang tham
     /// số của `shape_mask`; phép đổi sang pixel là của clip bo góc ([`clip_px`]). `None`: hình ngoài miền số của mặt nạ, chỉ
-    /// còn cắt theo hộp bao, như clip bo góc.
+    /// còn cắt theo hộp bao, như clip bo góc. Người gọi phải **tự** cắt theo hộp bao khi nhận `None`: lượt ghép của lớp
+    /// không hiệu ứng được cắt sẵn (target nằm trong hộp hình), pass hiệu ứng thì không (`bl6` của WP-BLUR).
     pub(super) fn of(shape: &LayerShape, scale: f32, origin: (i64, i64)) -> Option<Self> {
         let LayerShape::RoundedRect { rect, radius } = shape;
         let px = clip_px(rect, *radius, scale);

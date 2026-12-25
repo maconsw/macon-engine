@@ -409,7 +409,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BackdropRank` (`src/gpu/backdrop_plan.rs:152`): `enter` L155
   - `BuildSpare` (`src/gpu/batch.rs:87`): `give_back` L90
   - `BatchPlan` (`src/gpu/batch.rs:105`): `reusing` L107, `has_path` L116, `push_image` L122, `image_source` L131, `push` L135
-  - `InstanceBuffers` (`src/gpu/batch.rs:292`): `create` L295, `shared` L327, `draw` L356
+  - `InstanceBuffers` (`src/gpu/batch.rs:305`): `create` L308, `shared` L340, `draw` L369
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
   - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
   - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `from_box` L133, `pixel_box` L151, `intersect` L161, `scissor` L170
@@ -418,12 +418,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ClipSet` (`src/gpu/clip/rounded.rs:115`): `shapes` L117, `key` L122, `enter_rounded` L149, `enter_rect` L160
   - `ClipRecords` (`src/gpu/clip/rounded.rs:197`): `at` L199, `push` L208, `needs_record` L222, `get` L227, `bytes` L232, `parts` L238
   - `FilterTail` (`src/gpu/compose.rs:50`): `count` L52, `words` L57
-  - `ShapeMask` (`src/gpu/compose.rs:104`): `of` L108
-  - `ComposeParams` (`src/gpu/compose.rs:142`): `encode` L144
-  - `FilterParams` (`src/gpu/compose.rs:174`): `encode` L176
-  - `Fullscreen` (`src/gpu/compose.rs:266`): `pipeline` L268
-  - `ComposePipeline` (`src/gpu/compose.rs:316`): `new` L318
-  - `FilterPipelines` (`src/gpu/compose.rs:356`): `new` L358, `of` L392
+  - `ShapeMask` (`src/gpu/compose.rs:104`): `of` L109
+  - `ComposeParams` (`src/gpu/compose.rs:143`): `encode` L145
+  - `FilterParams` (`src/gpu/compose.rs:175`): `encode` L177
+  - `Fullscreen` (`src/gpu/compose.rs:267`): `pipeline` L269
+  - `ComposePipeline` (`src/gpu/compose.rs:317`): `new` L319
+  - `FilterPipelines` (`src/gpu/compose.rs:357`): `new` L359, `of` L393
   - `Gpu` (`src/gpu/context.rs:183`): `new` L186, `with_health` L202, `create_benchmark_timer` L291, `begin_attempt` L297, `times` L322, `legacy_timer` L328, `next_timed_pass` L335, `pass_timestamps` L348, `begin_plan` L360, `advance` L370, `open_frame` L383, `hold_frame` L398, `timer_mark` L404, `encode_in_frame` L410, `submit_frame` L427, `discard_frame` L459, `note_transient_peak` L496, `collect_legacy_timer` L502, `timed` L511, `end_attempt` L526, `attach_memory` L587, `scene_pool` L609, `fit_memory` L623, `fit_path_memory` L632, `memory_over_quota` L637, `idle_deadline` L643, `admit` L649, `scene_events` L667, `check_device` L678, `budget_key` L686, `holds_scene` L693, `scene_hold` L698, `finish_scene` L711, `finish_attachments` L724, `drop_frame_timer` L732, `distrust_frame_resources` L741, `release_idle_attachments` L754, `release_idle_viewports` L760, `gpu_bytes_held` L768, `held_without_scene` L776, `held_outside_pool` L782, `create_texture` L826, `update_texture` L833, `create_texture_blocking` L847, `update_texture_blocking` L858, `destroy_texture` L870, `reclaim_textures` L876, `texture_info` L881, `open_texture_attempt` L890, `take_texture_damage` L901, `settle_textures` L911, `next_texture_report` L916, `frame_timer_pairs` L922 (test-only), `has_scene_texture` L928 (test-only), `pool_held_and_quota` L935 (test-only), `pool_slots_scanned` L942 (test-only), `pool_bytes` L948 (test-only), `set_msaa` L961, `set_samples` L970 (test-only), `ensure_scene_pipelines` L975, `set_transient_attachments` L987 (test-only), `msaa_targets` L993 (test-only), `release_scene_while_pinned` L1006 (test-only), `plan_retired` L1023 (test-only), `damage_reused` L1029 (test-only), `fill_glyph_atlas` L1035 (test-only), `drop_mark` L1050, `set_path_frame_budget` L1066, `wants_path_frame` L1071, `paint_fallbacks` L1078 (test-only), `shadow_pipeline_created` L1084 (test-only), `shadow_budget_fallbacks` L1092 (test-only), `path_counters` L1098 (test-only), `path_frame_keys` L1104 (test-only), `path_valve` L1110 (test-only), `set_path_buffer_limit` L1117 (test-only), `set_paint_byte_cap` L1124 (test-only), `spare_rect_capacity` L1130 (test-only), `stale_glyphs` L1136 (test-only), `path_room_drops` L1142 (test-only), `four_sample_pipelines` L1149 (test-only), `layer_flags_capacity` L1167 (test-only), `path_pipeline_created` L1173 (test-only), `paint_pipeline_created` L1181 (test-only), `restore_diagnostics` L1189, `handover` L1204, `take_over` L1212, `stats` L1217
   - `Gpu` (`src/gpu/context/replay.rs:71`): `replay_mark` L74, `begin_replay` L162, `end_replay` L192, `refund_frame_stops` L210
   - `Gpu` (`src/gpu/draw.rs:488`) (test-only): `path_room_base` L491, `probe_path_room` L501, `probe_add_path` L533

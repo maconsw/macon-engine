@@ -19,7 +19,8 @@ fn shape_distance(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-// Mặt nạ tại tâm pixel `p` của hình `rect` (x, y, w, h).
+// Mặt nạ tại tâm pixel `p` của hình `rect` (x, y, w, h). Chưa đúng khi hình có cạnh dưới 1 px: không có nhánh `thin_cover`
+// của `rect.wgsl` (issue #263). Phải xử lý trước khi công khai lớp có hình (WP-LAYER b8).
 fn shape_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     let half_size = rect.zw * 0.5;
     let local = p - (rect.xy + half_size);
