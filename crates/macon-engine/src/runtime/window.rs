@@ -1,4 +1,4 @@
-//! Khung cửa sổ và lệnh cửa sổ do ứng dụng gửi (thanh tiêu đề tự vẽ). Không biết `winit`.
+//! Khung cửa sổ, lệnh cửa sổ do ứng dụng gửi (thanh tiêu đề tự vẽ) và theme của hệ thống. Không biết `winit`.
 
 use crate::geometry::Point;
 
@@ -22,8 +22,22 @@ pub enum WindowFrame {
     ///
     /// Trên Windows và Linux, engine lo việc đổi cỡ: dải 4 dp sát mép (trừ khi đang phóng to hoặc ứng dụng đang giữ một
     /// nút chuột) không giao chuột cho ứng dụng. Con trỏ vào dải thì ứng dụng nhận `PointerLeft`. Đừng đặt thứ cần bấm
-    /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp.
+    /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp. Cửa sổ không đổi cỡ được
+    /// ([`WindowConfig::with_resizable`](crate::platform::WindowConfig::with_resizable)) thì không có dải này.
     Custom,
+}
+
+/// Chế độ sáng hay tối mà người dùng đặt cho hệ điều hành, đọc bằng
+/// [`Context::system_theme`](crate::platform::Context::system_theme). **Experimental**: có thể đổi ở bản sau.
+///
+/// `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemTheme {
+    /// Nền sáng, chữ tối.
+    Light,
+    /// Nền tối, chữ sáng.
+    Dark,
 }
 
 /// Lệnh cho cửa sổ, gửi bằng [`Context::window_command`](crate::platform::Context::window_command).
@@ -46,11 +60,12 @@ pub enum WindowCommand {
     Drag,
     /// Thu nhỏ cửa sổ.
     Minimize,
-    /// Phóng to cửa sổ.
+    /// Phóng to cửa sổ. Bị bỏ qua nếu cửa sổ không đổi cỡ được
+    /// ([`WindowConfig::with_resizable`](crate::platform::WindowConfig::with_resizable)).
     Maximize,
     /// Bỏ phóng to. Không mở lại cửa sổ đã thu nhỏ.
     Restore,
-    /// Phóng to nếu đang không phóng to, ngược lại bỏ phóng to.
+    /// Phóng to nếu đang không phóng to (bị bỏ qua như [`Maximize`](WindowCommand::Maximize)), ngược lại bỏ phóng to.
     ToggleMaximize,
     /// Mở menu hệ thống của cửa sổ (Windows, Wayland; nơi khác không làm gì). Dựng bằng
     /// [`WindowCommand::show_menu`]. Bị bỏ qua nếu toạ độ không hữu hạn.
