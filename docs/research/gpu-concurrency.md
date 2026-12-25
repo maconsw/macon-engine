@@ -52,3 +52,13 @@ chưa rõ: wgpu hay driver). Các GPU khác (cửa sổ thật) không bị ản
 
 Cửa sổ nay giữ khoá lúc tạo bộ vẽ (`Renderer::new`) và lúc thả bộ vẽ đã mất GPU (`Renderer::close`), vì tự phục hồi tạo device giữa lúc ứng
 dụng có thể đang dùng `OffscreenRenderer` ở luồng khác. Vẽ khung cửa sổ vẫn không khoá. Chưa chạy thử trên cửa sổ thật.
+
+## Cập nhật 2026-12-25: tạo lưới 3D ngoài khoá (SIGSEGV trên lavapipe)
+
+`cargo test --lib` trên CI ubuntu (Mesa 26.2.4, LLVM 22.1.2) SIGSEGV một lần; trước đó 20 phút, cùng nhánh đạt trên cùng bản Mesa. Bốn test
+đang chạy lúc sập; thao tác GPU duy nhất của chúng không giữ khoá là `Gpu::create_mesh`, gọi thẳng từ test 3D. Đó cũng là việc kế tiếp
+sau dòng cuối cùng được in. `Gpu` không tự lấy khoá, chỉ các phương thức của `OffscreenRenderer` lấy.
+
+Sửa: test dùng `OffscreenRenderer::create_mesh`/`destroy_mesh` (lấy khoá), và bản test của `Gpu::create_mesh`/`destroy_mesh` panic khi
+luồng không giữ khoá. **Chưa chứng minh** đây là nguyên nhân sập: không có core dump, và tạo lưới ngoài khoá song song với hai luồng tạo,
+vẽ, huỷ bộ vẽ (50 s mỗi máy) không sập trên hai máy Linux khác: 28 800 và 97 000 lần tạo. Nếu SIGSEGV còn quay lại thì nguyên nhân nằm ở chỗ khác.

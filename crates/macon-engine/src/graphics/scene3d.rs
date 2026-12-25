@@ -523,6 +523,11 @@ impl Camera3d {
         Camera::look_at(eye.into(), target.into(), up.into(), fov_y, near, far).map(Self)
     }
 
+    /// Nhận camera đã kiểm.
+    pub(crate) const fn from_camera(camera: Camera) -> Self {
+        Self(camera)
+    }
+
     /// Phép chiếu cho bộ vẽ.
     pub(crate) fn camera(&self) -> &Camera {
         &self.0
@@ -614,9 +619,11 @@ impl Object3d {
 ///
 /// Các vật che nhau theo depth, không theo thứ tự trong danh sách; chỉ khi hai mặt trùng nhau tuyệt đối thì vật đứng trước
 /// thắng. `clone` rẻ: danh sách vật dùng chung.
+///
+/// `pub` chỉ vì `Primitive` là `pub`; chữ ký công khai chưa duyệt (`changes/WP-3D.md` mục 9).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub(crate) struct Scene3dPrimitive {
+pub struct Scene3dPrimitive {
     /// Ô của cảnh (dp).
     pub(crate) rect: Rect,
     /// Màu nền của ô; trong suốt thì thấy nội dung 2D phía dưới.
