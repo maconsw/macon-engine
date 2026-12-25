@@ -492,7 +492,7 @@ sửa `.github`. Số mẫu mỗi ô vẫn theo sửa 20 của ADR 0015 (PR #416
 
 - **Ô 3D qua `Gpu::draw_to_surface`:** cảnh ngẫu nhiên của oracle cửa sổ đã có ô 3D (trong lớp chính và trong viewport). Thêm
   `cells_3d_equal_direct_frames_on_every_window_path`: ba kiểu bề mặt, sáu định dạng, ba mức mẫu, hai scale. Mỗi khung bằng từng byte khung vẽ thẳng, và số ô có pass
-  đúng theo đường: D và F cả hai ô, P chỉ ô nằm trong vùng hỏng, C không ô nào. Có khung lỗi, đổi cỡ và huỷ lưới.
+  đúng theo đường: D và F cả hai ô, P chỉ ô nằm trong vùng hỏng, C không ô nào. Ở `X4` lớp chính nhiều mẫu nên F thay P (ADR 0015 QĐ-10). Có khung lỗi, đổi cỡ và huỷ lưới.
   `a_3d_cell_left_stale_in_a_window_is_caught`: hai đột biến của đường P bị bắt bằng so ảnh.
 - **Nhiều luồng:** `meshes_are_created_drawn_and_destroyed_from_many_threads`: 6 luồng, 3 bộ vẽ chung GPU, mỗi bộ vẽ qua tay mọi luồng. Quá hạn thì watchdog
   dừng tiến trình với tên luồng.

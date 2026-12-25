@@ -707,6 +707,11 @@ fn cells_on_every_path(
             false,
         ),
     ] {
+        // Lớp chính nhiều mẫu thì không đi P (ADR 0015 QĐ-10): F thay chỗ, vẽ cả hai ô.
+        let (path, drawn) = match path {
+            RetainedPartial if msaa == Msaa::X4 => (RetainedFull, 2),
+            _ => (path, drawn),
+        };
         let at = format!("{kind:?} {format:?} {msaa:?} scale {scale}, {name}");
         let [on, off] = sides.each_mut().map(|(side, meshes)| {
             if destroy {
