@@ -1695,7 +1695,7 @@ lấy bản của main, rồi thêm `read_color`, `pub(crate)` cho `ideal_line` 
   nguồn đen `v = 0`, `a = 1 − decode(p)`, và nguồn `(decode(220)·a, decode(40)·a, decode(40)·a)`. Nền 0: `a = decode(p)`, nguồn trắng và
   nguồn đỏ đó.
 
-| llvmpipe (LLVM 20.1.2), laptop, 2026-12-25; hai định dạng cho cùng số | `ε_q` màu có trộn | Ít nhất, điểm mỗi cặp mã |
+| llvmpipe (LLVM 20.1.2), laptop và home1 (cùng số), 2026-12-25; hai định dạng cho cùng số | `ε_q` màu có trộn | Ít nhất, điểm mỗi cặp mã |
 |---|---|---|
 | Nền 0, nguồn trắng | 0,15772 | 1.024 |
 | Nền 0, nguồn đỏ | 0,15799 | 1.174 |
@@ -1719,16 +1719,19 @@ lấy bản của main, rồi thêm `read_color`, `pub(crate)` cho `ideal_line` 
 σ 12 px chỉ còn đen/trắng bắt; `Up` gần nhất và `Up` lệch nửa texel ở σ 48 px chỉ trắng/đen bắt. Cắt nhân ở σ 48 px không bắt được bằng ảnh, như
 trước; `blur_kernel_cut_4_sigma` giữ ca đó.
 
-**Đột biến.** @@MUT@@
+**Đột biến.** Trên cây chưa có bộ vẽ lớp, kit chạy với test mức pass (`gpu::draw::effect_tests`, target `Rgba16Float`) và test của mô hình
+(home1, llvmpipe LLVM 20.1.2, 2026-12-25). `changes/WP-BLUR-bl5/mut.py`: 18/18 đỏ, 3 chờ bộ vẽ lớp (PB-10, PB-14, X13 σ trên 64 px).
+`changes/WP-BLUR-bl6/mut.py`: 14/14 đỏ, 5 chờ (PB-8, PB-25, PB-30, ghép ảnh nội dung thay ảnh cuối, bóng dưới ngưỡng σ). Các đột biến PB-* đỏ ở đây
+nhờ `effect_passes_match_reference` hoặc `effect_nodes_share_a_frame_without_mixing`, không phải nhờ cổng 8 bit G-B2; G-B2 chạy lại sau #379.
 
 | Đột biến của mô hình cổng | Bắt bởi |
 |---|---|
-| MH-1 trần ghi có trộn của llvmpipe 0,15 (dưới số đo) | phép dò trên adapter, `adapter_srgb_error_within_model`, hai test số |
-| MH-2 llvmpipe lấy bộ của WARP | `srgb_errors_of_the_software_adapter`, `adapter_srgb_error_within_model`, hai test số |
+| MH-1 trần ghi có trộn của llvmpipe 0,15 (dưới số đo) | `blended_store_errors_on_exact_backgrounds_of_the_software_adapter`, `blur_limits_are_the_decided_numbers`, `srgb_errors_of_one_adapter_do_not_cover_the_other` |
+| MH-2 llvmpipe lấy bộ của WARP | `srgb_errors_of_the_software_adapter`, `srgb_errors_only_for_measured_adapters`, `srgb_errors_of_one_adapter_do_not_cover_the_other` |
 | MH-3 adapter lạ mượn trần của llvmpipe | `srgb_errors_only_for_measured_adapters` |
 | MH-4, MH-5, MH-6 `composite` nhận mọi nền; nền 254; nền 1 | `adapter_composite_takes_exact_backgrounds_only` (thử 1, 30, 96, 254 ở từng kênh) |
 | MH-7 lần ghép dùng `ε_q` không trộn | `adapter_composite_uses_the_blend_error` |
-| MH-8 phép dò đọc nhầm mã GPU một bậc | phép dò trên adapter, `blend_error_detects_a_store_above_the_limit`, `adapter_srgb_error_within_model` |
+| MH-8 phép dò đọc nhầm mã GPU một bậc | `blended_store_errors_on_exact_backgrounds_of_the_software_adapter`, `blend_error_detects_a_store_above_the_limit` |
 
 **G-B4.** `blur_golden_scenes_pinned` ghim 21 ảnh (bảy σ × ba cặp màu), `dropshadow_golden_scenes_pinned` ghim 13 ảnh (bốn σ × ba cặp màu
 và một chuỗi bốn bước). Mọi giá trị trước làm tròn cách `x,5` ít nhất `1e-9` mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra
@@ -1747,7 +1750,9 @@ Trần Q4 ở `d = 1` là 3 mã, nên σ dưới khoảng 2,5 px trượt khi of
 (1,5; 3), chỉ lẻ một trục. G-B2 vẫn đạt vì nó so GPU với đúng thuật toán này. Cách sửa có thể là đưa phần lẻ của offset vào nhân của `H` và `V` ở `d = 1`; việc đó
 đổi 3.7, bố trí uniform (nhân không còn đối xứng) và `blur_ref`, nên chưa làm. Không đổi ngưỡng nào.
 
-**Cổng.** @@GATE@@
+**Cổng.** home1, llvmpipe (LLVM 20.1.2), 2026-12-25, main ở `95481b9b`: fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và test
+Python đạt; `cargo test --workspace --locked` với `MACON_REQUIRE_GPU=1`: 2.544 qua, 0 hỏng, 45 bỏ qua (`ignored`), loại bằng `--skip`: `offscreen_`,
+`gpu_out_of_memory_is_an_error_not_a_panic`. Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 

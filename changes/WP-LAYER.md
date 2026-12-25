@@ -1719,6 +1719,9 @@ chú thích.
 hình × ba tỉ lệ, hai trong ba gốc đích khác 0. Mỗi pixel-kênh phải nằm trong đoạn của `M ± ε_M` với `ε_q` ghi có trộn của chính adapter (WP-BLUR
 11.7). Test này không thay golden của b5: nó không đi qua bộ vẽ lớp.
 
+**Đột biến.** `changes/WP-LAYER-b5/mut.py` (home1, llvmpipe): 8/8 đỏ (M65, M66, M67, M69, M70, M76, M77 và "opacity không vào lượt ghép"), mã
+nào cũng bị test pixel mới bắt. Các mã còn lại của b5 sửa bộ vẽ lớp nên chờ #379.
+
 ### `ε_M`
 
 `changes/WP-LAYER-b5/eps_mask.py` tính `M` bằng `f32` đúng thứ tự phép toán của mã (`clip_px`, trừ gốc, rồi `shape_mask` của
