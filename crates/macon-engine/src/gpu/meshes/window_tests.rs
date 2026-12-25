@@ -158,3 +158,73 @@ fn meshes_die_with_the_device_of_their_renderer() {
         Err(Error::InvalidHandle(_))
     ));
 }
+
+/// Hai kho lấy lại byte chờ GPU của nhau (WP-3D mục 13): trong ngân sách đầy, huỷ thứ này rồi tạo ngay thứ kia, không có
+/// khung nào ở giữa.
+#[test]
+fn a_texture_takes_the_bytes_of_a_destroyed_mesh() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let cube = mesh(100);
+    let old = gpu.create_mesh(&cube).unwrap();
+    leave_room(&mut gpu, 0);
+    gpu.destroy_mesh(old).unwrap();
+    let waits = gpu.textures.idle_count();
+    // 20 × 20 × 4 = 1.600 byte, dưới 2.412 byte của lưới.
+    gpu.create_texture(&image(20, [1, 2, 3, 255])).unwrap();
+    assert_eq!(gpu.meshes.bytes(), 0);
+    assert_eq!(gpu.textures.idle_count(), waits + 1, "chờ GPU một lần");
+}
+
+#[test]
+fn a_mesh_takes_the_bytes_of_a_destroyed_texture() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let old = gpu.create_texture(&image(30, [1, 2, 3, 255])).unwrap();
+    leave_room(&mut gpu, 0);
+    gpu.destroy_texture(old).unwrap();
+    let cube = mesh(100);
+    let new = gpu.create_mesh(&cube).unwrap();
+    assert_eq!(gpu.mesh_status(new), Ok(MeshStatus::Ready));
+    assert_eq!(gpu.textures.bytes(), 0);
+}
+
+/// Không kho nào một mình đủ bù, cả hai thì đủ: vẫn chỉ chờ một lần.
+#[test]
+fn pending_bytes_of_both_stores_add_up() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let cube = mesh(100);
+    let texel = image(20, [1, 2, 3, 255]);
+    let old_mesh = gpu.create_mesh(&cube).unwrap();
+    let old_texture = gpu.create_texture(&texel).unwrap();
+    leave_room(&mut gpu, 0);
+    gpu.destroy_mesh(old_mesh).unwrap();
+    gpu.destroy_texture(old_texture).unwrap();
+    let waits = gpu.textures.idle_count();
+    // 30 × 30 × 4 = 3.600 byte: hơn 2.412 và hơn 1.600, dưới tổng 4.012.
+    gpu.create_texture(&image(30, [1, 2, 3, 255])).unwrap();
+    assert_eq!(gpu.textures.idle_count(), waits + 1, "chờ GPU một lần");
+    assert_eq!(gpu.meshes.bytes(), 0);
+}
+
+/// Byte chờ của cả hai kho không đủ bù thì từ chối ngay, không chờ GPU.
+#[test]
+fn a_hopeless_request_does_not_wait_for_the_gpu() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let cube = mesh(100);
+    let bytes = cube.gpu_bytes();
+    let old = gpu.create_mesh(&cube).unwrap();
+    leave_room(&mut gpu, 0);
+    gpu.destroy_mesh(old).unwrap();
+    let waits = gpu.textures.idle_count();
+    let refused = gpu.create_texture(&image(30, [1, 2, 3, 255]));
+    assert!(matches!(refused, Err(Error::Budget(_))));
+    // Đủ bù về GPU nhưng thiếu CPU tạm để nhân alpha: chờ GPU không giúp được.
+    gpu.acct.budget = ResourceBudget::new(gpu.gpu_bytes_held(), 0);
+    let refused = gpu.create_texture(&image(20, [1, 2, 3, 128]));
+    assert!(matches!(refused, Err(Error::Budget(_))), "thiếu CPU tạm");
+    assert_eq!(gpu.textures.idle_count(), waits);
+    assert_eq!(gpu.meshes.bytes(), bytes);
+}

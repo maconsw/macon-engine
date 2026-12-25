@@ -236,6 +236,27 @@ fn a_cell_inside_a_2d_frame_matches_the_cpu_reference() {
     }
 }
 
+/// Lưới vừa huỷ không làm khung kế tiếp bị từ chối: offscreen chờ GPU rồi lấy lại byte của nó, như với texture.
+#[test]
+fn a_frame_takes_the_bytes_of_a_destroyed_mesh() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(OffscreenConfig::new()) else {
+        return;
+    };
+    let list = sandwich(None);
+    render(&mut r, &list);
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
+    // Đích, buffer đọc về và instance vừa khi không còn lưới; còn lưới thì thiếu.
+    let room = 2 * frame_bytes() + 256;
+    let held = r.resource_stats().gpu_bytes_held - cube(1.0).gpu_bytes();
+    assert!(cube(1.0).gpu_bytes() > 256);
+    r.set_budget(ResourceBudget::new(held + room, u64::MAX));
+    let refused = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+    assert!(matches!(refused, Err(Error::Budget(_))), "lưới còn sống");
+    r.destroy_mesh(mesh).unwrap();
+    render(&mut r, &list);
+}
+
 /// Thứ tự vẽ: nền 2D thấy qua chỗ trong suốt của ô, hình sau đè lên ô, ngoài ô không pixel nào đổi.
 #[test]
 fn a_cell_keeps_its_place_between_2d_content() {

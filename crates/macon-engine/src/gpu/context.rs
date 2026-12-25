@@ -878,8 +878,23 @@ impl Gpu {
         op(&mut self.textures, &self.core, budget)
     }
 
+    /// Trước khi tạo texture từ `image`: thiếu chỗ thì `R` đi trước, rồi tới byte chờ GPU của lưới đã huỷ (xem
+    /// `Gpu::reclaim_from`). Không lưới nào chờ thì không làm gì.
+    #[cfg(test)]
+    fn reclaim_meshes_for(&mut self, image: &DecodedImage) -> Result<(), Error> {
+        let max_cpu = self.acct.budget.max_cpu_bytes;
+        if self.meshes.pending_release() == 0 || !self.textures.helped_by_gpu_room(image, max_cpu) {
+            return Ok(());
+        }
+        let gpu = image_bytes(image);
+        self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });
+        self.reclaim_from(super::meshes::Store::Meshes, gpu)
+    }
+
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        #[cfg(test)]
+        self.reclaim_meshes_for(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
         })
@@ -904,6 +919,8 @@ impl Gpu {
         &mut self,
         image: &DecodedImage,
     ) -> Result<TextureHandle, Error> {
+        #[cfg(test)]
+        self.reclaim_meshes_for(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create_blocking(&core.device, &core.queue, budget, image)
         })
@@ -927,9 +944,16 @@ impl Gpu {
         self.textures.destroy(texture)
     }
 
-    /// Trả byte của texture đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
+    /// Trả byte của texture và lưới đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
     /// `TextureStore::reclaim`). Người gọi giữ khoá GPU.
     pub(crate) fn reclaim_textures(&mut self) -> Result<bool, Error> {
+        #[cfg(test)]
+        if self.meshes.pending_release() > 0 {
+            self.textures
+                .wait_gpu(&self.core.device, &self.core.queue)?;
+            self.meshes.gpu_idle();
+            return Ok(true);
+        }
         self.textures.reclaim(&self.core.device, &self.core.queue)
     }
 

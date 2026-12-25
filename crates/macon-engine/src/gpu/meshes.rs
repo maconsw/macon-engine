@@ -135,8 +135,7 @@ impl MeshStore {
         self.check_health()?;
         self.ledger.set_budget(budget);
         self.ledger.apply_budget();
-        let (vertices, indices) = buffer_bytes(mesh);
-        let largest = vertices.max(indices);
+        let largest = largest_buffer(mesh);
         if largest > self.max_buffer {
             return Err(Error::Budget(format!(
                 "a mesh buffer of {largest} bytes exceeds the device limit of {} bytes",
@@ -145,10 +144,7 @@ impl MeshStore {
         }
         let bytes = mesh.gpu_bytes();
         if self.marks.over_cap(bytes) || !self.fits(self.ledger.used(), bytes) {
-            if self.marks.waiting(&self.ledger) {
-                poll_checked(device, &self.health, wgpu::PollType::Poll)?;
-            }
-            self.drain_progress();
+            self.poll_progress(device);
             self.check_health()?;
         }
         let pending = self.ledger.pending_release();
@@ -160,6 +156,20 @@ impl MeshStore {
             self.gpu_idle();
         }
         self.try_create(device, queue, mesh)
+    }
+
+    /// Hỏi GPU mà không chờ, rồi [`drain_progress`](Self::drain_progress). Không còn byte chờ thì không `poll`.
+    pub(super) fn poll_progress(&mut self, device: &wgpu::Device) {
+        if !self.health.is_lost() && self.marks.waiting(&self.ledger) {
+            // Lỗi duy nhất đáng kể là mất device; `drain_progress` đọc nó ngay sau đây.
+            let _ = poll_checked(device, &self.health, wgpu::PollType::Poll);
+        }
+        self.drain_progress();
+    }
+
+    /// Chỗ GPU có giúp được `mesh` không: mọi buffer vừa giới hạn của device và CPU tạm vừa `max_cpu`.
+    pub(super) fn helped_by_gpu_room(&self, mesh: &MeshData, max_cpu: u64) -> bool {
+        largest_buffer(mesh) <= self.max_buffer && upload_scratch(mesh) <= max_cpu
     }
 
     /// `bytes` byte nữa có vừa ngân sách của sổ khi đang dùng `used` không.
@@ -182,7 +192,7 @@ impl MeshStore {
             .map_err(|_| Error::Budget("too many meshes".into()))?;
         let kind = ResourceKind::AppMesh;
         let request = ReserveRequest::new(kind, Retention::Explicit, bytes)
-            .with_cpu_scratch(bytes.min(UPLOAD_CHUNK as u64));
+            .with_cpu_scratch(upload_scratch(mesh));
         let grant = self
             .ledger
             .try_reserve(request, &NoPins)
@@ -282,8 +292,8 @@ impl MeshStore {
         }
     }
 
-    /// Vừa chờ xong một submit của chính kho: mọi việc trước nó đã xong.
-    fn gpu_idle(&mut self) {
+    /// Bộ vẽ vừa submit rồi chờ GPU xong: mọi việc trước lần submit đó đã xong.
+    pub(super) fn gpu_idle(&mut self) {
         let mark = self.marks.issue();
         self.marks.finish(mark, &mut self.ledger);
     }
@@ -319,12 +329,45 @@ impl Gpu {
         #[cfg(test)]
         assert!(super::lock::holds_gpu_lock(), "tạo lưới ngoài khoá GPU");
         self.admit(Item::AppMesh, 0, demand);
+        let max_cpu = self.acct.budget.max_cpu_bytes;
+        if self.meshes.helped_by_gpu_room(mesh, max_cpu) {
+            self.reclaim_from(Store::Textures, demand.gpu)?;
+        }
         let others = self.gpu_bytes_held().saturating_sub(self.meshes.bytes());
         let total = self.acct.budget;
         let room = total.max_gpu_bytes.saturating_sub(others);
         let budget = ResourceBudget::new(room, total.max_cpu_bytes);
         let (device, queue) = (&self.core.device, &self.core.queue);
         self.meshes.create(device, queue, budget, mesh)
+    }
+
+    /// Bước trước khi một kho nhận `bytes` byte mới, khi thiếu chỗ mà kho **kia** (`other`) còn byte của tài nguyên đã huỷ:
+    /// hỏi tiến độ GPU không chờ; vẫn thiếu mà byte chờ của cả hai kho bù đủ thì chờ GPU, có hạn. Byte chờ của riêng kho
+    /// đang nhận đủ bù thì để kho đó tự chờ, nên vì ngân sách mỗi lời gọi chờ nhiều nhất một lần. Không bù đủ thì không
+    /// chờ, và kho từ chối như thường. Lỗi: hết hạn chờ, hoặc mất device trong lúc chờ.
+    pub(super) fn reclaim_from(&mut self, other: Store, bytes: u64) -> Result<(), Error> {
+        let pending = |gpu: &Self| match other {
+            Store::Meshes => gpu.meshes.pending_release(),
+            Store::Textures => gpu.textures.pending_release(),
+        };
+        let fits = |gpu: &Self, freed: u64| {
+            let held = gpu.gpu_bytes_held().saturating_sub(freed);
+            held.saturating_add(bytes) <= gpu.acct.budget.max_gpu_bytes
+        };
+        if pending(self) == 0 || fits(self, 0) {
+            return Ok(());
+        }
+        self.textures.poll_progress(&self.core.device);
+        self.meshes.poll_progress(&self.core.device);
+        let total = self.textures.pending_release() + self.meshes.pending_release();
+        let own = total - pending(self);
+        if own == total || fits(self, own) || !fits(self, total) {
+            return Ok(());
+        }
+        self.textures
+            .wait_gpu(&self.core.device, &self.core.queue)?;
+        self.meshes.gpu_idle();
+        Ok(())
     }
 
     /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô vẽ lưới đó đổi mà danh sách thì không, nên lưới được báo cho damage.
@@ -349,6 +392,24 @@ impl Gpu {
     pub(crate) fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
         self.meshes.status(mesh)
     }
+}
+
+/// Kho tài nguyên của ứng dụng mà [`Gpu::reclaim_from`] lấy lại byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Store {
+    Meshes,
+    Textures,
+}
+
+/// Byte CPU tạm của một lần tạo: một khối [`UPLOAD_CHUNK`], hoặc cả lưới nếu nhỏ hơn.
+fn upload_scratch(mesh: &MeshData) -> u64 {
+    mesh.gpu_bytes().min(UPLOAD_CHUNK as u64)
+}
+
+/// Cỡ của buffer lớn nhất mà lưới cần.
+fn largest_buffer(mesh: &MeshData) -> u64 {
+    let (vertices, indices) = buffer_bytes(mesh);
+    vertices.max(indices)
 }
 
 /// Byte của buffer đỉnh và buffer chỉ số.
