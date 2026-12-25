@@ -4766,3 +4766,68 @@ damage, `R`, huỷ trước khi gửi, mất device, thiếu chỗ và đổi h�
 - Hai lệnh wasm của CI (thư viện, `--tests`): đạt.
 - M65 tới M70: đều bị bắt, chạy tay thành hai bản dựng, mỗi bản ba đột biến. Chưa chạy lại cả kit.
 - Chưa làm: A/B I-L1 trên cây gộp, N-1, N-2, adapter thật.
+
+## Nhật ký eng-379-prep2 (2026-12-26, nhánh `prep/layers-on-main`)
+
+Gộp `origin/main` `42569e35` (`efb57f7f`; #484 chỉ đổi mã test, mô hình và tài liệu của WP-BACKDROP, xung đột chỉ ở CODEMAP) và làm mục 2 và 5 của
+review 379p. **Mục này không có số đếm lệnh hay số đo thời gian nào.**
+
+### Ô 3D mất theo nội dung lồng (mục 5b)
+
+- Trước đây viewport hay lớp bị bỏ trong lớp chỉ tăng `nested_skipped` nội bộ, nên `Diagnostics::scenes_skipped` công khai thiếu ô bên trong, trái với
+  rustdoc của nó. Nay `Gpu::skip_nested` đếm cả hai, dùng chung cho đường vẽ (`add_list`) và lớp bị cull ở L3. Lớp trong viewport cũng vậy.
+- Không đếm khi viewport hay hình của lớp nằm ngoài clip, hay lớp có opacity 0. Ô nằm ngoài vùng thấy được bên trong một viewport hay lớp bị bỏ vẫn được
+  đếm, như viewport bị bỏ ở lớp chính: nội dung đó chưa được dựng.
+- Mã mới chỉ chạy ở nhánh bỏ nội dung lồng. Khung không lớp không chạy thêm lệnh nguồn nào.
+
+### Test mới (`offscreen/layer_tests/leaf_kinds.rs`)
+
+- `a_cell_in_a_layer_keeps_four_samples` (mục 2): lớp có ô 3D và path ở `Off`, `Auto`, `X4`, dòng L4, L5, L7 tới L10; ô giữ đủ số mẫu, ảnh theo mô hình.
+- `cells_lost_with_nested_content_are_counted` (5b): 12 dạng nội dung lồng ở L1, L3, L4, L5, L7 tới L10, và lớp trong viewport.
+- `colr_v1_glyphs_of_a_rebuilt_layer_survive_a_full_atlas` (5a): L9 và L10 so với đường không lớp cùng lịch sử, về ảnh, `colr_rendered` và
+  `glyphs_dropped`. Không tìm thấy lỗi ở mã đang có. Khi một khung không bao giờ vừa atlas thì offscreen trả lỗi, nên ở ca đó chỉ so các bộ đếm.
+- Đột biến mới M71 tới M74; neo của M13 và M40 đổi theo `skip_nested`.
+
+### Đăng ký N-1 trên cây gộp (**trạng thái: ĐỀ NGHỊ, chờ PM đăng ký; ghi TRƯỚC mọi số đếm và số đo của cây này**)
+
+- **Cây:** nhánh A = `f6c7195c`; đối chứng B = `42569e35`, đúng main đã gộp (đã có bản sửa bộ đếm `436ba417`); A2 = A. Commit sau
+  `f6c7195c` chỉ đổi tài liệu. Main đi tiếp hay mã engine của nhánh đổi thì đăng ký lại.
+- **Tám số:** trung vị chênh A so B của `encode` và `render`, ở cảnh `direct` và `s0`, trong hai nhị phân: bản test (`n1-test`) và example release
+  (`n1-exe`).
+- **Luật cho mỗi số** (hàm `conclude` của `changes/WP-LAYER-perf/run.py`, không đổi): 36 vòng, chỉ loại vòng vì tải ngoài, cần ít nhất 30 vòng. ĐẠT khi cận
+  trên của khoảng tin cậy 95 % ≤ +2 %; CHƯA ĐẠT khi cận dưới > +2 %; còn lại là KHÔNG KẾT LUẬN ĐƯỢC. Khoảng tin cậy của A so A2 phải nằm trong ±2 %,
+  nếu không thì cũng KHÔNG KẾT LUẬN ĐƯỢC.
+- **N-1 đạt chỉ khi cả tám số ĐẠT (8 trên 8).** Một lượt CHƯA ĐẠT thì dừng, không đo tiếp. Lượt không kết luận được, hay bị ngắt vì máy bận, thì chạy lại
+  đúng lượt đó từ đầu; không gộp số giữa các lượt và không chọn lượt đẹp hơn.
+- **Đếm lệnh trước, làm điều kiện để đo:** `encode` của A hơn B quá 1 %, hay `render` hơn quá 2 %, ở bất kỳ dòng nào thì dừng để tìm nguyên nhân, chưa đo
+  thời gian. Số lệnh không thay được kết luận thời gian: đạt điều kiện này không phải là đạt N-1.
+- **Phải nêu cùng kết quả:** số lệnh khi tắt `BuildSpare` (cây S), vì đó là tối ưu chung chỉ nhánh có. Cột này để đọc, không có trần.
+- **Quan hệ với luật 16 số cũ:** chuỗi đang chạy vẫn cho mốc cũ `4d8ff350` trên cây `54637aaf`, theo đăng ký của nó. Tám số này không so với `4d8ff350`,
+  nên không nói gì về phần main tự chậm đi. PM quyết có nhận cách chia này không.
+- N-2 (trần đã đăng ký, một lượt trên cây gộp) không thuộc tám số này.
+
+### Lệnh cho PM (chưa chạy lệnh đếm hay đo nào)
+
+Công cụ ở `<pm>/tmp`, ngoài repo: cách đếm của nhật ký eng-379-main2 (lần gọi thứ 26, bỏ `[vdso]`). Repo không có iai hay callgrind.
+
+```sh
+# 1. đã chạy: dựng cây b4r5-count (A, B, S) và b4r5-n1 (A, B, A2)
+bash /d/maconsw/pm/tmp/b4r5-prepare.sh D:/maconsw/wt/eng-379-prep f6c7195c 42569e35
+# 2. đếm lệnh trên home1; in bảng và COUNT_OK, hay DỪNG
+bash /d/maconsw/pm/tmp/b4r5-measure.sh count
+# 3. hai lượt n1-test, n1-exe, độc quyền home1; từ chối chạy khi chưa có COUNT_OK
+bash /d/maconsw/pm/tmp/b4r5-measure.sh n1
+```
+
+Mỗi lượt N-1 mất khoảng 2 giờ (lượt `main-test` ngày 2026-12-26 mất đúng 2 giờ).
+
+### Kiểm (2026-12-26)
+
+- laptop, `MACON_REQUIRE_GPU=1`, llvmpipe, chia phần: `--lib` 2.476 đạt (`offscreen::` 457, còn lại 2.019), test tích hợp và doctest 563 đạt, 0 trượt; gồm
+  golden và `offscreen_`, không tạo golden mới. Bỏ hai test OOM (`gpu_out_of_memory_is_an_error_not_a_panic`, `texture_out_of_memory_fails_the_texture`).
+- fmt, clippy `-D warnings`, `cargo doc -D warnings`, hai lệnh wasm (thư viện, `--tests`), ranh giới, CODEMAP, tài liệu người dùng, 348 test Python của
+  `tools`: đạt.
+- M71 tới M74, M13, M40: đều bị bắt, chạy tay trên bản sao. M71, M13 và M40 chạy chung bản dựng với đột biến khác. Chưa chạy lại cả kit.
+- Test của kit (`changes/WP-LAYER/test_mut_b4.py`) chỉ chạy trên Windows: 10 test mã thoát trượt vì kit từ chối hệ không phải POSIX; test neo đạt.
+- Mã đo biên dịch được trên cả ba cây A, B, S (`cargo check --release`, lib test và example `layer_probe`); chưa chạy nhị phân nào.
+- Chưa làm: đếm lệnh, N-1, N-2, A/B I-L1 trên cây gộp, adapter thật, `cargo deny`.
