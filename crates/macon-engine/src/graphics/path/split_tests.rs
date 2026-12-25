@@ -22,12 +22,17 @@ enum Grid {
 
 /// `count` tứ giác xoay, xếp thành lưới gần vuông, toạ độ dương.
 fn quads(count: usize, grid: Grid) -> Vec<[[f32; 2]; 4]> {
+    quads_at(ANGLE, count, grid)
+}
+
+/// Như [`quads`], ở góc xoay `angle` (radian, trong `0..π/2`).
+fn quads_at(angle: f32, count: usize, grid: Grid) -> Vec<[[f32; 2]; 4]> {
     let columns = (count as f32).sqrt().ceil() as usize;
-    let left = columns as f32 * SIDE * ANGLE.sin() + 2.0;
+    let left = columns as f32 * SIDE * angle.sin() + 2.0;
     let turn = |x: f32, y: f32| {
         [
-            left + x * ANGLE.cos() - y * ANGLE.sin(),
-            2.0 + x * ANGLE.sin() + y * ANGLE.cos(),
+            left + x * angle.cos() - y * angle.sin(),
+            2.0 + x * angle.sin() + y * angle.cos(),
         ]
     };
     (0..count)
@@ -42,8 +47,8 @@ fn quads(count: usize, grid: Grid) -> Vec<[[f32; 2]; 4]> {
                     corners.map(|(u, v)| {
                         let (x, y) = ((2.0 * u - 1.0) * half, (2.0 * v - 1.0) * half);
                         [
-                            c[0] + x * ANGLE.cos() - y * ANGLE.sin(),
-                            c[1] + x * ANGLE.sin() + y * ANGLE.cos(),
+                            c[0] + x * angle.cos() - y * angle.sin(),
+                            c[1] + x * angle.sin() + y * angle.cos(),
                         ]
                     })
                 }
@@ -96,8 +101,8 @@ fn many_adjacent_rotated_quads_are_filled() {
             );
             for rule in [FillRule::NonZero, FillRule::EvenOdd] {
                 if grid == Grid::PerCell && count == 400 && rule == FillRule::EvenOdd {
-                    // Path này không vượt trần nào nên đi đường cũ (một lượt lyon cho cả path); lyon tô thiếu vài chục
-                    // pixel dọc các cạnh gần trùng nhau, có từ trước issue #462.
+                    // Issue #474: path này không vượt trần nào nên đi đường cũ (một lượt lyon cho cả path) và bị tô
+                    // thiếu vài chục pixel, có từ trước issue #462. Sửa xong #474 thì bỏ nhánh này.
                     continue;
                 }
                 let started = std::time::Instant::now();
@@ -127,6 +132,29 @@ fn many_adjacent_rotated_quads_are_filled() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Issue #474: ô kề dùng đúng cùng toạ độ ở đỉnh chung thì path dưới trần được tô kín ở mọi góc, cả hai luật. Góc tính
+/// riêng từng ô ([`Grid::PerCell`]) không có bảo đảm đó, kể cả với `NonZero`.
+#[test]
+fn quads_with_the_same_corner_coordinates_leave_no_holes_at_any_angle() {
+    for step in 1..=15 {
+        let angle = step as f32 * 0.1;
+        for count in [100, 225] {
+            let quads = quads_at(angle, count, Grid::Shared);
+            let path = merged(&quads);
+            assert!(path.pair_count_for_test(1.0).far <= MAX_CROSSING_PAIRS);
+            let target = target(count);
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let mesh = path.fill_mesh(rule, 1.0, 0.05).expect("tô");
+                for mode in Mode::ALL {
+                    let got = Raster::from_mesh(&mesh, target).multiplicity(mode);
+                    let want = separately(&quads, target, mode);
+                    assert!(got == want, "{angle} {count} {rule:?} {mode:?}");
+                }
+            }
+        }
+    }
 }
 
 /// Dải răng cưa xoay 45°, `teeth` răng: một đường con không tự cắt, mà hộp bao của gần như mọi cặp cạnh dài chồng nhau.
