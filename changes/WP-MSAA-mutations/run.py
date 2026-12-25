@@ -123,6 +123,7 @@ R = "gpu::retained::tests::"
 M = "msaa::"
 W = "gpu::window_msaa_tests::"
 RS = "offscreen::msaa_random_tests::"
+IB = "offscreen::idle_budget_tests::"
 GC = "graphics::golden_cpu::"
 MP = "gpu::msaa_probe_tests::"
 # Oracle tests: (binary, exact path): the lib test binary (`lib`), or since b6 an integration test file of `tests/`,
@@ -168,7 +169,7 @@ OB_LONG = ("lib", OB + "idle_msaa_never_cuts_a_long_text")
 OB_SAME = ("lib", OB + "x4_drops_the_primitives_that_off_drops")
 OB_REDRAW = ("lib", OB + "a_redraw_spends_one_waiting_frame")
 OB_SCENE = ("lib", OB + "idle_msaa_is_released_before_the_scene_target")
-OB_RECT = ("lib", OB + "idle_viewports_yield_to_a_rect_only_when_msaa_is_requested")
+OB_RECT = ("lib", OB + "idle_viewports_yield_to_a_rect")
 OB_VIEW = ("lib", OB + "a_viewport_takes_the_room_of_idle_msaa_first")
 OB_HARD = ("lib", OB + "hard_budget_is_never_exceeded_mid_frame")
 OB_RETRY = ("lib", OB + "a_failed_attachment_waits_before_it_is_retried")
@@ -239,6 +240,9 @@ MP_EDGES = ("lib", MP + "edges_match_the_cpu_reference_at_four_samples")
 GC_SIDE = ("lib", GC + "half_planes_along_a_side_cover_the_whole_square")
 RS_ZONE = ("lib", RS + "leak_zone_is_the_row_above_and_the_column_left_of_each_scissor")
 RS_PIXEL = ("lib", RS + "only_a_partial_cover_inside_the_zone_is_excused")
+# 2026-12-25: idle viewports yield at every MSAA level, without 3D cells and with `R` and a cell that waits for its depth.
+IB_YIELD = ("lib", IB + "idle_viewports_yield_before_anything_is_dropped")
+IB_CELL = ("lib", IB + "idle_viewports_yield_before_the_scene_target_and_a_waiting_cell")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -250,7 +254,7 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
                C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW,
                W_PLATFORM, RS_RANDOM, GC_LEVELS, GC_MASKS, GC_EXACT, MP_CONSTANTS, MP_EDGES, GC_SIDE, RS_ZONE,
-               RS_PIXEL]
+               RS_PIXEL, IB_YIELD, IB_CELL]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -429,7 +433,7 @@ MUTANTS = [
      [OM_TRANSIENT]),
     ("MS-51", "Pipeline theo số mẫu bộ vẽ xin, không theo đích của pass trong kế hoạch (I-8)", [(DRAW,
         "        let samples = target.samples;\n",
-        "        let samples = self.samples;\n")],
+        "        let samples = self.msaa.samples();\n")],
      [OM_CLEAR]),
     ("MS-52", "Attachment cấp dưới loại `Viewport` (sai thống kê)", [(DRAW,
         "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,\n            ) else {",
@@ -489,8 +493,8 @@ MUTANTS = [
         "        let samples = self.grant_attachments(&descs, live + all - once);\n")],
      [SC_BUDGET]),
     ("MS-11", "Attachment rảnh không được thả khi dựng hình", [(DRAW,
-        "                if !self.acct.gpu_short(held, 0, here, demand)\n",
-        "                if cfg!(all())\n                    || !self.acct.gpu_short(held, 0, here, demand)\n")],
+        "                if !self.acct.gpu_short(held, 0, here, demand) ",
+        "                if cfg!(all()) || !self.acct.gpu_short(held, 0, here, demand) ")],
      # b8: also the I-6 counters of the random suite.
      [OB_IDLE, RS_RANDOM]),
     ("MS-12", "Chuỗi chữ dài bị cắt trước khi thả attachment rảnh", [(TEXT,
@@ -599,14 +603,17 @@ MUTANTS = [
         "        gpu.saturating_add(scene) > self.budget.max_gpu_bytes\n"
         "            || self.headroom_split(held, used_here).1 < demand.instance\n    }\n")],
      [A_STAY, A_RANDOM]),
-    ("MS-73", "`Off` cũng thả texture viewport rảnh khi thiếu chỗ cho một hình (đổi hành vi `Off`)", [(TARGETS,
-        "            0 if samples > 1 => self.release_idle(pins),\n",
-        "            0 if samples > 0 => self.release_idle(pins),\n")],
-     [OB_RECT]),
-    ("MS-74", "Bộ vẽ 4 mẫu bỏ hình thay vì thả texture viewport rảnh", [(TARGETS,
-        "            0 if samples > 1 => self.release_idle(pins),\n",
-        "            0 if samples > 4 => self.release_idle(pins),\n")],
-     [OB_RECT]),
+    # 2026-12-25: `Off` releases idle viewports too, so the ladder has no `samples` left. MS-73 was the mutant that gave `Off`
+    # that behaviour; it is now the ladder without its second step (what MS-74 did at 4 samples only). MS-74 is now the order
+    # of the two steps. Logs before that date show the old mutants under these two ids.
+    ("MS-73", "Thang dừng sau attachment rảnh: bỏ nội dung thay vì thả texture viewport rảnh", [(TARGETS,
+        "            0 => self.release_idle(pins),\n",
+        "            0 => 0,\n")],
+     [OB_RECT, IB_YIELD, IB_CELL, W_STAGING]),
+    ("MS-74", "Thang thả mọi ô rảnh ngay, không thử attachment trước texture viewport", [(TARGETS,
+        "        match self.release_idle_msaa(pins) {\n            0 => self.release_idle(pins),\n",
+        "        match self.release_idle(pins) {\n            0 => self.release_idle_msaa(pins),\n")],
+     [W_STAGING]),
     ("MS-75", "Instance đã dựng không tính vào chỗ của attachment", [(DRAW,
         "                live,\n                attachments,\n",
         "                live - live,\n                attachments,\n")],
@@ -663,16 +670,17 @@ MUTANTS = [
     ("MS-87", "`release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off`", [(BOOK,
         "        if self.msaa_slots == 0 {\n            return 0;\n",
         "        if self.msaa_slots == 0 && cfg!(any()) {\n            return 0;\n")],
-     [T_SCAN, OB_RECT]),
+     # Its second oracle measured that `Off` scans no slot when it drops a shape; `Off` now looks for idle viewports there.
+     [T_SCAN]),
     ("MS-88", "Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó", [(DRAW,
         "                if self.acct.headroom(held, here) >= bytes {\n",
-        "                if self.acct.headroom(held, here) >= bytes + u64::from(self.samples - 1) * 22 {\n")],
+        "                if self.acct.headroom(held, here) >= bytes + u64::from(self.msaa.samples() - 1) * 22 {\n")],
      [OB_SAME, OB_HARD]),
     # The total stays equal, so only the per-counter comparison of OB_HARD can see it.
     ("MS-89", "Bộ vẽ 4 mẫu đếm glyph bị bỏ vì ngân sách vào cả bộ đếm hình (tổng không đổi)", [(DRAW,
         "                        self.acct.diagnostics.over_budget += queued.over_budget;\n",
         "                        self.acct.diagnostics.over_budget += queued.over_budget;\n"
-        "                        if self.samples > 1 {\n"
+        "                        if self.msaa.samples() > 1 {\n"
         "                            self.acct.diagnostics.rects_dropped += queued.over_budget;\n"
         "                        }\n")],
      [OB_HARD]),
@@ -708,8 +716,8 @@ MUTANTS = [
      [R_CHANGE, R_DEGRADED, R_MODEL, SC_FOUR]),
     # R_DEGRADED (6.4) runs the selector alone and cannot see what `draw.rs` sends; MS-91 is the form it sees.
     ("MS-26", "Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực", [(DRAW,
-        "            self.choose_path(frame_damage, built.used(), samples)\n",
-        "            self.choose_path(frame_damage, built.used(), self.samples)\n")],
+        "            self.choose_path(frame_damage, built.used(), samples, whole)\n",
+        "            self.choose_path(frame_damage, built.used(), self.msaa.samples(), whole)\n")],
      [SC_FOUR]),
     ("MS-90", "`select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9)", [(POLICY,
         "        if input.samples > 1 || !input.caps.partial {\n",
@@ -919,9 +927,9 @@ MUTANTS = [
         "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {\n")],
      [C_PROBE]),
     # b7: the window path. MS-20 is the id of 6.4; the extra ids follow MS-133.
-    ("MS-20", "Đích trung gian `PostMultiplied` từ chối trước khi thả attachment rảnh", [(UNPREMULTIPLY,
-        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
-        "        if over(gpu) {\n")],
+    ("MS-20", "Đích trung gian `PostMultiplied` từ chối trước khi thả ô rảnh", [(UNPREMULTIPLY,
+        "        while over(gpu) && gpu.release_next_idle() > 0 {}\n",
+        "")],
      [W_STAGING]),
     ("MS-134", "Cửa sổ `X4` không hỏi khả năng 4 mẫu của định dạng", [(SURFACE,
         "    if msaa != Msaa::Off {\n",
@@ -939,13 +947,17 @@ MUTANTS = [
         "    gpu.finish_attachments(scope_failed);\n",
         "")],
      [W_FAILED]),
-    ("MS-138", "Đích trung gian thả mọi ô rảnh (cả texture viewport), không chỉ attachment", [(UNPREMULTIPLY,
-        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
-        "        if over(gpu) && ({ gpu.release_idle_viewports(); over(gpu) }) {\n")],
+    ("MS-138", "Đích trung gian thả mọi ô rảnh (cả texture viewport) dù thả attachment là đủ", [(UNPREMULTIPLY,
+        "        while over(gpu) && gpu.release_next_idle() > 0 {}\n",
+        "        if over(gpu) {\n            gpu.release_idle_viewports();\n        }\n")],
      [W_STAGING]),
-    ("MS-139", "Đích trung gian thả attachment rảnh rồi vẫn từ chối", [(UNPREMULTIPLY,
-        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
-        "        if over(gpu) && (gpu.release_idle_attachments() < u64::MAX || over(gpu)) {\n")],
+    ("MS-139", "Đích trung gian thả ô rảnh rồi vẫn từ chối", [
+        (UNPREMULTIPLY,
+         "        while over(gpu) && gpu.release_next_idle() > 0 {}\n        if over(gpu) {\n",
+         "        let short = over(gpu);\n        while over(gpu) && gpu.release_next_idle() > 0 {}\n        if short {\n"),
+        (UNPREMULTIPLY,
+         "            if over(gpu) {\n                return None;\n",
+         "            if short {\n                return None;\n")],
      [W_STAGING]),
     ("MS-140", "Byte mỗi pixel của đích trung gian lùi về 4 khi định dạng không có số byte", [(UNPREMULTIPLY,
         "    Ok(output_format(format)?.bytes_per_pixel())\n",
@@ -953,7 +965,7 @@ MUTANTS = [
      [W_BYTES]),
     ("MS-141", "Bề mặt `PostMultiplied` ở `X4` vẽ thẳng lên bề mặt, bỏ qua đích trung gian", [(UNPREMULTIPLY,
         "        let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);\n",
-        "        let into = if gpu.samples == 4 { target } else { &staging };\n"
+        "        let into = if gpu.msaa.samples() == 4 { target } else { &staging };\n"
         "        let overflowed = gpu.draw(into, color, list, text_system, scale, physical);\n")],
      [W_POST]),
     ("MS-142", "`WindowConfig::with_msaa` không đổi trường", [(EVENT,
@@ -982,10 +994,10 @@ MUTANTS = [
         "                self.scene_hold().shed_scene();\n"
         "            }\n")],
      [RS_RANDOM]),
-    ("MS-147", "Phép nhận chỗ khi `R` sống không thả ô rảnh nào (bỏ I-6 của `X4`; ở `Off` vốn là 0)", [(RETAINED,
-        "        targets.release_next_idle(self.samples, pins)\n",
+    ("MS-147", "Phép nhận chỗ khi `R` sống không thả ô rảnh nào", [(RETAINED,
+        "        targets.release_next_idle(pins)\n",
         "        let _ = (targets, pins);\n        0\n")],
-     [RS_RANDOM]),
+     [RS_RANDOM, IB_CELL]),
     ("MS-148", "Hạ mẫu chỉ đếm khi khung có attachment của viewport", [(DRAW,
         "                self.release_idle_attachments();\n                self.work.effects_degraded = 1;\n",
         "                self.release_idle_attachments();\n"
@@ -1156,6 +1168,7 @@ TEST_FILES = (
     f"{ENG}/tests/common/golden.rs",
     f"{ENG}/src/gpu/window_msaa_tests.rs",
     f"{ENG}/src/offscreen/msaa_random_tests.rs",
+    f"{ENG}/src/offscreen/idle_budget_tests.rs",
     f"{ENG}/src/graphics/golden_cpu.rs",
     f"{ENG}/src/gpu/msaa_probe_tests.rs",
 )
@@ -1175,6 +1188,7 @@ ORACLE_SOURCES = {
     ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
     ("lib", W): f"{ENG}/src/gpu/window_msaa_tests.rs",
     ("lib", RS): f"{ENG}/src/offscreen/msaa_random_tests.rs",
+    ("lib", IB): f"{ENG}/src/offscreen/idle_budget_tests.rs",
     ("lib", GC): f"{ENG}/src/graphics/golden_cpu.rs",
     ("lib", MP): f"{ENG}/src/gpu/msaa_probe_tests.rs",
     ("offscreen", M): f"{ENG}/tests/offscreen/msaa.rs",
