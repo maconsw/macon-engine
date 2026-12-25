@@ -372,8 +372,9 @@ fn wide_precision(kit: &Kit) -> Precision {
 }
 
 /// G-K2 của cả chuỗi khi target mờ là `Rgba16Float`: mọi cảnh, mọi pixel trong khoảng, khoảng không quá 24 mã, và ảnh thật
-/// lệch thuật toán `f64` không quá 3 mã. Cùng chuỗi với target 8 bit lệch quá 3 mã ở cảnh (c): nguyên nhân là lượng tử của
-/// target mờ, vì chỉ định dạng đó đổi.
+/// lệch thuật toán `f64` không quá 3 mã. Cùng chuỗi với target 8 bit lệch quá 3 mã ở cảnh (e), `d = 1`: nguyên nhân là lượng
+/// tử của target mờ, vì mô phỏng với giải mã sRGB đúng vẫn lệch 5 mã. Cảnh (c) 8 bit chỉ báo số: phần lớn độ lệch của nó trên
+/// llvmpipe do adapter này giải mã sRGB lệch, giải mã đúng chỉ còn 4 mã.
 #[test]
 fn backdrop_chain_with_half_float_targets_in_interval() {
     let _gpu = lock_gpu();
@@ -439,8 +440,8 @@ fn backdrop_chain_with_half_float_targets_in_interval() {
         assert!(width <= INTERVAL_LIMIT, "{}: rộng {width} mã", scene.name);
         let [[narrow, _], [wide, _]] = errors;
         assert!(wide.most <= 3, "{}: f16 lệch {wide}", scene.name);
-        if scene.name.starts_with('c') {
-            assert!(narrow.most > 3, "{}: 8 bit lệch {narrow}", scene.name);
+        if scene.name.starts_with('e') {
+            assert!(narrow.level[0] > 3, "{}: 8 bit lệch {narrow}", scene.name);
         }
     }
 }
