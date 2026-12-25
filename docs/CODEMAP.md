@@ -149,7 +149,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
-  - `text_spans_render.rs` (theo import; 2 test)
+  - `text_spans_render.rs` (theo import; 3 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## error
@@ -224,6 +224,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 4 test)
+  - `text_align.rs` (theo import; 10 test)
   - `text_bidi.rs` (theo import; 15 test)
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
@@ -232,7 +233,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_line_breaks.rs` (theo import; 6 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
-  - `text_spans_render.rs` (theo import; 2 test)
+  - `text_spans_render.rs` (theo import; 3 test)
   - `texture_context.rs` (theo import; 5 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -519,7 +520,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1146`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 686
+- Test đơn vị trong module (`#[test]`): 688
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -731,7 +732,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 18 test)
-  - `text_spans_render.rs` (theo import; 2 test)
+  - `text_spans_render.rs` (theo import; 3 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## platform
@@ -959,9 +960,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/weight_tests.rs` (test-only): Đậm/nghiêng (#294): chọn face theo `TextStyle` và span, face thiếu, font dự phòng, bộ nhớ đệm.
 - API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
   - struct: `TextSystem` [L42](../crates/macon-engine/src/text/mod.rs#L42)
-  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontConfig` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontFamily` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontId` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontMode` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35), `FontWeight` [L35](../crates/macon-engine/src/text/mod.rs#L35), `GlyphReport` [L34](../crates/macon-engine/src/text/mod.rs#L34), `MAX_FONTS` [L30](../crates/macon-engine/src/text/mod.rs#L30), `MAX_FONT_DP` [L35](../crates/macon-engine/src/text/mod.rs#L35), `Span` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayout` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayoutError` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStats` [L34](../crates/macon-engine/src/text/mod.rs#L34), `TextStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35)
+  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontConfig` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontFamily` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontId` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontMode` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35), `FontWeight` [L35](../crates/macon-engine/src/text/mod.rs#L35), `GlyphReport` [L34](../crates/macon-engine/src/text/mod.rs#L34), `MAX_FONTS` [L30](../crates/macon-engine/src/text/mod.rs#L30), `MAX_FONT_DP` [L35](../crates/macon-engine/src/text/mod.rs#L35), `Span` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextAlign` [L35](../crates/macon-engine/src/text/mod.rs#L35), `TextLayout` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayoutError` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStats` [L34](../crates/macon-engine/src/text/mod.rs#L34), `TextStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35)
 - Phương thức (`impl Type`):
-  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L303, `hit_test` L337, `selection_rects` L398
+  - `TextLayout` (`src/text/caret.rs:232`): `caret_rect` L318, `hit_test` L352, `selection_rects` L413
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
   - `TextSystem` (`src/text/font.rs:241`): `load_font` L251, `system_font` L319, `is_monospace` L403, `font_by_name` L415, `set_generic` L449, `set_font_config` L485, `font_config` L519, `set_font_byte_budget` L525, `font_byte_budget` L537
   - `Span` (`src/text/layout.rs:45`): `new` L47, `with_size` L59, `with_color` L66, `with_weight` L73, `with_style` L80
@@ -969,19 +970,20 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextSystem` (`src/text/layout.rs:312`): `measure` L319, `layout_text` L471
   - `TextSystem` (`src/text/mod.rs:75`): `new` L104, `deterministic` L134, `with_font_data` L150
   - `TextSystem` (`src/text/report.rs:82`): `stats` L84, `validate` L94
-  - `TextStyle` (`src/text/style.rs:46`): `new` L48, `with_max_width` L60, `with_family` L67, `with_weight` L74, `with_style` L81, `wrapped` L89, `family` L96
-  - `FontWeight` (`src/text/style.rs:119`): `new` L145, `value` L156
+  - `TextStyle` (`src/text/style.rs:50`): `new` L52, `with_max_width` L65, `with_family` L72, `with_weight` L79, `with_style` L86, `with_align` L93, `wrapped` L101, `family` L108
+  - `FontWeight` (`src/text/style.rs:131`): `new` L157, `value` L168
 - `impl Trait for Type`:
   - `Hasher for FxHasher` (`src/text/cache.rs:70`): `write`, `write_u8`, `write_u32`, `write_u64`, `write_usize`, `finish`
   - `Hasher for PassThrough` (`src/text/cache.rs:111`): `write`, `write_u64`, `finish`
-  - `Default for ScanResistantCache` (`src/text/cache.rs:652`): `default`
+  - `Default for ScanResistantCache` (`src/text/cache.rs:658`): `default`
   - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
   - `fmt::Display for TextLayoutError` (`src/text/layout.rs:113`): `fmt`
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 129
+- Test đơn vị trong module (`#[test]`): 131
 - Test tích hợp (`tests/`):
+  - `text_align.rs` (theo tên; 10 test)
   - `text_bidi.rs` (theo tên; 15 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)
   - `text_caret.rs` (theo tên; 15 test)
@@ -992,7 +994,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_pin.rs` (theo tên; 1 test)
   - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
-  - `text_spans_render.rs` (theo tên; 2 test)
+  - `text_spans_render.rs` (theo tên; 3 test)
   - `text_system_font.rs` (theo tên; 4 test)
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
