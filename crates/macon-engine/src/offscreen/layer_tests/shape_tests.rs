@@ -232,8 +232,9 @@ fn layer_shape_grid_rect_is_a_clip() {
     }
 }
 
-/// Nội dung lớn hơn hình (3.6, D-L L7): target đúng hộp hình, không dựng lại. Scissor của nội dung đã giao
-/// hộp hình nên mực luôn nằm trong `S`: PL-24 không thấy được ở đây, `layer_decision_table_exhaustive` bắt nó.
+/// Nội dung lớn hơn hình (3.6, D-L L7): target đúng hộp hình, không dựng lại. Hai chỗ cùng giữ mực trong `S`: scissor của
+/// nội dung và `LayerFacts::effective_ink`. Bỏ riêng chỗ sau (PL-24) không thấy được ở đây
+/// (`layer_decision_table_exhaustive` bắt nó); bỏ cả hai (M80), hay bỏ `∩ S` ở `LayerFacts::geometry` (M79), thì test này đỏ.
 #[test]
 fn layer_content_larger_than_shape() {
     let _watchdog = crate::gpu::test_watchdog();

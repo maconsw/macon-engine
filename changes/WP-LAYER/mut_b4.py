@@ -51,7 +51,8 @@ CLIP_PIPELINES = SRC + "gpu/clip/pipelines.rs"
 LAYER_WGSL = SRC + "gpu/layer.wgsl"
 FILTER_WGSL = SRC + "gpu/filter.wgsl"
 
-# (mã, mô tả, tệp, đoạn cũ, đoạn mới[, "compile"]): "compile" = phải bị bắt lúc biên dịch (E0027).
+# (mã, mô tả, tệp, đoạn cũ, đoạn mới[, kỳ vọng]). Kỳ vọng "compile" = phải bị bắt lúc biên dịch (E0027); "test:<tên>" =
+# chỉ tính là bị bắt khi chính test đó đỏ. Đột biến nhiều chỗ: tệp, đoạn cũ, đoạn mới là ba tuple cùng độ dài.
 MUTATIONS = [
     ("M1", "PL-2: tint ghép o² (alpha áp hai lần)", LAYER,
      "let tint = layer.opacity() * build.alpha;",
@@ -353,8 +354,8 @@ MUTATIONS = [
      "[radius, tint, 0.0, 0.0]",
      "[radius, 1.0, 0.0, 0.0]"),
     ("M72", "b5: hai lượt ghép có mặt nạ liền nhau gộp làm một", BATCH,
-     "!matches!(kind, BatchKind::Viewport | BatchKind::MaskedLayer)",
-     "kind != BatchKind::Viewport"),
+     "            BatchKind::Viewport | BatchKind::MaskedLayer => {\n",
+     "            BatchKind::MaskedLayer => &mut self.viewports,\n            BatchKind::Viewport => {\n"),
     ("M73", "b5: lùi và làm phẳng không cắt theo hộp bao của hình", LAYER,
      "            .and_then(|s| k.intersect(s))",
      "            .map(|_| k)"),
@@ -373,7 +374,28 @@ MUTATIONS = [
     ("M78", "b5: rect trùng lưới cũng dùng pipeline mặt nạ", LAYER,
      "            (LayerShapeBox::Other(_), Some(shape)) => {",
      "            (LayerShapeBox::Other(_) | LayerShapeBox::GridRect(_), Some(shape)) => {"),
+    # b5b: hai đột biến phải do chính `layer_content_larger_than_shape` bắt.
+    ("M79", "PL-40: hình học của lớp bỏ `∩ S` (`V`, `V'` và mực)", DECIDE,
+     "reached.and_then(|r| self.shape.pixel_box().and_then(|s| r.intersect(s)))",
+     "reached.and_then(|r| self.shape.pixel_box().map(|_| r))",
+     "test:layer_content_larger_than_shape"),
 ]
+
+
+def merged(*ids):
+    """`(tệp, đoạn cũ, đoạn mới)` dạng tuple của nhiều đột biến, để áp cùng lúc."""
+    return tuple(zip(*(next(m[2:5] for m in MUTATIONS if m[0] == mid) for mid in ids)))
+
+
+# M74 riêng không thấy được ở ảnh vì scissor của nội dung đã giao `S`; M73 bỏ đúng scissor đó.
+MUTATIONS.append(("M80", "M73 + M74: cả scissor nội dung lẫn mực có hiệu lực bỏ hộp hình", *merged("M73", "M74"),
+                  "test:layer_content_larger_than_shape"))
+
+
+def patches(path, old, new):
+    """Các chỗ vá `(tệp, cũ, mới)` của một đột biến: một chỗ (chuỗi) hay nhiều chỗ (tuple cùng độ dài)."""
+    return [(path, old, new)] if isinstance(path, str) else list(zip(path, old, new))
+
 
 # Test lớp b4 và b5 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), test đơn vị của b5
 # (tham số mặt nạ, tạo pipeline lười, gộp lượt, bảng quyết định: M74 không thấy được ở ảnh), và test tích hợp `glyph_cache_cap_without_layers_matches_main` (I-L1 ở trần cache
@@ -498,7 +520,8 @@ def classify(run_result, expect=None, path=None):
     """Trạng thái của một đột biến từ kết quả chạy: KILLED, SURVIVED, COMPILE_ERROR hay TIMEOUT.
 
     `expect="compile"`: chỉ KILLED khi bản dựng có lỗi E0027 (pattern thiếu trường) ĐẶT Ở tệp bị đột biến `path`
-    (`e0027_sites`); E0027 chỉ ở tệp khác, hay lỗi biên dịch khác, là COMPILE_ERROR.
+    (`e0027_sites`); E0027 chỉ ở tệp khác, hay lỗi biên dịch khác, là COMPILE_ERROR. `expect="test:<tên>"`: chỉ KILLED khi
+    test đó đỏ; test khác đỏ mà nó xanh là SURVIVED.
     """
     if run_result.timed_out:
         return "TIMEOUT"
@@ -509,6 +532,9 @@ def classify(run_result, expect=None, path=None):
     if run_result.compile_error:
         return "COMPILE_ERROR"
     if run_result.code != 0 and run_result.failed:
+        if expect and expect.startswith("test:"):
+            name = expect.removeprefix("test:")
+            return "KILLED" if any(f.split("::")[-1] == name for f in run_result.failed) else "SURVIVED"
         return "KILLED"
     return "SURVIVED"
 
@@ -548,20 +574,26 @@ def main(argv, runner=None):
     counts = collections.Counter()
     for mid, desc, path, old, new, *rest in mutations:
         expect = rest[0] if rest else None
-        with open(path, encoding="utf-8", newline="") as f:
-            text = f.read()
-        n = text.count(old)
-        if n != 1:
+        original, mutated, counted = {}, {}, []
+        for file, before, after in patches(path, old, new):
+            if file not in original:
+                with open(file, encoding="utf-8", newline="") as f:
+                    original[file] = mutated[file] = f.read()
+            counted.append(mutated[file].count(before))
+            mutated[file] = mutated[file].replace(before, after)
+        if any(n != 1 for n in counted):
             counts["INVALID"] += 1
-            print(f"{mid} INVALID: đoạn mã xuất hiện {n} lần ({desc})", flush=True)
+            print(f"{mid} INVALID: đoạn mã xuất hiện {counted} lần ({desc})", flush=True)
             continue
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text.replace(old, new))
         try:
+            for file, text in mutated.items():
+                with open(file, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
             result = runner()
         finally:
-            with open(path, "w", encoding="utf-8", newline="") as f:
-                f.write(text)
+            for file, text in original.items():
+                with open(file, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
         status = classify(result, expect, path)
         counts[status] += 1
         if status == "KILLED" and expect == "compile":
@@ -576,7 +608,7 @@ def main(argv, runner=None):
         elif status == "TIMEOUT":
             print(f"{mid} TIMEOUT ({desc}) sau {TIMEOUT_S:g} s", flush=True)
         else:
-            print(f"{mid} SURVIVED ({desc}) exit={result.code}", flush=True)
+            print(f"{mid} SURVIVED ({desc}) exit={result.code} expect={expect} failed={result.failed}", flush=True)
     killed = counts["KILLED"]
     others = " ".join(f"{k.lower()}={counts[k]}" for k in ("SURVIVED", "COMPILE_ERROR", "INVALID", "TIMEOUT"))
     print(f"MUT_SUMMARY killed={killed}/{len(mutations)} {others}")

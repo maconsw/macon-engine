@@ -34,10 +34,11 @@ class MutationTable(unittest.TestCase):
     def test_each_patch_matches_once(self):
         for mid, _, path, old, new, *rest in mut_b4.MUTATIONS:
             with self.subTest(mid):
-                self.assertNotEqual(old, new)
-                self.assertIn(rest, ([], ["compile"]))
-                with open(os.path.join(ROOT, path), encoding="utf-8") as f:
-                    self.assertEqual(f.read().count(old), 1, path)
+                self.assertTrue(not rest or rest == ["compile"] or rest[0].startswith("test:"), rest)
+                for file, before, after in mut_b4.patches(path, old, new):
+                    self.assertNotEqual(before, after)
+                    with open(os.path.join(ROOT, file), encoding="utf-8") as f:
+                        self.assertEqual(f.read().count(before), 1, file)
 
     def test_selection(self):
         self.assertEqual(mut_b4.selected([]), mut_b4.MUTATIONS)
@@ -106,6 +107,23 @@ class ExitCode(unittest.TestCase):
     def test_invalid_not_killed(self):
         with mock.patch.object(mut_b4, "MUTATIONS", self.MUTS + [("T4", "lạ", "a.rs", "delta", "DELTA")]):
             self.assertEqual(self.main([self.KILLED, self.KILLED, self.E0027]), 1)
+
+    def test_many_patches_apply_together_and_expected_test_decides(self):
+        # Hai chỗ vá cùng tệp áp cùng lúc; chỉ test được nêu tên mới tính là bắt.
+        muts = [("T5", "ghép", ("a.rs", "a.rs"), ("alpha", "gamma"), ("ALPHA", "GAMMA"), "test:t")]
+        for failed, code in ((["x::t"], 0), (["x::other"], 1)):
+            seen = []
+
+            def runner():
+                with open("a.rs", encoding="utf-8") as f:
+                    seen.append(f.read())
+                return fake() if len(seen) == 1 else fake(101, failed)
+
+            with self.subTest(failed=failed), mock.patch.object(mut_b4, "MUTATIONS", muts):
+                self.assertEqual(mut_b4.main([self.tmp.name], runner=runner), code)
+                self.assertEqual(seen, ["alpha beta gamma\n", "ALPHA beta GAMMA\n"])
+                with open("a.rs", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "alpha beta gamma\n")
 
     def test_baseline_failed_or_timed_out(self):
         for base in (fake(101, ["x::t"]), fake(timed_out=True)):
