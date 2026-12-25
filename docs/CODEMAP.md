@@ -421,8 +421,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Admit` (`src/gpu/admit.rs:99`): `new` L101, `absent` L107, `reclaim` L132, `room` L165, `admit` L172
   - `BackdropParams` (`src/gpu/backdrop_pass.rs:56`): `encode` L58
   - `BackdropPipelines` (`src/gpu/backdrop_pass.rs:119`): `new` L121
-  - `ReadRule` (`src/gpu/backdrop_plan.rs:74`): `texel` L76
-  - `BackdropRank` (`src/gpu/backdrop_plan.rs:152`): `enter` L155
+  - `ReadRule` (`src/gpu/backdrop_plan.rs:78`): `texel` L80
+  - `BackdropRank` (`src/gpu/backdrop_plan.rs:157`): `enter` L160
   - `BatchPlan` (`src/gpu/batch.rs:88`): `has_path` L90, `push_image` L96, `image_source` L105, `push_rect` L112, `push` L122
   - `InstanceBuffers` (`src/gpu/batch.rs:257`): `create` L260, `draw` L285
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
