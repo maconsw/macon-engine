@@ -33,6 +33,8 @@
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
 //! - `partial` (E-D3b): lượt vẽ của đường P (chỉ vùng hỏng của `R`: xoá rồi vẽ lại các lượt cắt vùng, `clear.wgsl`).
+//! - `scene_output` (E-D4): đưa `R` lên đích của khung (chép, hoặc blit `scene_blit.wgsl`) và đường cửa sổ có `R`, sau cờ
+//!   nội bộ; `window_scene_tests` (chỉ test): ảnh của nó so từng byte với vẽ thẳng.
 //! - `plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
@@ -122,6 +124,7 @@ mod retry;
 mod samples;
 #[cfg(test)]
 mod scene3d;
+mod scene_output;
 mod scope;
 mod service;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -144,6 +147,9 @@ mod window_fault_tests;
 mod window_msaa_tests;
 #[cfg(test)]
 mod window_recovery_tests;
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod window_scene_tests;
 #[cfg(test)]
 mod window_texture_tests;
 

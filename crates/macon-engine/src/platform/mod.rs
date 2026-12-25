@@ -619,6 +619,11 @@ impl<A: App> Runner<A> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
+        if self.config.damage_rendering {
+            renderer
+                .enable_damage_rendering()
+                .map_err(|e| Error::Budget(e.to_string()))?;
+        }
         // Mất device lúc rảnh: đánh thức vòng lặp để `drain_proxy` báo ngay. Vòng lặp đã đóng thì `Proxy` bỏ qua.
         let proxy = self.proxy.clone();
         renderer.on_device_lost(move || proxy.device_lost());
