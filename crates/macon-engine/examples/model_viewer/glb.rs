@@ -1,4 +1,4 @@
-//! Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.
+//! Đọc mô hình `.glb` (ADR 0020) thành các lưới kèm ma trận và màu của từng vật.
 //!
 //! Đầu vào không tin cậy: tệp hỏng trả [`LoadError`], không panic, và có trần cỡ tệp, cỡ khối JSON, số vật, số đỉnh, số tam giác.
 //!
@@ -12,51 +12,63 @@
 //! Dữ liệu được đọc ở đây thay vì qua `Reader` của `gltf`: bản 1.4.1 không kiểm biên khi lập iterator accessor.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use glam::{DVec3, Mat4, Vec3, Vec4};
 use gltf::accessor::{DataType, Dimensions};
 
-use super::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES, MeshData, MeshError};
+use macon_engine::Error;
+use macon_engine::graphics::MeshData;
 
-#[cfg(test)]
-mod tests;
+/// Lưới của tệp: mảng đỉnh để bấm chọn (`MeshData` không cho đọc lại đỉnh), và dữ liệu đã qua phép kiểm của engine.
+///
+/// Ví dụ không đọc `normals`, test không đọc `data`.
+#[derive(Debug)]
+#[allow(dead_code)]
+pub struct Shape {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    /// Mỗi ba chỉ số một tam giác.
+    pub indices: Vec<u32>,
+    pub data: MeshData,
+}
 
 /// Một vật của mô hình: một primitive glTF tại một nút.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Part {
-    /// Lưới ở hệ toạ độ riêng. Nhiều nút dùng cùng primitive thì dùng chung dữ liệu.
-    pub(crate) mesh: MeshData,
+#[derive(Debug, Clone)]
+pub struct Part {
+    /// Lưới ở hệ toạ độ riêng. Nhiều nút dùng cùng primitive thì dùng chung một `Shape`.
+    pub shape: Rc<Shape>,
     /// Ma trận từ hệ của lưới ra hệ của cảnh.
-    pub(crate) transform: Mat4,
+    pub transform: Mat4,
     /// RGBA **tuyến tính**, trong `[0, 1]`.
-    pub(crate) base_color: [f32; 4],
+    pub base_color: [f32; 4],
 }
 
 /// Trần cho một tệp. Đỉnh và tam giác tính trên mọi lưới **khác nhau** của mô hình cộng lại.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Limits {
-    pub(crate) file_bytes: usize,
+pub struct Limits {
+    pub file_bytes: usize,
     /// Cỡ khối JSON (gồm đệm), kiểm trước khi giải mã: cấu trúc giải mã tốn bộ nhớ gấp nhiều lần văn bản.
-    pub(crate) json_bytes: usize,
-    pub(crate) parts: usize,
-    pub(crate) vertices: usize,
-    pub(crate) triangles: usize,
+    pub json_bytes: usize,
+    pub parts: usize,
+    pub vertices: usize,
+    pub triangles: usize,
 }
 
 impl Limits {
-    /// Đề xuất, chưa đo.
-    pub(crate) const DEFAULT: Self = Self {
+    /// Đề xuất, chưa đo. Số đỉnh và số tam giác là trần của `MeshData::new`.
+    pub const DEFAULT: Self = Self {
         file_bytes: 256 << 20,
         json_bytes: 4 << 20,
         parts: 4096,
-        vertices: MAX_MESH_VERTICES,
-        triangles: MAX_MESH_TRIANGLES,
+        vertices: 1 << 22,
+        triangles: 1 << 22,
     };
 }
 
 /// Lý do một tệp bị từ chối.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum LoadError {
+pub enum LoadError {
     /// Không phải `.glb` 2.0 đủ byte.
     NotGlb,
     /// JSON sai hoặc không đạt kiểm của `gltf`.
@@ -73,17 +85,33 @@ pub(crate) enum LoadError {
     NoGeometry,
     /// Vượt [`Limits`].
     TooLarge,
-    /// Dữ liệu lưới sai.
-    Mesh(MeshError),
+    /// Dữ liệu lưới sai: câu của engine, hoặc của bộ đọc khi nó phải kiểm trước.
+    Mesh(String),
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotGlb => write!(f, "không phải tệp .glb 2.0 đủ byte"),
+            Self::Invalid(why) => write!(f, "nội dung glTF sai: {why}"),
+            Self::Unsupported(what) => write!(f, "bộ đọc này không đọc: {what}"),
+            Self::Accessor => write!(f, "accessor trỏ ra ngoài dữ liệu"),
+            Self::NotATree => write!(f, "các nút không phải một cây"),
+            Self::Transform => write!(f, "ma trận của một nút không dùng được"),
+            Self::NoGeometry => write!(f, "không có lưới tam giác nào để vẽ"),
+            Self::TooLarge => write!(f, "mô hình quá lớn"),
+            Self::Mesh(why) => write!(f, "lưới sai: {why}"),
+        }
+    }
 }
 
 /// Đọc một tệp `.glb` đã ở trong bộ nhớ, với [`Limits::DEFAULT`].
-pub(crate) fn load(bytes: &[u8]) -> Result<Vec<Part>, LoadError> {
+pub fn load(bytes: &[u8]) -> Result<Vec<Part>, LoadError> {
     load_with(bytes, &Limits::DEFAULT)
 }
 
 /// Như [`load`], với trần do nơi gọi đưa.
-pub(crate) fn load_with(bytes: &[u8], limits: &Limits) -> Result<Vec<Part>, LoadError> {
+pub fn load_with(bytes: &[u8], limits: &Limits) -> Result<Vec<Part>, LoadError> {
     if bytes.len() > limits.file_bytes {
         return Err(LoadError::TooLarge);
     }
@@ -116,17 +144,17 @@ pub(crate) fn load_with(bytes: &[u8], limits: &Limits) -> Result<Vec<Part>, Load
                 return Err(LoadError::TooLarge);
             }
             let key = (mesh.index(), primitive.index());
-            let data = match meshes.get(&key) {
-                Some(data) => MeshData::clone(data),
+            let shape = match meshes.get(&key) {
+                Some(shape) => Rc::clone(shape),
                 None => {
-                    let data = reader.mesh(&primitive)?;
-                    meshes.insert(key, data.clone());
-                    data
+                    let shape = Rc::new(reader.mesh(&primitive)?);
+                    meshes.insert(key, Rc::clone(&shape));
+                    shape
                 }
             };
             let material = primitive.material().pbr_metallic_roughness();
             parts.push(Part {
-                mesh: data,
+                shape,
                 transform,
                 base_color: material.base_color_factor().map(|c| c.clamp(0.0, 1.0)),
             });
@@ -199,7 +227,7 @@ struct Reader<'b> {
 }
 
 impl Reader<'_> {
-    fn mesh(&mut self, primitive: &gltf::Primitive<'_>) -> Result<MeshData, LoadError> {
+    fn mesh(&mut self, primitive: &gltf::Primitive<'_>) -> Result<Shape, LoadError> {
         if primitive.mode() != gltf::mesh::Mode::Triangles {
             return Err(LoadError::Unsupported("primitive không phải TRIANGLES"));
         }
@@ -219,23 +247,25 @@ impl Reader<'_> {
             None => (0..vertex_count as u32).collect(),
         };
         if !indices.len().is_multiple_of(3) {
-            return Err(LoadError::Mesh(MeshError::PartialTriangle {
-                indices: indices.len(),
-            }));
+            return Err(LoadError::Mesh(format!(
+                "số chỉ số {} không chia hết cho 3",
+                indices.len()
+            )));
         }
         if let Some(at) = indices.iter().position(|&i| i as usize >= positions.len()) {
-            return Err(LoadError::Mesh(MeshError::IndexOutOfRange {
-                at,
-                index: indices[at],
-            }));
+            return Err(LoadError::Mesh(format!(
+                "chỉ số {} ở vị trí {at} trỏ ra ngoài mảng đỉnh",
+                indices[at]
+            )));
         }
         let (positions, normals, indices) = match primitive.get(&gltf::Semantic::Normals) {
             Some(accessor) => {
                 if accessor.count() != positions.len() {
-                    return Err(LoadError::Mesh(MeshError::NormalCount {
-                        positions: positions.len(),
-                        normals: accessor.count(),
-                    }));
+                    return Err(LoadError::Mesh(format!(
+                        "{} đỉnh nhưng {} pháp tuyến",
+                        positions.len(),
+                        accessor.count()
+                    )));
                 }
                 let normals = self.vec3(&accessor)?;
                 let indices = wind_to_normals(&positions, &normals, indices);
@@ -251,7 +281,17 @@ impl Reader<'_> {
             .checked_sub(vertices)
             .ok_or(LoadError::TooLarge)?;
         self.triangles_left -= index_count / 3;
-        MeshData::new(positions, normals, indices).map_err(LoadError::Mesh)
+        let data = MeshData::new(positions.clone(), normals.clone(), indices.clone());
+        let data = data.map_err(|error| match error {
+            Error::InvalidScene(why) => LoadError::Mesh(why),
+            other => LoadError::Mesh(other.to_string()),
+        })?;
+        Ok(Shape {
+            positions,
+            normals,
+            indices,
+            data,
+        })
     }
 
     /// Các phần tử `size` byte của một accessor, sau khi kiểm cả dải nằm trong view, view nằm trong khối BIN.

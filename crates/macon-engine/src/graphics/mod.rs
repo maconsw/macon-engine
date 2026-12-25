@@ -11,6 +11,12 @@ pub mod quads;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod texture;
 
+// Ô 3D (ADR 0020). Module để riêng tư: phần thuần CPU của bộ vẽ cũng nằm trong đó.
+pub(crate) mod scene3d;
+pub use scene3d::{
+    Camera3d, Light3d, MeshData, MeshFailure, MeshHandle, MeshStatus, Object3d, Scene3dPrimitive,
+};
+
 #[cfg(test)]
 pub(crate) mod backdrop_ref;
 #[cfg(test)]
@@ -25,10 +31,6 @@ pub(crate) mod golden_cpu;
 pub(crate) mod layer_ref;
 #[cfg(test)]
 pub(crate) mod path_ref;
-// Dữ liệu 3D thuần CPU (ADR 0020): chỉ biên dịch trong test cho tới khi có pass 3D gọi nó; khi đó `glam` mới vào
-// `[dependencies]`.
-#[cfg(test)]
-pub(crate) mod scene3d;
 #[cfg(test)]
 pub(crate) mod scene3d_ref;
 #[cfg(test)]

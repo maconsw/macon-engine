@@ -20,7 +20,7 @@ Bản beta cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API ch
   | Vulkan | 154 MiB | 228 MiB |
   | DirectX 12 | 243 MiB | 376 MiB |
 
-- **Chưa có 3D.** Phần 3D đang làm, chưa có API nào để dùng (issue #298).
+- **Chưa có 3D trong beta.1.** Bản sau có API thử nghiệm: mục "Chưa phát hành" (issue #298).
 - **Chưa có trợ năng.** Trình đọc màn hình không đọc được ứng dụng Macon (issue #293).
 - **Web và di động là thử nghiệm.** Web chỉ chạy qua `platform::run_on_canvas`, mới mở một lần trong Chrome. Android mới chạy trên một điện thoại. iOS và macOS chưa chạy lần nào (issue #296).
 
@@ -85,6 +85,8 @@ Không có trong `v0.1.0-beta.1`.
 **Tính năng mới**
 - Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396); glyph hỏng, lớn hơn 1024 pixel hoặc quá phức tạp vẫn để trống và được đếm. Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
 - **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`; tuỳ chọn `QuadGroupPrimitive::with_seamless` (Experimental, mặc định tắt) để hình đục chung cạnh không lộ nền, bề rộng phần nới còn có thể đổi. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Mới thử trên một máy Windows (RTX 5060, Edge và bản desktop); chưa thử Chrome, card tích hợp và điện thoại (`docs/SDK.md` mục 4).
+- **Experimental:** cảnh 3D trong một ô của khung 2D (issue #298): `Primitive::Scene3d(Scene3dPrimitive)`, `MeshData`, `Camera3d`, `Light3d`, `Object3d` ở `macon_engine::graphics`; `create_mesh`, `destroy_mesh`, `mesh_status` ở `Context` và `OffscreenRenderer`; `Error::InvalidScene`; `Diagnostics::scenes_skipped` và `mesh_draws_skipped`. Lưới tam giác một màu, một đèn hướng, 4 mẫu mỗi pixel khi bật MSAA. Vẽ chung khung với nhóm tứ giác được. Không có texture trên lưới, bóng đổ hay vật trong suốt. Chỉ cộng thêm. Ứng dụng nay kéo thêm crate `glam`. Ví dụ `scene3d_headless`, `model_viewer`. Hướng dẫn: `docs/SDK.md`, mục 4.
+  - **Chưa kiểm trên card thật:** ảnh, tốc độ, bộ nhớ và cửa sổ của phần 3D mới chạy trên bộ vẽ phần mềm. Thời gian khung 2D trước và sau khi có 3D cũng chưa đo. Trên web mới biên dịch.
 
 **Sửa lỗi**
 - Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.

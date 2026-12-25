@@ -70,6 +70,8 @@ Mở `http://localhost:8080/` bằng cửa sổ Chrome thường, thử các tha
 
 ## 4. Gộp với nhánh API 3D (PR #458)
 
+**Đã làm 2026-12-26:** bốn bước dưới đây, kèm một chỗ mục này chưa ghi (`PostMultipliedOutput::refusal`); xem `changes/WP-3D.md` mục 21.
+
 Nhánh đó có bước lấy lại byte riêng cho lưới và texture (`Gpu::reclaim_from`). Nhánh này có bản cho nhiều kho ở `gpu/reclaim.rs`; hai hàm
 `wait_gpu` và `helped_by_gpu_room` của `textures.rs` chép nguyên văn từ đó nên git gộp sạch. Khi gộp:
 

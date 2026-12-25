@@ -143,11 +143,16 @@ pub struct Diagnostics {
     /// có gì bị bỏ, nên KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Hình không đủ
     /// chỗ cho chính nó thì bị bỏ như hình tô đặc (`rects_dropped`), không đếm ở đây.
     pub effects_skipped: u64,
-    /// Lần vẽ xin nhiều mẫu (`Msaa::X4`, hay `Msaa::Auto` ở khung có path) mà phải vẽ CẢ khung ở 1 mẫu, mỗi lần vẽ đếm
-    /// một: attachment nhiều mẫu không vừa `ResourceBudget`, GPU vừa từ chối cấp chúng (bộ vẽ chờ một số khung rồi thử
-    /// lại), hoặc khung cần nhiều target hơn kế hoạch khung chứa được. Ảnh của khung đó giống `Msaa::Off` từng byte và không primitive nào bị bỏ, nên
-    /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
-    /// `Msaa::Off` và ở khung không path của `Msaa::Auto`.
+    /// Draws that asked for several samples (`Msaa::X4`, or `Msaa::Auto` in a frame with a path) but had to draw the **whole**
+    /// 2D part with 1 sample, one per draw: the multisampled attachments do not fit `ResourceBudget`, the GPU has just refused
+    /// to allocate them (the renderer waits some frames and tries again), or the frame needs more targets than a frame plan can
+    /// hold. The 2D image of that frame is the same as at `Msaa::Off`, byte for byte, and no primitive is left out, so this is
+    /// **not** added to `over_budget` and offscreen rendering returns no error because of it. Counted at every profiler level.
+    /// Always 0 at `Msaa::Off`, and in frames without a path at `Msaa::Auto` except for the 3D cells below.
+    ///
+    /// **Experimental.** Each 3D cell (`Primitive::Scene3d`) has its own sample count, apart from the 2D part: a cell that asks
+    /// for several samples (`Msaa::X4` or `Msaa::Auto`) but is drawn with 1 adds one here at every draw. Cells left out are
+    /// counted in `scenes_skipped`, not here.
     pub effects_degraded: u64,
     /// Path (`Primitive::Path`) không vẽ, mỗi lần vẽ đếm một: toạ độ tràn sau scale hay trường
     /// `StrokeStyle` gán thẳng không hợp lệ (tất định theo list: không cộng `over_budget`, offscreen vẫn
@@ -168,6 +173,18 @@ pub struct Diagnostics {
     /// belongs to another renderer, the camera is not usable (neither is an error, the frame is still `Ok`), or the
     /// budget has no room (also counted in `over_budget`). **Experimental.**
     pub quad_groups_skipped: u64,
+    /// **Experimental.** Objects left out of 3D cells that were drawn, counted at every draw: the mesh handle is dead or
+    /// belongs to another renderer, the mesh is `Failed`, or the transform cannot be used (see
+    /// [`Object3d::transform`](crate::graphics::Object3d::transform)). This is not an error: it is not added to
+    /// `over_budget`, and offscreen rendering still returns `Ok`. Objects of a cell that was left out are not counted here,
+    /// nor are those of an unchanged cell that the frame did not redraw.
+    pub mesh_draws_skipped: u64,
+    /// **Experimental.** 3D cells ([`Primitive::Scene3d`](crate::display_list::Primitive::Scene3d)) left out, counted at
+    /// every draw: the cell is empty or larger than a texture may be, `ResourceBudget` has no room for it even at 1 sample,
+    /// the frame needs more targets than a frame plan can hold, or the viewport around it was left out. It is **not** added to
+    /// `over_budget`, even when the budget is the reason, and offscreen rendering still returns `Ok`. A cell that cannot be
+    /// seen (outside the clip or the target), or that did not change and was not redrawn, is not counted.
+    pub scenes_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -190,13 +207,15 @@ pub struct ResourceStats {
     /// Tổng số texture viewport đã tạo từ đầu.
     pub viewport_textures_created: u64,
     /// Tổng số buffer instance, buffer paint (dữ liệu gradient hay bản ghi màu path: mỗi khung, mỗi lớp có gradient
-    /// hay path một buffer) và buffer đỉnh, chỉ số của path (mỗi khung, mỗi lớp có path hai buffer) đã tạo từ đầu.
+    /// hay path một buffer) và buffer đỉnh, chỉ số của path (mỗi khung, mỗi lớp có path hai buffer) đã tạo từ đầu. Mỗi ô 3D
+    /// có vật thêm một buffer mỗi khung; buffer của lưới 3D KHÔNG tính.
     pub buffers_created: u64,
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
     /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4`/`Msaa::Auto` + render target bền vững `R` nếu
-    /// đang giữ + texture của ứng dụng). Gồm cả `texture_bytes` và `pending_release_bytes`.
+    /// đang giữ + texture của ứng dụng + lưới 3D của ứng dụng, kể cả lưới đã huỷ mà GPU chưa xong). Gồm cả `texture_bytes` và
+    /// `pending_release_bytes`; lưới 3D chưa có số riêng.
     pub gpu_bytes_held: u64,
     /// **Experimental.** Số texture của ứng dụng chưa huỷ, kể cả texture `Pending` và `Failed`.
     pub textures: u64,
@@ -271,6 +290,8 @@ impl Diagnostics {
             paths_deferred,
             images_skipped,
             quad_groups_skipped,
+            mesh_draws_skipped,
+            scenes_skipped,
         } = *earlier;
         Self {
             glyphs_dropped: self.glyphs_dropped + glyphs_dropped,
@@ -286,6 +307,8 @@ impl Diagnostics {
             paths_deferred: self.paths_deferred + paths_deferred,
             images_skipped: self.images_skipped + images_skipped,
             quad_groups_skipped: self.quad_groups_skipped + quad_groups_skipped,
+            mesh_draws_skipped: self.mesh_draws_skipped + mesh_draws_skipped,
+            scenes_skipped: self.scenes_skipped + scenes_skipped,
         }
     }
 }
@@ -692,6 +715,8 @@ mod tests {
                 paths_deferred: 15 * k,
                 images_skipped: 22 * k,
                 quad_groups_skipped: 26 * k,
+                mesh_draws_skipped: 27 * k,
+                scenes_skipped: 28 * k,
             },
             gpu_bytes_held: 16 * k,
             scene_target_bytes: 17 * k,

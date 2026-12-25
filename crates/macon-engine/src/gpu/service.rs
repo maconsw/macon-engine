@@ -1,4 +1,4 @@
-//! `ResourceService` của đường cửa sổ: các lời gọi texture của `Context` đi thẳng xuống `Gpu`. Không lấy khoá GPU, như khung
+//! `ResourceService` của đường cửa sổ: các lời gọi texture và lưới 3D của `Context` đi thẳng xuống `Gpu`. Không lấy khoá GPU, như khung
 //! của cửa sổ (`changes/WP-T3.md` mục 4.1).
 
 use super::context::Gpu;
@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::resources::{ResourceService, TextureTurns};
@@ -55,6 +56,18 @@ impl ResourceService for Gpu {
         Some(self.textures.max_dimension())
     }
 
+    fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error> {
+        Gpu::create_mesh(self, mesh)
+    }
+
+    fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        Gpu::destroy_mesh(self, mesh)
+    }
+
+    fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        Gpu::mesh_status(self, mesh)
+    }
+
     fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
         Gpu::create_quads(self, quads)
     }
@@ -86,7 +99,6 @@ impl TextureTurns for Gpu {
     fn open_turn(&mut self) -> u64 {
         self.textures.drain_progress();
         self.quads.drain_progress();
-        #[cfg(test)]
         self.meshes.drain_progress();
         self.settle_textures();
         self.textures.report_mark()

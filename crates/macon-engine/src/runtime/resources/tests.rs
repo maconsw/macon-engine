@@ -6,6 +6,8 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::tests::{cube, handle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures};
 use crate::memory::MemoryLedger;
 use crate::resource::ResourceBudget;
@@ -55,8 +57,9 @@ pub(crate) fn pixel() -> DecodedImage {
 
 /// T28 (V9, hàng N): không có bộ vẽ thì mọi lời gọi trả `Error::Device`, không phải `DeviceLost`.
 #[test]
-fn context_without_renderer_refuses_every_texture_call() {
+fn context_without_renderer_refuses_every_resource_call() {
     let (img, texture) = (pixel(), foreign_handle());
+    let (data, mesh) = (cube(1.0), handle(0));
     with_context(None, |ctx| {
         let results = [
             ctx.create_texture(&img).map(drop),
@@ -68,6 +71,9 @@ fn context_without_renderer_refuses_every_texture_call() {
             ctx.destroy_texture(texture),
             ctx.texture_info(texture).map(drop),
             ctx.texture_status(texture).map(drop),
+            ctx.create_mesh(&data).map(drop),
+            ctx.destroy_mesh(mesh),
+            ctx.mesh_status(mesh).map(drop),
         ];
         for (i, result) in results.into_iter().enumerate() {
             assert!(matches!(result, Err(Error::Device(_))), "{i}: {result:?}");
@@ -88,6 +94,21 @@ fn only_a_destroyed_texture_is_reported_to_the_loop() {
         (after_refusal, ctx.commands.freed)
     });
     assert_eq!(commands, (false, true));
+}
+
+/// Như trên, cho lưới 3D: byte của lưới đã huỷ cũng chỉ về sau hai khung nữa.
+#[test]
+fn only_a_destroyed_mesh_is_reported_to_the_loop() {
+    let mut store = CpuTextures::new();
+    let freed = with_context(Some(&mut store), |ctx| {
+        assert!(ctx.destroy_mesh(handle(7)).is_err());
+        let after_refusal = ctx.commands.freed;
+        let mesh = ctx.create_mesh(&cube(1.0)).expect("created");
+        assert_eq!(ctx.mesh_status(mesh), Ok(MeshStatus::Ready));
+        ctx.destroy_mesh(mesh).expect("destroyed");
+        (after_refusal, ctx.commands.freed)
+    });
+    assert_eq!(freed, (false, true));
 }
 
 /// T29 (A1): trường `dyn` không làm `Context` mất auto trait hay tính hiệp biến nào nó có trước t3e. Là phép kiểm lúc
@@ -113,6 +134,7 @@ fn context_keeps_its_auto_traits() {
 #[test]
 fn a_lost_gpu_answers_like_a_lost_device() {
     let (img, texture) = (pixel(), foreign_handle());
+    let (data, mesh) = (cube(1.0), handle(0));
     let mut lost = LostGpu {
         reason: "gone".into(),
     };
@@ -126,20 +148,25 @@ fn a_lost_gpu_answers_like_a_lost_device() {
             ctx.update_texture_blocking(texture, (0, 0), &img),
             ctx.texture_info(texture).map(drop),
             ctx.texture_status(texture).map(drop),
+            ctx.create_mesh(&data).map(drop),
+            ctx.mesh_status(mesh).map(drop),
         ];
         for (i, result) in results.into_iter().enumerate() {
             assert_eq!(result, Err(Error::DeviceLost("gone".into())), "{i}");
         }
         assert_eq!(ctx.destroy_texture(texture), Ok(()));
+        assert_eq!(ctx.destroy_mesh(mesh), Ok(()));
         assert_eq!(ctx.max_texture_dimension(), None);
     });
 }
 
-/// Kho texture không GPU: mọi thao tác có kết quả tốt ngay, chờ lượt phát phân giải. Bản blocking không dùng.
+/// Kho texture không GPU: mọi thao tác có kết quả tốt ngay, chờ lượt phát phân giải. Bản blocking không dùng. Giữ nhiều nhất một
+/// lưới 3D, chỉ là tay cầm.
 pub(crate) struct CpuTextures {
     ledger: ResourceLedger,
     textures: Textures<Vec<u8>>,
     waiting: Vec<TextureOp>,
+    mesh: Option<MeshHandle>,
 }
 
 impl CpuTextures {
@@ -149,6 +176,7 @@ impl CpuTextures {
             textures: Textures::new(next_renderer_id(), 64, &ledger),
             ledger,
             waiting: Vec::new(),
+            mesh: None,
         }
     }
 }
@@ -230,6 +258,24 @@ impl ResourceService for CpuTextures {
         _: &DecodedImage,
     ) -> Result<(), Error> {
         unimplemented!()
+    }
+
+    fn create_mesh(&mut self, _: &MeshData) -> Result<MeshHandle, Error> {
+        Ok(*self.mesh.insert(handle(0)))
+    }
+
+    fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        self.mesh_status(mesh)?;
+        self.mesh = None;
+        Ok(())
+    }
+
+    fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        if self.mesh == Some(mesh) {
+            Ok(MeshStatus::Ready)
+        } else {
+            Err(Error::InvalidHandle("no such mesh".into()))
+        }
     }
 }
 

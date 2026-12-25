@@ -133,7 +133,6 @@ impl Retained {
     }
 
     /// Xem [`SceneMachine::scene_reads`].
-    #[cfg(test)]
     pub(crate) fn scene_reads(&self) -> bool {
         self.machine.scene_reads()
     }

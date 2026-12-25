@@ -594,7 +594,7 @@ pub enum PlatformEvent {
     ///
     /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
     /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
-    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
+    /// lại. `MeshHandle` cũng vậy. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
     /// lại `Context::max_texture_dimension`.
     ///
     /// Engine tự xin một khung ngay sau sự kiện này. Do engine sở hữu: không đưa được vào kịch bản headless.

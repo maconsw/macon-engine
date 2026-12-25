@@ -1,5 +1,5 @@
 //! Ô 3D (`Primitive::Scene3d`, ADR 0020) trong khung 2D: chọn chỗ và cấp target lúc dựng, ghép ảnh kết quả vào lớp cha như
-//! ảnh của viewport, và ghi pass lúc encode. Chỉ biên dịch trong test tới khi mở API (WP-3D bước 8).
+//! ảnh của viewport, và ghi pass lúc encode.
 //!
 //! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport. Bộ vẽ chưa vẽ
 //!   lớp (`Primitive::Layer`), nên ô trong lớp mất cùng cả lớp và không được đếm riêng.
@@ -8,11 +8,9 @@
 //!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
 //!   Cả hai bước đứng trước khi khung chọn đường và pin `R` (`Gpu::choose_path`), và không dựng lại khung.
 //! - Khung đọc `R` thì `R` không bao giờ bị thả vì ô 3D.
-//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Đây là đề xuất sửa 20 của ADR 0015 (PR #416), CHƯA được duyệt.
+//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Theo sửa 20 của ADR 0015 (PR #416).
 //! - Mỗi khung chọn lại số mẫu của từng ô, nên ô thiếu chỗ được thử lại ngay. Kết quả đổi so với khung trước thì damage là
 //!   đúng ô đó (`damage/cells.rs`); khung không thành khung thiếu (`Gpu::drop_mark`).
-
-use std::sync::Arc;
 
 use glam::Mat4;
 
@@ -43,18 +41,18 @@ pub(crate) struct SceneCounters {
     pub(crate) drawn: u32,
     /// Ô đã vẽ với ít mẫu hơn số xin; cộng vào `effects_degraded` của khung. Ô bị kế hoạch bỏ không tính ở đây.
     pub(crate) degraded: u32,
-    /// Ô bị bỏ, vì bất kỳ lý do nào, kể cả mất theo viewport chứa nó (`Diagnostics::scenes_skipped` khi mở API).
+    /// Ô bị bỏ, vì bất kỳ lý do nào, kể cả mất theo viewport chứa nó (`Diagnostics::scenes_skipped`).
     pub(crate) skipped: u32,
     /// Ô bị bỏ hay hạ mẫu vì thiếu chỗ: khung sau có thể vẽ khác dù danh sách không đổi.
     pub(crate) short: u32,
-    /// Vật bị bỏ trong các ô đã vẽ (`Diagnostics::mesh_draws_skipped` khi mở API).
+    /// Vật bị bỏ trong các ô đã vẽ (`Diagnostics::mesh_draws_skipped`).
     pub(crate) objects_skipped: u64,
 }
 
 /// Cảnh của một nút ô 3D và chỗ của ô trong bản ghi damage của khung.
 #[derive(Debug, Clone)]
 pub(super) struct CellNode {
-    pub(super) scene: Arc<Scene3dPrimitive>,
+    pub(super) scene: Scene3dPrimitive,
     /// `None`: khung không ghi damage, hoặc ô không có pixel nào.
     record: Option<CellId>,
 }
@@ -97,7 +95,7 @@ impl Gpu {
     pub(super) fn add_scene3d(
         &mut self,
         build: &mut LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         clip: ClipState,
     ) {
         let limit = scene_texture_limit(&self.core.device.limits());
@@ -137,7 +135,7 @@ impl Gpu {
     fn record_cell(
         &mut self,
         build: &LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         ink: Option<PixelBox>,
     ) -> Option<CellId> {
         let area = self.dependent_area(build, ink)?;
@@ -157,6 +155,7 @@ impl Gpu {
         SceneCell {
             result: TargetDesc::viewport(size, self.targets.output()),
             samples,
+            #[cfg(test)]
             clear: clear_rgba(scene.background),
             objects: scene.objects.len(),
         }
@@ -179,15 +178,16 @@ impl Gpu {
     fn scene3d_node(
         &mut self,
         build: &LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         size: (u32, u32),
         record: Option<CellId>,
     ) -> Option<ChildLayer> {
         let cell = self.scene3d_cell(scene, size, 1);
         // Trước mọi phép thả: ô không bao giờ vẽ được thì không được lấy chỗ của ai.
         let max_buffer = self.core.device.limits().max_buffer_size;
-        cell.check(self.scene_record_limit.unwrap_or(max_buffer))
-            .ok()?;
+        #[cfg(test)]
+        let max_buffer = self.scene_record_limit.unwrap_or(max_buffer);
+        cell.check(max_buffer).ok()?;
         let live = build.used();
         let scene_reads = self.retained.scene_reads();
         self.targets.hold_depth(size);
@@ -229,7 +229,7 @@ impl Gpu {
             }),
             children: 0,
             scene: Some(CellNode {
-                scene: Arc::clone(scene),
+                scene: scene.clone(),
                 record,
             }),
         })
@@ -370,11 +370,13 @@ impl Gpu {
     }
 
     /// Đã tạo pipeline 3D nào chưa.
+    #[cfg(test)]
     pub(crate) fn scene3d_used(&self) -> bool {
         self.scene3d.has_pipeline()
     }
 
     /// Số target mà pool đã tạo từ đầu.
+    #[cfg(test)]
     pub(crate) fn targets_created(&self) -> u64 {
         self.targets.created()
     }
