@@ -204,7 +204,7 @@ jobs:
             echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn adapter phần mềm ($SW_ADAPTER): $sw"
             echo "- binary test GPU: $bins/$expected đã chạy xong ($(echo $GPU_TESTS | tr '\n' ' '))"
             echo '```'
-            { grep -E 'SKIPPED-CAPABILITY:' gpu-test.log || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
+            { cat gpu-test.log lib-test.log 2>/dev/null | grep -E 'SKIPPED-CAPABILITY:|MEASURED: cửa sổ thật' || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
             { grep -E '(^| )(adapter|MEASURED)' gpu-test.log || true; } | sed 's/^.*\.\.\. //' | sort | uniq -c
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -2175,8 +2175,7 @@ impl Gpu {
         }
         let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
         write_floats(&instance, &mut build.rect_bytes);
-        let kind = BatchKind::rect(instance[2], instance[3]);
-        build.plan.push(kind, 1, clip);
+        build.plan.push_rect(instance[2], instance[3], clip);
         Some([instance[0], instance[1], instance[2], instance[3]])
     }
 
@@ -2343,8 +2342,7 @@ impl Gpu {
             self.acct.diagnostics.effects_skipped += 1;
             self.paint.record_fallback(reason);
             write_floats(&solid, &mut build.rect_bytes);
-            let kind = BatchKind::rect(solid[2], solid[3]);
-            build.plan.push(kind, 1, clip);
+            build.plan.push_rect(solid[2], solid[3], clip);
         } else {
             let header = match existing {
                 Some(header) => header,
