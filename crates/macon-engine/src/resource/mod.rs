@@ -169,8 +169,8 @@ pub struct Diagnostics {
     /// **Experimental.** Objects left out of 3D cells that were drawn, counted at every draw: the mesh handle is dead or
     /// belongs to another renderer, the mesh is `Failed`, or the transform cannot be used (see
     /// [`Object3d::transform`](crate::graphics::Object3d::transform)). This is not an error: it is not added to
-    /// `over_budget`, and offscreen rendering still returns `Ok`. Objects of a cell that was left out are not counted here, nor are those of an
-    /// unchanged cell that the frame did not redraw.
+    /// `over_budget`, and offscreen rendering still returns `Ok`. Objects of a cell that was left out are not counted here,
+    /// nor are those of an unchanged cell that the frame did not redraw.
     pub mesh_draws_skipped: u64,
     /// **Experimental.** 3D cells ([`Primitive::Scene3d`](crate::display_list::Primitive::Scene3d)) left out, counted at
     /// every draw: the cell is empty or larger than a texture may be, `ResourceBudget` has no room for it even at 1 sample,

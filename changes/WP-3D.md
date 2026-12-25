@@ -470,6 +470,11 @@ Nhánh `feat/3d-public-api`, từ `41bf1855`. Chữ ký đúng mục 9 kèm ba l
   Lượt đếm đầu bắt được một lỗi: mỗi hình chữ nhật khoá thêm sổ của kho lưới, `s0` lên 375.984. Đã sửa: kho chưa từng tạo lưới không khoá sổ.
 - Cỡ tệp chạy phát hành đã `strip`: `runtime_headless` 10.181.088 → 10.279.872 byte (+98.784), `cube` 12.874.920 → 12.973.808 (+98.888).
 
+**Bộ đếm và damage qua bốn đường** (sau khi gộp đường P và C của `main`): `scenes_skipped` chỉ đếm ô mà kế hoạch của khung bỏ, `mesh_draws_skipped`
+chỉ đếm vật của ô được vẽ ở khung đó. Ô không vẽ lại vì `R` đã có nó thì không đếm. Test: `skipped_counters_are_right_on_every_path` (D, F, P, C),
+`a_mesh_that_changes_status_redraws_its_cell` (`Pending` sang `Ready`, qua chỗ đặt trạng thái chỉ có trong test), và qua API công khai
+`a_changed_3d_cell_is_redrawn_in_part` (camera, ma trận, màu, lưới đã huỷ).
+
 **Golden 3D:** `scene3d_1.png`, `scene3d_4.png` (`tests/image.rs`), ghi từ lavapipe. Dung sai của ADR 0020 QĐ-9: 1/255 và 2/255. Pixel sát cạnh vật là
 "không chắc" khi khác adapter: phải nằm trong khoảng màu của vùng 3×3 trong golden, tối đa 1% số pixel. Trên lavapipe không pixel nào cần luật này; WARP và
 GPU thật chưa chạy.
