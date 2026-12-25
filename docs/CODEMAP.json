@@ -566,7 +566,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 1058,
+          "line": 1059,
           "name": "DisplayList",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -574,7 +574,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 828,
+          "line": 829,
           "name": "ImagePrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -606,7 +606,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 744,
+          "line": 745,
           "name": "SegmentPrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -638,7 +638,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 792,
+          "line": 793,
           "name": "ImageSampling",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -646,7 +646,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 915,
+          "line": 916,
           "name": "Primitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -893,23 +893,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 752,
+          "line": 753,
           "methods": [
             {
               "class": "production",
-              "line": 755,
+              "line": 756,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 766,
+              "line": 767,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 771,
+              "line": 772,
               "name": "content",
               "vis": "pub"
             }
@@ -921,29 +921,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 841,
+          "line": 842,
           "methods": [
             {
               "class": "production",
-              "line": 843,
+              "line": 844,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 854,
+              "line": 855,
               "name": "with_source",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 860,
+              "line": 861,
               "name": "with_sampling",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 866,
+              "line": 867,
               "name": "with_opacity",
               "vis": "pub"
             }
@@ -955,95 +955,95 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 1170,
+          "line": 1171,
           "methods": [
             {
               "class": "production",
-              "line": 1172,
+              "line": 1173,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1181,
+              "line": 1182,
               "name": "push",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1210,
+              "line": 1211,
               "name": "push_rect",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1215,
+              "line": 1216,
               "name": "push_text",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1220,
+              "line": 1221,
               "name": "push_path",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1245,
+              "line": 1246,
               "name": "push_image",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1250,
+              "line": 1251,
               "name": "push_viewport",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1255,
+              "line": 1256,
               "name": "push_clip",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1260,
+              "line": 1261,
               "name": "push_segment",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1271,
+              "line": 1272,
               "name": "depth",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1379,
+              "line": 1380,
               "name": "iter",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1425,
+              "line": 1426,
               "name": "iter_flat",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1453,
+              "line": 1454,
               "name": "len",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1458,
+              "line": 1459,
               "name": "is_empty",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1463,
+              "line": 1464,
               "name": "clear",
               "vis": "pub"
             }
@@ -1055,11 +1055,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 776,
+          "line": 777,
           "methods": [
             {
               "class": "production",
-              "line": 777,
+              "line": 778,
               "name": "eq",
               "vis": ""
             }
@@ -1071,11 +1071,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1076,
+          "line": 1077,
           "methods": [
             {
               "class": "production",
-              "line": 1080,
+              "line": 1081,
               "name": "drop",
               "vis": ""
             }
@@ -1087,11 +1087,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1106,
+          "line": 1107,
           "methods": [
             {
               "class": "production",
-              "line": 1111,
+              "line": 1112,
               "name": "eq",
               "vis": ""
             }
@@ -1103,11 +1103,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1518,
+          "line": 1519,
           "methods": [
             {
               "class": "production",
-              "line": 1521,
+              "line": 1522,
               "name": "next",
               "vis": ""
             }

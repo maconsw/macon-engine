@@ -108,8 +108,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/display_list/layer/effect_tests.rs` (test-only): Test danh sách hiệu ứng của lớp (WP-BLUR bl3: `LayerPrimitive::with_effects`, `effects()`, `==`): thuần dữ liệu, không GPU. Luật cấu trúc theo thẻ (`check_chain`) có test ở `graphics/effect.rs`.
   - `src/display_list/layer_tests.rs` (test-only): Test của WP-LAYER b2 (`changes/WP-LAYER.md` 3.3, hàng b2 của mục 5): mô hình dữ liệu của lớp trong display list. ADR 0019 X1 phần opacity; X2 trừ các ca lỗi của `with_effects` (hoãn sang WP-BLUR, Q-L3): độ sâu lớp xuyên `Clip`, `Segment`, `Viewport` (gồm `ViewportPrimitive::content` gán thẳng), độ sâu clip xuyên `Layer`, trần lồng chung có định danh hai đầu, ca stack 10 000 tầng trên luồng 1 MiB, ca vượt trần lớp, mô hình tham chiếu không kẹp mở rộng thêm nút lớp, và các đột biến `DEPTH_MUTATION` của X2; cộng `layer_count` (3.3). Phần "vẽ" của X2 (ca stack vẽ, `nested_too_deep` khi vẽ) chờ bộ vẽ có lớp (b4, b6): ở b2 bộ vẽ bỏ qua cả lớp.
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` [L94](../crates/macon-engine/src/display_list.rs#L94), `ClipGroup` [L611](../crates/macon-engine/src/display_list.rs#L611), `DisplayList` [L1058](../crates/macon-engine/src/display_list.rs#L1058), `ImagePrimitive` [L828](../crates/macon-engine/src/display_list.rs#L828), `PathPrimitive` [L360](../crates/macon-engine/src/display_list.rs#L360), `RectPrimitive` [L154](../crates/macon-engine/src/display_list.rs#L154), `SegmentKey` [L690](../crates/macon-engine/src/display_list.rs#L690), `SegmentPrimitive` [L744](../crates/macon-engine/src/display_list.rs#L744), `TextPrimitive` [L432](../crates/macon-engine/src/display_list.rs#L432), `ViewportPrimitive` [L482](../crates/macon-engine/src/display_list.rs#L482)
-  - enum: `ClipShape` [L528](../crates/macon-engine/src/display_list.rs#L528), `ImageSampling` [L792](../crates/macon-engine/src/display_list.rs#L792), `Primitive` [L915](../crates/macon-engine/src/display_list.rs#L915)
+  - struct: `Border` [L94](../crates/macon-engine/src/display_list.rs#L94), `ClipGroup` [L611](../crates/macon-engine/src/display_list.rs#L611), `DisplayList` [L1059](../crates/macon-engine/src/display_list.rs#L1059), `ImagePrimitive` [L829](../crates/macon-engine/src/display_list.rs#L829), `PathPrimitive` [L360](../crates/macon-engine/src/display_list.rs#L360), `RectPrimitive` [L154](../crates/macon-engine/src/display_list.rs#L154), `SegmentKey` [L690](../crates/macon-engine/src/display_list.rs#L690), `SegmentPrimitive` [L745](../crates/macon-engine/src/display_list.rs#L745), `TextPrimitive` [L432](../crates/macon-engine/src/display_list.rs#L432), `ViewportPrimitive` [L482](../crates/macon-engine/src/display_list.rs#L482)
+  - enum: `ClipShape` [L528](../crates/macon-engine/src/display_list.rs#L528), `ImageSampling` [L793](../crates/macon-engine/src/display_list.rs#L793), `Primitive` [L916](../crates/macon-engine/src/display_list.rs#L916)
   - const: `MAX_CLIP_DEPTH` [L43](../crates/macon-engine/src/display_list.rs#L43), `MAX_ROUNDED_CLIP_DEPTH` [L50](../crates/macon-engine/src/display_list.rs#L50), `MAX_SEGMENT_DEPTH` [L89](../crates/macon-engine/src/display_list.rs#L89)
 - Phương thức (`impl Type`):
   - `RectPrimitive` (`src/display_list.rs:179`): `new` L181, `with_paint` L219, `with_shadow` L248, `with_inner_shadow` L256, `rounded` L263, `bordered` L270, `effective_corner_radius` L281, `effective_border_width` L286
@@ -118,14 +118,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ViewportPrimitive` (`src/display_list.rs:491`): `new` L493
   - `ClipShape` (`src/display_list.rs:542`): `rounded_rect` L581
   - `ClipGroup` (`src/display_list.rs:620`): `new` L625, `shape` L676, `content` L681
-  - `SegmentPrimitive` (`src/display_list.rs:752`): `new` L755, `key` L766, `content` L771
-  - `ImagePrimitive` (`src/display_list.rs:841`): `new` L843, `with_source` L854, `with_sampling` L860, `with_opacity` L866
-  - `DisplayList` (`src/display_list.rs:1170`): `new` L1172, `push` L1181, `push_rect` L1210, `push_text` L1215, `push_path` L1220, `push_image` L1245, `push_viewport` L1250, `push_clip` L1255, `push_segment` L1260, `depth` L1271, `iter` L1379, `iter_flat` L1425, `len` L1453, `is_empty` L1458, `clear` L1463
+  - `SegmentPrimitive` (`src/display_list.rs:753`): `new` L756, `key` L767, `content` L772
+  - `ImagePrimitive` (`src/display_list.rs:842`): `new` L844, `with_source` L855, `with_sampling` L861, `with_opacity` L867
+  - `DisplayList` (`src/display_list.rs:1171`): `new` L1173, `push` L1182, `push_rect` L1211, `push_text` L1216, `push_path` L1221, `push_image` L1246, `push_viewport` L1251, `push_clip` L1256, `push_segment` L1261, `depth` L1272, `iter` L1380, `iter_flat` L1426, `len` L1454, `is_empty` L1459, `clear` L1464
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:776`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:1076`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:1106`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1518`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:777`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:1077`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:1107`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1519`): `next`
   - `PartialEq for LayerPrimitive` (`src/display_list/layer.rs:233`): `eq`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `headless`, `offscreen`, `runtime`
