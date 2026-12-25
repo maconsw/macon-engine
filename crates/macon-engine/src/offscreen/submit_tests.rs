@@ -357,3 +357,58 @@ fn offscreen_submits_when_the_atlas_fills() {
     assert!(work.full_redraw, "lần thử phải vẽ lại vì atlas đầy");
     assert_eq!(work.submits, SUBMITS);
 }
+
+/// Như bảng của đường cửa sổ (`gpu/submit_index_tests.rs`), đếm bằng chỉ số submit của wgpu: khung offscreen gửi đúng một
+/// lần, kể cả lượt chép ảnh về. Chỉ số thứ hai là `map_async` của buffer đọc về, không gửi gì vì buffer không có lệnh ghi
+/// chờ; chỉ số thứ ba, nếu có, là callback khi còn upload chờ.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_offscreen_frame_reaches_the_queue_once() {
+    use crate::gpu::growth_tests::{pixels, text_system};
+    use crate::gpu::submit_index_tests::{index_now, scene};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(true) else {
+        return;
+    };
+    let mut text = text_system();
+    let queue = r.gpu.core.queue.clone();
+    let mut id = 0;
+    let mut count = |r: &mut OffscreenRenderer, what: &str, list: &DisplayList, indices, path| {
+        id += 1;
+        let index = || {
+            let _gpu = crate::gpu::lock_gpu();
+            index_now(&queue)
+        };
+        let before = index();
+        let work = attempt(r, id, ProfileLevel::Counters, list, Some(&mut text));
+        let measured = index() - before - 1;
+        println!(
+            "MEASURED submits path=offscreen case={what} indices={measured} frame={} render_path={:?}",
+            work.submits, work.render_path
+        );
+        assert_eq!(
+            (measured, work.submits, work.render_path),
+            (indices, SUBMITS, Some(path)),
+            "{what}"
+        );
+    };
+    let still = scene("Abc", None);
+    count(&mut r, "full", &still, 2, RenderPath::RetainedFull);
+    count(&mut r, "unchanged", &still, 2, RenderPath::RetainedCopyOnly);
+    count(
+        &mut r,
+        "partial_new_glyphs",
+        &scene("Abd", None),
+        2,
+        RenderPath::RetainedPartial,
+    );
+    let texture = r.create_texture(&pixels(1)).expect("texture");
+    count(
+        &mut r,
+        "image",
+        &scene("Abd", Some(texture)),
+        3,
+        RenderPath::RetainedPartial,
+    );
+}
