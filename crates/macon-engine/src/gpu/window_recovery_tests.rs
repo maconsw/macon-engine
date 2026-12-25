@@ -9,7 +9,7 @@ use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
 use super::release::safe_to_drop;
 #[cfg(not(target_arch = "wasm32"))]
-use super::release::{REFUSE_DROP, Retired};
+use super::release::{PRETEND_KEPT, REFUSE_DROP, Retired, drop_kept_queues};
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -504,6 +504,74 @@ fn a_window_device_that_may_not_be_dropped_is_leaked() {
     REFUSE_DROP.set(true);
     assert_eq!(retired.release(), Err("refused by a test".into()));
     assert!(old.upgrade().is_some(), "device đã bị huỷ");
+}
+
+/// Bộ vẽ cửa sổ mở dưới khoá GPU rồi trả khoá: `Retired::release` tự lấy khoá đó, và nó không tái nhập.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_unlocked() -> Option<Window> {
+    let _gpu = super::lock::lock_gpu();
+    Window::open(&MemoryLedger::new())
+}
+
+/// ADR 0014 9.14: device đã mất thì chỉ `Queue` của nó còn giữ nó. Mất lúc rảnh, và giữa khung (lệnh chưa gửi).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn only_the_queue_of_a_lost_window_device_is_leaked() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    let (list, mut text) = (scene(), text_system());
+    for stage in [None, Some(Stage::Submit)] {
+        let Some(mut window) = open_unlocked() else {
+            return;
+        };
+        {
+            let _gpu = super::lock::lock_gpu();
+            window.frame(&list, &mut text).expect("khung đầu");
+            match stage {
+                None => lose(&window.gpu.core.device, &window.health),
+                Some(stage) => {
+                    arm(stage, FrameFault::Lost, Arc::clone(&window.health));
+                    assert_eq!(window.frame(&list, &mut text), None);
+                }
+            }
+        }
+        let (retired, old) = window.retire();
+        assert_eq!(retired.release(), Ok(()), "{stage:?}");
+        assert!(old.upgrade().is_some(), "{stage:?}: `Queue` đã bị huỷ");
+        assert_eq!(drop_kept_queues(true), 1, "{stage:?}");
+        assert!(old.upgrade().is_none(), "{stage:?}: còn ai khác giữ device");
+    }
+}
+
+/// Device còn tốt (đóng ứng dụng, bề mặt hỏng) thì bị huỷ như thường.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_healthy_window_device_is_not_leaked() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    let Some(window) = open_unlocked() else {
+        return;
+    };
+    let (retired, old) = window.retire();
+    assert_eq!(retired.release(), Ok(()));
+    assert!(old.upgrade().is_none(), "rò device còn tốt");
+    assert_eq!(drop_kept_queues(true), 0);
+}
+
+/// Trần của tổng số device bị rò: tới lần thứ 8 thì vẫn không huỷ `Queue`, nhưng không cho tạo device nữa.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_eighth_leaked_device_is_the_last() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    for (before, last) in [(6, false), (7, true)] {
+        let Some(window) = open_unlocked() else {
+            return;
+        };
+        lose(&window.gpu.core.device, &window.health);
+        let (retired, old) = window.retire();
+        PRETEND_KEPT.set(before);
+        assert_eq!(retired.release().is_err(), last, "đã rò {before}");
+        assert!(old.upgrade().is_some());
+        assert_eq!(drop_kept_queues(true), 1);
+    }
 }
 
 /// Đối chứng của hai test `nothing_keeps_…` và `a_device_that_answers_…`: một bản sao `wgpu::Device` còn sống thì dấu vết còn sống.

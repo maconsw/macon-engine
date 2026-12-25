@@ -13,9 +13,9 @@ use crate::geometry::{Color, Size};
 use crate::gpu::frame_fault;
 pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không import `gpu`.
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
+pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault, drop_kept_queues}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
-    Gpu, Released, check_card, checked_target_size, lock_gpu, require_msaa, safe_to_drop,
+    Gpu, Released, check_card, checked_target_size, lock_gpu, release_gpu, require_msaa,
     wgpu_instance,
 };
 use crate::graphics::image::DecodedImage;
@@ -118,19 +118,13 @@ impl Drop for Serialized {
 }
 
 impl Serialized {
-    /// Thả `Gpu` đã mất device, hoặc để rò nó nếu thả sẽ làm sập hay treo tiến trình (`gpu/release.rs`).
+    /// Thả `Gpu` đã mất device mà không làm sập hay treo tiến trình, xem [`release_gpu`].
     fn release(mut self) -> Released {
         let Some(gpu) = self.0.take() else {
             return Ok(());
         };
         let _guard = lock_gpu();
-        let safe = safe_to_drop(&gpu.core.device);
-        if safe.is_ok() {
-            drop(gpu);
-        } else {
-            std::mem::forget(gpu);
-        }
-        safe
+        release_gpu((), gpu)
     }
 }
 
@@ -1328,6 +1322,8 @@ mod fault_tests;
 mod idle_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod leak_measure_tests;
 #[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]

@@ -249,15 +249,14 @@ impl TextureStore {
         self.health.lost_message()
     }
 
+    /// Tình trạng device, để đọc sau khi kho đã bị thả.
+    pub(crate) fn health(&self) -> Arc<GpuHealth> {
+        Arc::clone(&self.health)
+    }
+
     /// Ghi nhận mất device như callback của wgpu, dù device thật vẫn chạy: test, và kịch bản headless.
     pub(crate) fn simulate_device_lost(&self) {
         self.health.record_lost("simulated");
-    }
-
-    /// Tình trạng device mà callback của wgpu ghi vào (chỉ test: `frame_fault` kiểm callback đã chạy).
-    #[cfg(test)]
-    pub(crate) fn health(&self) -> Arc<GpuHealth> {
-        Arc::clone(&self.health)
     }
 
     /// Mất device ⇒ `Error::DeviceLost` (sổ được báo một lần). Gọi **trước** mọi việc chạm device.

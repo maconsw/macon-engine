@@ -13,6 +13,7 @@ use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::offscreen::{
     Fault, FaultPoint, Image, OffscreenConfig, OffscreenRenderer, REFUSE_DROP, arm_fault,
+    drop_kept_queues,
 };
 use crate::resource::ResourceBudget;
 use crate::runtime::conformance;
@@ -1385,8 +1386,8 @@ fn only_the_last_attempt_replaces_a_real_card_with_a_software_one() {
     assert_eq!(resources.lost(), None);
 }
 
-/// Issue #291, ADR 0014 9.13.6: mất rồi thay nhiều lần thì device cũ bị huỷ TRƯỚC khi có device mới, ảnh giống từng byte, và byte
-/// đang giữ (của bộ vẽ lẫn của sổ) không tăng dần.
+/// Issue #291, ADR 0014 9.13.6: mất rồi thay nhiều lần thì chỉ `Queue` của device cũ còn giữ nó (mục 9.14), ảnh giống từng byte,
+/// và byte đang giữ (của bộ vẽ lẫn của sổ) không tăng dần.
 #[test]
 fn repeated_losses_release_the_old_gpu_and_draw_the_same_image() {
     const ROUNDS: u32 = 50;
@@ -1424,9 +1425,11 @@ fn repeated_losses_release_the_old_gpu_and_draw_the_same_image() {
         with_context(Some(&mut resources), lose);
         let reason = resources.broken().expect("lost");
         assert_eq!(resources.discard(reason, now), Ok(()), "lần {round}");
+        assert!(canary.upgrade().is_some(), "lần {round}: `Queue` đã bị huỷ");
+        assert_eq!(drop_kept_queues(true), 1, "lần {round}");
         assert!(
             canary.upgrade().is_none(),
-            "lần {round}: còn ai giữ device cũ"
+            "lần {round}: còn ai khác giữ device cũ"
         );
         assert_eq!(resources.try_restore(|| now), Restore::Restored);
         assert!(draw(&mut resources) == want, "lần {round}: ảnh khác");
@@ -1442,6 +1445,7 @@ fn repeated_losses_release_the_old_gpu_and_draw_the_same_image() {
     with_context(Some(&mut resources), lose);
     let reason = resources.broken().expect("lost");
     assert_eq!(resources.discard(reason, now), Ok(()));
+    drop_kept_queues(true);
     assert!(canary.upgrade().is_some(), "vật canh không phát hiện rò");
     drop(leak);
     assert!(canary.upgrade().is_none());
