@@ -72,7 +72,8 @@ Giới hạn của phần đã duyệt:
    nên kéo ra ngoài vẫn nhận `CursorMoved` và lần nhả; `wheel` bị `preventDefault` nên trang không cuộn; đổi cỡ và đổi tỷ lệ
    tới qua `ResizeObserver` (`devicePixelContentBox`) và `matchMedia`, thành `Resized` với cỡ pixel thật. Thiếu một điểm: `wheel`
    không mang vị trí, engine dùng chỗ của `CursorMoved` cuối cùng, sai khi trang trượt dưới con trỏ đứng yên. Đã sửa bằng một
-   hàm nghe riêng (`WheelPosition`). Còn lại, chưa sửa: canvas có viền hay đệm thì toạ độ lệch; `wheel` tính theo trang
+   hàm nghe riêng (`WheelPosition`); winit xếp hàng nhiều `wheel` (vòng lặp bận, `ControlFlow::Poll`) thì mỗi lần vẫn giữ chỗ
+   của nó (`WheelQueue`). Còn lại, chưa sửa: canvas có viền hay đệm thì toạ độ lệch; `wheel` tính theo trang
    (`DOM_DELTA_PAGE`) bị winit bỏ; bút không được giữ con trỏ khi kéo ra ngoài.
 
 Điểm "chưa kiểm" của ADR 0018 đã giải bằng đọc mã `wgpu` 31.0.1:

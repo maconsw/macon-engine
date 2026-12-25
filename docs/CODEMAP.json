@@ -11791,7 +11791,7 @@
             "tests": 13
           }
         ],
-        "unit": 250
+        "unit": 252
       },
       "used_by": [],
       "visibility": "pub"
@@ -16410,7 +16410,7 @@
       ]
     }
   ],
-  "src_tests": 2216,
+  "src_tests": 2218,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
