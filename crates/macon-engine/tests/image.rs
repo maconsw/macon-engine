@@ -564,10 +564,34 @@ fn scene3d_goldens_cover_one_and_four_samples() {
             }
             let golden = common::golden::read_png(&path);
             assert_scene3d(&renderer.label(), &image, &golden, tolerance);
+            for (what, image) in [("ảnh", &image), ("golden", &golden)] {
+                assert_band(&format!("{} {what}", renderer.label()), image);
+            }
         }
         goldens.push(common::golden::read_png(&path));
     }
     assert_ne!(goldens[0], goldens[1], "4 mẫu phải khác 1 mẫu ở cạnh vật");
+}
+
+/// Dải đỏ 2D (x 4..44, y 20..28) nằm TRÊN ô 3D (x từ 10) và lấn ra ngoài mép trái của ô; quanh nó là nền khung và nội dung ô.
+fn assert_band(label: &str, image: &Image) {
+    let near = |x, y, [r, g, b]: [u8; 3]| {
+        let have = image.pixel(x, y);
+        let same = (0..4).all(|c| have[c].abs_diff([r, g, b, 255][c]) <= 1);
+        assert!(same, "{label} pixel ({x}, {y}): {have:?}");
+    };
+    let (red, frame, cell) = ([217, 51, 64], [230, 230, 217], [26, 28, 41]);
+    for y in [20, 24, 27] {
+        for x in 4..44 {
+            near(x, y, red);
+        }
+        near(3, y, frame);
+    }
+    for y in [19, 28] {
+        near(4, y, frame);
+        near(9, y, frame);
+        near(10, y, cell);
+    }
 }
 
 fn assert_scene3d(label: &str, image: &Image, golden: &Image, tolerance: u8) {

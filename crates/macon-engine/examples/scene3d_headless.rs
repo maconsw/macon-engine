@@ -2,10 +2,10 @@
 //!
 //! `cargo run --example scene3d_headless -- [--software] [--check] [--out <thư mục>]`
 //!
-//! - Cảnh: nền 2D, một ô 3D (bệ, vòng xuyến, khối lập phương), một dải 2D đè lên góc ô. Chạy qua `App` bằng thời gian ảo.
+//! - Cảnh: nền 2D, một ô 3D (bệ, vòng xuyến, khối lập phương), một dải đỏ 2D đè lên ô và lấn ra ngoài mép trái. Chạy qua `App` bằng thời gian ảo.
 //! - `--out <thư mục>`: ghi `scene3d.png`.
-//! - `--check`: ảnh phải trùng ảnh dựng trực tiếp bằng `OffscreenRenderer` trên cùng adapter, thấy đủ ba vật, và không vật hay
-//!   ô nào bị bỏ. Sai thì thoát với mã lỗi.
+//! - `--check`: ảnh phải trùng ảnh dựng trực tiếp bằng `OffscreenRenderer` trên cùng adapter, thấy đủ ba vật, dải đỏ nằm
+//!   trên ô và lấn ra ngoài mép trái của nó, và không vật hay ô nào bị bỏ. Sai thì thoát với mã lỗi.
 //! - Không có adapter GPU: in `SKIPPED` và thoát 0, trừ khi đặt `MACON_REQUIRE_GPU` (khi đó là lỗi).
 
 use std::path::PathBuf;
@@ -26,6 +26,9 @@ const SIZE: Size = Size::new(400.0, 300.0);
 const BACKGROUND: Color = Color::rgb(0.93, 0.94, 0.96);
 const CELL: Rect = Rect::new(Point::new(30.0, 20.0), Size::new(340.0, 260.0));
 const CELL_BACKGROUND: Color = Color::rgb(0.1, 0.11, 0.16);
+/// Dải 2D vẽ sau ô: bắt đầu bên trái ô, kết thúc trong ô.
+const BAND: Rect = Rect::new(Point::new(20.0, 40.0), Size::new(60.0, 12.0));
+const BAND_COLOR: Color = Color::rgb(0.85, 0.2, 0.25);
 
 /// Tạo lưới của mọi vật. `create` là `create_mesh` của `Context` hoặc của `OffscreenRenderer`.
 fn create_meshes(
@@ -66,10 +69,7 @@ fn scene(meshes: &[MeshHandle]) -> Result<DisplayList, Error> {
             .with_background(CELL_BACKGROUND),
     ));
     // Nội dung 2D sau ô nằm trên ô.
-    list.push_rect(RectPrimitive::new(
-        Rect::new(Point::new(20.0, 40.0), Size::new(60.0, 12.0)),
-        Color::rgb(0.85, 0.2, 0.25),
-    ));
+    list.push_rect(RectPrimitive::new(BAND, BAND_COLOR));
     Ok(list)
 }
 
@@ -133,6 +133,26 @@ fn shows(image: &Image, color: Color) -> bool {
     })
 }
 
+/// Pixel có màu đặc `color` không, lệch tối đa 1/255 mỗi kênh.
+fn is_color(image: &Image, (x, y): (u32, u32), color: Color) -> bool {
+    let want = [color.r, color.g, color.b, 1.0].map(|c| (c * 255.0).round() as u8);
+    let have = image.pixel(x, y);
+    (0..4).all(|c| have[c].abs_diff(want[c]) <= 1)
+}
+
+/// Dải đỏ phủ trọn chỗ của nó ở cả hai bên mép trái của ô, và ngay trên nó là nền khung rồi nền ô.
+fn band_is_over_the_cell(image: &Image) -> bool {
+    let (left, top) = (BAND.origin.x as u32, BAND.origin.y as u32);
+    let (right, bottom) = (left + BAND.size.width as u32, top + BAND.size.height as u32);
+    let edge = CELL.origin.x as u32;
+    let filled = (top..bottom).all(|y| (left..right).all(|x| is_color(image, (x, y), BAND_COLOR)));
+    left < edge
+        && edge < right
+        && filled
+        && is_color(image, (edge - 1, top - 1), BACKGROUND)
+        && is_color(image, (edge, top - 1), CELL_BACKGROUND)
+}
+
 fn main() -> Result<(), Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let software = args.iter().any(|a| a == "--software");
@@ -182,6 +202,9 @@ fn main() -> Result<(), Error> {
             if !shows(image, solid.color) {
                 fail(&format!("không thấy vật {i}"));
             }
+        }
+        if !band_is_over_the_cell(image) {
+            fail("dải đỏ không nằm trên ô 3D và lấn ra ngoài mép trái của nó");
         }
         let skipped = (diagnostics.mesh_draws_skipped, diagnostics.scenes_skipped);
         if skipped != (0, 0) {
