@@ -1,8 +1,8 @@
 # ADR 0020 — API cảnh 3D: `Primitive::Scene3d`, `create_mesh`, `destroy_mesh`
 
-- **Trạng thái: Chấp nhận hướng thiết kế — 2026-12-23. API chưa chốt, chưa mục nào công khai.** Chủ dự án duyệt: xem mô hình trước, dùng `glam` trong engine và `gltf` ngoài
-  engine, phần vẽ nằm trong engine. Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Trước khi mở API (bước 8), chủ dự án
-  phải duyệt chữ ký cuối.
+- **Trạng thái: Chấp nhận hướng thiết kế — 2026-12-23. Chữ ký API: chủ dự án duyệt 2026-12-25** (nguyên văn `changes/WP-3D.md` mục 9, nhãn Experimental). Chủ dự án duyệt hướng: xem mô hình trước, dùng `glam` trong engine và `gltf` ngoài
+  engine, phần vẽ nằm trong engine. Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Điều kiện "chủ dự án
+  duyệt chữ ký cuối trước khi mở API (bước 8)" đã đạt ngày 2026-12-25.
 - **Ngày:** 2026-12-23
 - **Phạm vi:**
   - Vẽ lưới tam giác đặc, có depth, trong một ô chữ nhật của khung 2D; một đèn hướng và ánh sáng nền.
@@ -108,7 +108,7 @@ Hàng cuối của ma trận vật phải là (0, 0, 0, 1). Khác thì bỏ vậ
 - Mọi API ở đây thuộc nhóm đồng bộ của ADR 0018 QĐ-13, trừ kết quả GPU của `create_mesh`.
 - `glam` 0.34.4 (MIT OR Apache-2.0) đạt `deny.toml`, không kéo gói nào khác với `default-features = false`. Kiểu của `glam` không xuất hiện ở API công khai.
 
-## 3. API đề xuất — **CHƯA DUYỆT**
+## 3. API đề xuất — **chữ ký cuối đã duyệt 2026-12-25: `changes/WP-3D.md` mục 9**
 
 ```rust
 // graphics/scene3d.rs
@@ -182,3 +182,4 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 - 2026-12-23: Chấp nhận hướng thiết kế sau review PR #301; Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền.
 - 2026-12-24: Phạm vi "chưa làm game" (dòng "Đã được chủ dự án duyệt 2026-12-23") đã đổi: 3D và game vào phạm vi, theo `changes/WP-GAME3D.md` mục 9. Review Opus duyệt theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Đổi cả thời điểm merge. Chữ ký API vẫn chưa duyệt.
 - 2026-12-24: QĐ-9 nhận luật dung sai 4 mẫu (WP-3D mục 9, S4); Opus quyết, chủ dự án giao. Chữ ký API vẫn chờ chủ dự án.
+- 2026-12-25: Chủ dự án duyệt chữ ký API (S1, PM chuyển lời: "oke duyệt API 3D"): nguyên văn `changes/WP-3D.md` mục 9, kèm ba làm rõ ở đó. Không quyết định nào khác đổi.

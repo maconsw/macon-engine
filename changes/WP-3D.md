@@ -126,7 +126,9 @@ Hai việc bổ sung sau khi merge #362:
 Chưa kiểm: GPU thật (RTX 5060), web, di động. Pass chưa có đường nào tới cửa sổ nên chưa kiểm được ở cửa sổ thật; sau bước 8 thì mở ứng dụng mẫu,
 đặt hai khối đan nhau, xoay và xem đường giao, rồi đổi cỡ cửa sổ.
 
-## 9. Đề xuất chữ ký cho bước 8 — CHƯA DUYỆT
+## 9. Chữ ký cho bước 8 — CHỦ DỰ ÁN DUYỆT 2026-12-25
+
+Nguyên văn, kèm ba làm rõ ở hàng S1 bên dưới; nhãn Experimental. PM chuyển lời chủ dự án: "oke duyệt API 3D". Đổi chữ ký nào thì phải hỏi lại.
 
 Bám mục 3 của ADR 0020; chỗ khác ADR được ghi ở dưới. Mọi mục là cộng thêm.
 
@@ -195,11 +197,11 @@ pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
 
 ### Quyết định sau review (2026-12-24)
 
-S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của chủ dự án. **S1 vẫn chờ chủ dự án.**
+S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của chủ dự án. **S1 do chính chủ dự án duyệt ngày 2026-12-25.**
 
 | # | Câu hỏi | Quyết |
 |---|---|---|
-| S1 | Duyệt chữ ký ở trên? | **Chờ chủ dự án.** Khuyến nghị: có, nguyên văn (soát độc lập lần hai, 2026-12-24), kèm ba làm rõ hợp đồng: `diffuse`/`ambient` âm hoặc không hữu hạn tính là 0; `scenes_skipped` không cộng `over_budget`; tài liệu `effects_degraded` nêu cả ô 3D |
+| S1 | Duyệt chữ ký ở trên? | **Có, nguyên văn: chủ dự án duyệt 2026-12-25** (PM chuyển lời), kèm ba làm rõ hợp đồng: `diffuse`/`ambient` âm hoặc không hữu hạn tính là 0; `scenes_skipped` không cộng `over_budget`; tài liệu `effects_degraded` nêu cả ô 3D |
 | S2 | `MeshFailure` riêng hay dùng lại `TextureFailure`? | `MeshFailure` riêng. Không có `DeviceLost`, vì khi đó `mesh_status` trả `Error::DeviceLost` |
 | S3 | Có `MeshStatus::Pending` ngay từ đầu dù native chưa bao giờ trả nó? | Có. Lưới `Pending` **vẫn vẽ được**; tài liệu của `MeshStatus` phải ghi rõ |
 | S4 | Nhận luật dung sai đã sửa ở mục 8? | Nhận (review Opus). Sửa ADR 0020 QĐ-9 đi ở PR riêng, chờ chủ dự án duyệt. Ca 1 mẫu giữ 1/255 |
