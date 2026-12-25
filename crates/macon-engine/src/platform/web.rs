@@ -113,6 +113,9 @@ impl WheelPosition {
         let queue = Rc::new(RefCell::new(WheelQueue::default()));
         let heard = Rc::clone(&queue);
         let listener = Closure::<dyn FnMut(WheelEvent)>::new(move |event: WheelEvent| {
+            // Đọc độ cuộn TRƯỚC `delta_mode`: Firefox đổi đơn vị từ pixel sang dòng nếu `deltaMode` được hỏi trước, và winit
+            // đọc cùng sự kiện này ngay sau đây.
+            let _ = (event.delta_x(), event.delta_y());
             heard.borrow_mut().heard(event.delta_mode(), offset(&event));
         });
         // Tên sự kiện và hàm nghe hợp lệ nên lời gọi không lỗi.
