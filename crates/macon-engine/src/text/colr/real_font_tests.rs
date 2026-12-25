@@ -18,6 +18,9 @@ use crate::time::Instant;
 /// Cỡ phải vẽ được mọi glyph.
 const REQUIRED: [f32; 8] = [16.0, 32.0, 40.0, 64.0, 128.0, 160.0, 200.0, 256.0];
 
+/// Cỡ chỉ đếm số glyph bị từ chối, không đòi vẽ được hết.
+const REPORTED: [f32; 1] = [512.0];
+
 /// Emoji của ảnh lưới: mặt, màu da, cờ, chuỗi ZWJ, phím, động vật, đồ ăn, vật có gradient và bóng.
 const GRID: &str = "😀 😂 😍 🥰 😎 🤔 😱 🥶 🥵 🤯 🥳 😈 👻 👽 🤖 💩 🎃 😺 🙈 💀 \
     👍 👍🏻 👍🏼 👍🏽 👍🏾 👍🏿 👋🏽 🤝 🫱🏻‍🫲🏿 🙏🏾 👶🏼 👩🏽 🧔🏿 👵🏻 🕵🏾‍♀️ 👩🏿‍🚀 👨🏻‍🍳 🧑🏽‍💻 🧜🏼‍♀️ 🦸🏾‍♂️ \
@@ -70,6 +73,8 @@ struct Usage {
     commands: usize,
     layers: usize,
     side: i32,
+    /// Bước và điểm của các nét, đếm ở `nesting.rs`.
+    nested: (u32, usize),
     refused: Option<&'static str>,
 }
 
@@ -124,6 +129,7 @@ fn usage(font: &FontRef<'_>, glyph: u16, size: f32) -> Usage {
         commands: recorder.commands,
         layers,
         side,
+        nested: recorder.work.used(),
         refused,
     }
 }
@@ -204,10 +210,11 @@ fn every_glyph_of_a_real_font_is_drawn() {
         glyphs.len()
     );
     let mut bad = Vec::new();
-    for size in REQUIRED {
+    for size in REQUIRED.into_iter().chain(REPORTED) {
         let (mut drawn, mut empty, mut panics) = (0, 0, 0);
         let mut refused: BTreeMap<&str, Vec<u16>> = BTreeMap::new();
         let (mut work, mut commands, mut layers, mut side) = ((0, 0), (0, 0), (0, 0), (0, 0));
+        let (mut nested_steps, mut nested_points) = ((0, 0), (0, 0));
         let mut times = Vec::new();
         for &glyph in &glyphs {
             let start = Instant::now();
@@ -225,6 +232,8 @@ fn every_glyph_of_a_real_font_is_drawn() {
             commands = commands.max((used.commands, glyph));
             layers = layers.max((used.layers, glyph));
             side = side.max((used.side, glyph));
+            nested_steps = nested_steps.max((used.nested.0, glyph));
+            nested_points = nested_points.max((used.nested.1, glyph));
             assert_eq!(
                 result.is_none(),
                 used.refused.is_some(),
@@ -236,7 +245,9 @@ fn every_glyph_of_a_real_font_is_drawn() {
                 None => {
                     let reason = used.refused.unwrap();
                     refused.entry(reason).or_default().push(glyph);
-                    bad.push((size, glyph, reason));
+                    if REQUIRED.contains(&size) {
+                        bad.push((size, glyph, reason));
+                    }
                 }
             }
         }
@@ -244,7 +255,7 @@ fn every_glyph_of_a_real_font_is_drawn() {
         let at = |percent: usize| times[(times.len() - 1) * percent / 100].0;
         println!(
             "{size} px: vẽ {drawn}, rỗng {empty}, từ chối {refused:?}, panic {panics}; lớn nhất (giá trị, glyph): \
-             công {work:?}, lệnh {commands:?}, lớp {layers:?}, cạnh {side:?}; thời gian: trung vị {:?}, p99 {:?}, \
+             công {work:?}, lệnh {commands:?}, lớp {layers:?}, cạnh {side:?}, bước nét {nested_steps:?}, điểm nét {nested_points:?}; thời gian: trung vị {:?}, p99 {:?}, \
              lớn nhất {:?}",
             at(50),
             at(99),
