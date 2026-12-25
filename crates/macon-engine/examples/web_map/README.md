@@ -93,7 +93,8 @@ canvas.remove();
 - Mở lại là một ứng dụng mới: gửi lại dữ liệu và font. Dữ liệu gửi lúc bản đồ đang gỡ nằm chờ lần mở sau.
 - Gỡ lúc trạng thái còn `starting` thì engine đợi trình duyệt trả lời yêu cầu GPU (nhiều nhất 30 giây) rồi mới `stopped`.
 - **Canvas bị bỏ khỏi trang mà không gọi `stopMap`** thì ứng dụng tự dừng sau 5 tới 10 giây. Muốn gắn lại đúng canvas đó (như
-  `keep-alive` của Vue) thì phải đợi `stopped` rồi gọi `startMap` lại. Canvas chỉ bị ẩn (`display: none`) thì vẫn chạy.
+  `keep-alive` của Vue) thì phải đợi `stopped` rồi gọi `startMap` lại. Canvas chỉ bị ẩn (`display: none`) thì vẫn chạy, và
+  ứng dụng thức dậy mỗi 5 giây để kiểm xem canvas còn trong trang không; canvas đang hiện thì không có nhịp này.
 - Sau một lần panic, `stopMap` trả `false` và module không chạy lại được: phải tải lại trang.
 - Bộ nhớ wasm được lần mở sau dùng lại nhưng không bao giờ thu nhỏ. Đạt nghĩa là nó đi ngang sau vài vòng.
 
