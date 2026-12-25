@@ -117,28 +117,28 @@ fn backdrop_bytes_fixed() {
         ]
     };
     let (hd, qhd) = (quarters(1920, 1080), quarters(2560, 1440));
-    assert_eq!(total(&hd, 24.0, 0), 10_094_080);
-    assert_eq!(total(&hd, 24.0, 1), 8_744_320);
-    assert_eq!(total(&qhd, 24.0, 0), 17_585_152);
-    assert_eq!(total(&qhd, 24.0, 1), 15_455_488);
-    assert_eq!(total(&hd, 4.0, 0), 27_955_200);
+    assert_eq!(total(&hd, 24.0, 0), 11_893_760);
+    assert_eq!(total(&hd, 24.0, 1), 9_194_240);
+    assert_eq!(total(&qhd, 24.0, 0), 20_424_704);
+    assert_eq!(total(&qhd, 24.0, 1), 16_165_376);
+    assert_eq!(total(&hd, 4.0, 0), 47_616_000);
     assert_eq!(total(&hd, 0.0, 0), 8_294_400);
-    assert_eq!(total(&[px(100, 100, 500, 400)], 20.0, 0), 622_496);
-    assert_eq!(total(&[px(150, 150, 750, 600)], 30.0, 0), 1_393_920);
-    assert_eq!(total(&[px(200, 200, 1000, 800)], 40.0, 0), 2_057_088);
-    assert_eq!(total(&[px(0, 0, 1920, 1080)], 20.0, 0), 9_637_632);
-    assert_eq!(total(&[px(0, 0, 2560, 1440)], 20.0, 0), 16_991_232);
+    assert_eq!(total(&[px(100, 100, 500, 400)], 20.0, 0), 764_992);
+    assert_eq!(total(&[px(150, 150, 750, 600)], 30.0, 0), 1_707_840);
+    assert_eq!(total(&[px(200, 200, 1000, 800)], 40.0, 0), 2_194_176);
+    assert_eq!(total(&[px(0, 0, 1920, 1080)], 20.0, 0), 10_980_864);
+    assert_eq!(total(&[px(0, 0, 2560, 1440)], 20.0, 0), 19_236_864);
 
     let at = |sigma: f32, k: u32| {
         let l = backdrop_level(px(0, 0, 256, 256), sigma, k, FORMAT);
         (l.divisor, l.side, l.bytes, l.passes, l.degraded)
     };
-    assert_eq!(at(24.0, 0), (Some(4), 120, 377_344, 3, 0));
+    assert_eq!(at(24.0, 0), (Some(4), 120, 492_544, 3, 0));
     for k in 1..4 {
-        assert_eq!(at(24.0, k), (Some(8), 60, 290_944, 3, 1));
+        assert_eq!(at(24.0, k), (Some(8), 60, 319_744, 3, 1));
     }
     // `d = 1`: hai pass, target cỡ `A` (`r = 27`, `A` 320 × 320).
-    assert_eq!(at(4.0, 0), (Some(1), 320, 262_144 + 819_200, 2, 0));
+    assert_eq!(at(4.0, 0), (Some(1), 320, 262_144 + 1_638_400, 2, 0));
     for k in 0..4 {
         assert_eq!(at(0.0, k), (None, 0, 262_144, 0, 0));
     }
@@ -388,10 +388,10 @@ fn backdrop_ladder_fixed_budget_table() {
     let input = slab(px(0, 0, 256, 256), 24.0);
     let run = |available: u64| plan_of(plan_backdrop_layer(&input, LIMITS, |d| d.gpu <= available));
     for (available, divisor, gpu, passes, degraded, skipped) in [
-        (377_344, Some(4), 377_344, 3, 0, 0),
-        (377_343, Some(8), 290_944, 3, 1, 0),
-        (290_944, Some(8), 290_944, 3, 1, 0),
-        (290_943, None, 0, 0, 0, 1),
+        (492_544, Some(4), 492_544, 3, 0, 0),
+        (492_543, Some(8), 319_744, 3, 1, 0),
+        (319_744, Some(8), 319_744, 3, 1, 0),
+        (319_743, None, 0, 0, 0, 1),
         (0, None, 0, 0, 0, 1),
     ] {
         let plan = run(available);
@@ -494,7 +494,7 @@ fn backdrop_ladder_levels_split() {
         )
     };
     for (k, d) in [1, 2, 4, 8].into_iter().enumerate() {
-        let blurred = [901_632, 684_160, 585_856, 561_280][k];
+        let blurred = [1_016_832, 712_960, 614_656, 590_080][k];
         let lowered = u32::from(k > 0);
         assert_eq!(
             run(24.0, true, blurred),
@@ -516,11 +516,11 @@ fn backdrop_ladder_levels_split() {
     }
     // Hàng cuối của `table:hk_ladder`.
     assert_eq!(
-        run(24.0, true, 700_000),
-        (Some(Some(8)), vec![2], 684_160, 2, 0)
+        run(24.0, true, 800_000),
+        (Some(Some(8)), vec![2], 712_960, 2, 0)
     );
     // Backdrop lùi trước, nội dung còn đủ hai bước ở nấc đầy đủ.
-    assert_eq!(run(24.0, true, 561_279), (None, vec![1], 524_288, 0, 1));
+    assert_eq!(run(24.0, true, 590_079), (None, vec![1], 524_288, 0, 1));
 }
 
 // ---------------------------------------------------------------- so với mô hình
