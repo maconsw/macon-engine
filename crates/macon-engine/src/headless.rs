@@ -3117,7 +3117,7 @@ mod tests {
         ] {
             script.push(Duration::ZERO, event).unwrap();
         }
-        assert_eq!(script.len(), 4);
+        assert_eq!(script.len(), 7);
     }
 
     /// T51 của `changes/WP-T3.md`.

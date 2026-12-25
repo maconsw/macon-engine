@@ -1,4 +1,5 @@
-//! Kiểm tay clipboard (văn bản, danh sách tệp), kéo thả tệp và mã ứng dụng trên cửa sổ thật (ADR 0016 QĐ-8, issue #467). Cần màn hình; CI chỉ biên dịch.
+//! Kiểm tay clipboard (văn bản, danh sách tệp), kéo thả tệp và mã ứng dụng trên cửa sổ thật (ADR 0016 QĐ-8, issue #467).
+//! Cần màn hình; CI chỉ biên dịch.
 //!
 //! Phím (khi cửa sổ có focus):
 //! - `C`: chép chuỗi Việt tổ hợp (NFD) vào clipboard; dán sang Notepad để xem.
@@ -25,7 +26,8 @@
 //!
 //! Quyền riêng tư: clipboard có thể chứa bất cứ thứ gì người dùng vừa chép. Probe chỉ hiện nội dung trong
 //! cửa sổ khi nó đúng là chuỗi mẫu của probe (NFD hoặc `GHI-TU-HEN-GIO`); nội dung khác chỉ hiện độ dài
-//! ("nội dung khác"). Console chỉ in độ dài, thời gian và kết quả so khớp, trừ đường dẫn tệp của `F` và của lần kéo thả. Hex 64 byte đầu chỉ được in khi
+//! ("nội dung khác"). Console chỉ in độ dài, thời gian và kết quả so khớp, trừ đường dẫn tệp
+//! của `F` và của lần kéo thả. Hex 64 byte đầu chỉ được in khi
 //! người chạy bật rõ ràng bằng đối số `--hex` hoặc biến môi trường `MACON_PROBE_HEX=1`: chế độ đó IN NỘI
 //! DUNG CLIPBOARD ra terminal, đừng dùng khi clipboard có dữ liệu riêng tư và đừng dán dòng đó vào tài liệu.
 //!
