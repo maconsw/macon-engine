@@ -1,5 +1,5 @@
-//! Mất GPU với cửa sổ thật (issue #311): vòng lặp `Runner` thật, `Renderer::new` thật, bề mặt thật. Chỉ việc mất device là giả
-//! lập (`device.destroy()`), nên driver bên dưới vẫn khoẻ.
+//! Mất GPU và đóng ứng dụng với cửa sổ thật (issue #311): vòng lặp `Runner` thật, `Renderer::new` thật, bề mặt thật. Chỉ việc
+//! mất device (`device.destroy()`) và driver treo lúc thả (`STUCK_DRIVER`) là giả lập, nên driver bên dưới vẫn khoẻ.
 //!
 //! winit chỉ cho một vòng lặp sự kiện mỗi tiến trình, và biến môi trường chọn màn hình chỉ đặt được cho tiến trình khác, nên
 //! kịch bản chạy trong tiến trình con. Nơi chạy: Windows mở cửa sổ trên phiên đang đăng nhập (D3D12); Linux tự bật `Xvfb` nếu
@@ -7,8 +7,11 @@
 #![cfg(test)]
 
 use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::Command;
-use std::sync::Weak;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use winit::application::ApplicationHandler;
@@ -16,14 +19,15 @@ use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-use super::{App, Context, PlatformEvent, Runner, WindowConfig};
+use super::{App, Context, PlatformEvent, Runner, TEST_CLOSE_LIMIT, WindowConfig};
 use crate::display_list::{DisplayList, ImagePrimitive};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::gpu::frame_fault::Stage;
-use crate::gpu::{lock_gpu, test_gpu};
+use crate::gpu::{STUCK_DRIVER, lock_gpu, panic_text, test_gpu};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
+use crate::offscreen::{OffscreenConfig, OffscreenRenderer};
 use crate::profile::FrameAttemptOutcome;
 use crate::resource::GpuHealth;
 use crate::runtime::frame::FrameOutcome;
@@ -45,6 +49,10 @@ const TICKS_WHILE_STUCK: u32 = 5;
 /// Dòng tiến trình con in khi máy không mở được cửa sổ, và khi không có adapter.
 const NO_WINDOW: &str = "NO-WINDOW:";
 const NO_ADAPTER: &str = "NO-ADAPTER:";
+const CLOSED: &str = "CLOSED";
+
+/// Panic của ứng dụng ở [`Ending::Panic`].
+const APP_PANIC: &str = "injected by a test";
 
 /// Ứng dụng vẽ đúng một ảnh, và nạp lại ảnh đó khi nhận `GpuRestored`.
 #[derive(Default)]
@@ -55,6 +63,18 @@ struct Photo {
     drawn: Option<u64>,
     /// Sự kiện GPU và texture đã nhận, theo thứ tự.
     seen: Vec<String>,
+    /// Panic ở `RedrawRequested` kế tiếp.
+    panics: bool,
+    /// Device của cửa sổ, và nó còn sống không lúc ứng dụng bị huỷ.
+    device: Option<Weak<GpuHealth>>,
+    alive_at_drop: Rc<Cell<Option<bool>>>,
+}
+
+impl Drop for Photo {
+    fn drop(&mut self) {
+        let alive = self.device.as_ref().map(|d| d.strong_count() > 0);
+        self.alive_at_drop.set(alive);
+    }
 }
 
 impl Photo {
@@ -71,6 +91,7 @@ impl App for Photo {
         match event {
             PlatformEvent::Resized { .. } if self.texture.is_none() => self.load(ctx),
             PlatformEvent::RedrawRequested => {
+                assert!(!self.panics, "{APP_PANIC}");
                 ctx.clear(Color::BLACK);
                 if let Some(texture) = self.texture {
                     let area = Rect::new(Point::new(8.0, 8.0), Size::new(64.0, 64.0));
@@ -115,12 +136,28 @@ enum Step {
     Restoring { loss: u32 },
 }
 
+/// Việc xảy ra sau khung đầu tiên có ảnh.
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    /// Mất GPU hai lần rồi thoát.
+    TwoLosses,
+    /// Ứng dụng thoát.
+    Exit,
+    /// Ứng dụng panic.
+    Panic,
+}
+
+/// Cửa sổ và device lúc bắt đầu đóng, để xem chúng sau khi `Runner` đã bị huỷ.
+type AtClose = Rc<RefCell<Option<(Arc<Window>, Weak<GpuHealth>)>>>;
+
 /// Chạy `Runner` như `platform::run`, và lái kịch bản sau mỗi lượt của nó.
 struct Drill {
     runner: Runner<Photo>,
     step: Step,
     /// Cửa sổ và tình trạng device của bộ vẽ đã mất.
     lost: Option<(WindowId, Weak<GpuHealth>)>,
+    ending: Ending,
+    at_close: AtClose,
 }
 
 impl Drill {
@@ -151,11 +188,27 @@ impl Drill {
         assert_eq!(self.runner.app.seen, ["DeviceLost", "GpuRestored", "Ready"]);
     }
 
+    fn start_closing(&mut self, event_loop: &ActiveEventLoop) {
+        let device = self.runner.renderer_mut().expect("renderer").watch();
+        let window = Arc::clone(&self.runner.state.as_ref().expect("window").window);
+        self.runner.app.device = Some(Weak::clone(&device));
+        *self.at_close.borrow_mut() = Some((window, device));
+        if self.ending == Ending::Panic {
+            self.runner.app.panics = true;
+            self.runner.request_frame();
+        } else {
+            event_loop.exit();
+        }
+    }
+
     fn advance(&mut self, event_loop: &ActiveEventLoop) {
         match &mut self.step {
             Step::Open => {
                 if !self.photo_is_shown() {
                     return self.runner.request_frame();
+                }
+                if self.ending != Ending::TwoLosses {
+                    return self.start_closing(event_loop);
                 }
                 // Luồng thả cần khoá này: thả trên luồng giao diện thì tiến trình đứng ngay ở đây, và hết hạn.
                 let _gate = Box::new(lock_gpu());
@@ -216,7 +269,7 @@ impl ApplicationHandler<()> for Drill {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.runner.about_to_wait(event_loop);
-        if self.runner.state.is_some() && !event_loop.exiting() {
+        if self.runner.state.is_some() && !event_loop.exiting() && !self.runner.app.panics {
             self.advance(event_loop);
             event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + TICK));
         }
@@ -231,15 +284,17 @@ fn event_loop() -> Result<EventLoop<()>, String> {
     use winit::platform::x11::EventLoopBuilderExtX11;
 
     // winit panic, không trả lỗi, khi thiếu `libxkbcommon-x11`.
-    std::panic::catch_unwind(|| EventLoop::builder().with_any_thread(true).build())
-        .map_err(|panic| crate::gpu::panic_text(&*panic))?
+    catch_unwind(|| EventLoop::builder().with_any_thread(true).build())
+        .map_err(|panic| panic_text(&*panic))?
         .map_err(|e| e.to_string())
 }
 
-/// Nửa con của `a_lost_gpu_is_replaced_on_the_same_window`.
-#[test]
-#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
-fn child_loses_the_gpu_twice() {
+fn config() -> WindowConfig {
+    WindowConfig::new("macon-engine window_loss_tests", Size::new(160.0, 120.0))
+}
+
+/// Mở kịch bản trong tiến trình con, kèm hạn chạy của nó. `None`: máy không mở được cửa sổ.
+fn open(ending: Ending) -> Option<(EventLoop<()>, Drill)> {
     std::thread::spawn(|| {
         std::thread::sleep(CHILD_LIMIT);
         eprintln!("HANG: kịch bản cửa sổ quá {CHILD_LIMIT:?}, abort");
@@ -247,17 +302,31 @@ fn child_loses_the_gpu_twice() {
     });
     let event_loop = match event_loop() {
         Ok(event_loop) => event_loop,
-        Err(why) => return println!("{NO_WINDOW} {why}"),
+        Err(why) => {
+            println!("{NO_WINDOW} {why}");
+            return None;
+        }
     };
-    let config = WindowConfig::new("macon-engine window_loss_tests", Size::new(160.0, 120.0));
     // Không giành focus của người đang dùng máy.
     let attributes = Window::default_attributes().with_active(false);
     let text = TextSystem::new().expect("text system");
-    let runner = Runner::new(&event_loop, attributes, config, Photo::default(), text);
-    let mut drill = Drill {
+    let runner = Runner::new(&event_loop, attributes, config(), Photo::default(), text);
+    let drill = Drill {
         runner: runner.expect("runner"),
         step: Step::Open,
         lost: None,
+        ending,
+        at_close: AtClose::default(),
+    };
+    Some((event_loop, drill))
+}
+
+/// Nửa con của `a_lost_gpu_is_replaced_on_the_same_window`.
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
+fn child_loses_the_gpu_twice() {
+    let Some((event_loop, mut drill)) = open(Ending::TwoLosses) else {
+        return;
     };
     event_loop.run_app(&mut drill).expect("event loop");
     match drill.runner.error.take() {
@@ -265,6 +334,72 @@ fn child_loses_the_gpu_twice() {
         Some(Error::NoAdapter(why)) => println!("{NO_ADAPTER} {why}"),
         Some(e) => panic!("{e}"),
     }
+}
+
+/// Đóng ứng dụng như `run_on`: `Runner` bị huỷ sau khi vòng lặp dừng, hoặc lúc panic của ứng dụng đi qua. `stuck`: driver
+/// treo trong lúc thả.
+fn close(ending: Ending, stuck: bool) {
+    let Some((event_loop, mut drill)) = open(ending) else {
+        return;
+    };
+    let at_close = Rc::clone(&drill.at_close);
+    let alive_at_drop = Rc::clone(&drill.runner.app.alive_at_drop);
+    let driver = stuck.then(|| STUCK_DRIVER.lock().expect("driver"));
+    // Kẹt: ngắn, vì chắc chắn chờ hết. Bình thường: dài hơn hạn của tiến trình con, nên chờ hết là đỏ.
+    TEST_CLOSE_LIMIT.set(Some(if stuck { 20 * TICK } else { 2 * CHILD_LIMIT }));
+    let ended = catch_unwind(AssertUnwindSafe(move || {
+        event_loop.run_app(&mut drill).expect("event loop");
+        drill.runner.error.take()
+    }));
+    match ended {
+        Ok(Some(Error::NoAdapter(why))) => return println!("{NO_ADAPTER} {why}"),
+        Ok(Some(e)) => panic!("{e}"),
+        Ok(None) => assert!(ending == Ending::Exit, "panic của ứng dụng bị nuốt"),
+        Err(panic) => {
+            assert!(ending == Ending::Panic);
+            assert_eq!(panic_text(&*panic), APP_PANIC);
+        }
+    }
+    let (window, device) = at_close.take().expect("khung đầu tiên");
+    let alive = Some(true);
+    assert_eq!(alive_at_drop.get(), alive, "bộ vẽ bị thả trước ứng dụng");
+    if let Some(driver) = driver {
+        assert!(device.strong_count() > 0, "thả trên luồng giao diện");
+        assert_ne!(window.is_visible(), Some(true), "cửa sổ còn hiện");
+        // Khoá GPU còn bị luồng thả giữ: không được chờ nó.
+        let next = OffscreenRenderer::new(OffscreenConfig::new()).err();
+        assert!(matches!(next, Some(Error::Device(_))), "{next:?}");
+        let again = super::run(config(), Photo::default());
+        assert!(matches!(again, Err(Error::EventLoop(_))), "{again:?}");
+        // Driver sống lại: luồng thả xong việc, và khoá GPU dùng lại được.
+        drop(driver);
+        while OffscreenRenderer::new(OffscreenConfig::new()).is_err() {
+            std::thread::sleep(TICK);
+        }
+    }
+    assert_eq!(device.strong_count(), 0, "device còn sống");
+    println!("{CLOSED}");
+}
+
+/// Nửa con của `closing_releases_the_gpu_before_run_returns`.
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
+fn child_closes() {
+    close(Ending::Exit, false);
+}
+
+/// Nửa con của `closing_does_not_wait_for_a_stuck_driver`.
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
+fn child_closes_with_a_stuck_driver() {
+    close(Ending::Exit, true);
+}
+
+/// Nửa con của `a_panicking_app_does_not_wait_for_a_stuck_driver`.
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
+fn child_panics_with_a_stuck_driver() {
+    close(Ending::Panic, true);
 }
 
 /// Màn hình ảo, tắt khi bị thả.
@@ -307,17 +442,16 @@ impl Drop for Xvfb {
     }
 }
 
-/// Mất GPU hai lần, lúc rảnh rồi giữa khung. Mỗi lần: bộ vẽ cũ được thả ngoài luồng giao diện, bộ vẽ mới tạo trên cùng cửa sổ,
-/// ứng dụng nạp lại ảnh khi nhận `GpuRestored`, và một khung có ảnh đó được present.
-#[test]
-fn a_lost_gpu_is_replaced_on_the_same_window() {
+/// Chạy test `name` trong tiến trình con có màn hình. Trả phần sau `mark` trong đầu ra của nó; `None`: máy không chạy được kịch
+/// bản (đã in lý do).
+fn run_child(name: &str, mark: &str) -> Option<String> {
     // Tiến trình con dùng GPU: giữ khoá để không test GPU nào của tiến trình này chạy cùng lúc.
     let _gpu = test_gpu();
     let mut child = Command::new(std::env::current_exe().expect("current_exe"));
     child
         .args([
             "--exact",
-            "platform::window_loss_tests::child_loses_the_gpu_twice",
+            &format!("platform::window_loss_tests::{name}"),
             "--ignored",
             "--nocapture",
         ])
@@ -344,15 +478,43 @@ fn a_lost_gpu_is_replaced_on_the_same_window() {
         if cfg!(windows) {
             panic!("{why}");
         }
-        println!("SKIPPED-CAPABILITY: không mở được cửa sổ, phục hồi GPU chưa được kiểm ({why})");
+        println!("SKIPPED-CAPABILITY: không mở được cửa sổ, `{name}` chưa được kiểm ({why})");
+        None
     } else if let Some(why) = after(NO_ADAPTER) {
         assert!(
             std::env::var_os("MACON_REQUIRE_GPU").is_none(),
             "MACON_REQUIRE_GPU set but no adapter for the window: {why}"
         );
         println!("SKIPPED: no adapter for the window ({why})");
+        None
     } else {
-        let card = after("RESTORED TWICE on").unwrap_or_else(|| panic!("{text}\n{errors}"));
+        Some(after(mark).unwrap_or_else(|| panic!("{text}\n{errors}")))
+    }
+}
+
+/// Mất GPU hai lần, lúc rảnh rồi giữa khung. Mỗi lần: bộ vẽ cũ được thả ngoài luồng giao diện, bộ vẽ mới tạo trên cùng cửa sổ,
+/// ứng dụng nạp lại ảnh khi nhận `GpuRestored`, và một khung có ảnh đó được present.
+#[test]
+fn a_lost_gpu_is_replaced_on_the_same_window() {
+    if let Some(card) = run_child("child_loses_the_gpu_twice", "RESTORED TWICE on") {
         println!("MEASURED: cửa sổ thật, phục hồi GPU hai lần trên {card}");
     }
+}
+
+/// Đóng bình thường: ứng dụng bị huỷ trước, rồi GPU được thả hết trước khi `run` trả về.
+#[test]
+fn closing_releases_the_gpu_before_run_returns() {
+    run_child("child_closes", CLOSED);
+}
+
+/// Driver treo lúc thả: `run` vẫn trả về, cửa sổ đã ẩn, và lần dùng GPU kế tiếp trong tiến trình báo lỗi thay vì treo.
+#[test]
+fn closing_does_not_wait_for_a_stuck_driver() {
+    run_child("child_closes_with_a_stuck_driver", CLOSED);
+}
+
+/// Như trên khi ứng dụng panic: panic đó tới người gọi `run` nguyên vẹn.
+#[test]
+fn a_panicking_app_does_not_wait_for_a_stuck_driver() {
+    run_child("child_panics_with_a_stuck_driver", CLOSED);
 }

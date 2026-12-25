@@ -7,10 +7,11 @@
 use std::any::Any;
 use std::mem::forget;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use super::context::Gpu;
-use super::lock::lock_gpu;
+use super::lock::{GpuLock, lock_gpu};
 use super::unpremultiply::PostMultipliedOutput;
 
 /// Kết quả thả một device. `Err`: device cũ còn sống (bị để rò), không được tạo device nào nữa; kèm lý do.
@@ -27,6 +28,10 @@ thread_local! {
     /// Móc test: câu hỏi kế tiếp của [`safe_to_drop`] trên luồng này trả `Err`, như GPU không xong việc.
     pub(crate) static REFUSE_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Móc test: giữ khoá này thì [`Retired::release`] đứng lại sau khi đã lấy khoá GPU, như driver treo.
+#[cfg(test)]
+pub(crate) static STUCK_DRIVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Thả `device` có an toàn không. Người gọi giữ khoá GPU.
 ///
@@ -73,6 +78,51 @@ pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> String {
         .to_owned()
 }
 
+/// Bộ vẽ cửa sổ trên `adapter` thả được ở luồng khác không, xem [`Retired::may_leave_thread`].
+pub(super) fn may_leave_thread(adapter: &wgpu::Adapter) -> bool {
+    cfg!(not(any(target_os = "android", target_arch = "wasm32")))
+        && matches!(
+            adapter.get_info().backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        )
+}
+
+/// Tình trạng lần thả bộ vẽ cửa sổ đang giữ khoá GPU (mỗi tiến trình chỉ có một cửa sổ).
+static RELEASE: AtomicU8 = AtomicU8::new(IDLE);
+const IDLE: u8 = 0;
+const RUNNING: u8 = 1;
+/// Đang chạy, và vòng lặp cửa sổ đã thôi chờ nó.
+const ABANDONED: u8 = 2;
+
+/// Còn sống là lần thả còn chạy; nằm trong khoá GPU.
+struct Running;
+
+impl Running {
+    fn start(_gpu: &GpuLock) -> Self {
+        RELEASE.store(RUNNING, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RELEASE.store(IDLE, Ordering::Release);
+    }
+}
+
+/// Vòng lặp cửa sổ kết thúc: lần thả nào còn chạy thì không ai chờ nữa. Từ đây tới lúc nó xong, [`lock_gpu_unless_stuck`]
+/// không cho khoá. Trả có lần thả nào như vậy không.
+pub(crate) fn abandon_release() -> bool {
+    RELEASE
+        .compare_exchange(RUNNING, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Như [`lock_gpu`]; `None` nếu một lần thả đã bị bỏ mặc còn giữ khoá: chờ nó có thể là chờ mãi.
+pub(crate) fn lock_gpu_unless_stuck() -> Option<GpuLock> {
+    (RELEASE.load(Ordering::Acquire) != ABANDONED).then(lock_gpu)
+}
+
 /// Phần giữ device của một bộ vẽ cửa sổ đã bỏ, chờ được thả.
 pub(crate) struct Retired {
     pub(super) surface: Option<wgpu::Surface<'static>>,
@@ -86,14 +136,15 @@ impl Retired {
     /// chính, còn Android phải thả xong bề mặt trước khi trả cửa sổ gốc.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn may_leave_thread(&self) -> bool {
-        let backend = self.adapter.get_info().backend;
-        cfg!(not(target_os = "android"))
-            && matches!(backend, wgpu::Backend::Vulkan | wgpu::Backend::Dx12)
+        may_leave_thread(&self.adapter)
     }
 
     /// Thả, giữ khoá GPU suốt lúc huỷ device. Có thể chờ lâu trong driver, và có thể panic.
     pub(crate) fn release(self) -> Released {
-        let _gpu = lock_gpu();
+        let gpu_lock = lock_gpu();
+        let _running = Running::start(&gpu_lock);
+        #[cfg(test)]
+        drop(STUCK_DRIVER.lock());
         let Self {
             surface,
             post,
