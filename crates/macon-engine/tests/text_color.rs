@@ -225,17 +225,18 @@ fn text_systems_sharing_a_renderer_never_draw_each_others_glyphs() {
         &[
             ("Latin", LATIN, "A"),
             ("COLR v0", COLR_V0, BOX),
+            ("COLR v1", COLR_V1, BOX),
             ("sbix", SBIX, BOX),
         ],
-        3,
+        4,
     );
 }
 
-/// Glyph bị từ chối (COLR v1) của một hệ không làm mất glyph vẽ được của hệ khác, và ngược lại.
+/// Glyph bị từ chối (SVG) của một hệ không làm mất glyph vẽ được của hệ khác, và ngược lại.
 #[test]
 fn a_glyph_refused_in_one_text_system_is_still_drawn_in_another() {
     let _watchdog = common::watchdog!();
-    check_systems_sharing_a_renderer(&[("COLR v1", COLR_V1, BOX), ("Latin", LATIN, "A")], 1);
+    check_systems_sharing_a_renderer(&[("SVG", SVG, BOX), ("Latin", LATIN, "A")], 1);
 }
 
 /// Chữ thường (Latin) và emoji dự phòng cùng một primitive: chữ vẫn theo màu chữ, emoji theo màu của nó.

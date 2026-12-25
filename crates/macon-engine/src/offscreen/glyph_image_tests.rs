@@ -32,7 +32,8 @@ fn draw(r: &mut OffscreenRenderer, system: &mut TextSystem, count: u16) -> (u64,
     draw_text(r, system, EMOJI, count)
 }
 
-/// Vẽ `text` ở `count` cỡ từ 200 px, mỗi cỡ là một khoá glyph; trả như [`draw`].
+/// Vẽ `text` ở `count` cỡ từ 200 px, mỗi cỡ là một khoá glyph (bước nhỏ để vài nghìn cỡ vẫn dưới mức kẹp 256); trả như
+/// [`draw`].
 fn draw_text(
     r: &mut OffscreenRenderer,
     system: &mut TextSystem,
@@ -45,7 +46,7 @@ fn draw_text(
             Point::new(4.0, 4.0),
             text,
             Color::BLACK,
-            TextStyle::new(200.0 + f32::from(i) / 4.0),
+            TextStyle::new(200.0 + f32::from(i) / 64.0),
         ));
     }
     let before = (system.colr_rendered, system.rasterized);
