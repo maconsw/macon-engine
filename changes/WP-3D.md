@@ -507,8 +507,43 @@ cây trên hai lần dựng. A là nhánh này (`42d72a24`), B là `main`. Phầ
 | `s0` | 483.319 → 482.845 | 80.481 → 84.476 | 0 |
 | `direct` | 660.677 → 673.399 (+1,9%) | 120.709 → 126.609 | 48.208 → 59.950 |
 
-- Phần tăng có ở mọi lượt. Lý do hợp lý nhất, đọc từ mã: mỗi hình và mỗi glyph xin chỗ qua `Admit::admit`, và tổng byte đang giữ nay cộng thêm kho lưới. Ở `s0` phần giảm
-  ở hàm khác bù lại; `direct` có nhiều chữ nên không bù đủ.
+- Phần tăng có ở mọi lượt. Nguồn và bản sửa: mục 20. (Bản trước của dòng này đoán mỗi glyph cũng cộng byte kho lưới; đếm từng dòng cho thấy sai.)
 - Mục 18 (so với `41bf1855`) thấy giảm ở cả hai cảnh; kết luận đó không còn đúng với `direct` trên `main` này. Thời gian khung 2D chưa đo.
 
 **Chưa kiểm:** cửa sổ thật, GPU thật, phép đo mục 14.
+
+## 20. Khung 2D không tốn thêm vì 3D, 2026-12-25
+
+Đếm từng lệnh theo dòng mã (`ptrace` và `addr2line -i`, bản phát hành trên home1, không đo thời gian) cho thấy hai nguồn riêng:
+
+- **`add_rect_shape`, 10 lệnh mỗi hình, 8 trong số đó là của kho lưới:** mỗi hình xin chỗ một lần, và `MeshStore::bytes` so một cờ rồi có thể khoá sổ. Bỏ hẳn phép
+  cộng thì `s0` từ +3.995 còn +795. Sửa: kho giữ sẵn tổng byte trong một trường, chép lại từ sổ ở cuối mọi hàm đổi sổ, nên đúng cả khi kho đổi giữa
+  khung. Bản debug so trường đó với sổ ở mỗi lần đọc.
+- **`queue_text`, 117 lệnh mỗi glyph, không phải của kho lưới:** glyph so với chỗ tính một lần mỗi đoạn chữ. Phần tăng y nguyên khi bỏ phép cộng.
+  `write_floats` thêm 16 số vào `Vec` từng số một; trình biên dịch trải vòng đó trên `main` nhưng không trải trên nhánh này. Sửa: glyph dùng `write_quad`
+  (một lần thêm), như hình chữ nhật.
+
+Một khung, nhỏ nhất của ba lượt; `main` là `6b87536e`. "Tệp chạy" chỉ đếm mã trong tệp chạy, chênh tối đa vài chục lệnh giữa các lượt:
+
+| Cảnh | Phạm vi | `main` | Nhánh sau sửa | Đổi |
+|---|---|---|---|---|
+| `s0` | `encode` | 474.936 | 472.959 | −0,42% |
+| `s0` | `draw_frame` | 483.499 | 481.594 | −0,39% |
+| `s0` | `render`, tệp chạy | 365.932 | 364.017 | −0,52% |
+| `direct` | `encode` | 644.320 | 624.348 | −3,10% |
+| `direct` | `draw_frame` | 662.072 | 642.173 | −3,01% |
+| `direct` | `render`, tệp chạy | 745.431 | 726.643 | −2,52% |
+
+Từng bước, mã của engine trong `draw_frame` (tất định, chênh tối đa 4 lệnh):
+
+| Cây | `s0` | `direct` | `add_rect_shape` (`direct`) | `queue_text` (`direct`) |
+|---|---|---|---|---|
+| `main` | 282.672 | 481.157 | 120.709 | 48.208 |
+| Nhánh trước sửa | 282.029 | 491.519 | 126.609 | 59.950 |
+| Thêm trường byte của kho lưới | 279.649 | 487.759 | 124.209 | 59.950 |
+| Thêm `write_quad` cho glyph | 280.501 | 462.406 | 124.168 | 33.420 |
+
+- Phần giảm của `queue_text` không đến từ 3D: `main` cũng được nếu nhận riêng thay đổi đó. Không tính `queue_text`, `direct` vẫn thấp hơn `main` 3.963 lệnh.
+- `add_rect_shape` còn cao hơn `main` khoảng 6 lệnh mỗi hình; phần giảm ở `loose_eq` và `add_list` bù đủ. Hai phần này là do cách biên dịch, có thể đổi khi mã
+  quanh đó đổi.
+- Thời gian khung chưa đo.
