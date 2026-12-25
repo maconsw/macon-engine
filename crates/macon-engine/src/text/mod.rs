@@ -31,7 +31,7 @@ use font::{
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
-pub(crate) use raster::{PlacedGlyph, Raster};
+pub(crate) use raster::{GlyphBitmap, PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextAlign, TextStyle};
 
@@ -65,6 +65,9 @@ pub struct TextSystem {
     /// Số lần gọi `rasterize` (chỉ test: kiểm glyph không bị rasterize lại).
     #[cfg(test)]
     pub(crate) rasterized: u64,
+    /// Số lần gọi `colr::render` (chỉ test).
+    #[cfg(test)]
+    pub(crate) colr_rendered: u64,
 }
 
 #[cfg(test)]
@@ -95,6 +98,8 @@ impl TextSystem {
             generation: 0,
             #[cfg(test)]
             rasterized: 0,
+            #[cfg(test)]
+            colr_rendered: 0,
         }
     }
 

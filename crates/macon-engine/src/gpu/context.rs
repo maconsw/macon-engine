@@ -626,8 +626,10 @@ impl Gpu {
             self.targets.detach();
             self.retained.detach();
             self.path.detach();
+            self.text.images.detach();
         } else {
             self.path.attach(ledger);
+            self.text.images.attach(ledger);
         }
         attached
     }
@@ -646,13 +648,13 @@ impl Gpu {
     /// Bỏ texture rảnh của pool cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R` nếu hạn
     /// mức của nó tụt dưới byte của nó (QĐ-9.1). `now`: nguồn thời gian của host (WP-RT1 3.2), pool đọc nó
     /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin. Cache lưới path theo mức áp lực
-    /// của sổ ([`Gpu::fit_path_memory`]).
+    /// của sổ ([`Gpu::fit_cpu_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
         self.targets.drain_progress();
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
-        self.fit_path_memory();
+        self.fit_cpu_memory();
     }
 
     /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
@@ -683,10 +685,11 @@ impl Gpu {
         self.targets.set_gpu_done_hook(hook);
     }
 
-    /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng
-    /// GPU, nên không cần khoá GPU; chỉ lần chuyển mức mới thu hồi.
-    pub(crate) fn fit_path_memory(&mut self) {
+    /// Cache chỉ ở CPU (lưới path `macon.path_mesh`, WP-PATH 3.4; ảnh glyph `macon.glyph_image`) áp mức áp lực của sổ và
+    /// báo byte cho sổ. Không đụng GPU, nên không cần khoá GPU; chỉ lần chuyển mức mới thu hồi.
+    pub(crate) fn fit_cpu_memory(&mut self) {
         self.path.fit_memory();
+        self.text.images.fit_memory();
     }
 
     /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture của pool hoặc `R` (phần giữ vượt hạn mức hiện tại).

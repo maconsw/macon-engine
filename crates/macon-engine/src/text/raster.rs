@@ -23,6 +23,8 @@ pub(crate) struct GlyphBitmap {
     pub(crate) left: i32,
     /// Lệch dọc từ đường cơ sở lên cạnh trên ảnh.
     pub(crate) top: i32,
+    /// Vẽ bằng CPU từ paint COLR v1: đắt hơn nhiều so với giải mã bitmap, nên đáng giữ lại khi atlas đầy.
+    pub(crate) painted: bool,
     pub(crate) data: Vec<u8>,
 }
 
@@ -69,6 +71,10 @@ impl TextSystem {
                     0.0
                 },
             };
+            #[cfg(test)]
+            {
+                self.colr_rendered += 1;
+            }
             return Some(match colr::render(data, index, key.glyph_id, &placement) {
                 Some(bitmap) if bitmap.data.is_empty() => Raster::Empty,
                 Some(bitmap) => Raster::Color(bitmap),
@@ -109,6 +115,7 @@ impl TextSystem {
             height: placement.height,
             left: placement.left,
             top: placement.top,
+            painted: false,
             data,
         };
         let pixels = u64::from(placement.width) * u64::from(placement.height);

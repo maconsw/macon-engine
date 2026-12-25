@@ -736,6 +736,7 @@ fn draw(ops: &[Op], ink: Area) -> Option<GlyphBitmap> {
         height: ink.height() as u32,
         left: ink.x0,
         top: -ink.y0,
+        painted: true,
         data,
     })
 }

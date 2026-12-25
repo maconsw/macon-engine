@@ -6,13 +6,14 @@ use std::collections::HashMap;
 use cosmic_text::CacheKey;
 
 use super::admit::{Admit, Item, SceneHolder};
+use super::glyph_images::GlyphImages;
 use super::instance::{linear_rgba, write_floats};
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
 use crate::text::TextSystem;
-use crate::text::{PlacedGlyph, Raster};
+use crate::text::{GlyphBitmap, PlacedGlyph, Raster};
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
 const ATLAS_SIZE: u32 = 2048;
@@ -175,6 +176,10 @@ pub(crate) struct TextRenderer {
     refused: std::collections::HashSet<CacheKey>,
     /// `TextSystem::identity` của các khoá trong `refused` (cùng khoá ở bộ font khác có thể là glyph khác).
     refused_by: (u64, u64),
+    /// Ảnh glyph COLR v1 giữ lại trong lúc atlas không chứa hết một khung.
+    pub(super) images: GlyphImages,
+    /// Atlas vừa bị xoá vì khung trước không vừa: khung này có lẽ cũng vậy, nên giữ ảnh ngay từ đầu khung.
+    keep_images: bool,
 }
 
 impl TextRenderer {
@@ -230,6 +235,8 @@ impl TextRenderer {
             unsupported: std::collections::HashSet::new(),
             refused: std::collections::HashSet::new(),
             refused_by: (0, 0),
+            images: GlyphImages::new(),
+            keep_images: false,
         };
         text.ensure_pipelines(device, format, 1);
         text
@@ -314,7 +321,14 @@ impl TextRenderer {
         if reset {
             self.reset();
         }
+        self.keep_images = reset;
+        self.images.begin_frame();
         reset
+    }
+
+    /// Cuối một lần vẽ khung (chưa submit): atlas chứa đủ khung này thì thả các ảnh glyph giữ ở CPU.
+    pub(crate) fn end_frame(&mut self) {
+        self.images.end_frame(self.atlas_full);
     }
 
     /// Quên mọi glyph đã nạp; texture của atlas giữ nguyên.
@@ -510,7 +524,12 @@ impl TextRenderer {
         {
             return None;
         }
-        let (bitmap, color) = match system.rasterize(key) {
+        let fonts = system.identity();
+        let raster = match self.images.take(key, fonts) {
+            Some(bitmap) => Raster::Color(bitmap),
+            None => system.rasterize(key),
+        };
+        let (bitmap, color) = match raster {
             Raster::Mask(bitmap) => (bitmap, false),
             Raster::Color(bitmap) => (bitmap, true),
             Raster::Empty => {
@@ -530,6 +549,35 @@ impl TextRenderer {
                 return None;
             }
         };
+        let slot = self.place(
+            queue,
+            device,
+            key,
+            fonts,
+            &bitmap,
+            color,
+            admit,
+            queued_bytes,
+        );
+        if bitmap.painted && (self.keep_images || self.atlas_full) {
+            self.images.keep(key, fonts, bitmap);
+        }
+        slot
+    }
+
+    /// Xếp `bitmap` của `key` vào atlas và ghi texel; `None`: glyph bị bỏ, đã đếm.
+    #[allow(clippy::too_many_arguments)]
+    fn place<S: SceneHolder>(
+        &mut self,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        key: CacheKey,
+        fonts: (u64, u64),
+        bitmap: &GlyphBitmap,
+        color: bool,
+        admit: &mut Admit<'_, S>,
+        queued_bytes: u64,
+    ) -> Option<Slot> {
         if self.slots.len() >= MAX_CACHE_ENTRIES {
             // Cache đầy GIỮA khung (vd. 1e6 glyph khác nhau): bỏ glyph này, đếm, và đòi vẽ lại sau
             // khi xoá cache ở đầu khung kế tiếp.
@@ -538,7 +586,6 @@ impl TextRenderer {
             return None;
         }
         if color && !self.admit_color_atlas(device, admit, queued_bytes) {
-            let fonts = system.identity();
             if self.refused_by != fonts || self.refused.len() >= MAX_CACHE_ENTRIES {
                 self.refused.clear();
                 self.refused_by = fonts;

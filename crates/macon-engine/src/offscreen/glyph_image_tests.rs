@@ -1,0 +1,124 @@
+//! Atlas màu đầy ở mọi khung: ảnh glyph COLR v1 được giữ ở CPU, không vẽ lại mỗi khung (issue #396, ADR 0022).
+
+use super::*;
+use crate::display_list::TextPrimitive;
+use crate::geometry::Point;
+use crate::memory::{MemoryLedger, MemoryPressure};
+use crate::text::TextStyle;
+
+const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1Paint.ttf");
+const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
+const EMOJI: &str = "\u{E000}";
+/// Tên của cache trong sổ bộ nhớ.
+const NAME: &str = "macon.glyph_image";
+
+fn renderer() -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Vẽ `count` emoji khác nhau (cỡ từ 200 px, mỗi cỡ là một khoá glyph). Trả số lần gọi `colr::render`, số lần rasterize
+/// (mọi loại glyph) và số glyph bị bỏ của lượt này.
+fn draw(r: &mut OffscreenRenderer, system: &mut TextSystem, count: u16) -> (u64, u64, u64) {
+    let mut list = DisplayList::new();
+    for i in 0..count {
+        list.push_text(TextPrimitive::new(
+            Point::new(4.0, 4.0),
+            EMOJI,
+            Color::BLACK,
+            TextStyle::new(200.0 + f32::from(i) / 4.0),
+        ));
+    }
+    let before = (system.colr_rendered, system.rasterized);
+    let dropped = r.resource_stats().diagnostics.glyphs_dropped;
+    let result = r.render(
+        &list,
+        Size::new(256.0, 256.0),
+        1.0,
+        Color::rgb(1.0, 1.0, 1.0),
+        Some(system),
+    );
+    // Atlas còn đầy sau lần vẽ lại thì offscreen báo lỗi này; các bộ đếm vẫn đúng.
+    match &result {
+        Ok(_) => {}
+        Err(Error::Device(message)) if message.contains("glyph atlas too small") => {}
+        Err(e) => panic!("{e}"),
+    }
+    (
+        system.colr_rendered - before.0,
+        system.rasterized - before.1,
+        r.resource_stats().diagnostics.glyphs_dropped - dropped,
+    )
+}
+
+/// `(byte, số mục)` của cache trong sổ; chưa đăng ký thì `(0, 0)`.
+fn kept(ledger: &MemoryLedger) -> (u64, u64) {
+    ledger
+        .memory_stats()
+        .cache(NAME, 0)
+        .map_or((0, 0), |cache| (cache.held, cache.entries))
+}
+
+#[test]
+fn a_full_colour_atlas_does_not_render_colr_v1_glyphs_every_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut system = TextSystem::with_font_data(COLR_V1.to_vec()).unwrap();
+    for frame in 1..=5 {
+        let (rendered, _, dropped) = draw(&mut r, &mut system, 40);
+        assert!(dropped > 0, "cảnh phải làm atlas màu đầy");
+        assert!(
+            frame < 3 || rendered == 0,
+            "khung {frame}: vẽ {rendered} glyph"
+        );
+    }
+}
+
+#[test]
+fn kept_glyph_images_are_accounted_and_released() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut ledger = MemoryLedger::new();
+    r.attach_memory(&ledger).unwrap();
+    let mut system = TextSystem::with_font_data(COLR_V1.to_vec()).unwrap();
+    draw(&mut r, &mut system, 4);
+    assert_eq!(kept(&ledger), (0, 0), "atlas còn chỗ: không giữ ảnh nào");
+
+    draw(&mut r, &mut system, 40);
+    let (bytes, entries) = kept(&ledger);
+    assert_eq!(entries, 40);
+    // Khung 900 x 900 trên 1000 em, cỡ từ 200 px: mỗi ảnh ít nhất 180 x 180 pixel RGBA.
+    assert!((40 * 180 * 180 * 4..=16 << 20).contains(&bytes), "{bytes}");
+
+    draw(&mut r, &mut system, 4);
+    assert_eq!(kept(&ledger), (0, 0), "cảnh lại vừa atlas: thả hết");
+
+    draw(&mut r, &mut system, 40);
+    assert_eq!(kept(&ledger).1, 40);
+    ledger.set_memory_pressure(MemoryPressure::Hidden);
+    r.fit_memory(Instant::now);
+    assert_eq!(kept(&ledger), (0, 0), "ứng dụng bị ẩn: thả hết");
+}
+
+/// Emoji bitmap rẻ: đường của nó không đổi, và không tốn thêm bộ nhớ hay phép chép.
+#[test]
+fn bitmap_glyphs_are_not_kept() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let ledger = MemoryLedger::new();
+    r.attach_memory(&ledger).unwrap();
+    let mut system = TextSystem::with_font_data(SBIX.to_vec()).unwrap();
+    for _ in 0..2 {
+        let (rendered, rasterized, dropped) = draw(&mut r, &mut system, 40);
+        assert!(dropped > 0, "cảnh phải làm atlas màu đầy");
+        assert_eq!(rendered, 0);
+        assert!(rasterized >= 40, "vẫn rasterize như trước: {rasterized}");
+        assert_eq!(kept(&ledger), (0, 0));
+    }
+}
