@@ -1,8 +1,8 @@
-//! Glyph đã dàn và rasterize glyph (swash).
+//! Glyph đã dàn và rasterize glyph (swash; COLR v1 ở `colr.rs`).
 
-use cosmic_text::CacheKey;
+use cosmic_text::{CacheKey, CacheKeyFlags};
 
-use super::TextSystem;
+use super::{TextSystem, color, colr};
 use crate::geometry::Color;
 
 /// Một glyph đã dàn: vị trí bút (pixel vật lý, so với gốc hộp chữ).
@@ -23,16 +23,19 @@ pub(crate) struct GlyphBitmap {
     pub(crate) left: i32,
     /// Lệch dọc từ đường cơ sở lên cạnh trên ảnh.
     pub(crate) top: i32,
+    /// Vẽ bằng CPU từ paint COLR v1: đắt hơn nhiều so với giải mã bitmap, nên đáng giữ lại khi atlas đầy.
+    pub(crate) painted: bool,
     pub(crate) data: Vec<u8>,
 }
 
 /// Kết quả rasterize một glyph.
 pub(crate) enum Raster {
     Mask(GlyphBitmap),
-    /// Glyph màu dạng bitmap hoặc COLR v0 (CBDT, sbix, lớp màu): RGBA8 đã nhân alpha.
+    /// Glyph màu dạng bitmap (CBDT, sbix) hoặc COLR (v0, v1): RGBA8 đã nhân alpha.
     Color(GlyphBitmap),
     Empty,
-    /// Glyph màu mà backend không vẽ được (COLR v1, SVG, hoặc nội dung lạ): không vẽ, phải được đếm.
+    /// Glyph màu không vẽ được (SVG, COLR v1 hỏng hoặc vượt trần, nội dung lạ), hoặc glyph ghép lồng nhau quá giới hạn
+    /// (`nesting.rs`): không vẽ, phải được đếm.
     Unsupported,
 }
 
@@ -49,27 +52,57 @@ fn premultiply_needed(source: swash::scale::Source) -> bool {
 }
 
 impl TextSystem {
-    /// Glyph `key` thuộc định dạng màu mà swash không vẽ được (COLR v1, SVG)? Với những glyph này swash
-    /// trả hình đơn sắc của glyph nền (hoặc rỗng) mà KHÔNG báo lỗi, nên phải tự đọc bảng.
-    fn in_unsupported_color_format(&mut self, key: CacheKey) -> bool {
-        let Some(font) = self.fonts.get_font(key.font_id, key.font_weight) else {
-            return false;
-        };
+    /// Glyph `key` thuộc định dạng màu mà swash không vẽ được (COLR v1, SVG): vẽ COLR v1, báo
+    /// `Unsupported` cho SVG. `None` với glyph khác. Với hai định dạng này swash trả hình đơn sắc của glyph
+    /// nền (hoặc rỗng) mà KHÔNG báo lỗi, nên phải tự đọc bảng.
+    fn rasterize_beyond_swash(&mut self, key: CacheKey) -> Option<Raster> {
+        let index = self.fonts.db().face(key.font_id)?.index;
+        let font = self.fonts.get_font(key.font_id, key.font_weight)?;
         let (data, offset) = (font.data(), font.as_swash().offset as usize);
-        let table = |tag: &[u8; 4]| super::color::table(data, offset, tag);
-        table(b"COLR").is_some_and(|t| super::color::colr_v1_has_glyph(t, key.glyph_id))
-            || table(b"SVG ").is_some_and(|t| super::color::svg_has_glyph(t, key.glyph_id))
+        let table = |tag: &[u8; 4]| color::table(data, offset, tag);
+        if table(b"COLR").is_some_and(|t| color::colr_v1_has_glyph(t, key.glyph_id)) {
+            // Cùng cỡ, độ lệch và góc nghiêng giả mà cosmic-text đưa cho swash.
+            let placement = colr::Placement {
+                size: f32::from_bits(key.font_size_bits),
+                weight: key.font_weight.0,
+                offset: (key.x_bin.as_float(), key.y_bin.as_float()),
+                skew: if key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+                    14.0_f32.to_radians().tan()
+                } else {
+                    0.0
+                },
+            };
+            #[cfg(test)]
+            {
+                self.colr_rendered += 1;
+            }
+            return Some(match colr::render(data, index, key.glyph_id, &placement) {
+                Some(bitmap) if bitmap.data.is_empty() => Raster::Empty,
+                Some(bitmap) => Raster::Color(bitmap),
+                None => Raster::Unsupported,
+            });
+        }
+        table(b"SVG ")
+            .is_some_and(|t| color::svg_has_glyph(t, key.glyph_id))
+            .then_some(Raster::Unsupported)
     }
 
     /// Rasterize một glyph: ảnh mặt nạ, ảnh màu RGBA, rỗng (khoảng trắng...), hoặc glyph màu mà
-    /// engine KHÔNG hỗ trợ (COLR v1, SVG).
+    /// engine KHÔNG vẽ được (xem [`Raster::Unsupported`]). Glyph có cả lớp COLR v0 và paint v1 dùng lớp v0.
     pub(crate) fn rasterize(&mut self, key: CacheKey) -> Raster {
+        #[cfg(test)]
+        {
+            self.rasterized += 1;
+        }
+        let Some(key) = self.admit_nesting(key) else {
+            return Raster::Unsupported;
+        };
         let image = self.swash.get_image_uncached(&mut self.fonts, key);
         let colored = image
             .as_ref()
             .is_some_and(|i| i.content == cosmic_text::SwashContent::Color);
-        if !colored && self.in_unsupported_color_format(key) {
-            return Raster::Unsupported;
+        if !colored && let Some(raster) = self.rasterize_beyond_swash(key) {
+            return raster;
         }
         let Some(image) = image else {
             return Raster::Empty;
@@ -86,6 +119,7 @@ impl TextSystem {
             height: placement.height,
             left: placement.left,
             top: placement.top,
+            painted: false,
             data,
         };
         let pixels = u64::from(placement.width) * u64::from(placement.height);

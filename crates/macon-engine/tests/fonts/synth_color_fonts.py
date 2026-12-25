@@ -1,5 +1,5 @@
 """Generates the tiny synthetic colour test fonts (E6b.4): MaconTestColrV0, MaconTestColrV1,
-MaconTestSbix, MaconTestSvg, MaconTestMulti, MaconTestColrHybrid. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
+MaconTestSbix, MaconTestSvg, MaconTestMulti, MaconTestColrHybrid, MaconTestColrV1Paint. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
 upstream font data), licensed MIT OR Apache-2.0 like the repo. Needs fontTools (4.x)."""
 import struct
 import zlib
@@ -71,7 +71,7 @@ fb.font["COLR"] = buildCOLR({"box": [("l1", 0), ("l2", 1)]}, version=0)
 fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1)]])
 fb.save("MaconTestColrV0.ttf")
 
-# COLR v1: PaintGlyph + PaintSolid (swash cannot render v1).
+# COLR v1: PaintGlyph + PaintSolid (swash cannot render v1; the engine does).
 fb = base("MaconTestColrV1", layers)
 paint = {
     "Format": ot.PaintFormat.PaintGlyph,
@@ -137,3 +137,53 @@ colr.table.BaseGlyphRecordArray.BaseGlyphRecord[0].BaseGlyph = "box"
 fb.font["COLR"] = colr
 fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1), (0, 1, 0, 1)]])
 fb.save("MaconTestColrHybrid.ttf")
+
+# COLR v1 paints only (the layout of the COLRv1 build of Noto Color Emoji: no v0 records). One glyph per
+# paint feature; palette: red, blue, green.
+F = ot.PaintFormat
+
+
+def solid(index, alpha=1.0):
+    return {"Format": F.PaintSolid, "PaletteIndex": index, "Alpha": alpha}
+
+
+def shape(glyph, paint):
+    return {"Format": F.PaintGlyph, "Glyph": glyph, "Paint": paint}
+
+
+def line(*stops, extend="pad"):
+    return {"Extend": extend, "ColorStop": [{"StopOffset": o, "PaletteIndex": i, "Alpha": 1.0} for o, i in stops]}
+
+
+paints = {
+    # U+E000: red at the left edge, blue at the right edge.
+    "box": shape("l1", {"Format": F.PaintLinearGradient, "ColorLine": line((0, 0), (1, 1)), "x0": 0, "y0": 0, "x1": 900, "y1": 0, "x2": 0, "y2": 900}),
+    # U+E001: red centre, blue from radius 450 outwards.
+    "radial": shape("l1", {"Format": F.PaintRadialGradient, "ColorLine": line((0, 0), (1, 1)), "x0": 450, "y0": 450, "r0": 0, "x1": 450, "y1": 450, "r1": 450}),
+    # U+E002: counter-clockwise from +x: red over 0..180 degrees (the upper half), blue below.
+    "sweep": shape("l1", {"Format": F.PaintSweepGradient, "ColorLine": line((0, 0), (0.5, 0), (0.5, 1), (1, 1)), "centerX": 450, "centerY": 450, "startAngle": 0, "endAngle": 360}),
+    # U+E003: green box with the inner square cut out.
+    "cut": {"Format": F.PaintComposite, "CompositeMode": "src_out", "SourcePaint": shape("l1", solid(2)), "BackdropPaint": shape("l2", solid(0))},
+    # U+E004: red box, then the inner square in blue moved by (100, 100).
+    "moved": {"Format": F.PaintColrLayers, "Layers": [shape("l1", solid(0)), {"Format": F.PaintTranslate, "dx": 100, "dy": 100, "Paint": shape("l2", solid(1))}]},
+    # U+E005: the text foreground colour (palette index 0xFFFF).
+    "fore": shape("l1", solid(0xFFFF)),
+    # U+E006: green box cropped to its left half by a clip box.
+    "crop": shape("l1", solid(2)),
+    # U+E007: another colour glyph by reference.
+    "ref": {"Format": F.PaintColrGlyph, "Glyph": "cut"},
+    # U+E008: an unbounded paint without a clip box: not a valid colour glyph.
+    "endless": solid(0),
+    # U+E009: red at half alpha.
+    "half": shape("l1", solid(0, 0.5)),
+    # U+E00A: red and blue bands 300 units wide, repeated.
+    "bands": shape("l1", {"Format": F.PaintLinearGradient, "ColorLine": line((0, 0), (0.5, 0), (0.5, 1), (1, 1), extend="repeat"), "x0": 0, "y0": 0, "x1": 600, "y1": 0, "x2": 0, "y2": 900}),
+}
+glyphs = dict(layers)
+glyphs.update({n: sq(0, 0, 900, 900) for n in paints})
+fb = base("MaconTestColrV1Paint", glyphs, {0xE000 + i: n for i, n in enumerate(paints)})
+# Real left side bearings: with 0, a rasterizer moves "l2" (xMin 200) to the pen.
+fb.setupHorizontalMetrics({n: (1000, 200 if n == "l2" else 0) for n in [".notdef", *glyphs]})
+fb.font["COLR"] = buildCOLR(paints, version=1, clipBoxes={"crop": (0, 0, 450, 900)})
+fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1), (0, 1, 0, 1)]])
+fb.save("MaconTestColrV1Paint.ttf")

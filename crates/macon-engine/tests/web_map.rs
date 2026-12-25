@@ -9,10 +9,14 @@ use std::time::Duration;
 use macon_engine::display_list::Primitive;
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
-use macon_engine::input::{ButtonState, PointerButton, ScrollDelta};
+use macon_engine::input::{ButtonState, PinchPhase, PointerButton, ScrollDelta};
 use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::text::{TextStyle, TextSystem};
 
-use map::{Inbox, Map, Outcome, State, View, parse_lots};
+use map::{
+    Connection, Data, Inbox, LABEL_SIZES, Map, Outcome, State, View, check_font, label_size,
+    parse_data,
+};
 
 const SIZE: Size = Size::new(800.0, 600.0);
 
@@ -26,7 +30,7 @@ const LOTS: &str = r#"{"lots":[
 /// Bản đồ có khung nhìn biết trước: 1 m là 2 dp, gốc ở (100, 50).
 fn map() -> Map {
     let mut map = Map::new(SIZE);
-    map.set_lots(parse_lots(LOTS).expect("dữ liệu mẫu"));
+    map.set_data(parse_data(LOTS).expect("dữ liệu mẫu"));
     map.view = Some(View {
         scale: 2.0,
         origin: (100.0, 50.0),
@@ -80,19 +84,31 @@ fn same_place(a: (f64, f64), b: (f64, f64)) {
 
 #[test]
 fn the_page_data_becomes_lots() {
-    let lots = parse_lots(LOTS).expect("hợp lệ");
+    let data = parse_data(LOTS).expect("hợp lệ");
+    let lots = &data.lots;
     assert_eq!(lots.len(), 3);
     assert_eq!(lots[1].id, "right");
     assert_eq!((lots[1].x, lots[1].w), (60.0, 40.0));
     let states: Vec<State> = lots.iter().map(|lot| lot.state).collect();
     assert_eq!(states, [State::Free, State::Sold, State::Held]);
-    assert_eq!(parse_lots(r#"{"lots":[]}"#), Ok(Vec::new()));
+    assert!(data.labels.is_empty(), "gói không có nhãn vẫn đọc được");
+    assert_eq!(parse_data(r#"{"lots":[]}"#), Ok(Data::default()));
 }
 
 #[test]
 fn bad_page_data_is_refused_with_a_reason() {
     let lot = |fields: &str| format!(r#"{{"lots":[{{{fields}}}]}}"#);
+    let label = |fields: &str| format!(r#"{{"lots":[],"labels":[{{{fields}}}]}}"#);
     let cases = [
+        (r#"{"lots":[],"labels":7}"#.to_owned(), "labels"),
+        (
+            label(r#""x":0,"y":0,"size":1"#),
+            "nhãn thứ 1: thiếu chuỗi `text`",
+        ),
+        (label(r#""text":"a","y":0,"size":1"#), "nhãn thứ 1: `x`"),
+        (label(r#""text":"a","x":0,"y":0,"size":-1"#), "`size`"),
+        (label(r#""text":"a","x":0,"y":0,"size":0"#), "`size`"),
+        (label(r#""text":"a","x":0,"y":0,"size":NaN"#), "JSON"),
         ("{".to_owned(), "JSON"),
         ("{}".to_owned(), "lots"),
         (lot(r#""id":"a""#), "`x`"),
@@ -118,9 +134,20 @@ fn bad_page_data_is_refused_with_a_reason() {
         ),
     ];
     for (json, expected) in cases {
-        let reason = parse_lots(&json).expect_err(&json);
+        let reason = parse_data(&json).expect_err(&json);
         assert!(reason.contains(expected), "{json}: {reason}");
     }
+}
+
+/// Mã là thứ duy nhất trang nhận lại và là thứ giữ lô đang chọn: hai lô cùng mã thì không phân biệt được.
+#[test]
+fn a_repeated_id_is_refused_and_names_both_lots() {
+    let lot = |id: &str| format!(r#"{{"id":"{id}","x":0,"y":0,"w":1,"h":1,"state":"free"}}"#);
+    let json = format!(r#"{{"lots":[{},{},{}]}}"#, lot("a"), lot("b"), lot("a"));
+    assert_eq!(
+        parse_data(&json),
+        Err("lô thứ 3: mã \"a\" trùng với lô thứ 1".to_owned())
+    );
 }
 
 #[test]
@@ -128,12 +155,24 @@ fn a_click_reports_the_topmost_lot_under_the_pointer() {
     let mut map = map();
     assert_eq!(click(&mut map, at(110.0, 60.0)), clicked("left"));
     assert_eq!(map.selected.as_deref(), Some("left"));
-    // (30, 30) m nằm trong cả `left` lẫn `over`; `over` vẽ sau.
-    assert_eq!(click(&mut map, at(160.0, 110.0)), clicked("over"));
     // Cạnh trái thuộc lô, cạnh phải thì không.
     assert_eq!(click(&mut map, at(220.0, 60.0)), clicked("right"));
     assert_eq!(click(&mut map, at(300.0, 60.0)), Outcome::Clicked(None));
     assert_eq!(map.selected, None, "bấm chỗ trống thì bỏ chọn");
+    // (30, 30) m nằm trong cả `left` lẫn `over`; `over` vẽ sau.
+    assert_eq!(click(&mut map, at(160.0, 110.0)), clicked("over"));
+}
+
+/// Lô đang chọn được vẽ trên cùng, nên chỗ chồng nhau thuộc về nó.
+#[test]
+fn a_click_on_an_overlap_reports_the_selected_lot_drawn_on_top() {
+    let mut map = map();
+    let overlap = at(160.0, 110.0);
+    click(&mut map, at(110.0, 60.0));
+    assert_eq!(click(&mut map, overlap), clicked("left"));
+    // Ngoài lô đang chọn thì vẫn là lô vẽ sau cùng tại đó.
+    assert_eq!(click(&mut map, at(190.0, 140.0)), clicked("over"));
+    assert_eq!(click(&mut map, overlap), clicked("over"));
 }
 
 #[test]
@@ -223,6 +262,61 @@ fn the_wheel_zooms_around_the_pointer() {
 }
 
 #[test]
+fn a_pinch_keeps_the_held_place_between_the_fingers() {
+    let mut map = map();
+    let start = at(300.0, 200.0);
+    let held = view(&map).to_map(start);
+    // Ngón đầu đã nhấn; engine huỷ lần nhấn đó trước khi báo chụm.
+    map.event(&press(at(250.0, 200.0)));
+    map.event(&PlatformEvent::PointerLeft);
+    assert_eq!(map.event(&release(at(250.0, 200.0))), Outcome::Nothing);
+
+    let started = PlatformEvent::pinch(PinchPhase::Started, start, 1.0);
+    assert_eq!(map.event(&started), Outcome::Nothing);
+    for (center, scale) in [(start, 2.0), (at(500.0, 90.0), 2.0), (at(40.0, 400.0), 0.5)] {
+        let moved = PlatformEvent::pinch(PinchPhase::Moved, center, scale);
+        assert_eq!(map.event(&moved), Outcome::Redraw);
+        assert_eq!(view(&map).scale, 2.0 * f64::from(scale));
+        same_place(view(&map).to_map(center), held);
+    }
+    let before = view(&map);
+    let end = at(40.0, 400.0);
+    assert_eq!(
+        map.event(&PlatformEvent::pinch(PinchPhase::Ended, end, 0.5)),
+        Outcome::Nothing
+    );
+    map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(0.0, 0.0), 9.0));
+    assert_eq!(view(&map), before, "đã kết thúc thì không nhảy");
+}
+
+/// Trình duyệt báo từng ngón một, nên kéo hai ngón cho hệ số nhích lên rồi về 1 ở mỗi khung.
+#[test]
+fn dragging_two_fingers_at_the_zoom_limit_does_not_shrink_the_map() {
+    let mut map = map();
+    map.view = Some(View {
+        scale: 200.0,
+        origin: (0.0, 0.0),
+    });
+    let held = view(&map).to_map(at(300.0, 200.0));
+    map.event(&PlatformEvent::pinch(
+        PinchPhase::Started,
+        at(300.0, 200.0),
+        1.0,
+    ));
+    for step in 1..=50_u8 {
+        let x = 300.0 + 4.0 * f32::from(step);
+        map.event(&PlatformEvent::pinch(
+            PinchPhase::Moved,
+            at(x - 2.0, 200.0),
+            1.05,
+        ));
+        map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(x, 200.0), 1.0));
+    }
+    assert_eq!(view(&map).scale, 200.0);
+    same_place(view(&map).to_map(at(500.0, 200.0)), held);
+}
+
+#[test]
 fn resizing_keeps_the_middle_and_a_new_dpi_changes_nothing() {
     let mut map = map();
     let middle = view(&map).to_map(at(400.0, 300.0));
@@ -238,7 +332,7 @@ fn resizing_keeps_the_middle_and_a_new_dpi_changes_nothing() {
 #[test]
 fn the_first_data_is_fitted_once_the_canvas_has_a_size() {
     let mut map = Map::new(Size::new(0.0, 0.0));
-    map.set_lots(parse_lots(LOTS).expect("dữ liệu mẫu"));
+    map.set_data(parse_data(LOTS).expect("dữ liệu mẫu"));
     assert_eq!(map.view, None);
     assert!(map.scene().is_empty());
     map.event(&PlatformEvent::Resized {
@@ -258,10 +352,10 @@ fn new_data_keeps_the_view_and_the_selection_that_still_exists() {
     let before = view(&map);
     click(&mut map, at(110.0, 60.0));
     let one = r#"{"lots":[{"id":"left","x":5,"y":5,"w":9,"h":9,"state":"sold"}]}"#;
-    map.set_lots(parse_lots(one).expect("hợp lệ"));
+    map.set_data(parse_data(one).expect("hợp lệ"));
     assert_eq!(map.selected.as_deref(), Some("left"));
     assert_eq!(view(&map), before);
-    map.set_lots(Vec::new());
+    map.set_data(Data::default());
     assert_eq!(map.selected, None);
     assert_eq!(view(&map), before);
 }
@@ -296,6 +390,7 @@ fn the_scene_draws_what_is_visible_with_the_selection_on_top() {
 /// Ứng dụng không vẽ: ghi số lô sau mỗi gói, và gửi gói kế tiếp từ trong vòng lặp như trang làm trong hàm nhận cú bấm.
 struct Receiver {
     inbox: Inbox,
+    connection: Option<Connection>,
     received: Vec<usize>,
     woken: usize,
     report: std::rc::Rc<std::cell::RefCell<(Vec<usize>, usize)>>,
@@ -304,7 +399,9 @@ struct Receiver {
 impl App for Receiver {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
         match event {
-            PlatformEvent::Resized { .. } => self.inbox.connect(ctx.proxy()),
+            PlatformEvent::Resized { .. } => {
+                self.connection = Some(self.inbox.connect(ctx.proxy()));
+            }
             PlatformEvent::Woken => self.woken += 1,
             PlatformEvent::PointerButton { .. } => {
                 // Gói hỏng không thay gói tốt đang chờ, và hai gói liền nhau chỉ còn gói sau.
@@ -315,21 +412,19 @@ impl App for Receiver {
             }
             _ => {}
         }
-        if let Some(lots) = self.inbox.take() {
-            self.received.push(lots.len());
+        if let Some(data) = self.inbox.take() {
+            self.received.push(data.lots.len());
         }
         *self.report.borrow_mut() = (self.received.clone(), self.woken);
     }
 }
 
-#[test]
-fn data_reaches_the_app_before_it_starts_and_again_while_it_runs() {
-    let inbox = Inbox::default();
-    let one = r#"{"lots":[{"id":"a","x":0,"y":0,"w":1,"h":1,"state":"free"}]}"#;
-    assert_eq!(inbox.send(one), Ok(1), "gửi được khi ứng dụng chưa chạy");
+/// Chạy `Receiver` 50 ms (thời gian ảo) với hai cú bấm; trả số lô của từng gói nó nhận và số lần `Woken`.
+fn run(inbox: &Inbox) -> (Vec<usize>, usize) {
     let report = std::rc::Rc::default();
     let app = Receiver {
         inbox: inbox.clone(),
+        connection: None,
         received: Vec::new(),
         woken: 0,
         report: std::rc::Rc::clone(&report),
@@ -347,7 +442,171 @@ fn data_reaches_the_app_before_it_starts_and_again_while_it_runs() {
         .with_script(script)
         .run(app, |_image| {})
         .expect("không vẽ nên không cần GPU");
-    assert_eq!(*report.borrow(), (vec![1, 3, 3], 2));
-    let closed = inbox.send(one).expect_err("vòng lặp đã đóng");
-    assert!(closed.contains("đã dừng"), "{closed}");
+    report.take()
+}
+
+const ONE: &str = r#"{"lots":[{"id":"a","x":0,"y":0,"w":1,"h":1,"state":"free"}]}"#;
+
+#[test]
+fn data_reaches_the_app_before_it_starts_and_again_while_it_runs() {
+    let inbox = Inbox::default();
+    assert_eq!(inbox.send(ONE), Ok(1), "gửi được khi ứng dụng chưa chạy");
+    assert_eq!(run(&inbox), (vec![1, 3, 3], 2));
+}
+
+/// Issue #459: bản đồ đã gỡ thì trang vẫn gửi được, và lần mở sau nhận gói đó.
+#[test]
+fn data_sent_while_the_map_is_away_waits_for_the_next_run() {
+    let inbox = Inbox::default();
+    assert_eq!(run(&inbox), (vec![3, 3], 2));
+    assert_eq!(inbox.send(ONE), Ok(1), "đang gỡ");
+    inbox.send_font(FONT.to_vec()).expect("đang gỡ");
+    assert_eq!(run(&inbox), (vec![1, 3, 3], 2));
+    assert_eq!(inbox.take_font().as_deref(), Some(FONT));
+    assert_eq!(inbox.take_font(), None);
+}
+
+const FONT: &[u8] = include_bytes!("fonts/BeVietnamPro-Regular.ttf");
+
+/// Hệ thống chữ như trên web: chỉ có font mà trang gửi.
+fn web_text() -> TextSystem {
+    let mut text = TextSystem::deterministic();
+    text.load_font(FONT.to_vec()).expect("font hợp lệ");
+    text
+}
+
+/// 12 nguyên âm có 6 thanh, và `đ`; cả chữ hoa là 146 ký tự.
+const LETTERS: &str = "aàảãáạăằẳẵắặâầẩẫấậeèẻẽéẹêềểễếệiìỉĩíịoòỏõóọôồổỗốộơờởỡớợuùủũúụưừửữứựyỳỷỹýỵđ";
+
+/// Như `LETTERS` ở dạng tổ hợp (NFD), dấu theo thứ tự chuẩn: móc, nặng, mũ hay trăng, rồi thanh còn lại.
+fn decomposed_letters() -> String {
+    let vowels = [
+        ("a", ""),
+        ("a", "\u{306}"),
+        ("a", "\u{302}"),
+        ("e", ""),
+        ("e", "\u{302}"),
+        ("i", ""),
+        ("o", ""),
+        ("o", "\u{302}"),
+        ("o\u{31b}", ""),
+        ("u", ""),
+        ("u\u{31b}", ""),
+        ("y", ""),
+    ];
+    let mut letters = String::from("đ");
+    for (base, hat) in vowels {
+        for tone in ["", "\u{300}", "\u{309}", "\u{303}", "\u{301}"] {
+            letters.extend([base, hat, tone]);
+        }
+        letters.extend([base, "\u{323}", hat]);
+    }
+    letters
+}
+
+#[test]
+fn vietnamese_labels_have_every_glyph() {
+    let all = format!("{LETTERS}{}", LETTERS.to_uppercase());
+    assert_eq!(all.chars().count(), 146);
+    let decomposed = decomposed_letters();
+    let texts = [
+        all,
+        "Bến Suối · Trạm y tế".to_owned(),
+        format!("{decomposed}{}", decomposed.to_uppercase()),
+        "Be\u{302}\u{301}n Suo\u{302}\u{301}i · Tra\u{323}m y te\u{302}\u{301}".to_owned(),
+    ];
+    let mut system = web_text();
+    for size in LABEL_SIZES {
+        for text in &texts {
+            let layout = system
+                .layout_text(text, &TextStyle::new(size), &[])
+                .expect("dàn được");
+            let report = layout.glyph_report();
+            assert!(report.glyphs > 0);
+            assert_eq!(report.missing, 0, "{size} dp: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_label_size_moves_in_steps() {
+    let mut last = 0.0;
+    let mut seen = Vec::new();
+    for step in 0..200 {
+        // Từ 0,01 tới 200 dp mỗi mét, cả phạm vi phóng của bản đồ.
+        let scale = 0.01 * 20_000_f64.powf(f64::from(step) / 199.0);
+        let size = label_size(4.0, scale);
+        assert!(LABEL_SIZES.contains(&size), "{size}");
+        assert!(size >= last, "tỷ lệ {scale}: {last} rồi {size}");
+        if size > last {
+            seen.push(size);
+        }
+        last = size;
+    }
+    assert_eq!(seen, LABEL_SIZES);
+    assert_eq!(label_size(4.0, 4.0), 16.0, "đúng bậc");
+    assert_eq!(label_size(4.0, 4.9), 16.0, "không vượt cỡ đúng");
+}
+
+fn labelled_map() -> Map {
+    let mut map = map();
+    let json = r#"{"lots":[],"labels":[
+        {"text":"Bến Suối · Trạm y tế","x":100,"y":80,"size":4},
+        {"text":"Bờ sông","x":-9000,"y":0,"size":4}
+    ]}"#;
+    map.set_data(parse_data(json).expect("hợp lệ"));
+    map.has_font = true;
+    map
+}
+
+#[test]
+fn a_label_stays_centred_on_its_place_at_every_zoom() {
+    let mut map = labelled_map();
+    let mut system = web_text();
+    for step in 0..200 {
+        let scale = 0.01 * 20_000_f64.powf(f64::from(step) / 199.0);
+        // Chỗ của nhãn thứ nhất luôn ở (300, 200).
+        map.view = Some(View {
+            scale,
+            origin: (300.0 - 100.0 * scale, 200.0 - 80.0 * scale),
+        });
+        let shown = map.labels(|text, style| system.measure(text, style));
+        let label = &shown[0];
+        assert_eq!(label.text, "Bến Suối · Trạm y tế");
+        let size = system.measure(&label.text, &label.style);
+        let x = label.origin.x + size.width / 2.0;
+        let y = label.origin.y + size.height / 2.0;
+        assert!(
+            (x - 300.0).abs() <= 0.5 && (y - 200.0).abs() <= 0.5,
+            "tỷ lệ {scale}: ({x}, {y})"
+        );
+        // Nhãn thứ hai cách 9.100 m: chỉ còn trong cửa sổ khi thu rất nhỏ.
+        assert_eq!(shown.len() == 2, scale * 9100.0 < 330.0, "tỷ lệ {scale}");
+    }
+}
+
+#[test]
+fn a_map_without_a_font_draws_no_label() {
+    let mut map = labelled_map();
+    map.has_font = false;
+    assert!(map.labels(|_, _| panic!("không được đo")).is_empty());
+    map.has_font = true;
+    map.view = None;
+    assert!(map.labels(|_, _| panic!("không được đo")).is_empty());
+}
+
+#[test]
+fn only_ttf_and_otf_bytes_are_taken_as_a_font() {
+    assert_eq!(check_font(FONT), Ok(()));
+    assert_eq!(check_font(b"OTTO...."), Ok(()));
+    for woff in [b"wOFF....", b"wOF2...."] {
+        assert!(check_font(woff).expect_err("WOFF").contains("WOFF"));
+    }
+    for other in [&b"<!doctype html>"[..], b"", b"\0\x01"] {
+        let reason = check_font(other).expect_err("không phải font");
+        assert!(reason.contains("không phải tệp font"), "{reason}");
+    }
+    let inbox = Inbox::default();
+    assert!(inbox.send_font(b"<html>".to_vec()).is_err());
+    assert_eq!(inbox.take_font(), None);
 }

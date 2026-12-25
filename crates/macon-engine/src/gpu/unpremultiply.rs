@@ -199,7 +199,7 @@ impl PostMultipliedOutput {
         // `R` nhường chỗ sau chúng (ADR 0015 QĐ-4): nó là tối ưu, không được làm khung bị từ chối.
         if over(gpu) && (!gpu.yield_scene() || over(gpu)) {
             gpu.textures.submit_release(&gpu.core.queue);
-            #[cfg(test)]
+            gpu.quads.submit_release(&gpu.core.queue);
             gpu.meshes.submit_release(&gpu.core.queue);
             if over(gpu) {
                 return None;
@@ -239,13 +239,10 @@ impl PostMultipliedOutput {
     }
 
     /// Khung cỡ `size` vừa bị từ chối (`draw` trả `None`) vì sao. `ForGood` là lỗi cứng: vẫn không vừa trần kể cả khi byte
-    /// của texture đã huỷ về hết. `WaitsForGpu` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
+    /// của tài nguyên đã huỷ (mọi kho) về hết. `WaitsForGpu` là chỉ chờ GPU: `staging` đã gửi mốc cho các byte đó nên chúng sẽ về, và lần chờ không
     /// được tính vào giới hạn lỗi liên tiếp làm vòng `Continuous` dừng (issue #281).
     pub(super) fn refusal(&self, gpu: &Gpu, size: (u32, u32)) -> Refusal {
-        let pending = gpu.textures.pending_release();
-        #[cfg(test)]
-        let pending = pending.saturating_add(gpu.meshes.pending_release());
-        let held = gpu.gpu_bytes_held().saturating_sub(pending);
+        let held = gpu.gpu_bytes_held().saturating_sub(gpu.pending_in_stores());
         let bytes = staging_bytes(self.bytes_per_pixel, size);
         if gpu.acct.gpu_over_budget(held.saturating_add(bytes)) {
             Refusal::ForGood

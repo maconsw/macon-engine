@@ -1,5 +1,4 @@
-//! Bản ghi ô 3D của một khung (ADR 0020 QĐ-8, ADR 0015 QĐ-13 và QĐ-15): vùng pixel, số mẫu đã vẽ và cảnh của từng ô. Chỉ biên
-//! dịch trong test tới khi mở API (WP-3D bước 8).
+//! Bản ghi ô 3D của một khung (ADR 0020 QĐ-8, ADR 0015 QĐ-13 và QĐ-15): vùng pixel, số mẫu đã vẽ và các vật của từng ô.
 //!
 //! Phép so theo segment thấy mọi thay đổi của danh sách (camera, đèn, vật, chỗ đặt). Hai thứ nằm ngoài danh sách vẫn đổi ảnh
 //! của ô:
@@ -12,14 +11,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::PixelBox;
-use crate::graphics::scene3d::{MeshHandle, Scene3dPrimitive};
+use crate::graphics::scene3d::{MeshHandle, Object3d, Scene3dPrimitive};
 
 #[derive(Debug)]
 struct Cell {
     area: PixelBox,
     /// Số mẫu đã vẽ; 0: ô bị bỏ.
     samples: u32,
-    scene: Arc<Scene3dPrimitive>,
+    objects: Arc<[Object3d]>,
     /// Có lưới của ô đổi trạng thái từ khung của bản ghi.
     changed: bool,
 }
@@ -38,13 +37,13 @@ pub(super) struct CellRecord {
 
 impl CellRecord {
     /// Thêm một ô, tính là bị bỏ tới khi [`Self::set_samples`].
-    pub(super) fn insert(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox) -> CellId {
+    pub(super) fn insert(&mut self, scene: &Scene3dPrimitive, area: PixelBox) -> CellId {
         debug_assert!(self.by_mesh.is_none(), "ghi vào bản ghi đã đánh dấu");
         let id = CellId(self.cells.len());
         self.cells.push(Cell {
             area,
             samples: 0,
-            scene: Arc::clone(scene),
+            objects: Arc::clone(&scene.objects),
             changed: false,
         });
         id
@@ -64,7 +63,7 @@ impl CellRecord {
         let by_mesh = self.by_mesh.get_or_insert_with(|| {
             let mut index: HashMap<MeshHandle, Vec<usize>> = HashMap::new();
             for (i, cell) in cells.iter().enumerate().filter(|(_, c)| c.samples > 0) {
-                for object in cell.scene.objects.iter() {
+                for object in cell.objects.iter() {
                     let users = index.entry(object.mesh).or_default();
                     if users.last() != Some(&i) {
                         users.push(i);
@@ -125,12 +124,12 @@ mod tests {
 
     fn record(cells: &[(PixelBox, u32)]) -> CellRecord {
         let (eye, up) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
-        let scene = Arc::new(Scene3dPrimitive::new(
+        let scene = Scene3dPrimitive::new(
             Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)),
             Camera3d::new(eye, [0.0; 3], up, 0.8, 0.1, 10.0).unwrap(),
             Light3d::new(up, 0.5, 0.5),
             [],
-        ));
+        );
         let mut record = CellRecord::default();
         for &(area, samples) in cells {
             let cell = record.insert(&scene, area);

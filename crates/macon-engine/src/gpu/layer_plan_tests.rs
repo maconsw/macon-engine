@@ -423,8 +423,9 @@ impl Driver {
                 Primitive::Text(_)
                 | Primitive::Path(_)
                 | Primitive::Image(_)
-                | Primitive::Scene3d(_) => {
-                    unreachable!("cây kế hoạch không sinh chữ, path, ảnh hay ô 3D")
+                | Primitive::Scene3d(_)
+                | Primitive::Quads(_) => {
+                    unreachable!("cây kế hoạch không sinh chữ, path, ảnh, ô 3D hay nhóm hình")
                 }
             }
         }
@@ -1294,6 +1295,9 @@ impl InkOracle {
                 }
                 Primitive::Image(_) => unreachable!("mô hình biên nội dung chưa sinh ảnh"),
                 Primitive::Scene3d(_) => unreachable!("mô hình biên nội dung chưa sinh ô 3D"),
+                Primitive::Quads(_) => {
+                    unreachable!("mô hình biên nội dung chưa sinh nhóm hình")
+                }
                 Primitive::Text(t) => {
                     self.exact = false;
                     // Quad glyph như đường vẽ: gốc làm tròn, vị trí bút, lệch của ảnh glyph đã rasterize.

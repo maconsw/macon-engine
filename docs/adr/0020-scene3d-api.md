@@ -1,15 +1,16 @@
 # ADR 0020 — API cảnh 3D: `Primitive::Scene3d`, `create_mesh`, `destroy_mesh`
 
-- **Trạng thái: Chấp nhận hướng thiết kế — 2026-12-23. API chưa chốt, chưa mục nào công khai.** Chủ dự án duyệt: xem mô hình trước, dùng `glam` trong engine và `gltf` ngoài
-  engine, phần vẽ nằm trong engine. Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Trước khi mở API (bước 8), chủ dự án
-  phải duyệt chữ ký cuối.
+- **Trạng thái: Chấp nhận hướng thiết kế — 2026-12-23. Chữ ký API: chủ dự án duyệt 2026-12-25** (nguyên văn `changes/WP-3D.md` mục 9, nhãn Experimental). Chủ dự án duyệt hướng: xem mô hình trước, dùng `glam` trong engine và `gltf` ngoài
+  engine, phần vẽ nằm trong engine. Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Điều kiện "chủ dự án
+  duyệt chữ ký cuối trước khi mở API (bước 8)" đã đạt ngày 2026-12-25.
+- **Vào `main`:** PR #458, sau `v0.1.0-beta.1`. Tag đó đã gắn (`e64c296a`) và Beta có nhánh phát hành riêng, nên điều kiện ở "Thời điểm merge" đã đạt; bản beta.1 không biên dịch mã 3D ngoài test, và `glam` ở đó chỉ là `dev-dependency`.
 - **Ngày:** 2026-12-23
 - **Phạm vi:**
   - Vẽ lưới tam giác đặc, có depth, trong một ô chữ nhật của khung 2D; một đèn hướng và ánh sáng nền.
   - Lưới bền trên GPU do ứng dụng tạo và huỷ.
   - **Ngoài phạm vi:** đọc tệp mô hình (để ngoài engine), texture trên lưới, trong suốt, PBR, nhiều đèn, bóng đổ, hoạt hình xương, instancing, shader của ứng dụng, cho ứng dụng chạm `wgpu`.
 - **Đã được chủ dự án duyệt 2026-12-23 (không hỏi lại):** 3D trước hết để xem mô hình, chưa làm game; dùng `glam` trong engine và `gltf` ngoài engine; phần vẽ 3D nằm trong `macon-engine`; viết trên nhánh.
-- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án; đổi 2026-12-24):** Không chờ tag Beta. Kho lưới và pass GPU (bước 6, 7) merge ngay khi golden và kế hoạch khung 2D không đổi byte, và chỉ khi còn sau `cfg(test)` như phần CPU. Mở API (bước 8) merge khi chủ dự án duyệt chữ ký **và** Beta đã có tag hoặc có nhánh phát hành riêng, nên bản Beta không có mã 3D và không phụ thuộc `glam`.
+- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án; đổi 2026-12-24):** Không chờ tag Beta. Kho lưới và pass GPU (bước 6, 7) merge ngay khi golden và kế hoạch khung 2D không đổi byte, và chỉ khi còn sau `cfg(test)` như phần CPU. Mở API (bước 8) merge khi chủ dự án duyệt chữ ký **và** Beta đã có tag hoặc có nhánh phát hành riêng, nên bản Beta không biên dịch mã 3D ngoài test, và `glam` ở đó chỉ là `dev-dependency`.
 - **Liên quan:** ADR 0013 (texture: mẫu cho tay cầm, lỗi, trạng thái), ADR 0015 (sổ ngân sách, vòng đời, kế hoạch khung), ADR 0018 (web), ADR 0019 (phương án lùi, bộ đếm hiệu ứng).
 - **Mốc mã đã đọc:** `main` `4e0bd392`. Người viết chưa chạy pass 3D nào trên GPU: mọi điều về GPU ở đây là thiết kế, không phải số đo.
 
@@ -108,7 +109,7 @@ Hàng cuối của ma trận vật phải là (0, 0, 0, 1). Khác thì bỏ vậ
 - Mọi API ở đây thuộc nhóm đồng bộ của ADR 0018 QĐ-13, trừ kết quả GPU của `create_mesh`.
 - `glam` 0.34.4 (MIT OR Apache-2.0) đạt `deny.toml`, không kéo gói nào khác với `default-features = false`. Kiểu của `glam` không xuất hiện ở API công khai.
 
-## 3. API đề xuất — **CHƯA DUYỆT**
+## 3. API đề xuất — **chữ ký cuối đã duyệt 2026-12-25: `changes/WP-3D.md` mục 9**
 
 ```rust
 // graphics/scene3d.rs
@@ -174,7 +175,8 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 ## Chưa kiểm chứng
 
 - Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP cũng khớp (CI của #362, 12 lượt, 0 pixel sai); RTX 5060 chưa biết.
-- Thời gian tạo lưới lớn và thời gian vẽ: chưa đo.
+- Thời gian tạo lưới lớn, thời gian vẽ, và thời gian khung 2D trước và sau (QĐ-8): chưa đo.
+- Cửa sổ thật có ô 3D, và khung có cả ô 3D lẫn nhóm tứ giác (ADR 0023) trên card thật: chưa chạy.
 
 ## Lịch sử
 
@@ -182,3 +184,5 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 - 2026-12-23: Chấp nhận hướng thiết kế sau review PR #301; Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền.
 - 2026-12-24: Phạm vi "chưa làm game" (dòng "Đã được chủ dự án duyệt 2026-12-23") đã đổi: 3D và game vào phạm vi, theo `changes/WP-GAME3D.md` mục 9. Review Opus duyệt theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Đổi cả thời điểm merge. Chữ ký API vẫn chưa duyệt.
 - 2026-12-24: QĐ-9 nhận luật dung sai 4 mẫu (WP-3D mục 9, S4); Opus quyết, chủ dự án giao. Chữ ký API vẫn chờ chủ dự án.
+- 2026-12-25: Chủ dự án duyệt chữ ký API (S1, PM chuyển lời: "oke duyệt API 3D"): nguyên văn `changes/WP-3D.md` mục 9, kèm ba làm rõ ở đó. Không quyết định nào khác đổi.
+- 2026-12-26: `v0.1.0-beta.1` đã có tag và nhánh phát hành riêng; API vào `main` qua PR #458 với nhãn Experimental. Chữ ký không đổi. Việc gộp với nhóm tứ giác: `changes/WP-3D.md` mục 21.

@@ -1,18 +1,16 @@
 //! Ô 3D (`Primitive::Scene3d`, ADR 0020) trong khung 2D: chọn chỗ và cấp target lúc dựng, ghép ảnh kết quả vào lớp cha như
-//! ảnh của viewport, và ghi pass lúc encode. Chỉ biên dịch trong test tới khi mở API (WP-3D bước 8).
+//! ảnh của viewport, và ghi pass lúc encode.
 //!
-//! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport. Trong lớp thì bị bỏ và
-//!   đếm `nested_skipped` như viewport (WP-LAYER b4 vẽ một tầng).
+//! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính, của một viewport hoặc của một lớp có
+//!   target. Trong lớp làm phẳng hay lùi, ô là con của lớp chính. Lớp dựng lại thì dùng tiếp ô đã nhận chỗ (`Gpu::reuse_cell`).
 //! - Chỗ được xin hai bước (ADR 0015 QĐ-4: ô về 1 mẫu trước khi hình 2D nào bị bỏ). Lúc DỰNG, ô chỉ xin chỗ cho 1 mẫu: ảnh
 //!   kết quả được cấp, byte của depth 1 mẫu được giữ chỗ trong sổ của pool (`PoolBook::hold_depth`). Dựng xong và phần 2D đã xin
 //!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
 //!   Cả hai bước đứng trước khi khung chọn đường và pin `R` (`Gpu::choose_path`), và không dựng lại khung.
 //! - Khung đọc `R` thì `R` không bao giờ bị thả vì ô 3D.
-//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Đây là đề xuất sửa 20 của ADR 0015 (PR #416), CHƯA được duyệt.
+//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Theo sửa 20 của ADR 0015 (PR #416).
 //! - Mỗi khung chọn lại số mẫu của từng ô, nên ô thiếu chỗ được thử lại ngay. Kết quả đổi so với khung trước thì damage là
 //!   đúng ô đó (`damage/cells.rs`); khung không thành khung thiếu (`Gpu::drop_mark`).
-
-use std::sync::Arc;
 
 use glam::Mat4;
 
@@ -34,6 +32,7 @@ use super::super::samples::SampleChoice;
 use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame, SceneObject};
 use super::super::target::{scene_texture_limit, viewport_placement};
 use super::super::targets::book::{MSAA_SAMPLES, TargetDesc};
+use super::layer::leaf_ink;
 use super::{BLIT_TINT, BuiltLayer, ChildLayer, LayerBuild, clear_rgba};
 
 /// Bộ đếm ô 3D của một lần vẽ; lần vẽ lại (atlas đầy) đếm từ đầu.
@@ -43,18 +42,18 @@ pub(crate) struct SceneCounters {
     pub(crate) drawn: u32,
     /// Ô đã vẽ với ít mẫu hơn số xin; cộng vào `effects_degraded` của khung. Ô bị kế hoạch bỏ không tính ở đây.
     pub(crate) degraded: u32,
-    /// Ô bị bỏ, vì bất kỳ lý do nào, kể cả mất theo viewport chứa nó (`Diagnostics::scenes_skipped` khi mở API).
+    /// Ô bị bỏ, vì bất kỳ lý do nào, kể cả mất theo viewport chứa nó (`Diagnostics::scenes_skipped`).
     pub(crate) skipped: u32,
     /// Ô bị bỏ hay hạ mẫu vì thiếu chỗ: khung sau có thể vẽ khác dù danh sách không đổi.
     pub(crate) short: u32,
-    /// Vật bị bỏ trong các ô đã vẽ (`Diagnostics::mesh_draws_skipped` khi mở API).
+    /// Vật bị bỏ trong các ô đã vẽ (`Diagnostics::mesh_draws_skipped`).
     pub(crate) objects_skipped: u64,
 }
 
 /// Cảnh của một nút ô 3D và chỗ của ô trong bản ghi damage của khung.
 #[derive(Debug, Clone)]
 pub(super) struct CellNode {
-    pub(super) scene: Arc<Scene3dPrimitive>,
+    pub(super) scene: Scene3dPrimitive,
     /// `None`: khung không ghi damage, hoặc ô không có pixel nào.
     record: Option<CellId>,
 }
@@ -77,7 +76,7 @@ fn scene_object(object: &Object3d) -> SceneObject {
     }
 }
 
-/// Số ô 3D trong nội dung `list` của một viewport bị bỏ. Ô trong lớp không tính (lớp chưa vẽ ô nào). Nội dung chưa được
+/// Số ô 3D trong nội dung `list` của một viewport bị bỏ. Ô trong lớp không tính (lớp trong viewport chưa được vẽ). Nội dung chưa được
 /// dựng nên không biết ô nào nằm ngoài vùng thấy được: mọi ô đều tính.
 fn cells_in(list: &DisplayList) -> u32 {
     list.iter()
@@ -97,10 +96,9 @@ impl Gpu {
     pub(super) fn add_scene3d(
         &mut self,
         build: &mut LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         clip: ClipState,
     ) {
-        debug_assert!(!build.in_layer, "ô 3D trong lớp đã bị bỏ ở add_list");
         let limit = scene_texture_limit(&self.core.device.limits());
         let Some((at, size)) = viewport_placement(&scene.rect, build.scale, limit) else {
             self.scene_counts.skipped += 1;
@@ -115,23 +113,65 @@ impl Gpu {
         }
         let quad = [at.0 as f32, at.1 as f32, size.0 as f32, size.1 as f32];
         self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
-        let record = self.record_cell(build, scene, quad_box(quad, clip.scissor.pixel_box()));
-        let Some(child) = self.scene3d_node(build, scene, size, record) else {
-            self.scene_counts.skipped += 1;
-            return;
+        let child = match self.reuse_cell(build, scene, size) {
+            Some(child) => child,
+            None => {
+                let record =
+                    self.record_cell(build, scene, quad_box(quad, clip.scissor.pixel_box()));
+                let Some(child) = self.scene3d_node(build, scene, size, record) else {
+                    self.scene_counts.skipped += 1;
+                    return;
+                };
+                // Bản ghi vật sống tới khi khung submit; `draw_frame` trừ lại.
+                self.acct.pending_instance += child.used();
+                child
+            }
         };
-        // Bản ghi vật sống tới khi khung submit; `draw_frame` trừ lại.
-        self.acct.pending_instance += child.used();
         build.children.push(child);
+        // Trong lớp: quad dời về gốc của target, hệ số lùi nhân vào alpha của lượt ghép, và ô góp mực của lớp.
+        build.note_ink(leaf_ink(quad, clip));
         let mut instance = [0.0; BYTES_PER_QUAD / size_of::<f32>()];
         instance[..4].copy_from_slice(&quad);
         instance[4..8].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
         instance[8..12].copy_from_slice(&BLIT_TINT);
         instance[12] = build.physical.0 as f32;
         instance[13] = build.physical.1 as f32;
+        if build.in_layer {
+            instance[0] -= build.origin.0 as f32;
+            instance[1] -= build.origin.1 as f32;
+            instance[11] *= build.alpha;
+        }
         write_floats(&instance, &mut build.blit_bytes);
         let scissor = build.local(clip);
         build.plan.push(BatchKind::Viewport, 1, scissor);
+    }
+
+    /// Ô mà lần dựng vừa bị bỏ của lớp đã nhận chỗ cho đúng cảnh này, nếu `build` đang phát lại: giữ nguyên target, phần giữ
+    /// depth, byte bản ghi vật và bản ghi damage. Lần phát lại duyệt cùng danh sách với cùng clip, nên thứ tự ô không đổi; ô bị
+    /// từ chối ở lần trước không có ở đây và được xin lại.
+    fn reuse_cell(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        scene: &Scene3dPrimitive,
+        size: (u32, u32),
+    ) -> Option<ChildLayer> {
+        let same = |child: &ChildLayer| {
+            child.size == size
+                && child
+                    .scene
+                    .as_ref()
+                    .is_some_and(|node| node.scene == *scene)
+        };
+        let at = build.spare_cells.iter().position(same)?;
+        Some(build.spare_cells.remove(at))
+    }
+
+    /// Trả phần giữ của các ô `cells` đã nhận chỗ mà không vẽ. Ô kết quả vẫn bị pin tới hết khung.
+    pub(super) fn release_cells(&mut self, cells: Vec<ChildLayer>) {
+        for cell in cells {
+            self.targets.unhold_depth(cell.size);
+            self.acct.pending_instance = self.acct.pending_instance.saturating_sub(cell.used());
+        }
     }
 
     /// Báo ô nhìn thấy ở `ink` cho damage, kể cả trong nhánh dùng lại và nội dung viewport (như [`Gpu::record_image`]). Số mẫu
@@ -139,7 +179,7 @@ impl Gpu {
     fn record_cell(
         &mut self,
         build: &LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         ink: Option<PixelBox>,
     ) -> Option<CellId> {
         let area = self.dependent_area(build, ink)?;
@@ -159,6 +199,7 @@ impl Gpu {
         SceneCell {
             result: TargetDesc::viewport(size, self.targets.output()),
             samples,
+            #[cfg(test)]
             clear: clear_rgba(scene.background),
             objects: scene.objects.len(),
         }
@@ -181,15 +222,16 @@ impl Gpu {
     fn scene3d_node(
         &mut self,
         build: &LayerBuild<'_>,
-        scene: &Arc<Scene3dPrimitive>,
+        scene: &Scene3dPrimitive,
         size: (u32, u32),
         record: Option<CellId>,
     ) -> Option<ChildLayer> {
         let cell = self.scene3d_cell(scene, size, 1);
         // Trước mọi phép thả: ô không bao giờ vẽ được thì không được lấy chỗ của ai.
         let max_buffer = self.core.device.limits().max_buffer_size;
-        cell.check(self.scene_record_limit.unwrap_or(max_buffer))
-            .ok()?;
+        #[cfg(test)]
+        let max_buffer = self.scene_record_limit.unwrap_or(max_buffer);
+        cell.check(max_buffer).ok()?;
         let live = build.used();
         let scene_reads = self.retained.scene_reads();
         self.targets.hold_depth(size);
@@ -231,7 +273,7 @@ impl Gpu {
             }),
             children: 0,
             scene: Some(CellNode {
-                scene: Arc::clone(scene),
+                scene: scene.clone(),
                 record,
             }),
         })
@@ -372,11 +414,13 @@ impl Gpu {
     }
 
     /// Đã tạo pipeline 3D nào chưa.
+    #[cfg(test)]
     pub(crate) fn scene3d_used(&self) -> bool {
         self.scene3d.has_pipeline()
     }
 
     /// Số target mà pool đã tạo từ đầu.
+    #[cfg(test)]
     pub(crate) fn targets_created(&self) -> u64 {
         self.targets.created()
     }

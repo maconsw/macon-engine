@@ -305,7 +305,6 @@ impl SceneMachine {
     }
 
     /// Khung hiện hành có pass đọc `R` không (backdrop, WP-BACKDROP bk5).
-    #[cfg(test)]
     pub(crate) fn scene_reads(&self) -> bool {
         self.scene_reads
     }

@@ -103,9 +103,8 @@ pub(crate) use layer::LayerCounters;
 #[cfg(test)]
 pub(crate) use layer::{Check as LayerCheck, Denial as LayerDenial, hooks as layer_hooks};
 
-#[cfg(test)]
+mod quads;
 mod scene3d;
-#[cfg(test)]
 pub(crate) use scene3d::SceneCounters;
 
 #[cfg(test)]
@@ -184,10 +183,12 @@ struct LayerBuild<'a> {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
+    quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
-    /// thứ `k`). Chỉ lớp chính có (viewport không lồng), trừ ô 3D, vốn được nằm trong viewport.
+    /// thứ `k`). Chỉ lớp chính có (viewport không lồng), trừ ô 3D, vốn được nằm trong viewport và lớp.
     children: Vec<ChildLayer>,
     plan: BatchPlan,
     text_system: Option<&'a mut TextSystem>,
@@ -220,6 +221,9 @@ struct LayerBuild<'a> {
     /// Build của MỘT target lớp: clip (toạ độ khung, chỉ nằm trong đích của cha) phải kẹp vào target, kể cả khi gốc là
     /// `(0, 0)`.
     layer_target: bool,
+    /// Ô 3D của lần dựng vừa bị bỏ của lớp đang phát lại, theo thứ tự danh sách ([`Gpu::reuse_cell`]): target của chúng
+    /// không bỏ pin được trong khung, nên lần phát lại dùng tiếp thay vì xin thêm chỗ. Rỗng ở mọi lúc khác.
+    spare_cells: Vec<ChildLayer>,
 }
 
 impl<'a> LayerBuild<'a> {
@@ -243,6 +247,7 @@ impl<'a> LayerBuild<'a> {
             path_vertices: Vec::new(),
             path_indices: Vec::new(),
             image_bytes: Vec::new(),
+            quads: quads::QuadDraws::default(),
             clips: ClipRecords::default(),
             children: Vec::new(),
             plan: BatchPlan::default(),
@@ -259,6 +264,7 @@ impl<'a> LayerBuild<'a> {
             ink: None,
             in_layer: false,
             layer_target: false,
+            spare_cells: Vec::new(),
         }
     }
 
@@ -356,6 +362,7 @@ impl<'a> LayerBuild<'a> {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             children,
             plan,
@@ -372,6 +379,7 @@ impl<'a> LayerBuild<'a> {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             plan,
         };
@@ -407,6 +415,7 @@ impl<'a> LayerBuild<'a> {
             + self.path_vertices.len()
             + self.path_indices.len()
             + self.image_bytes.len()
+            + self.quads.bytes()
             + self.clips.bytes()) as u64
     }
 }
@@ -578,6 +587,8 @@ struct BuiltLayer {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
+    quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     plan: BatchPlan,
@@ -594,14 +605,12 @@ struct ChildLayer {
     kind: NodeKind,
     children: u32,
     /// Cảnh của ô 3D (`NodeKind::Scene3d`; `built` của nó rỗng).
-    #[cfg(test)]
     scene: Option<scene3d::CellNode>,
 }
 
 impl ChildLayer {
     /// Byte instance của nút sống tới khi khung submit (3.5): nội dung đã dựng, hoặc bản ghi vật của ô 3D.
     fn used(&self) -> u64 {
-        #[cfg(test)]
         if let Some(node) = &self.scene {
             return scene3d::record_bytes(&node.scene);
         }
@@ -736,6 +745,7 @@ impl BuiltLayer {
             + self.path_vertices.len()
             + self.path_indices.len()
             + self.image_bytes.len()
+            + self.quads.bytes()
             + self.clips.bytes()) as u64
     }
 }
@@ -879,10 +889,7 @@ impl Gpu {
         self.layer_counts.begin_draw();
         #[cfg(test)]
         layer::hooks::begin_draw();
-        #[cfg(test)]
-        {
-            self.scene_counts = SceneCounters::default();
-        }
+        self.scene_counts = SceneCounters::default();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -905,12 +912,12 @@ impl Gpu {
         self.work.layers_flattened = self.layer_counts.flattened;
         self.work.layers_culled = self.layer_counts.culled;
         self.path.end_frame(scale, physical);
+        self.text.end_frame();
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(ChildLayer::used).sum();
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
         let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         // Ô 3D xin nhiều mẫu sau phần 2D, và trước khi tính damage (số mẫu của ô nằm trong bản ghi).
-        #[cfg(test)]
         let children = self.settle_scene3d(children, built.used());
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
@@ -989,7 +996,6 @@ impl Gpu {
         }
         // Đáp án số mẫu của phần 2D, đọc TRƯỚC khi ô 3D góp vào `effects_degraded`: số mẫu của ô nằm trong damage của nó.
         let degraded = self.work.effects_degraded != 0;
-        #[cfg(test)]
         self.count_scene3d(&children, &skipped, &culled);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
@@ -1157,10 +1163,7 @@ impl Gpu {
             SampleChoice::Single => {
                 // Ô 3D đã nhận chỗ còn xin nhiều mẫu sau phần 2D: attachment rảnh có thể là của nó, thả ở đây thì mỗi khung lại
                 // tạo lại. Thiếu chỗ thì `settle_scene3d` tự thả.
-                #[cfg(test)]
                 let wanted = self.targets.holds_depth();
-                #[cfg(not(test))]
-                let wanted = false;
                 if !wanted {
                     self.release_idle_attachments();
                 }
@@ -1303,7 +1306,6 @@ impl Gpu {
             PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
                 Some(layer as usize)
             }
-            #[cfg(test)]
             PassWork::Scene3d(LayerIndex(layer)) => Some(layer as usize),
             _ => None,
         });
@@ -1367,7 +1369,6 @@ impl Gpu {
             NodeKind::Viewport => self.acct.diagnostics.viewports_skipped += 1,
             NodeKind::Layer => {}
             // Đếm một lần theo kế hoạch cuối (`Gpu::count_scene3d`), gồm cả ô mất theo viewport.
-            #[cfg(test)]
             NodeKind::Scene3d(_) => {}
         }
     }
@@ -1573,7 +1574,6 @@ impl Gpu {
                 .map(|&k| slots.get(k).copied().flatten())
                 .collect();
         }
-        #[cfg(test)]
         let scenes: Vec<_> = children.iter().map(|child| child.scene.clone()).collect();
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
@@ -1640,7 +1640,6 @@ impl Gpu {
                         self.output_scene(&mut encoder, target, output);
                     }
                 }
-                #[cfg(test)]
                 PassWork::Scene3d(LayerIndex(layer)) => {
                     if let Some(Some(node)) = scenes.get(layer as usize) {
                         self.encode_scene3d(&mut encoder, plan, pass, &node.scene);
@@ -1735,7 +1734,7 @@ impl Gpu {
     /// đây, ở pass đầu tiên cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ, biến
     /// thể 4 mẫu từ lúc số mẫu được bật. `viewports`: ô texture
     /// của lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và
-    /// `Vec` CPU của lớp thả ngay sau (3.5), trừ dung lượng nhỏ mà `BuildSpare` giữ cho lớp chính của khung sau. `quads`:
+    /// `Vec` CPU của lớp thả ngay sau (3.5), trừ dung lượng nhỏ mà `BuildSpare` giữ cho lớp chính của khung sau. `shared`:
     /// instance loại quad đã nằm trong buffer chung của khung ([`Gpu::layer_quads`]); `None`: tạo buffer riêng ở đây.
     #[allow(clippy::too_many_arguments)]
     fn encode_pass(
@@ -1745,7 +1744,7 @@ impl Gpu {
         (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
         group: PassGroup,
         built: BuiltLayer,
-        quads: Option<LayerQuads>,
+        shared: Option<LayerQuads>,
         viewports: &[Option<PoolSlot>],
     ) {
         let BuiltLayer {
@@ -1759,6 +1758,7 @@ impl Gpu {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             plan,
         } = built;
@@ -1788,6 +1788,7 @@ impl Gpu {
             + path_vertices.len()
             + path_indices.len()
             + image_bytes.len()
+            + quads.bytes()
             + clips.bytes()) as u64;
         // Buffer paint có thể chỉ chứa bản ghi path: pipeline gradient chỉ tạo khi lớp có hình gradient, pipeline path
         // khi lớp có lưới (I-P1: list không path không tạo pipeline path).
@@ -1807,6 +1808,7 @@ impl Gpu {
         if plan.batches.iter().any(|b| b.kind == BatchKind::ThinRect) {
             self.ensure_thin_rect_pipeline(samples);
         }
+        let quad_cameras = self.prepare_quads(&quads, samples);
         if clips.bytes() > 0 {
             self.ensure_clip_pipelines(&plan, samples);
         }
@@ -1817,8 +1819,8 @@ impl Gpu {
                 && self.targets.pipelines.get(samples).is_some(),
             "pass {samples} mẫu: bộ vẽ chưa tạo biến thể này của pipeline hình, chữ, ghép"
         );
-        let [rect_buffer, glyph_buffer, color_buffer, blit_buffer] = match quads {
-            Some(quads) => quads,
+        let [rect_buffer, glyph_buffer, color_buffer, blit_buffer] = match shared {
+            Some(shared) => shared,
             None => self.timed(
                 |work| &mut work.upload_ns,
                 |gpu| {
@@ -2026,6 +2028,14 @@ impl Gpu {
                             }
                         }
                     }
+                    (BatchKind::QuadGroup, _, _) => {
+                        if let (Some(cameras), Some(pipeline)) =
+                            (&quad_cameras, choose(self.quads.pipeline(samples)))
+                        {
+                            pass.set_pipeline(pipeline);
+                            self.draw_quads(&mut pass, cameras, &quads, batch.first);
+                        }
+                    }
                     (BatchKind::Clear, _, _) => self.partial.draw(&mut pass),
                     // Lớp không có buffer của loại đó. Không dùng `_`: loại lượt mới phải có nhánh ở trên.
                     (BatchKind::Rect | BatchKind::ThinRect | BatchKind::Glyph, _, _) => {}
@@ -2158,7 +2168,6 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         continue;
                     }
@@ -2168,7 +2177,6 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.record_leaf(build, || None);
                         continue;
@@ -2195,7 +2203,6 @@ impl Gpu {
                     let fits = self.target_room(build, demand);
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -2210,7 +2217,6 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -2251,7 +2257,6 @@ impl Gpu {
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
                         children: inner,
-                        #[cfg(test)]
                         scene: None,
                     });
                     #[cfg(not(test))]
@@ -2310,6 +2315,7 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
+                Primitive::Quads(quads) => self.add_quads(build, quads, clip),
                 Primitive::Image(image) => {
                     let ink = self.add_image(build, image, clip);
                     self.record_image(build, image.texture, ink);
@@ -2317,7 +2323,6 @@ impl Gpu {
                 }
                 // WP-LAYER b4: lớp theo bảng D-L (`gpu/draw/layer.rs`).
                 Primitive::Layer(layer) => self.add_layer(build, layer, clip),
-                #[cfg(test)]
                 Primitive::Scene3d(scene) => self.add_scene3d(build, scene, clip),
             }
         }
@@ -3026,6 +3031,7 @@ impl Gpu {
             viewport: &self.targets.layout,
             image: self.textures.bind_layout(),
             sampler: self.image.sampler_layout(),
+            quads: self.quads.layout(),
         };
         for batch in &plan.batches {
             if batch.clip != ClipSetId::NONE {

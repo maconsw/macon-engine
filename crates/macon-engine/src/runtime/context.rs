@@ -6,6 +6,8 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, EdgeInsets, Rect, Size};
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::{
     CacheDesc, CacheError, CacheHandle, MemoryLedger, MemoryPressure, MemoryProfile, MemoryStats,
@@ -24,7 +26,7 @@ use crate::runtime::window::{SystemTheme, WindowCommand};
 use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 use crate::time::Instant;
 
-/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về, trừ phần chữ, hẹn giờ và texture.
+/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về, trừ phần chữ, hẹn giờ, texture và lưới 3D.
 ///
 /// Các hàm texture (`create_texture`, `update_texture`, `destroy_texture`, ...) có hiệu lực ngay trong `event`; kết quả GPU
 /// tới sau bằng [`PlatformEvent::TextureStatus`](crate::platform::PlatformEvent::TextureStatus). Ở headless, lần tạo texture
@@ -270,6 +272,55 @@ impl Context<'_> {
         Ok(())
     }
 
+    /// Creates a group of quads that stays on the GPU (**Experimental**). Draw it with
+    /// [`DisplayList::push_quads`](crate::display_list::DisplayList::push_quads); see [`graphics::quads`](crate::graphics::quads).
+    ///
+    /// It takes 28 bytes per quad from the [`ResourceBudget`] until it is destroyed. The number of quads is fixed: to add
+    /// or remove some, create another group. When the GPU is lost the group is gone; create it again on
+    /// [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored).
+    ///
+    /// Errors, which change nothing: `Error::InvalidSize` for an empty slice, a number that is not finite or a negative
+    /// size; `Error::Budget` when it does not fit the budget or the device; `Error::DeviceLost`;
+    /// `Error::Device` when there is no renderer yet.
+    pub fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        self.service()?.create_quads(quads)
+    }
+
+    /// Replaces the quads of `group` starting at index `first` (**Experimental**). Uploads only those quads.
+    ///
+    /// Coordinates keep the precision of the area the group covered when it was created. Errors: `Error::InvalidSize` when
+    /// the range does not fit the group or a quad is not valid, `Error::InvalidHandle` for a dead or foreign handle,
+    /// `Error::Budget` when the GPU does not take earlier uploads in time, `Error::DeviceLost`;
+    /// `Error::Device` when there is no renderer yet. Ask for a
+    /// frame with [`request_redraw`](Self::request_redraw) to see the change.
+    pub fn update_quads(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        quads: &[Quad],
+    ) -> Result<(), Error> {
+        self.service()?.update_quads(group, first, quads)
+    }
+
+    /// Replaces only the colors of the quads of `group` starting at index `first` (**Experimental**): 4 bytes per quad.
+    /// Errors as in [`update_quads`](Self::update_quads).
+    pub fn set_quad_colors(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        colors: &[Color],
+    ) -> Result<(), Error> {
+        self.service()?.set_quad_colors(group, first, colors)
+    }
+
+    /// Destroys `group` (**Experimental**), also after the GPU was lost. The handle is dead at once; its bytes return to
+    /// the budget when the GPU is done with it. A second call gives `Error::InvalidHandle`.
+    pub fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
+        self.service()?.destroy_quads(group)?;
+        self.commands.freed = true;
+        Ok(())
+    }
+
     /// Kích thước, byte và trạng thái của `texture`. Chỉ đọc, không phân giải gì. Lỗi như
     /// [`texture_status`](Self::texture_status).
     ///
@@ -303,6 +354,75 @@ impl Context<'_> {
     /// ```
     pub fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
         self.reader()?.texture_status(texture)
+    }
+
+    /// **Experimental.** Copies `mesh` to the GPU and returns its handle, to be used in an
+    /// [`Object3d`](crate::graphics::Object3d). It takes effect at once, and the mesh can be drawn in this very event.
+    ///
+    /// The mesh lives until [`destroy_mesh`](Self::destroy_mesh) or until the GPU is lost. After
+    /// [`PlatformEvent::GpuRestored`](crate::platform::PlatformEvent::GpuRestored) every old handle gives
+    /// `Error::InvalidHandle`: create the meshes again there. No event reports the result; read
+    /// [`mesh_status`](Self::mesh_status).
+    ///
+    /// The call writes the data on the calling thread, so build large meshes on another thread and send the
+    /// [`MeshData`] back. When the budget is short but the bytes of destroyed meshes, textures and quad groups would cover
+    /// it, the call waits for the GPU, up to 10 seconds.
+    ///
+    /// Errors, none of which creates a mesh:
+    ///
+    /// - `Error::Budget`: the mesh does not fit the [`ResourceBudget`] in force, one of its buffers is larger than the
+    ///   device allows, or the wait timed out;
+    /// - `Error::DeviceLost`: the GPU is lost;
+    /// - `Error::NoAdapter`: headless only, when this is the first call that needs a GPU and the machine has none;
+    /// - `Error::Device`: this `Context` has no renderer, or the device could not be created.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::{MeshData, MeshHandle};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer {
+    ///     data: MeshData,
+    ///     mesh: Option<MeshHandle>,
+    /// }
+    ///
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             // The new GPU has none of the old meshes.
+    ///             PlatformEvent::GpuRestored => self.mesh = ctx.create_mesh(&self.data).ok(),
+    ///             PlatformEvent::RedrawRequested if self.mesh.is_none() => {
+    ///                 self.mesh = ctx.create_mesh(&self.data).ok();
+    ///             }
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error> {
+        self.service()?.create_mesh(mesh)
+    }
+
+    /// **Experimental.** Destroys `mesh`, whatever its status. The handle dies at once, and cells that still use it are
+    /// drawn without the object.
+    ///
+    /// Its bytes stay in [`ResourceStats::gpu_bytes_held`] until the GPU is done with it, like those of a
+    /// [destroyed texture](Self::destroy_texture). While the GPU of a window is lost the call returns `Ok`: the mesh is
+    /// already gone.
+    ///
+    /// Errors: `Error::InvalidHandle` when the handle is dead or belongs to another renderer; `Error::Device` when this
+    /// `Context` has no renderer.
+    pub fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        self.service()?.destroy_mesh(mesh)?;
+        self.commands.freed = true;
+        Ok(())
+    }
+
+    /// **Experimental.** What the GPU said about `mesh`. Read-only.
+    ///
+    /// Errors: `Error::InvalidHandle` when the handle is dead or belongs to another renderer; `Error::DeviceLost` while the
+    /// GPU is lost, for any handle; `Error::Device` when this `Context` has no renderer.
+    pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        self.reader()?.mesh_status(mesh)
     }
 
     /// Cạnh lớn nhất (pixel) của texture trên device này; có thể nhỏ hơn giới hạn của bộ giải mã ảnh. `None` khi chưa có bộ

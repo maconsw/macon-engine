@@ -85,6 +85,8 @@ pub(crate) struct LoopState {
     window_size: (u32, u32),
     /// Ứng dụng đã gọi `exit`; không bao giờ trở lại `false`.
     exited: bool,
+    /// Trang đã xin dừng: sự kiện kế tiếp là sự kiện cuối, coi như ứng dụng gọi `exit` ở đó.
+    leaving: bool,
 }
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
@@ -253,6 +255,16 @@ impl LoopState {
         self.held
             .take_if(|held| held.until <= now)
             .is_some_and(|held| held.wanted)
+    }
+
+    /// Sự kiện sắp phát là sự kiện cuối của ứng dụng, dù nó có gọi `exit` hay không.
+    pub(crate) fn leave(&mut self) {
+        self.leaving = true;
+    }
+
+    /// Xem [`LoopState::leave`].
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving
     }
 
     /// Ứng dụng đã gọi `exit` ở một sự kiện trước: không phát thêm sự kiện nào cho nó.

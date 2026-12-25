@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use super::resources::{CLOSE_PANICS, CREATIONS, HeadlessResources, NO_ADAPTER, Restore};
 use super::{HeadlessConfig, InputScript, TimeMode, VirtualPacer, drive_with};
-use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+use crate::display_list::{DisplayList, Primitive, RectPrimitive, ViewportPrimitive};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::image::DecodedImage;
+use crate::graphics::scene3d::tests::{cube, handle};
+use crate::graphics::scene3d::{Camera3d, Light3d, MeshStatus, Object3d, Scene3dPrimitive};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::offscreen::{
@@ -938,6 +940,86 @@ fn a_scripted_gpu_loss_kills_textures_until_the_app_reloads_them() {
     assert_eq!(frames, 1);
     let ready = |t: Option<TextureHandle>| (t.expect("made"), TextureStatus::Ready);
     assert_eq!(statuses(&events), [ready(old), ready(new)]);
+}
+
+/// Lưới 3D (ADR 0020 QĐ-4) ở headless: lần tạo đầu tạo bộ vẽ, đọc hay huỷ thì không; lưới chết cùng GPU, và ứng dụng tạo lại
+/// được ngay trong `GpuRestored`. Cảnh còn giữ tay cầm cũ vẫn vẽ, vật bị bỏ và đếm.
+#[test]
+fn a_gpu_loss_kills_meshes_until_the_app_creates_them_again() {
+    let _watchdog = crate::offscreen::test_watchdog();
+    if standalone().is_none() {
+        return;
+    }
+    let mut old = None;
+    let mut new = None;
+    let mut counts = Vec::new();
+    let mut lost_calls = 0;
+    let (ran, _, frames) = run_script(losses(&[20]), 100, |event, ctx| match event {
+        PlatformEvent::Resized { .. } => {
+            let created = CREATIONS.with(std::cell::Cell::get);
+            assert!(matches!(
+                ctx.mesh_status(handle(0)),
+                Err(Error::InvalidHandle(_))
+            ));
+            assert!(matches!(
+                ctx.destroy_mesh(handle(0)),
+                Err(Error::InvalidHandle(_))
+            ));
+            assert_eq!(CREATIONS.with(std::cell::Cell::get), created);
+            let mesh = ctx.create_mesh(&cube(1.0)).expect("created");
+            assert_eq!(CREATIONS.with(std::cell::Cell::get), created + 1);
+            assert_eq!(ctx.mesh_status(mesh), Ok(MeshStatus::Ready));
+            old = Some(mesh);
+        }
+        PlatformEvent::Frame(_) if new.is_none() => {
+            lost_calls += 1;
+            let mesh = old.expect("made");
+            let lost = Err(Error::DeviceLost("simulated".into()));
+            assert_eq!(ctx.create_mesh(&cube(1.0)), lost);
+            assert_eq!(
+                ctx.mesh_status(mesh),
+                Err(Error::DeviceLost("simulated".into()))
+            );
+        }
+        PlatformEvent::GpuRestored => {
+            let mesh = old.expect("made");
+            for result in [ctx.mesh_status(mesh).map(drop), ctx.destroy_mesh(mesh)] {
+                assert!(matches!(result, Err(Error::InvalidHandle(_))), "{result:?}");
+            }
+            new = Some(ctx.create_mesh(&cube(1.0)).expect("the new GPU works"));
+        }
+        PlatformEvent::RedrawRequested => {
+            let up = [0.0, 1.0, 0.0];
+            let camera = Camera3d::new([3.0, 2.0, 4.0], [0.0; 3], up, 0.8, 0.1, 100.0);
+            let cell = Rect::new(Point::new(0.0, 0.0), Size::new(32.0, 32.0));
+            let objects: Vec<_> = [old, new]
+                .into_iter()
+                .flatten()
+                .map(|mesh| Object3d::new(mesh, Color::WHITE))
+                .collect();
+            let light = Light3d::new(up, 0.5, 0.5);
+            let mut list = DisplayList::new();
+            list.push(Primitive::Scene3d(Scene3dPrimitive::new(
+                cell,
+                camera.expect("camera"),
+                light,
+                objects,
+            )));
+            ctx.draw(list);
+            // Khung thứ hai đọc bộ đếm của khung thứ nhất.
+            if counts.len() < 2 {
+                ctx.request_redraw();
+            }
+            let d = ctx.resource_stats().diagnostics;
+            counts.push((d.mesh_draws_skipped, d.scenes_skipped, d.over_budget));
+        }
+        _ => {}
+    });
+    ran.expect("the run ends normally");
+    assert_eq!(lost_calls, 1);
+    assert!(frames >= 2, "{frames}");
+    assert_eq!(counts[0], (0, 0, 0));
+    assert_eq!(counts[1], (1, 0, 0), "tay cầm cũ bị bỏ, lưới mới được vẽ");
 }
 
 /// Issue #299: mất nhiều lần, mỗi lần một bộ vẽ mới; cache của bộ vẽ cũ rời sổ của runner. App thoát giữa chừng thì không có

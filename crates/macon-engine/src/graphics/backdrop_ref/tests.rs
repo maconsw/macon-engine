@@ -415,7 +415,7 @@ struct Width {
     over: usize,
 }
 
-fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width {
+fn interval_width(scene: &Scene, sigmas: &[f64], opacity: f64, precision: Precision) -> Width {
     let content = dot(scene.shape);
     let mut width = Width {
         most: 0,
@@ -429,7 +429,7 @@ fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width 
         for (t, tone) in tones().into_iter().enumerate() {
             let pane = Pane {
                 shape: scene.rounded(),
-                opacity: 0.75,
+                opacity,
                 glass: tone.glass(),
                 scale: 1.0,
                 content: &content,
@@ -521,7 +521,7 @@ fn assert_widths(precision: Precision, want: [WidthRow; 6]) {
             .iter()
             .map(|scene| {
                 let sigmas = &[0.0, 4.0, 12.0, 24.0, 48.0, 128.0];
-                scope.spawn(move || interval_width(scene, sigmas, precision))
+                scope.spawn(move || interval_width(scene, sigmas, 0.75, precision))
             })
             .collect();
         let widths = runs.into_iter().map(|run| run.join().expect("luồng"));
@@ -542,7 +542,7 @@ fn backdrop_ref_scene_c_width_before_the_measurement() {
         eps: layer_ref::EPS_Q,
         delta: 0.0,
     };
-    let width = |sigma| interval_width(&scenes()[2], &[sigma], before).most;
+    let width = |sigma| interval_width(&scenes()[2], &[sigma], 0.75, before).most;
     assert_eq!([width(4.0), width(12.0)], [23, 30]);
 }
 
@@ -555,8 +555,25 @@ fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
     let scene = &scenes()[2];
     assert_eq!(scene.name, "c: sát mép đích");
     for errors in [SrgbErrors::LLVMPIPE, SrgbErrors::WARP] {
-        let width = interval_width(scene, &[12.0], errors.precision());
+        let width = interval_width(scene, &[12.0], 0.75, errors.precision());
         assert!(width.most > INTERVAL_LIMIT, "{errors:?}: {width:?}");
+    }
+}
+
+/// Target mờ `Rgba16Float` chỉ đưa cảnh (c) về 24 mã khi opacity 0,75. Tấm kính opacity 1 (ca của `bk6`) vẫn vượt trên cả hai
+/// cặp đang dùng; với sai số ghi đã đo của WARP (cắt về 0, như llvmpipe) thì cặp WARP đạt. Số bằng của
+/// `changes/WP-BACKDROP-model/margin_f16.py`; cách làm ở WP-BACKDROP 11.5 (#384), đừng nới [`INTERVAL_LIMIT`].
+#[test]
+fn backdrop_ref_half_float_scene_c_opaque_exceeds_the_interval_limit() {
+    let scene = &scenes()[2];
+    assert_eq!(scene.name, "c: sát mép đích");
+    for (errors, half, want) in [
+        (SrgbErrors::LLVMPIPE, HalfErrors::LLVMPIPE, 28),
+        (SrgbErrors::WARP, HalfErrors::WARP, 29),
+        (SrgbErrors::WARP, HalfErrors::LLVMPIPE, 17),
+    ] {
+        let width = interval_width(scene, &[12.0], 1.0, errors.wide(half));
+        assert_eq!(width.most, want, "{errors:?}, {half:?}: {width:?}");
     }
 }
 

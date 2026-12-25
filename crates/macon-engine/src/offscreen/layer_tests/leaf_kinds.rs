@@ -1,0 +1,487 @@
+//! Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ chữ khi có lớp.
+
+use super::super::scene3d_tests::{scene3d, small_scene};
+use super::*;
+use crate::display_list::Primitive;
+use crate::gpu::SceneCounters;
+use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
+use crate::graphics::path::{Dash, StrokeStyle};
+use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
+use crate::graphics::scene3d::MeshHandle;
+use crate::graphics::scene3d::tests::cube;
+
+const SIZE: (f32, f32) = (96.0, 64.0);
+const SCALE: f32 = 1.25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Quads,
+    SeamlessQuads,
+    Scene3d,
+    DashedStroke,
+}
+
+const KINDS: [Kind; 4] = [
+    Kind::Quads,
+    Kind::SeamlessQuads,
+    Kind::Scene3d,
+    Kind::DashedStroke,
+];
+
+/// Tài nguyên của các lá; `[0]` là bản đủ màu, `[1]` là bản tự nhân alpha 0,5.
+struct Kit {
+    apart: [QuadGroupHandle; 2],
+    joined: [QuadGroupHandle; 2],
+    mesh: MeshHandle,
+}
+
+impl Kit {
+    fn new(r: &mut OffscreenRenderer) -> Self {
+        let mut group = |step: f64, size: [f32; 2], alpha: f32| {
+            let quads: Vec<Quad> = (0..9)
+                .map(|i| {
+                    let center = [f64::from(i % 3) * step, f64::from(i / 3) * step];
+                    let shade = i as f32 / 8.0;
+                    Quad::new(center, size, Color::new(shade, 0.3, 1.0 - shade, alpha))
+                })
+                .collect();
+            r.create_quads(&quads).expect("nhóm tứ giác")
+        };
+        let apart = [1.0, 0.5].map(|alpha| group(14.0, [10.0, 7.0], alpha));
+        let joined = [1.0, 0.5].map(|alpha| group(9.0, [9.0, 9.0], alpha));
+        let mesh = r.create_mesh(&cube(1.0)).expect("lưới");
+        Self {
+            apart,
+            joined,
+            mesh,
+        }
+    }
+
+    /// Một hình chữ nhật và một lá loại `kind` rời nhau, lá nằm trong một clip cắt mất một phần của nó. `half`: mọi alpha tự
+    /// nhân 0,5 (ô 3D không có bản này).
+    fn content(&self, kind: Kind, half: bool) -> DisplayList {
+        let k = if half { 0.5 } else { 1.0 };
+        let view = rect(20.0, 8.0, 64.0, 48.0);
+        let mut inner = DisplayList::new();
+        match kind {
+            Kind::Quads | Kind::SeamlessQuads => {
+                let seamless = kind == Kind::SeamlessQuads;
+                let groups = if seamless { self.joined } else { self.apart };
+                let camera = Camera2d::new([11.0, 9.5], 1.2).with_rotation(0.3);
+                let quads = QuadGroupPrimitive::new(groups[usize::from(half)], view, camera);
+                inner.push_quads(quads.with_seamless(seamless));
+            }
+            Kind::Scene3d => {
+                assert!(!half, "ô 3D không có alpha để nhân");
+                inner.push(scene3d(small_scene(self.mesh, view, 0.3)));
+            }
+            Kind::DashedStroke => {
+                let mut path = PathBuilder::new();
+                path.move_to(Point::new(24.0, 14.0))
+                    .line_to(Point::new(58.0, 20.0))
+                    .line_to(Point::new(30.0, 42.0));
+                let dash = Dash::new(6.0, 4.0).expect("nét đứt");
+                inner.push_path(PathPrimitive::stroke(
+                    path.finish().expect("path"),
+                    StrokeStyle::new(3.0).expect("nét").with_dash(dash),
+                    faded(color(lr::BLUE), k),
+                ));
+            }
+        }
+        let mut list = list_of(&[solid(rect(6.0, 6.0, 14.0, 20.0), faded(color(lr::RED), k))]);
+        list.push_clip(clipped(rect(22.0, 6.0, 60.0, 46.0), inner));
+        list
+    }
+}
+
+fn layered(content: DisplayList, opacity: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_layer(layer(content, opacity));
+    list
+}
+
+fn deny(check: LayerCheck, cause: LayerDenial) -> Option<Deny> {
+    Some(Deny {
+        check,
+        cause,
+        select: Select::All,
+    })
+}
+
+fn shrink(px: i64) -> Option<Shrink> {
+    Some(Shrink {
+        px,
+        edges: Edges::LeftTop,
+        select: Select::All,
+    })
+}
+
+fn close(got: &Image, want: &Image, limit: u8, what: &str) {
+    let diff = got.max_channel_diff(want).expect("cùng cỡ");
+    assert!(diff <= limit, "{what}: lệch {diff}/255");
+}
+
+/// Không chỗ nào còn bị giữ sau khung, và ô 3D (nếu có) được vẽ đúng một lần, không đếm là bị bỏ.
+fn assert_settled(rig: &Rig, kind: Kind, what: &str) {
+    let gpu = &rig.r.gpu;
+    assert_eq!(gpu.acct.pending_instance, 0, "{what}: pending_instance");
+    let want = SceneCounters {
+        drawn: u32::from(kind == Kind::Scene3d),
+        ..SceneCounters::default()
+    };
+    assert_eq!(gpu.scene_counts, want, "{what}: bộ đếm ô 3D");
+    assert_eq!(gpu.layer_counts.nested_skipped, 0, "{what}");
+}
+
+/// Opacity 1: làm phẳng, đúng từng byte ảnh và số pass của nội dung đặt thẳng.
+#[test]
+fn each_leaf_kind_in_an_opaque_layer_matches_direct() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let kit = Kit::new(&mut rig.r);
+    let (empty, _) = rig.draw(&DisplayList::new(), SIZE, SCALE, Color::WHITE);
+    for kind in KINDS {
+        let what = format!("{kind:?}");
+        let (direct, plain) = rig.draw(&kit.content(kind, false), SIZE, SCALE, Color::WHITE);
+        assert_ne!(direct.rgba, empty.rgba, "{what}: lá phải có mực");
+        let list = layered(kit.content(kind, false), 1.0);
+        let (got, work) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
+        assert_eq!(only_record(&what).row, LayerRow::L4, "{what}");
+        assert_eq!(work.passes, plain.passes, "{what}: passes");
+        assert_settled(&rig, kind, &what);
+        same(&got, &direct, &what);
+    }
+}
+
+/// Opacity 0,5 trong target có gốc khác 0: mọi pixel theo mô hình nhóm (`T_d ± 1`), và dựng lại vì biên hụt cho cùng ảnh.
+#[test]
+fn each_leaf_kind_in_a_layer_target_matches_the_model() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let kit = Kit::new(&mut rig.r);
+    for kind in KINDS {
+        let what = format!("{kind:?}");
+        layer_hooks::reset();
+        let (td, _) = rig.draw(&kit.content(kind, false), SIZE, SCALE, TRANSPARENT);
+        let list = layered(kit.content(kind, false), 0.5);
+        let (image, _) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, LayerRow::L7, "{what}");
+        assert_settled(&rig, kind, &what);
+        let t = record.target.expect("T_L");
+        assert!(t.x0 > 0 && t.y0 > 0, "{what}: gốc khác 0: {t:?}");
+        check_text(&image, &td, t, &what, |_, _| true, |_, _| Vec::new());
+
+        layer_hooks::set_shrink(shrink(4));
+        let (again, _) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
+        assert_eq!(only_record(&what).row, LayerRow::L9, "{what}");
+        assert_settled(&rig, kind, &format!("{what}, dựng lại"));
+        close(&again, &image, 1, &format!("{what}, dựng lại"));
+    }
+}
+
+/// Lùi trước dựng, sau dựng và sau dựng lại: lá vẽ thẳng vào cha với alpha nhân 0,5. Ô 3D so với bản có target, vì các lá của
+/// nội dung rời nhau nên hai cách cho cùng ảnh.
+#[test]
+fn each_leaf_kind_falls_back_with_scaled_alpha() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let kit = Kit::new(&mut rig.r);
+    for kind in KINDS {
+        layer_hooks::reset();
+        let list = layered(kit.content(kind, false), 0.5);
+        let want = if kind == Kind::Scene3d {
+            list.clone()
+        } else {
+            kit.content(kind, true)
+        };
+        let (want, _) = rig.draw(&want, SIZE, SCALE, Color::WHITE);
+        for (row, px, check) in [
+            (LayerRow::L5, None, LayerCheck::Pre),
+            (LayerRow::L8, None, LayerCheck::Final),
+            (LayerRow::L10, Some(4), LayerCheck::Rebuilt),
+        ] {
+            let what = format!("{kind:?} {row:?}");
+            layer_hooks::set_shrink(px.and_then(shrink));
+            layer_hooks::set_deny(deny(check, LayerDenial::Demand));
+            let (got, _) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
+            assert_eq!(only_record(&what).row, row, "{what}");
+            assert_settled(&rig, kind, &what);
+            close(&got, &want, 2, &what);
+        }
+    }
+}
+
+/// Ô 3D lấy hết chỗ của target lớp: lớp lùi sau dựng và vẫn vẽ ô bằng target đã cấp, không xin thêm và không bỏ ô.
+#[test]
+fn a_cell_keeps_its_target_when_the_layer_runs_out_of_room() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let mesh = rig.r.create_mesh(&cube(1.0)).expect("lưới");
+    rig.draw(&DisplayList::new(), SIZE, 1.0, Color::WHITE);
+    let view = rect(16.0, 8.0, 80.0, 56.0);
+    let mut content = DisplayList::new();
+    content.push(scene3d(small_scene(mesh, view, 0.3)));
+    let list = layered(content, 0.5);
+    // Ảnh kết quả và depth 1 mẫu của ô (8 byte mỗi pixel), bản ghi vật và lượt ghép; target lớp cần thêm 4 byte mỗi pixel.
+    let room = 64 * 48 * 8 + 1024;
+    let budget = rig.base_bytes((96, 64)) + room;
+    rig.r.set_budget(ResourceBudget::new(budget, u64::MAX));
+    let (_, work) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+    assert_eq!(only_record("thiếu chỗ").row, LayerRow::L8);
+    let counts = rig.r.gpu.scene_counts;
+    assert_eq!((counts.drawn, counts.skipped), (1, 0), "{counts:?}");
+    assert_eq!(work.targets_created, 2, "ảnh kết quả và depth, một lần");
+    assert_eq!(rig.r.gpu.acct.pending_instance, 0);
+    assert_eq!(rig.r.resource_stats().diagnostics.over_budget, 0);
+}
+
+/// Nhóm tứ giác đổi màu dưới một lớp không đổi: damage là đúng ô nhìn của nhóm, ở mọi đường, kể cả trong nhánh dùng lại.
+#[test]
+fn changed_quads_in_a_layer_damage_only_their_view() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    for (row, opacity, px, check) in [
+        (LayerRow::L4, 1.0, None, None),
+        (LayerRow::L7, 0.5, None, None),
+        (LayerRow::L9, 0.5, Some(4), None),
+        (LayerRow::L5, 0.5, None, Some(LayerCheck::Pre)),
+        (LayerRow::L8, 0.5, None, Some(LayerCheck::Final)),
+    ] {
+        for in_segment in [false, true] {
+            let what = format!("{row:?} segment={in_segment}");
+            let quad = Quad::new([0.0, 0.0], [100.0, 100.0], color(lr::RED));
+            let group = rig.r.create_quads(&[quad]).expect("nhóm");
+            let mut content = list_of(&[solid(rect(50.0, 20.0, 80.0, 50.0), Color::BLACK)]);
+            content.push_quads(QuadGroupPrimitive::new(
+                group,
+                rect(16.0, 8.0, 40.0, 30.0),
+                Camera2d::new([0.0, 0.0], 1.0),
+            ));
+            let mut list = layered(content, opacity);
+            if in_segment {
+                let mut outer = DisplayList::new();
+                outer.push_segment(SegmentPrimitive::new(SegmentKey(3), list));
+                list = outer;
+            }
+            layer_hooks::set_shrink(px.and_then(shrink));
+            // `TooLarge`: lùi vì ngân sách làm khung sau thành toàn khung.
+            layer_hooks::set_deny(check.and_then(|check| deny(check, LayerDenial::TooLarge)));
+            rig.draw(&list, SIZE, 1.0, Color::WHITE);
+            let (before, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+            assert_eq!(only_record(&what).row, row, "{what}");
+            assert_eq!(rig.r.last_damage().px, 0, "{what}: khung không đổi");
+            let colors = [color(lr::BLUE)];
+            rig.r.set_quad_colors(group, 0, &colors).expect("đổi màu");
+            let (after, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+            assert_ne!(after.rgba, before.rgba, "{what}: ảnh phải đổi");
+            let damage = rig.r.last_damage();
+            let raw = &damage.raw[..];
+            assert_eq!(
+                (damage.full, raw),
+                (None, &[pixel_box(16, 8, 40, 30)][..]),
+                "{what}"
+            );
+            rig.r.destroy_quads(group).expect("huỷ nhóm");
+        }
+    }
+}
+
+/// Với `R`: lớp có ô 3D đổi góc nhìn, hay có nhóm bị huỷ, vẽ lại một phần cho đúng ảnh vẽ cả khung; lớp không đổi thì không vẽ
+/// ô nào.
+#[test]
+fn a_retained_frame_redraws_layers_with_new_leaves() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    rig.r.set_retained_target(true);
+    let kit = Kit::new(&mut rig.r);
+    let scene = |turn: f32| {
+        let mut content = kit.content(Kind::Quads, false);
+        let view = rect(66.0, 40.0, 90.0, 60.0);
+        content.push(scene3d(small_scene(kit.mesh, view, turn)));
+        let mut list = list_of(&[solid(rect(0.0, 0.0, 4.0, 4.0), Color::BLACK)]);
+        list.push_layer(layer(content, 0.5));
+        list
+    };
+    let list = scene(0.3);
+    for _ in 0..3 {
+        rig.draw(&list, SIZE, SCALE, Color::WHITE);
+    }
+    assert_eq!(rig.r.gpu.scene_counts.drawn, 0, "khung không đổi");
+    let whole = |rig: &mut Rig, list: &DisplayList| {
+        rig.r.set_retained_target(false);
+        let (image, _) = rig.draw(list, SIZE, SCALE, Color::WHITE);
+        rig.r.set_retained_target(true);
+        for _ in 0..3 {
+            rig.draw(list, SIZE, SCALE, Color::WHITE);
+        }
+        image
+    };
+    let turned = scene(1.1);
+    let (image, work) = rig.draw(&turned, SIZE, SCALE, Color::WHITE);
+    assert_eq!(rig.r.gpu.scene_counts.drawn, 1);
+    assert!(work.render_path.is_some() && !work.full_redraw, "{work:?}");
+    same(&image, &whole(&mut rig, &turned), "đổi góc nhìn");
+
+    rig.r.destroy_quads(kit.apart[0]).expect("huỷ nhóm");
+    let (image, work) = rig.draw(&turned, SIZE, SCALE, Color::WHITE);
+    assert!(!work.full_redraw, "{work:?}");
+    same(&image, &whole(&mut rig, &turned), "huỷ nhóm");
+}
+
+/// Nhóm và lưới bị huỷ sau khi khung có lớp đã ghi lệnh mà chưa gửi: khung vẫn đúng ảnh, byte chỉ về sau khi gửi.
+#[test]
+fn resources_destroyed_before_submit_are_still_drawn_in_a_layer() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let kit = Kit::new(&mut rig.r);
+    let mut content = kit.content(Kind::Quads, false);
+    let view = rect(66.0, 40.0, 90.0, 60.0);
+    content.push(scene3d(small_scene(kit.mesh, view, 0.3)));
+    let list = layered(content, 0.5);
+    let (expected, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+    let r = &mut rig.r;
+    let size = (96, 64);
+    let image = {
+        let _gpu = lock_gpu();
+        r.gpu.begin_attempt(99, ProfileLevel::Counters);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let texture = r.gpu.core.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("layer target test"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let full = r
+            .gpu
+            .draw_frame(&view, None, Color::WHITE, &list, None, 1.0, size);
+        assert!(!full);
+        assert_eq!(r.gpu.layer_counts.layers, 1);
+        let held = r.gpu.stats().gpu_bytes_held;
+        r.gpu.destroy_mesh(kit.mesh).expect("huỷ lưới");
+        r.gpu.destroy_quads(kit.apart[0]).expect("huỷ nhóm");
+        assert_eq!(r.gpu.stats().gpu_bytes_held, held, "chưa gửi");
+        let bytes = r.read_back(&texture, size.0, size.1, &Instant::now);
+        r.gpu.end_attempt();
+        r.gpu.drain_meshes();
+        r.gpu.quads.drain_progress();
+        assert!(r.gpu.stats().gpu_bytes_held < held, "byte về sau khi gửi");
+        into_straight(bytes.expect("đọc về"), true)
+    };
+    assert_eq!(image.rgba, expected.rgba);
+}
+
+/// Mất device ngay trước khi gửi khung có lớp chứa mọi loại lá: lỗi được trả, không chỗ nào còn bị giữ.
+#[test]
+fn a_device_lost_with_a_layer_leaves_nothing_held() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let kit = Kit::new(&mut rig.r);
+    let mut list = DisplayList::new();
+    for kind in KINDS {
+        list.push(Primitive::Layer(layer(kit.content(kind, false), 0.5)));
+    }
+    rig.draw(&list, SIZE, SCALE, Color::WHITE);
+    assert_eq!(rig.r.gpu.layer_counts.layers, 4);
+    arm(Stage::Submit, FrameFault::Lost, rig.r.gpu.textures.health());
+    let (result, _) = rig.try_draw(&list, SIZE, SCALE, Color::WHITE);
+    assert!(!disarm(), "chặng Submit chưa chạy");
+    assert!(matches!(result, Err(Error::DeviceLost(_))), "{result:?}");
+    let acct = &rig.r.gpu.acct;
+    assert_eq!((acct.reserved_gpu, acct.pending_instance), (0, 0));
+    rig.r.destroy_quads(kit.apart[0]).expect("huỷ nhóm");
+    rig.r.destroy_mesh(kit.mesh).expect("huỷ lưới");
+}
+
+/// Hai `TextSystem` thay nhau vẽ trên một bộ vẽ, lớp có chữ phải dựng lại: lần phát lại chỉ rút glyph mà lần dựng bị bỏ của
+/// hệ đang vẽ đã chèn. Mỗi ảnh bằng ảnh của một bộ vẽ mới, và không glyph nào của hệ kia mất chỗ trong atlas.
+#[test]
+fn switching_text_systems_keeps_glyphs_when_a_layer_is_rebuilt() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let (Some(mut rig), Some(mut fresh)) = (Rig::new(), Rig::new()) else {
+        return;
+    };
+    let mut other = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+    let words = |word: &str| {
+        let at = Point::new(20.0, 24.0);
+        let mut content = list_of(&[solid(rect(12.0, 12.0, 18.0, 60.0), color(lr::RED))]);
+        content.push_text(TextPrimitive::new(
+            at,
+            word,
+            Color::BLACK,
+            TextStyle::new(14.0),
+        ));
+        content
+    };
+    let mut entries = 0;
+    for (turn, (word, rebuilt)) in [
+        ("Agbcd", false),
+        ("xyzAg", true),
+        ("Aghkm", true),
+        ("xyzuv", true),
+        ("Agbcd", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let what = format!("lượt {turn}: {word}");
+        let list = if rebuilt {
+            layered(words(word), 0.5)
+        } else {
+            words(word)
+        };
+        layer_hooks::reset();
+        fresh.text = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+        let (want, _) = fresh.draw(&list, SIZE, 1.0, Color::WHITE);
+        layer_hooks::set_shrink(shrink(4));
+        let (got, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+        if rebuilt {
+            let record = only_record(&what);
+            assert_eq!(record.row, LayerRow::L9, "{what}");
+            assert_eq!(record.uploads[1], 0, "{what}: lần dựng lại nạp glyph");
+        }
+        close(&got, &want, 1, &what);
+        assert_eq!(rig.r.gpu.stale_glyphs(), 0, "{what}");
+        let loaded = rig.r.resource_stats().glyph_cache_entries;
+        assert!(loaded >= entries, "{what}: mất glyph đã nạp");
+        entries = loaded;
+        std::mem::swap(&mut rig.text, &mut other);
+    }
+    // Hệ thứ nhất: A g b c d h k m; hệ thứ hai: x y z A g u v.
+    assert_eq!(entries, 15);
+}

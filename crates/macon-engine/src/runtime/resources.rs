@@ -1,8 +1,11 @@
 //! `ResourceService`: seam giữa `Context` và bộ vẽ giữ texture của ứng dụng (`changes/WP-T3.md` mục 4.1). Chỉ kiểu dữ liệu
-//! thuần, không biết GPU: `gpu` (đường cửa sổ) và `headless` cài trait này.
+//! thuần, không biết GPU: `gpu` (đường cửa sổ) và `headless` cài trait này. Lưới 3D (ADR 0020 QĐ-4) đi cùng đường.
 
 use crate::error::Error;
+use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
 
@@ -50,7 +53,8 @@ pub(crate) fn texture_turn<T>(
     turns(target).is_some_and(|t| t.has_work(until))
 }
 
-/// Tám lời gọi texture của `Context`. Hợp đồng từng lời gọi: `changes/WP-T3.md` mục 3.3.
+/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3), bốn lời gọi nhóm tứ giác (ADR 0023) và ba lời gọi lưới 3D của
+/// `Context`.
 pub(crate) trait ResourceService: Shareable {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 
@@ -70,6 +74,24 @@ pub(crate) trait ResourceService: Shareable {
     /// `None` khi chưa có bộ vẽ: hỏi không làm headless tạo bộ vẽ (ADR 0013 Q8).
     fn max_texture_dimension(&self) -> Option<u32>;
 
+    fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error>;
+
+    fn update_quads(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        quads: &[Quad],
+    ) -> Result<(), Error>;
+
+    fn set_quad_colors(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        colors: &[Color],
+    ) -> Result<(), Error>;
+
+    fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error>;
+
     #[cfg(not(target_arch = "wasm32"))]
     fn create_texture_blocking(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 
@@ -80,9 +102,15 @@ pub(crate) trait ResourceService: Shareable {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error>;
+
+    fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error>;
+
+    fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error>;
+
+    fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error>;
 }
 
-/// Phía bộ vẽ của `Context` từ lúc GPU của cửa sổ mất tới lúc có GPU mới: như một bộ vẽ đã mất device. Texture cũ đã đi cùng
+/// Phía bộ vẽ của `Context` từ lúc GPU của cửa sổ mất tới lúc có GPU mới: như một bộ vẽ đã mất device. Texture và lưới cũ đã đi cùng
 /// bộ vẽ cũ nên huỷ là xong việc.
 #[derive(Debug, Default)]
 pub(crate) struct LostGpu {
@@ -126,6 +154,22 @@ impl ResourceService for LostGpu {
         None
     }
 
+    fn create_quads(&mut self, _: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        self.error()
+    }
+
+    fn update_quads(&mut self, _: QuadGroupHandle, _: usize, _: &[Quad]) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn set_quad_colors(&mut self, _: QuadGroupHandle, _: usize, _: &[Color]) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn destroy_quads(&mut self, _: QuadGroupHandle) -> Result<(), Error> {
+        Ok(())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn create_texture_blocking(&mut self, _: &DecodedImage) -> Result<TextureHandle, Error> {
         self.error()
@@ -138,6 +182,18 @@ impl ResourceService for LostGpu {
         _: (u32, u32),
         _: &DecodedImage,
     ) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn create_mesh(&mut self, _: &MeshData) -> Result<MeshHandle, Error> {
+        self.error()
+    }
+
+    fn destroy_mesh(&mut self, _: MeshHandle) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn mesh_status(&self, _: MeshHandle) -> Result<MeshStatus, Error> {
         self.error()
     }
 }

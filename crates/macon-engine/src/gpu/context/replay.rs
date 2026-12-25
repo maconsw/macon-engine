@@ -22,7 +22,8 @@
 //! | `Accounting` (`resource/mod.rs`) | `diagnostics` (cả trường thêm sau của `Diagnostics`) | — | cấu hình, byte giữ ngoài phần dựng, `pending_instance` (chỗ giữ thật, cân bằng quanh mỗi lần dựng), `buffers_created` |
 //! | `FrameWork` (`profile.rs`) | `primitives`, `shadows`, bộ đếm và damage đặt sau phần dựng, `layers*` | — | `submits`, byte tải, buffer và target tạo, đỉnh target, thời gian, mẫu GPU |
 //! | `LayerCounters` (`gpu/draw/layer.rs`) | `nested_skipped` | — | quyết định của chính lớp (`rebuilds` cộng trước lần dựng lại), lớp con đã dựng (3.6 (iv), b6), `budget_fallbacks` |
-//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối); cache glyph (mục chèn sau lúc chụp ra khỏi cache, sang `stale`) và bộ xếp của hai atlas: mọi quyết định vẽ hay bỏ của lần phát lại là của đường `main` từ trạng thái lúc chụp | — | texture atlas và texel đã ghi (glyph cấp lại đúng chỗ cũ không tải lại), atlas màu đã tạo, `uploaded_bytes`, khoá glyph màu chưa hỗ trợ, pipeline |
+//! | `SceneCounters` (`gpu/draw/scene3d.rs`) | mọi trường (`skipped`, `short`; phần còn lại đếm sau phần dựng) | — | target và chỗ giữ của ô đã nhận (`LayerBuild::spare_cells`) |
+//! | `TextRenderer` (`gpu/text_render.rs`) | `glyphs_dropped`, `glyphs_unsupported`, `texts_skipped`, `over_budget`, `atlas_full` (cờ glyph mới bị từ chối); cache glyph (mục chèn sau lúc chụp ra khỏi cache, sang `stale`) và bộ xếp của hai atlas: mọi quyết định vẽ hay bỏ của lần phát lại là của đường `main` từ trạng thái lúc chụp | — | texture atlas và texel đã ghi (glyph cấp lại đúng chỗ cũ không tải lại), atlas màu đã tạo, `uploaded_bytes`, khoá glyph màu chưa hỗ trợ hay bị từ chối, bảng của hệ chữ khác, ảnh COLR v1 ở CPU, pipeline |
 //! | `PaintState` (`gpu/paint.rs`) | `frame_stops`, `fallbacks` | — | hỗ trợ của device, giới hạn, pipeline |
 //! | `ShadowState` (`gpu/shadow.rs`) | `budget_fallbacks` | — | định dạng, pipeline |
 //! | `PathState` (`gpu/path.rs`) | `room_drops` | — | cấu hình, van và khung chờ submit (đổi sau phần dựng), sổ bộ nhớ |
@@ -39,7 +40,7 @@ use crate::profile::FrameWork;
 use crate::resource::AccountingMark;
 use crate::text::{TextReplayMark, TextSystem};
 
-use super::super::draw::LayerCounters;
+use super::super::draw::{LayerCounters, SceneCounters};
 use super::super::paint::PaintMark;
 use super::super::path::{PathCounters, PathMark};
 use super::super::shadow::ShadowMark;
@@ -53,6 +54,7 @@ pub(in crate::gpu) struct ReplayMark {
     acct: AccountingMark,
     work: FrameWork,
     layer_counts: LayerCounters,
+    scene_counts: SceneCounters,
     text: TextMark,
     paint: PaintMark,
     shadow: ShadowMark,
@@ -77,6 +79,7 @@ impl Gpu {
             acct,
             work,
             layer_counts,
+            scene_counts,
             text,
             paint,
             shadow,
@@ -140,18 +143,15 @@ impl Gpu {
                 frame_timer_inits: _,
             #[cfg(test)]
                 attachment_fault: _,
-            // Giữ: kho lưới 3D (dựng khung không tạo hay huỷ lưới).
-            #[cfg(test)]
-                meshes: _,
+            // Giữ: nhóm tứ giác và lưới 3D của ứng dụng (dựng khung không tạo, đổi hay huỷ chúng).
+            quads: _,
+            meshes: _,
             // Giữ: pipeline xoá vùng của đường P và đáp án số mẫu của khung đã ghi `R` (đặt sau phần dựng).
             partial: _,
             // Giữ: pipeline blit `R` lên bề mặt và số lần đưa `R` ra (đều đổi sau phần dựng).
             scene_output: _,
-            // Giữ: pipeline 3D, bản ghi của test; bộ đếm ô 3D (ô trong lớp bị bỏ trước khi đếm, `DRAW_NESTING`).
-            #[cfg(test)]
-                scene3d: _,
-            #[cfg(test)]
-                scene_counts: _,
+            // Giữ: pipeline 3D và bản ghi của test. Ô 3D đã nhận chỗ ở lần dựng bị bỏ được dùng lại (`LayerBuild::spare_cells`).
+            scene3d: _,
             #[cfg(test)]
                 scene_record_limit: _,
             #[cfg(test)]
@@ -163,6 +163,7 @@ impl Gpu {
             acct: acct.replay_mark(),
             work: *work,
             layer_counts: *layer_counts,
+            scene_counts: *scene_counts,
             text: text.replay_mark(),
             paint: paint.replay_mark(),
             shadow: shadow.replay_mark(),
@@ -182,6 +183,7 @@ impl Gpu {
             acct,
             work,
             layer_counts,
+            scene_counts,
             text,
             paint,
             shadow,
@@ -191,6 +193,7 @@ impl Gpu {
         self.acct.begin_replay(acct);
         self.work.begin_replay(work);
         self.layer_counts.begin_replay(layer_counts);
+        self.scene_counts = *scene_counts;
         self.text.begin_replay(text);
         self.paint.begin_replay(paint);
         self.shadow.begin_replay(shadow);

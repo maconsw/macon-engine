@@ -93,7 +93,6 @@ pub(crate) enum PassWork {
     /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
     /// Vẽ cảnh của nút ô 3D vào `target` (render pass có depth, `gpu/scene3d.rs`). Chỉ số là chỉ số nút, như `Draw`.
-    #[cfg(test)]
     Scene3d(LayerIndex),
 }
 
@@ -111,7 +110,6 @@ pub(crate) enum PassGroup {
     /// Pass hiệu ứng của lớp (WP-BLUR 3.5).
     Effect,
     /// Pass 3D (ADR 0020), tách khỏi `Viewport` như nhóm `Layer`.
-    #[cfg(test)]
     Scene3d,
 }
 
@@ -126,7 +124,6 @@ impl PassGroup {
             Self::Viewport => 1,
             Self::Layer => 2,
             Self::Effect => 3,
-            #[cfg(test)]
             Self::Scene3d => 4,
         }
     }
@@ -169,7 +166,6 @@ impl PassDesc {
         let copy = match self.work {
             PassWork::Copy { src, .. } => Some(src),
             PassWork::Draw(_) | PassWork::Effect(_) => None,
-            #[cfg(test)]
             PassWork::Scene3d(_) => None,
         };
         self.reads.iter().copied().chain(copy)
@@ -191,12 +187,10 @@ pub(crate) enum NodeKind {
     /// Lớp có target (WP-LAYER b4, `gpu/draw/layer.rs`).
     Layer,
     /// Ô 3D (ADR 0020, `gpu/scene3d.rs`): luôn là lá, `TreeNode::slot` là ảnh kết quả 1 mẫu.
-    #[cfg(test)]
     Scene3d(Scene3dSlots),
 }
 
-/// Ô của pool mà một ô 3D cần ngoài ảnh kết quả. Số mẫu của ô độc lập với phần 2D của khung (đề xuất sửa 20 của ADR 0015).
-#[cfg(test)]
+/// Ô của pool mà một ô 3D cần ngoài ảnh kết quả. Số mẫu của ô độc lập với phần 2D của khung (sửa 20 của ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Scene3dSlots {
     pub(crate) depth: PoolSlot,
@@ -210,7 +204,6 @@ impl NodeKind {
         match self {
             Self::Viewport => TargetKind::Viewport,
             Self::Layer => TargetKind::Layer,
-            #[cfg(test)]
             Self::Scene3d(_) => TargetKind::Viewport,
         }
     }
@@ -220,7 +213,6 @@ impl NodeKind {
         match self {
             Self::Viewport => PassGroup::Viewport,
             Self::Layer => PassGroup::Layer,
-            #[cfg(test)]
             Self::Scene3d(_) => PassGroup::Scene3d,
         }
     }
@@ -230,7 +222,6 @@ impl NodeKind {
         match self {
             Self::Viewport | Self::Layer => 1,
             // Ảnh kết quả, depth, và attachment riêng của ô.
-            #[cfg(test)]
             Self::Scene3d(slots) => 2 + slots.attachment.is_some() as usize,
         }
     }
@@ -239,7 +230,6 @@ impl NodeKind {
     pub(crate) const fn is_2d(self) -> bool {
         match self {
             Self::Viewport | Self::Layer => true,
-            #[cfg(test)]
             Self::Scene3d(_) => false,
         }
     }
@@ -487,7 +477,6 @@ impl FramePlan {
         layer: LayerIndex,
         reads: Vec<TargetRef>,
     ) -> Result<TargetRef, DeclareError> {
-        #[cfg(test)]
         if let NodeKind::Scene3d(slots) = node.kind {
             debug_assert!(reads.is_empty(), "ô 3D là lá");
             return self.scene3d(node, slots, layer);
@@ -509,7 +498,6 @@ impl FramePlan {
 
     /// Như [`FramePlan::node`] cho ô 3D: khai ảnh kết quả, depth và attachment nếu có, rồi thêm pass có depth (K14). Lỗi thì
     /// các khai báo trước đó còn lại: [`FramePlan::tree`] xoá chúng cùng cây con, người gọi khác phải bỏ kế hoạch.
-    #[cfg(test)]
     fn scene3d(
         &mut self,
         node: &TreeNode,
@@ -848,10 +836,7 @@ impl FramePlan {
                 return fail(PlanErrorKind::MultisampleMisuse);
             }
             // K14
-            #[cfg(test)]
             let is_3d = matches!(pass.work, PassWork::Scene3d(_));
-            #[cfg(not(test))]
-            let is_3d = false;
             if pass.depth.is_some() != is_3d {
                 return fail(PlanErrorKind::DepthMismatch);
             }
@@ -903,7 +888,6 @@ impl FramePlan {
             // nó vẫn chưa có (đọc nó là lỗi K2).
             let stored = match pass.work {
                 PassWork::Draw(_) | PassWork::Effect(_) => pass.store == Store::Store,
-                #[cfg(test)]
                 PassWork::Scene3d(_) => pass.store == Store::Store,
                 PassWork::Copy { rect, .. } => {
                     rect == PixelRect::full(target.size) || content.has(pass.target)

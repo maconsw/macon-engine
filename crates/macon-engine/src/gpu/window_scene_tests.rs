@@ -18,13 +18,17 @@ use super::scope::with_frame_scopes;
 use super::surface::{acquire_within_budget, begin_attempt, settle_frame};
 use super::test_gpu;
 use super::unpremultiply::{PostMultipliedOutput, software_device};
-use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+use crate::display_list::{
+    DisplayList, RectPrimitive, SegmentKey, SegmentPrimitive, ViewportPrimitive,
+};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::msaa::Msaa;
+use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::scene3d::MeshHandle;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::texture::TextureHandle;
 use crate::offscreen::partial_tests::{Script, texels};
+use crate::offscreen::scene3d_tests::{scene3d, small_scene};
 use crate::profile::{
     DirectReason, FrameWork, ProfileLevel, RenderPath, SceneTargetState as SceneState,
 };
@@ -545,6 +549,250 @@ fn a_tight_budget_costs_the_scene_and_nothing_else() {
     }
 }
 
+/// Khung của phép kiểm ô 3D: nền, ô A và ô B (mỗi ô một lưới), một dải 2D đè lên ô A và lấn ra ngoài mép trái của nó, một dấu
+/// ngoài cả hai ô. Mỗi phần một segment.
+fn cells_list([a, b]: [MeshHandle; 2], turn: f32, dot: Color) -> DisplayList {
+    let fill = |at, color| {
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(at, color));
+        list
+    };
+    let cell = |mesh, at, turn| {
+        let mut list = DisplayList::new();
+        list.push(scene3d(small_scene(mesh, at, turn)));
+        list
+    };
+    let parts = [
+        fill(rect(0.0, 0.0, 128.0, 96.0), Color::rgb(0.2, 0.3, 0.4)),
+        cell(a, rect(8.0, 12.0, 30.0, 26.0), turn),
+        cell(b, rect(50.0, 12.0, 30.0, 26.0), 0.3),
+        fill(rect(3.0, 22.0, 18.0, 5.0), Color::rgb(0.85, 0.2, 0.25)),
+        fill(rect(60.0, 60.0, 8.0, 8.0), dot),
+    ];
+    let mut list = DisplayList::new();
+    for (key, part) in parts.into_iter().enumerate() {
+        list.push_segment(SegmentPrimitive::new(SegmentKey(key as u64), part));
+    }
+    list
+}
+
+/// Ô 3D qua bốn đường của cửa sổ: mỗi khung bằng từng byte khung của bộ vẽ cờ tắt, và đúng số ô có pass (D và F: cả hai; P: chỉ
+/// ô nằm trong vùng hỏng; C: không ô nào). `Err`: khung đầu tiên sai.
+fn cells_on_every_path(
+    gpu: &(wgpu::Device, wgpu::Queue),
+    kind: Kind,
+    format: wgpu::TextureFormat,
+    msaa: Msaa,
+    scale: f32,
+) -> Result<(), String> {
+    let mut sides = Pair::new(gpu, kind, format).sides.map(|mut side| {
+        side.gpu.set_msaa(msaa);
+        let mut mesh = || side.gpu.create_mesh(&cube(1.0)).expect("mesh");
+        let meshes = [mesh(), mesh()];
+        (side, meshes)
+    });
+    let (green, white) = (Color::rgb(0.1, 0.8, 0.2), Color::WHITE);
+    let px = |v: f32| (v * scale) as u32;
+    let (small, wide) = ((px(128.0), px(96.0)), (px(144.0), px(96.0)));
+    let mut before = None;
+    // (tên, góc camera ô A, màu dấu, cỡ, huỷ lưới của ô B trước khung, việc, đường, số ô có pass, ảnh phải đổi)
+    for (name, turn, dot, size, destroy, event, path, drawn, changed) in [
+        (
+            "đầu",
+            0.2,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            true,
+        ),
+        (
+            "không đổi",
+            0.2,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedCopyOnly,
+            0,
+            false,
+        ),
+        (
+            "camera",
+            0.9,
+            green,
+            small,
+            false,
+            Turn::Draw,
+            RetainedPartial,
+            1,
+            true,
+        ),
+        (
+            "dấu",
+            0.9,
+            white,
+            small,
+            false,
+            Turn::Draw,
+            RetainedPartial,
+            0,
+            true,
+        ),
+        (
+            "khung lỗi",
+            0.4,
+            white,
+            small,
+            false,
+            Turn::Fails,
+            RetainedPartial,
+            1,
+            false,
+        ),
+        (
+            "sau lỗi",
+            0.4,
+            white,
+            small,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            true,
+        ),
+        (
+            "huỷ lưới",
+            0.4,
+            white,
+            small,
+            true,
+            Turn::Draw,
+            RetainedPartial,
+            1,
+            true,
+        ),
+        (
+            "đổi cỡ",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            Direct,
+            2,
+            true,
+        ),
+        (
+            "cỡ mới",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            RetainedFull,
+            2,
+            false,
+        ),
+        (
+            "chép",
+            0.4,
+            white,
+            wide,
+            false,
+            Turn::Draw,
+            RetainedCopyOnly,
+            0,
+            false,
+        ),
+    ] {
+        // Lớp chính nhiều mẫu thì không đi P (ADR 0015 QĐ-10): F thay chỗ, vẽ cả hai ô.
+        let (path, drawn) = match path {
+            RetainedPartial if msaa == Msaa::X4 => (RetainedFull, 2),
+            _ => (path, drawn),
+        };
+        let at = format!("{kind:?} {format:?} {msaa:?} scale {scale}, {name}");
+        let [on, off] = sides.each_mut().map(|(side, meshes)| {
+            if destroy {
+                side.gpu.destroy_mesh(meshes[1]).expect("destroy");
+            }
+            let list = cells_list(*meshes, turn, dot);
+            let clear = Color::BLACK;
+            let shot = Shot {
+                list: &list,
+                size,
+                scale,
+                clear,
+            };
+            side.frame(event, shot, None)
+        });
+        if on.refused || off.refused || on.dropped + off.dropped != 0 {
+            return Err(format!("{at}: khung bị từ chối hay mất hình"));
+        }
+        if on.image != off.image {
+            return Err(format!("{at}: khác ảnh vẽ thẳng"));
+        }
+        let failed = event == Turn::Fails;
+        if [&on, &off].map(|s| (s.error.is_some(), s.image.is_none())) != [(failed, failed); 2] {
+            return Err(format!("{at}: lỗi {:?}, {:?}", on.error, off.error));
+        }
+        let counts = sides.each_ref().map(|(side, _)| side.gpu.scene_counts);
+        let have = (on.work.render_path, counts.map(|c| c.drawn));
+        if have != (Some(path), [drawn, 2]) {
+            return Err(format!("{at}: {have:?}, cần {path:?} và {drawn} ô"));
+        }
+        if counts.iter().any(|c| c.skipped + c.degraded != 0) {
+            return Err(format!("{at}: ô bị bỏ hay hạ mẫu: {counts:?}"));
+        }
+        if !failed {
+            if changed == (on.image == before) {
+                return Err(format!("{at}: ảnh đổi hay không là sai"));
+            }
+            before = on.image;
+        }
+    }
+    Ok(())
+}
+
+/// Mọi kiểu bề mặt, mọi định dạng, ba mức mẫu, hai scale.
+#[test]
+fn cells_3d_equal_direct_frames_on_every_window_path() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for kind in KINDS {
+        for (i, format) in FORMATS.into_iter().enumerate() {
+            let msaa = [Msaa::Off, Msaa::Auto, Msaa::X4][i % 3];
+            let scale = [1.0, 1.25][i / 3];
+            cells_on_every_path(&gpu, kind, format, msaa, scale).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+}
+
+/// Phép kiểm trên bắt được ô nằm trong vùng hỏng mà không vẽ lại, và vùng hỏng bị thiếu.
+#[test]
+fn a_3d_cell_left_stale_in_a_window_is_caught() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for mutation in [
+        PartialMutation::KeepOldViewports,
+        PartialMutation::SkipLastRegion,
+    ] {
+        for kind in KINDS {
+            PARTIAL_MUTATION.with(|c| c.set(mutation));
+            let result = cells_on_every_path(&gpu, kind, FORMATS[0], Msaa::Auto, 1.0);
+            PARTIAL_MUTATION.with(|c| c.set(PartialMutation::None));
+            let error = result.expect_err("đột biến phải bị bắt");
+            assert!(error.contains("khác ảnh"), "{mutation:?}: {error}");
+        }
+    }
+}
+
 /// Lần thử không vẽ (thu nhỏ, mất bề mặt) giữ `R`; khung lỗi, đổi cỡ và đổi DPI thì không dùng lại nội dung cũ.
 #[test]
 fn window_events_move_the_scene_as_the_adr_says() {
@@ -588,6 +836,223 @@ fn window_events_move_the_scene_as_the_adr_says() {
         step(Turn::Draw, wide, Some(RetainedFull), valid);
         step(Turn::Draw, wide, Some(RetainedCopyOnly), valid);
     }
+}
+
+/// Nhóm tứ giác trên cửa sổ có `R`: đổi camera, đổi màu, đổi hình và huỷ nhóm đều tới màn hình, ở cả bốn đường D, F, P, C.
+#[test]
+fn quad_groups_reach_the_window_on_every_path() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    type Change = fn(&mut Gpu, QuadGroupHandle);
+    let keep: Change = |_, _| {};
+    let recolor: Change = |gpu, group| {
+        let colors = [Color::WHITE; 3];
+        gpu.set_quad_colors(group, 5, &colors).expect("màu");
+    };
+    let reshape: Change = |gpu, group| {
+        let quads = [Quad::new([0.0, 0.0], [9.0, 5.0], Color::BLACK); 2];
+        gpu.update_quads(group, 5, &quads).expect("hình");
+    };
+    let destroy: Change = |gpu, group| gpu.destroy_quads(group).expect("huỷ");
+    // Ô nhỏ hơn `T_partial` của khung 64 × 48, và ô lớn bằng khung.
+    let (small, whole) = (rect(8.0, 8.0, 24.0, 16.0), rect(0.0, 0.0, 64.0, 48.0));
+    let quads: Vec<Quad> = (0..12)
+        .map(|i| {
+            let center = [f64::from(i % 4) * 7.0 - 10.0, f64::from(i / 4) * 6.0 - 6.0];
+            let color = Color::rgb(i as f32 / 12.0, 0.8, 0.3);
+            Quad::new(center, [6.0, 4.0], color).with_rotation(i as f32 * 0.4)
+        })
+        .collect();
+    for kind in KINDS {
+        for msaa in [Msaa::Off, Msaa::X4] {
+            // Vẽ một phần chỉ có ở 1 mẫu; nhiều mẫu thì vẽ đủ vào `R`.
+            let part = if msaa == Msaa::Off {
+                RetainedPartial
+            } else {
+                RetainedFull
+            };
+            // (ô, dịch camera, thay đổi, đường, ảnh có đổi so với khung trước).
+            let steps = [
+                (small, 0.0, keep, RetainedFull, true),
+                (small, 0.0, keep, RetainedCopyOnly, false),
+                (small, 0.0, recolor, part, true),
+                (small, 0.0, keep, RetainedCopyOnly, false),
+                (small, 3.0, keep, part, true),
+                (small, 3.0, reshape, part, true),
+                (small, 3.0, keep, RetainedCopyOnly, false),
+                // Bốn khung damage lớn liền nhau: khung thứ tư vẽ thẳng.
+                (whole, 0.0, keep, RetainedFull, true),
+                (whole, 2.0, keep, RetainedFull, true),
+                (whole, 4.0, keep, RetainedFull, true),
+                (whole, 6.0, keep, Direct, true),
+                (whole, 6.0, recolor, Direct, true),
+                // `R` đã cũ: vẽ đủ lại dù danh sách không đổi.
+                (whole, 6.0, keep, RetainedFull, false),
+                (whole, 6.0, keep, RetainedCopyOnly, false),
+                (small, 6.0, keep, RetainedFull, true),
+                (small, 6.0, keep, RetainedCopyOnly, false),
+                (small, 6.0, destroy, part, true),
+                (small, 6.0, keep, RetainedCopyOnly, false),
+            ];
+            let mut sides = Pair::new(&gpu, kind, FORMATS[0]).sides.map(|mut side| {
+                side.gpu.set_msaa(msaa);
+                let group = side.gpu.create_quads(&quads).expect("nhóm");
+                (side, group)
+            });
+            let mut before: Option<Vec<u8>> = None;
+            for (i, (view, shift, change, path, moved)) in steps.into_iter().enumerate() {
+                let [on, off] = sides.each_mut().map(|(side, group)| {
+                    change(&mut side.gpu, *group);
+                    let camera = Camera2d::new([shift, 0.0], 1.0).with_rotation(0.2);
+                    let mut list = mark(20.0);
+                    list.push_quads(QuadGroupPrimitive::new(*group, view, camera));
+                    side.frame(Turn::Draw, shot(&list), None)
+                });
+                let at = format!("{kind:?} {msaa:?} bước {i}");
+                assert_eq!((&on.error, &off.error), (&None, &None), "{at}");
+                assert_eq!(on.work.render_path, Some(path), "{at}");
+                assert!(
+                    on.image.is_some() && on.image == off.image,
+                    "{at}: khác ảnh vẽ thẳng"
+                );
+                assert_eq!(on.image != before, moved, "{at}: ảnh đổi");
+                before = on.image;
+            }
+        }
+    }
+}
+
+/// Khung có cả bản đồ và hai ô 3D trên cửa sổ có `R`: bản đồ nằm dưới ô A và lấn ra ngoài nó, ô B đứng riêng, mỗi thứ một
+/// segment. Mỗi khung bằng từng
+/// byte khung vẽ thẳng, đi đúng đường, và chỉ ô nằm trong vùng hỏng có pass 3D.
+#[test]
+fn a_map_and_3d_cells_reach_the_window_on_every_path() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Change {
+        Keep,
+        Recolor,
+        Reshape,
+        DropMesh,
+        DropMap,
+    }
+    use Change::{DropMap, DropMesh, Keep, Recolor, Reshape};
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let quads: Vec<Quad> = (0..12)
+        .map(|i| {
+            let center = [
+                f64::from(i % 4) * 9.0 - 13.0,
+                f64::from(i / 4) * 10.0 - 10.0,
+            ];
+            let color = Color::rgb(i as f32 / 12.0, 0.8, 0.3);
+            Quad::new(center, [8.0, 9.0], color).with_rotation(i as f32 * 0.4)
+        })
+        .collect();
+    // (thay đổi, dịch bản đồ, góc camera ô B, khung lỗi, đường ở 1 mẫu, số ô có pass ở đường đó, ảnh đổi).
+    let steps = [
+        (Keep, 0.0, 0.3, false, RetainedFull, 2, true),
+        (Keep, 0.0, 0.3, false, RetainedCopyOnly, 0, false),
+        (Recolor, 0.0, 0.3, false, RetainedPartial, 1, true),
+        (Keep, 3.0, 0.3, false, RetainedPartial, 1, true),
+        (Reshape, 3.0, 0.3, false, RetainedPartial, 1, true),
+        (Keep, 3.0, 0.9, false, RetainedPartial, 1, true),
+        (Keep, 3.0, 0.9, false, RetainedCopyOnly, 0, false),
+        (Keep, 5.0, 0.9, true, RetainedPartial, 1, false),
+        (Keep, 5.0, 0.9, false, RetainedFull, 2, true),
+        (DropMesh, 5.0, 0.9, false, RetainedPartial, 1, true),
+        (DropMap, 5.0, 0.9, false, RetainedPartial, 1, true),
+        (Keep, 5.0, 0.9, false, RetainedCopyOnly, 0, false),
+    ];
+    for kind in KINDS {
+        for msaa in [Msaa::Off, Msaa::X4] {
+            let mut sides = Pair::new(&gpu, kind, FORMATS[0]).sides.map(|mut side| {
+                side.gpu.set_msaa(msaa);
+                let group = side.gpu.create_quads(&quads).expect("nhóm");
+                let mut mesh = || side.gpu.create_mesh(&cube(1.0)).expect("lưới");
+                let meshes = [mesh(), mesh()];
+                (side, group, meshes)
+            });
+            let mut before: Option<Vec<u8>> = None;
+            for (i, (change, shift, turn, fails, path, drawn, moved)) in
+                steps.into_iter().enumerate()
+            {
+                // Vẽ một phần chỉ có ở 1 mẫu; nhiều mẫu thì vẽ đủ vào `R`, cả hai ô.
+                let (path, drawn) = match (msaa, path) {
+                    (Msaa::X4, RetainedPartial) => (RetainedFull, 2),
+                    _ => (path, drawn),
+                };
+                let at = format!("{kind:?} {msaa:?} bước {i}");
+                let [on, off] = sides.each_mut().map(|(side, group, [a, b])| {
+                    let gpu = &mut side.gpu;
+                    match change {
+                        Keep => {}
+                        Recolor => gpu.set_quad_colors(*group, 5, &[Color::WHITE; 3]).unwrap(),
+                        Reshape => {
+                            let quad = Quad::new([-12.0, 0.0], [9.0, 5.0], Color::BLACK);
+                            gpu.update_quads(*group, 0, &[quad; 2]).unwrap();
+                        }
+                        DropMesh => gpu.destroy_mesh(*a).unwrap(),
+                        DropMap => gpu.destroy_quads(*group).unwrap(),
+                    }
+                    let camera = Camera2d::new([shift, 0.0], 1.0).with_rotation(0.2);
+                    let view = rect(4.0, 8.0, 40.0, 34.0);
+                    let mut parts = [(); 3].map(|()| DisplayList::new());
+                    parts[0].push_quads(QuadGroupPrimitive::new(*group, view, camera));
+                    let at = [rect(8.0, 12.0, 30.0, 26.0), rect(80.0, 50.0, 30.0, 26.0)];
+                    parts[1].push(scene3d(small_scene(*a, at[0], 0.3)));
+                    parts[2].push(scene3d(small_scene(*b, at[1], turn)));
+                    let mut list = DisplayList::new();
+                    for (key, part) in parts.into_iter().enumerate() {
+                        list.push_segment(SegmentPrimitive::new(SegmentKey(key as u64), part));
+                    }
+                    let shot = Shot {
+                        size: (128, 96),
+                        ..shot(&list)
+                    };
+                    let turn = if fails { Turn::Fails } else { Turn::Draw };
+                    let shown = side.frame(turn, shot, None);
+                    (shown, side.gpu.scene_counts.drawn)
+                });
+                assert_eq!(on.0.work.render_path, Some(path), "{at}");
+                assert_eq!((on.1, off.1), (drawn, 2), "{at}: ô có pass 3D");
+                if fails {
+                    assert!(on.0.image.is_none() && off.0.image.is_none(), "{at}");
+                    continue;
+                }
+                assert_eq!((&on.0.error, &off.0.error), (&None, &None), "{at}");
+                assert!(
+                    on.0.image.is_some() && on.0.image == off.0.image,
+                    "{at}: khác ảnh vẽ thẳng"
+                );
+                assert_eq!(on.0.image != before, moved, "{at}: ảnh đổi");
+                before = on.0.image;
+            }
+        }
+    }
+}
+
+/// Byte của nhóm đã huỷ về sổ ở đầu lần thử khung kế tiếp sau khi GPU xong, như texture.
+#[test]
+fn a_destroyed_quad_group_returns_its_bytes_at_the_next_attempt() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let mut side = Side::new(&gpu, true, Kind::Copy, FORMATS[0]);
+    let quad = Quad::new([0.0, 0.0], [4.0, 4.0], Color::WHITE);
+    let group = side.gpu.create_quads(&[quad; 10]).expect("nhóm");
+    let list = mark(4.0);
+    side.frame(Turn::Draw, shot(&list), None);
+    side.gpu.destroy_quads(group).expect("huỷ");
+    // Khung này gửi mốc; `read` chờ GPU xong nên mốc đã tới.
+    side.frame(Turn::Draw, shot(&list), None);
+    assert_eq!(side.gpu.quads.bytes(), 280, "chưa ai rút tiến độ");
+    side.gpu.open_texture_attempt();
+    assert_eq!(side.gpu.quads.bytes(), 0);
 }
 
 /// Mất GPU khi cửa sổ thu nhỏ: `R` được thả ngay ở lần thử đó, dù nó không vẽ gì.

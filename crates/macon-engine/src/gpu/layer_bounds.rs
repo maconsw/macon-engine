@@ -15,6 +15,8 @@
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
 //! - ảnh: đích của nó (`gpu/image.rs`, `image_box`), kể cả khi texture không vẽ được; opacity 0 hay toạ độ không hữu hạn
 //!   thì không được vẽ nên không góp;
+//! - nhóm tứ giác: hộp nhìn của nó (`PixelRect::from_clip`), kể cả khi nhóm không vẽ được; ô 3D: hộp ghép của nó
+//!   (`viewport_placement`), như viewport;
 //! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`; clip bo góc: hộp ngoài của nó, `ClipPx::outer_box`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
@@ -73,6 +75,9 @@ impl Nesting {
             | Primitive::Path(_)
             | Primitive::Text(_)
             | Primitive::Image(_)
+            | Primitive::Quads(_)
+            // Ô 3D có target riêng nhưng không chứa gì của danh sách: nút con là lá của target lớp.
+            | Primitive::Scene3d(_)
             | Primitive::Clip(_)
             | Primitive::Segment(_) => true,
             Primitive::Viewport(_) | Primitive::Layer(_) => match self {
@@ -80,9 +85,6 @@ impl Nesting {
                 #[cfg(test)]
                 Self::Full => true,
             },
-            // Ô 3D cần target riêng như viewport: vẽ được trong lớp khi lớp lồng vẽ được (WP-LAYER b6).
-            #[cfg(test)]
-            Primitive::Scene3d(_) => self == Self::Full,
         }
     }
 }
@@ -252,6 +254,12 @@ fn add_list(
                     proven(out, image_box(&image.rect, scale));
                 }
             }
+            Primitive::Quads(quads) => {
+                proven(
+                    out,
+                    Some(PixelRect::from_clip(&quads.rect, scale).pixel_box()),
+                );
+            }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
                     && let Some((estimate, has_text)) = text_bounds(system, t, scale, room)
@@ -275,7 +283,6 @@ fn add_list(
                 );
                 proven(out, b);
             }
-            #[cfg(test)]
             Primitive::Scene3d(scene) => {
                 let b = viewport_placement(&scene.rect, scale, u32::MAX).and_then(
                     |((x, y), (w, h))| {

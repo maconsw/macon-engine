@@ -829,7 +829,7 @@ pub(super) async fn window_gpu_async(
     // texture nào (WP-MSAA 7.1).
     // `Gpu` nhận quyền sở hữu `device`; error scope cần một tay cầm riêng của cùng device.
     let scope_device = device.clone();
-    let (gpu, post) = build_checked_async(&scope_device, health, || {
+    let built = build_checked_async(&scope_device, health, || {
         let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
         gpu.set_msaa(msaa);
         let post = needs_unpremultiply(alpha_mode)
@@ -837,13 +837,26 @@ pub(super) async fn window_gpu_async(
             .transpose()?;
         Ok((gpu, post))
     })
-    .await?;
+    .await;
+    let (gpu, post) = keep_or_destroy(&scope_device, built, cfg!(target_arch = "wasm32"))?;
     Ok(WindowGpu {
         gpu,
         format,
         alpha_mode,
         post,
     })
+}
+
+/// `built` dựng trên `device`. Hỏng thì trên web phải huỷ hẳn `device`: thả nó ở đó không trả gì (`Retired::release`).
+fn keep_or_destroy<T>(
+    device: &wgpu::Device,
+    built: Result<T, Error>,
+    web: bool,
+) -> Result<T, Error> {
+    if web && built.is_err() {
+        device.destroy();
+    }
+    built
 }
 
 /// `window_gpu_async` chặn luồng, cho test.
@@ -1505,6 +1518,40 @@ mod tests {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let message = health.lost_message().expect("device lost recorded");
         assert!(message.contains("Destroyed"), "{message}");
+    }
+
+    /// Issue #459: dựng bộ vẽ hỏng sau khi đã có device thì web phải huỷ device; native để `Drop` lo như cũ.
+    #[test]
+    fn a_device_without_a_renderer_is_destroyed_on_the_web() {
+        let _gpu = crate::gpu::test_gpu();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            println!("SKIPPED: no software adapter");
+            return;
+        };
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        let lost = || {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            health.lost_message().is_some()
+        };
+        let failed = || Err::<(), _>(Error::Device("no pipeline".into()));
+        assert_eq!(keep_or_destroy(&device, Ok(7), true), Ok(7));
+        assert_eq!(keep_or_destroy(&device, failed(), false), failed());
+        assert!(!lost(), "bộ vẽ dựng được, hoặc native");
+        assert_eq!(keep_or_destroy(&device, failed(), true), failed());
+        assert!(lost());
     }
 
     /// P1-d: device đã mất thì không được gọi GPU (cấu hình bề mặt) nữa.

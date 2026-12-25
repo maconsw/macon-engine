@@ -4717,3 +4717,43 @@ python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1old" 54637aaf 4d8ff350
 python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1" 54637aaf 436ba417
 python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r4-n2" 54637aaf
 ```
+
+## Nhật ký eng-379-prep (2026-12-26, nhánh `prep/layers-on-main`)
+
+Gộp `origin/main` `c812cf24` (nhóm tứ giác, ô 3D công khai, bảng chữ theo hệ, COLR v1, path). Nhánh này chỉ để chuẩn bị; nhánh của #379 và cây
+đang đo không bị đụng. **Mục này không có số đo thời gian.**
+
+### Đổi so với nhật ký trước
+
+- **Ô 3D trong lớp nay được vẽ.** Trước đây ô bị bỏ và đếm `nested_skipped`. Ô là nút con của lớp có target, hoặc của lớp chính khi lớp làm phẳng
+  hay lùi. Viewport và lớp trong lớp vẫn bị bỏ tới b6; lớp trong viewport cũng vậy, kể cả ô 3D trong lớp đó.
+- **Dựng lại hay lùi sau dựng dùng tiếp ô đã nhận chỗ** (`LayerBuild::spare_cells`). Target không bỏ pin được trong khung, nên xin lần hai sẽ
+  tốn gấp đôi chỗ và có thể làm mất ô.
+- **Nhóm tứ giác trong lớp:** camera trừ gốc của target. Bản ghi camera thêm hệ số alpha cho lớp lùi (48 thành 64 byte dùng, bước 256 byte và số
+  byte tải giữ nguyên). Khi hệ số dưới 1, nhóm không khe về lại diện tích chính xác, như nhóm có màu bán trong suốt.
+- **Bảng chữ theo hệ:** `TextMark::entries` và `Cached::order` đếm mọi hệ chữ. Một khung chỉ dùng một `TextSystem`, nên phần cần rút khi phát lại
+  luôn ở bảng của hệ đang vẽ (`debug_assert` ở `begin_replay`).
+- **COLR v1:** glyph lấy từ lần dựng bị bỏ không có texel, nên không bao giờ được giữ vào `GlyphImages`.
+
+### Mã đường nóng khác bản đã đo `54637aaf`
+
+Mọi điểm dưới đây chạy cả ở khung không có lớp. Pass, lượt vẽ, buffer và byte không đổi (`frame_cost_tests`, số ghi từ main); số lệnh máy và
+thời gian thì chưa đo.
+
+| Chỗ | Khác | Nguồn |
+|---|---|---|
+| `TextRenderer::slot`, `insert_slot` | tra `table.slots` của hệ đang chọn; thứ tự chèn cộng thêm `parked_slots`; glyph trượt cache còn qua `refused`, `images` và hàm `place` tách riêng | main (#475, #437), ghép với `Cached` của nhánh |
+| `queue_text`, `end_frame` | một phép so mã hệ chữ mỗi primitive chữ; một lời gọi cuối khung | main |
+| `LayerBuild`, `BuiltLayer` | thêm `quads` (hai `Vec` rỗng) và, chỉ ở nhánh, `spare_cells` (một `Vec` rỗng): struct lớn hơn, không cấp phát | main và nhánh |
+| `used()` | cộng thêm byte bản ghi camera; hàm này chạy ở mỗi primitive | main |
+| `add_list`, `encode_pass` | thêm nhánh `Quads`, `Scene3d`, `QuadGroup` trong `match`; `prepare_quads` trả ngay khi rỗng | main |
+| `draw_frame` | phần 3D chạy cả ở bản phát hành: `settle_scene3d`, `count_scene3d`, xoá danh sách ô của damage | main |
+| `begin_attempt`, cuối lần thử, byte giữ | cộng kho tứ giác và lưới, `scene_counts`, `images.fit_memory` | main |
+
+**Kết luận: cần đo lại N-1 trên cây gộp.** Số của `54637aaf` không chuyển sang được: đường chữ, `LayerBuild` và `add_list` đều đổi. Phần lớn khác
+biệt đến từ main, nên cây đối chứng phải là main `c812cf24` hoặc mới hơn. Phần riêng của nhánh mới thêm ở khung không lớp chỉ là `spare_cells`.
+
+### Test
+
+`offscreen/layer_tests/leaf_kinds.rs`: từng loại lá (nhóm tứ giác, nhóm không khe, ô 3D, nét đứt) ở làm phẳng, trong target, dựng lại và ba kiểu lùi;
+damage, `R`, huỷ trước khi gửi, mất device, thiếu chỗ và đổi hệ chữ. Đột biến mới của kit bắt đầu từ mã sau M62.

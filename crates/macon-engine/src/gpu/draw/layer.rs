@@ -27,6 +27,10 @@
 //! `TextSystem`) của lần phát lại không cộng (3.6 (iv)); trạng thái và công thật (cache, atlas, công tessellation,
 //! shaping) giữ. Cull sau dựng (L6) hoàn trả số stop của khung.
 //!
+//! # Ô 3D trong lớp
+//! Ô 3D là nút con của lớp trong cây target (pass của nó chạy trước pass của lớp), hoặc của lớp chính khi lớp làm phẳng
+//! hay lùi. Target của ô đã cấp ở một lần dựng bị bỏ được lần phát lại dùng tiếp (`LayerBuild::spare_cells`).
+//!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
 //! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
@@ -161,6 +165,8 @@ pub(super) fn leaf_ink(quad: [f32; 4], clip: ClipState) -> Option<PixelBox> {
 /// Một lần dựng nội dung lớp: phần đã dựng và mực của nó.
 struct Content {
     built: BuiltLayer,
+    /// Ô 3D trong nội dung, theo thứ tự lượt ghép: nút con của lớp.
+    cells: Vec<ChildLayer>,
     ink: Option<PixelBox>,
 }
 
@@ -252,7 +258,7 @@ impl Gpu {
             Step::Flatten => {
                 self.layer_counts.flattened += 1;
                 log.row = Row::L4;
-                self.layer_into_parent(build, layer, inner, 1.0, None)
+                self.layer_into_parent(build, layer, inner, 1.0, None, Vec::new())
             }
             Step::Build { v } => {
                 self.layer_target(build, layer, &mut facts, inner, v, clip, &mut log)
@@ -288,7 +294,7 @@ impl Gpu {
             debug_assert_eq!(decide(facts), Step::Fallback, "L5");
             log.row = Row::L5;
             log.denial = Some((Check::Pre, cause));
-            return self.layer_fallback(build, layer, inner, Check::Pre, cause, None);
+            return self.layer_fallback(build, layer, inner, Check::Pre, cause, None, Vec::new());
         }
         let skd = facts.geometry().skd;
         // `W = V`, hoặc `SKD` khi `V = ∅` (chỉ khi có chữ; `G` bảo đảm `SKD ≠ ∅`).
@@ -299,7 +305,7 @@ impl Gpu {
         // Trạng thái hạch toán trước lần dựng đầu (`gpu/context/replay.rs`): lần phát lại và cull sau dựng hạch toán lại
         // từ bản chụp này.
         let mark = self.replay_mark(build.text_system.as_deref());
-        let first = self.layer_content(build, layer, inner, w, None, log);
+        let first = self.layer_content(build, layer, inner, w, None, Vec::new(), log);
         facts.ink = Ink::Built(first.ink);
         match decide(facts) {
             Step::Cull => {
@@ -307,6 +313,8 @@ impl Gpu {
                 // khung (`gpu/paint.rs`), như lớp cull ở giai đoạn A. Chẩn đoán của lần dựng (lá bỏ vì ngân sách) giữ
                 // nguyên: lần dựng này là kết quả cuối của lớp.
                 self.refund_frame_stops(&mark);
+                debug_assert!(first.cells.is_empty(), "ô 3D đã vẽ thì mực khác rỗng");
+                self.release_cells(first.cells);
                 self.layer_counts.culled += 1;
                 log.row = Row::L6;
                 None
@@ -329,8 +337,9 @@ impl Gpu {
             Step::Rebuild { v2 } => {
                 // (iv) Tràn: dựng lại MỘT lần với `W = V'`, ở chế độ phát lại.
                 self.layer_counts.rebuilds += 1;
-                drop(first);
-                let second = self.layer_content(build, layer, inner, v2, Some(&mark), log);
+                let Content { built, cells, .. } = first;
+                drop(built);
+                let second = self.layer_content(build, layer, inner, v2, Some(&mark), cells, log);
                 let ink = second.ink.and_then(|i| skd.and_then(|s| i.intersect(s)));
                 if !contains(Some(v2), ink) {
                     // (vi): không xảy ra với cài đặt đúng; scissor (= target) cắt phần tràn.
@@ -369,7 +378,8 @@ impl Gpu {
     /// Dựng nội dung lớp vào một build mới có gốc và cỡ của hộp dựng `w` (3.6). Trong lúc dựng, build cha giữ instance
     /// đã dựng và chỗ cho instance ghép (như nhánh viewport). `replay`: lần phát lại, trạng thái hạch toán về bản chụp
     /// trước lần dựng đầu TRƯỚC khi dựng (bỏ phần của lần dựng bị loại), rồi đếm phần của lần này, trừ lượt tra cache
-    /// (`gpu/context/replay.rs`).
+    /// (`gpu/context/replay.rs`). `cells`: ô 3D của lần dựng vừa bị bỏ, dùng lại ở đây (`LayerBuild::spare_cells`).
+    #[allow(clippy::too_many_arguments)]
     fn layer_content(
         &mut self,
         build: &mut LayerBuild<'_>,
@@ -377,6 +387,7 @@ impl Gpu {
         inner: Option<ClipState>,
         w: PixelBox,
         replay: Option<&ReplayMark>,
+        cells: Vec<ChildLayer>,
         log: &mut LayerLog,
     ) -> Content {
         log.builds.push(w);
@@ -404,6 +415,7 @@ impl Gpu {
         content.tracks_ink = true;
         content.in_layer = true;
         content.layer_target = true;
+        content.spare_cells = cells;
         // Một lần cấp phát cho nội dung thường gặp (đa số lệnh là hình), thay vì lớn dần từ rỗng ở mỗi lớp (N-2).
         content.rect_bytes =
             Vec::with_capacity(layer.content().len().min(RESERVED_QUADS) * BYTES_PER_QUAD);
@@ -415,15 +427,21 @@ impl Gpu {
             );
         }
         let ink = content.ink;
-        let (built, children) = content.finish();
-        debug_assert!(children.is_empty(), "b4: không nút con trong nội dung lớp");
+        let unused = std::mem::take(&mut content.spare_cells);
+        let (built, cells) = content.finish();
+        debug_assert!(unused.is_empty(), "lần phát lại bỏ sót ô 3D");
+        debug_assert!(
+            cells.iter().all(|cell| !cell.kind.is_2d()),
+            "b4: nút con trong nội dung lớp chỉ là ô 3D"
+        );
+        self.release_cells(unused);
         self.acct.pending_instance -= reserved;
         if let Some(before) = before {
             self.end_replay(before, build.text_system.as_deref_mut());
         }
         #[cfg(test)]
         hooks::note_uploads(self.text.uploaded_bytes() - uploaded);
-        Content { built, ink }
+        Content { built, cells, ink }
     }
 
     /// Lần kiểm cuối ((iii) cỡ `V`, (iv) cỡ `V'`) rồi `acquire` và ghép (L7, L9); thiếu ⇒ lùi sau dựng (L8, L10), phát
@@ -478,19 +496,22 @@ impl Gpu {
                     Row::L8
                 };
                 log.denial = Some((check, cause));
-                drop(content);
-                return self.layer_fallback(build, layer, inner, check, cause, Some(mark));
+                let Content { built, cells, .. } = content;
+                drop(built);
+                return self.layer_fallback(build, layer, inner, check, cause, Some(mark), cells);
             }
         };
         self.layer_counts.layers += 1;
+        // Ô 3D là lá, nên mọi nút của `cells` là con trực tiếp; byte của chúng đã nằm trong `pending_instance`.
+        let inner = content.cells.len() as u32;
+        build.children.extend(content.cells);
         build.children.push(ChildLayer {
             built: content.built,
             slot,
             size,
             clear: CLEAR,
             kind: NodeKind::Layer,
-            children: 0,
-            #[cfg(test)]
+            children: inner,
             scene: None,
         });
         // Ghép (3.7): quad = `T_L` trừ gốc của cha, uv cả texture, tint `(1, 1, 1, o · a)`.
@@ -531,7 +552,8 @@ impl Gpu {
     }
 
     /// Phương án lùi (3.10, D-L L5, L8, L10): nội dung vẽ thẳng vào build cha với hệ số nhân thêm `o`, đếm. `replay`:
-    /// lùi sau dựng (lá phát lại từ bản chụp trước lần dựng đầu).
+    /// lùi sau dựng (lá phát lại từ bản chụp trước lần dựng đầu, ô 3D `cells` của lần đó dùng lại).
+    #[allow(clippy::too_many_arguments)]
     fn layer_fallback(
         &mut self,
         build: &mut LayerBuild<'_>,
@@ -540,8 +562,9 @@ impl Gpu {
         check: Check,
         cause: Denial,
         replay: Option<&ReplayMark>,
+        cells: Vec<ChildLayer>,
     ) -> Option<PixelBox> {
-        let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay);
+        let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay, cells);
         let counts = &mut self.layer_counts;
         counts.fallbacks += 1;
         counts.denials[check as usize][cause as usize] += 1;
@@ -563,6 +586,7 @@ impl Gpu {
         inner: Option<ClipState>,
         factor: f32,
         replay: Option<&ReplayMark>,
+        cells: Vec<ChildLayer>,
     ) -> Option<PixelBox> {
         #[cfg(test)]
         let uploaded = self.text.uploaded_bytes();
@@ -573,7 +597,11 @@ impl Gpu {
         {
             self.acct.pending_instance += squeeze;
         }
+        build.spare_cells = cells;
         let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
+        let unused = std::mem::take(&mut build.spare_cells);
+        debug_assert!(unused.is_empty(), "lần phát lại bỏ sót ô 3D");
+        self.release_cells(unused);
         #[cfg(test)]
         {
             self.acct.pending_instance -= squeeze;

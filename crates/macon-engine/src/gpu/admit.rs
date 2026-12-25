@@ -61,8 +61,7 @@ pub(crate) enum Item {
     Target,
     /// Texture của ứng dụng.
     AppTexture,
-    /// Lưới 3D của ứng dụng (chỉ test tới khi mở API, WP-3D bước 8).
-    #[cfg(test)]
+    /// Lưới 3D của ứng dụng.
     AppMesh,
     /// Kiểm cuối sau khi dựng instance (trước khi encode và tạo buffer instance GPU).
     Frame,

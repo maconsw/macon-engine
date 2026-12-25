@@ -509,30 +509,18 @@ mod tests {
         assert_eq!(maintain.matches("poll_checked(").count(), 1);
         assert_eq!(maintain.matches("PollType::").count(), 1);
         assert!(maintain.contains("PollType::Poll)"), "bảo trì chờ GPU");
-        let mut polling = std::collections::BTreeSet::new();
-        let mut function = "";
-        for line in crate::gpu::non_test_lines(include_str!("textures.rs")) {
-            let line = line.trim_start();
-            if line.starts_with("//") {
-                continue;
-            }
-            let words = [
+        let polling = functions_with(
+            include_str!("textures.rs"),
+            &[
                 ".poll(",
                 "poll_checked(",
                 "poll_progress(",
                 "wait_idle(",
+                "wait_gpu(",
                 "make_room_for_upload(",
                 "reclaim(",
-            ];
-            if let Some((_, rest)) = line.split_once("fn ")
-                && line.ends_with(['(', '{', ')', ',', '>'])
-                && !line.starts_with("let ")
-            {
-                function = rest.split(['(', '<']).next().unwrap_or_default();
-            } else if words.iter().any(|word| line.contains(word)) {
-                polling.insert(function);
-            }
-        }
+            ],
+        );
         let allowed = [
             "create",
             "hit", // Lỗi tiêm của test.
@@ -542,13 +530,84 @@ mod tests {
             "reclaim",
             "try_create",
             "update",
+            "wait_gpu",
             "wait_idle",
             "wait_submitted",
         ];
+        assert_eq!(polling, allowed, "textures.rs: hàm chạm tới Device::poll");
+        // Các kho đòi byte của nhau: cũng chỉ trong lời gọi tạo, và `reclaim_textures` của offscreen.
+        let across = [
+            "wait_gpu(",
+            "wait_for_stores(",
+            "reclaim_for(",
+            "reclaim_for_texture(",
+        ];
         assert_eq!(
-            polling.into_iter().collect::<Vec<_>>(),
-            allowed,
-            "textures.rs: hàm chạm tới Device::poll"
+            functions_with(include_str!("context.rs"), &across),
+            [
+                "create_texture",
+                "create_texture_blocking",
+                "reclaim_textures"
+            ],
+            "context.rs: hàm có thể chờ GPU"
         );
+        let direct = [
+            ".poll(",
+            "poll_checked(",
+            "poll_progress(",
+            "poll_stores(",
+            "wait_idle(",
+            "make_room(",
+            "make_room_for_upload(",
+        ];
+        let words = [&across[..], &direct[..]].concat();
+        assert_eq!(
+            functions_with(include_str!("reclaim.rs"), &words),
+            [
+                "poll_stores",
+                "reclaim_for",
+                "reclaim_for_texture",
+                "wait_for_stores"
+            ],
+            "reclaim.rs: hàm có thể chạm tới Device::poll"
+        );
+        assert_eq!(
+            functions_with(include_str!("quads.rs"), &words),
+            [
+                "create",
+                "create_quads",
+                "make_room",
+                "poll_progress",
+                "reclaim_for",
+                "upload"
+            ],
+            "quads.rs: hàm có thể chạm tới Device::poll"
+        );
+        assert_eq!(
+            functions_with(include_str!("meshes.rs"), &words),
+            ["create", "create_mesh", "poll_progress", "try_create"],
+            "meshes.rs: hàm có thể chạm tới Device::poll"
+        );
+    }
+
+    /// Tên các hàm (không phải test) của `source` có một dòng mã chứa một trong `words`.
+    fn functions_with(source: &'static str, words: &[&str]) -> Vec<&'static str> {
+        let mut found = std::collections::BTreeSet::new();
+        let mut function = "";
+        for line in crate::gpu::non_test_lines(source) {
+            let line = line.trim_start();
+            if line.starts_with("//") {
+                continue;
+            }
+            if let Some((_, rest)) = line.split_once("fn ")
+                && line.ends_with(['(', '{', ')', ',', '>'])
+                && !line.starts_with("let ")
+            {
+                function = rest.split(['(', '<']).next().unwrap_or_default();
+            } else if words.iter().any(|word| line.contains(word)) {
+                found.insert(function);
+            }
+        }
+        found.into_iter().collect()
     }
 }

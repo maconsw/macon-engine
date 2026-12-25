@@ -83,7 +83,7 @@ trong 2.3. "chưa đo: cần RTX" = máy của chủ dự án qua `gpu-run` (n�
 | C-B13 | `changes/WP-RT1.md:835-836` Q-3, `gpu/context.rs:85`, `gpu/frame_timer.rs:58` | Thời gian GPU theo nhóm pass "nội bộ tới WP-BLUR": WP này phải quyết | Q-B6: giữ nội bộ; đo chi phí blur bằng hiệu hai cảnh ABBA (7.3) |
 | C-B14 | `ENGINE-FX-PLAN.md:141`: "upsample song tuyến trong `Composite`" | Gộp phóng lại vào pass ghép chỉ được cho bước **cuối**, và pass ghép của WP-LAYER là blit trong pass của cha (không có pass `Composite`) | V1: bước `Blur` `d > 1` có pass `Up` riêng ghi về full-res (P-B). Gộp bước cuối vào ghép: nợ N-5 (đỡ một pass và một lần ghi full-res) |
 | C-B15 | ADR 0019 QĐ-3 bước 2 (`0019:125`): `M` nhân "khi `C` được đọc lần đầu (pass bộ lọc đầu tiên, hoặc pass ghép nếu không có bộ lọc)" | Khi mọi bộ lọc bị lùi (thang H-B), không pass bộ lọc nào chạy: lớp có hình phải nhân `M` ở pass ghép, không ghép blit trần | Quy tắc ở 3.5 ("Ghép") và 3.9; test `fallback_all_effects_shape_masks_in_composite`; đột biến PB-13 |
-| C-B16 | ADR 0019 QĐ-6 (`0019:196`) "dịch `offset`" | `offset` lẻ pixel (không làm tròn, QĐ-1) dịch một ảnh rời rạc: ADR không nói cách lấy mẫu | Lấy mẫu song tuyến tâm pixel tại `p − offset` (3.7 `Merge`). Lề của ADR (`⌈r ∓ dx⌉⁺`) phủ đúng vết đó ở mọi bậc (A.1 (3): 9.768 tổ hợp, 0 vi phạm) |
+| C-B16 | ADR 0019 QĐ-6 (`0019:196`) "dịch `offset`" | `offset` lẻ pixel (không làm tròn, QĐ-1) dịch một ảnh rời rạc: ADR không nói cách lấy mẫu | Lấy mẫu song tuyến tâm pixel tại `p − offset` (3.7 `Merge`). Lề của ADR (`⌈r ∓ dx⌉⁺`) phủ đúng vết đó ở mọi bậc (A.1 (3): 9.768 tổ hợp, 0 vi phạm). **ĐỀ NGHỊ, chưa quyết (chờ quyết cùng `bl6`, 11.8), chỉ cho `d = 1`:** `0 < σ_px < 0,25`: vẫn song tuyến nhưng phần lẻ `r` mỗi trục thay bằng `m'`; `σ_px ≥ 0,25`: phần lẻ nằm trong nhân Gauss lấy mẫu tại `j − r`, `Merge` chỉ dịch phần nguyên. σ = 0, `d > 1` và offset nguyên: không đổi |
 | C-B17 | ADR 0019 QĐ-1, 4.2 (bỏ bóng khi alpha màu 0); QĐ-6 không nói cho `DropShadow` | `DropShadow` màu alpha 0 không đổi ảnh nhưng vẫn có lề nếu tính | Q-B8: "chuỗi hiệu dụng" bỏ `Blur` có `σ_px < SIGMA_IDENTITY_PX` (ADR có sẵn) **và** `DropShadow` alpha `<= 0` (cùng quy tắc 1 của `BoxShadow` như mã cài: `alpha <= 0`, `gpu/shadow.rs:204`; NaN không tới được đây, C-B22), cả ảnh, biên, bộ đếm; chuỗi hiệu dụng rỗng thì lớp theo D-L nguyên văn (làm phẳng được) |
 | C-B18 | `graphics/effect.rs:17-26` `SIGMA_IDENTITY_PX = 0,25` "WP-BLUR có thể đổi", ADR "chốt ở WP-BLUR bằng golden" | Bước nhảy của `Blur` ở ngưỡng (tính, A.4 (1) và tính tay): nhân `K = ⌈4 × 0,25⌉ = 1`, trọng số cạnh `3,3524e-4`, đổi pixel mép tối đa 1 mã (trắng trên đen: 0 → 1; đen trên trắng: 0 → 1) | Giữ 0,25 px. `bl5` kiểm trên GPU (`blur_identity_threshold_jump`) |
 | C-B19 | WP-LAYER `L-b0`..`L-b13`: lúc viết bản đầu chưa có mã; khi cập nhật bản đó chỉ `L-b2` có mã (`display_list/layer.rs`, `Error::InvalidEffect`; PR #183, #185); nay `L-b1`..`L-b3` đã merge (`changes/WP-LAYER.md`) | Mọi tên hàm, móc và test của WP-LAYER trích ở đây (trừ phần của `L-b2`) là **kế hoạch**; WP-LAYER đổi khi cài thì kế hoạch này phải đối chiếu lại | Rủi ro R-B1; mỗi bước `bl*` bắt đầu bằng đối chiếu tên với mã đã merge (5.1) |
@@ -1702,8 +1702,7 @@ lấy bản của main, rồi thêm `read_color`, `pub(crate)` cho `ideal_line` 
 | Nền 255, nguồn đen | 0,15770 | 1.024 |
 | Nền 255, nguồn đỏ (cảnh đỏ/trắng của cổng) | 0,15831 (giá trị 55,3417, GPU 56) | 1.046 |
 
-- **WARP: CHƯA KIỂM với các test của mục này.** WARP cần CI Windows của PR (của nhánh này, rồi của bl5 sau #379). Số ghi có trộn đã có của WARP là 0,34326 trên nền 0;
-  nền 255 chưa đo.
+- **WARP: đã đo trong CI Windows của main** (11.8): nhiều nhất 0,34387 trên nền 0, 0,34321 trên nền 255, dưới trần 0,35. Cảnh của `bl5` trên WARP chờ #379.
 - Bề rộng khoảng với hằng của WARP (tính bằng script A.4, chỉ thay `ε_q` và thêm sai số đọc; cảnh 64 × 64 ở bảy σ và 61 × 53 ở ba σ): đỏ/trắng 11,
   đen/trắng 22, trắng/đen 3 mã, đều dưới 24.
 
@@ -1737,7 +1736,7 @@ nhờ `effect_passes_match_reference` hoặc `effect_nodes_share_a_frame_without
 và một chuỗi bốn bước). Mọi giá trị trước làm tròn cách `x,5` ít nhất `1e-9` mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra
 `target/blur-golden/` khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`; **PM chưa duyệt ảnh**.
 
-**Câu hỏi mở cho PM: Q4 không đạt với bóng σ nhỏ có offset lẻ pixel.** Lệch do thuật toán của kế hoạch, không phải do GPU:
+**Q4 không đạt với bóng σ nhỏ có offset lẻ pixel** (khảo sát và khuyến nghị: 11.8). Lệch do thuật toán của kế hoạch, không phải do GPU:
 3.7 dịch ảnh bóng đã mờ bằng song tuyến, phép đó làm mờ thêm một chút, còn lý tưởng dịch chính nhân Gaussian. Tính bằng `f64`, không lượng
 tử trung gian (`changes/WP-BLUR-bl6/offset_q4.py`), lệch lớn nhất theo mã:
 
@@ -1753,6 +1752,98 @@ Trần Q4 ở `d = 1` là 3 mã, nên σ dưới khoảng 2,5 px trượt khi of
 **Cổng.** home1, llvmpipe (LLVM 20.1.2), 2026-12-25, sau khi gộp main `4cb99cf7`: fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và test
 Python đạt; `cargo test --workspace --locked` với `MACON_REQUIRE_GPU=1`: 2.549 qua, 0 hỏng, 46 bỏ qua (`ignored`), loại bằng `--skip`: `offscreen_`,
 `gpu_out_of_memory_is_an_error_not_a_panic`. Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
+
+### 11.8 Q4 cho bóng nhỏ có offset lẻ: khảo sát và khuyến nghị (#325, 2026-12-25)
+
+**Trạng thái:** đã chọn cách M (review độc lập, 2026-12-25); làm trong `bl6`. Giới hạn Q4 (3 mã ở `d = 1`) giữ nguyên, không có ngoại lệ. Chưa đổi thuật toán đang chạy hay shader. Mô hình: `changes/WP-BLUR-bl6/phase_q4.py`
+(`f64`, không lượng tử; `--check` so số ghim). Test CPU `blur_ref_dropshadow_fractional_offset_exceeds_q4` ghim phần đang hở, đỏ khi thuật toán đổi.
+Test CPU `blur_ref_shadow_kernel_meets_q4_without_a_jump` kiểm cách M (`shadow_kernel`, hàm thuần, chưa nối bộ vẽ).
+
+Cảnh: rect 40 × 40, vạch 1 px và 2 px, một pixel; bóng đen trên nền trắng và trắng trên đen; phần lẻ của offset trên lưới 1/8 px, mọi cặp hai
+trục. Mỗi cách là một họ trọng số một trục theo σ và phần lẻ `r`. Số đọc là số texel bóng mỗi pixel của `H`, `V` và `Merge` cộng lại
+(trần, `K = ⌈4σ⌉`).
+
+**Lệch lớn nhất (mã) so Gauss rời rạc**, mốc của Q4 hiện nay (6.2 (a)):
+
+| Cách | σ 0,25 | 0,3 | 0,4 | 0,5 | 0,75 | 1 | 1,5 | 2 | 2,5 | 3 | 4 | 8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A. Hiện nay: nhân rời rạc rồi dịch song tuyến | 124 | 86 | 59 | 65 | 33 | 18 | 8 | 5 | 3 | 2 | 1 | 1 |
+| B. Nhân rời rạc lệch pha (cách sửa đã review) | 1 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| C. Tích phân Gauss trên pixel nguồn (`erf`), lệch pha | 95 | 85 | 55 | 29 | 13 | 7 | 3 | 2 | 1 | 1 | 1 | 1 |
+| D. Tích phân trên cả pixel nguồn và đích, lệch pha | 158 | 141 | 83 | 52 | 23 | 12 | 6 | 3 | 2 | 2 | 1 | 1 |
+| F. Trộn A sang B khi σ đi từ 0,25 tới 0,5 px | 124 | 81 | 33 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| **M. B từ 0,25 px; dưới 0,25 px nối dần từ bóng sắc** | 1 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+
+**Bước nhảy, chi phí, và so với `Blur`:**
+
+| Cách | Nhảy ở ngưỡng 0,25 px | Bước lớn nhất khi σ tăng 1/32 px | Số đọc ở σ 0,5 / 1 / 2 / 8 | Offset nguyên: lệch so `Blur` cùng σ (0,5 / 1 / 2 px) |
+|---|---|---|---|---|
+| A | 4 | 25 | 14 / 22 / 38 / 134 | 0 / 0 / 0 |
+| B | **124** | 27 | 13 / 21 / 37 / 133 | 0 / 0 / 0 |
+| C | **84** | 22 | 13 / 21 / 37 / 133 | **27 / 6 / 2** |
+| D | **162** | 11 | 17 / 25 / 41 / 137 | **42 / 11 / 3** |
+| F | 4 | 25 | 13 / 21 / 37 / 133 | 0 / 0 / 0 |
+| **M** | 4 | 27 | 13 / 21 / 37 / 133 | 0 / 0 / 0 |
+
+- **Nếu giữ bóng dưới 0,25 px là bản dịch song tuyến thì không cách nào vừa liên tục ở ngưỡng vừa đạt 3 mã ngay từ 0,25 px:** bản dịch đó lệch Gauss rời rạc
+  124 mã (127 trên lưới offset 1/32 px). M bỏ ràng buộc này: phần chuyển tiếp nằm dưới 0,25 px.
+- **`erf` (C, D) không giải quyết được.** Nó chỉ liên tục khi σ về 0, còn ngưỡng đồng nhất nằm ở 0,25 px. Nó còn làm bóng khác `Blur` cùng σ kể cả khi
+  offset nguyên. Muốn dùng thì phải đổi luôn trọng số của `Blur`, ngưỡng 0,25 px và mốc Q4.
+- **Đổi mốc sang Gauss liên tục không cứu cách hiện nay:** với mốc `erf` của C, A vẫn lệch 12 mã ở σ 1 px và 38 ở 0,5 px; với mốc của D là 11 và 42.
+  Con số "12 so với 5 mã" trong bình luận issue tái hiện được với mốc D và riêng offset (5,5; −3,25).
+- **Bước 25 mã mỗi 1/32 px không phải lỗi của F hay M:** `Blur` hiện nay cũng đổi nhanh như vậy quanh σ 0,31 px. Chia nhỏ tới 1/128 px thì A, B và F đều 7 mã.
+- **Mốc kết thúc trộn của F:** 0,375 / 0,5 / 0,625 / 0,75 / 1 px đều cho bước 25, và đạt 3 mã từ σ 0,375 / 0,5 / 0,59 / 0,69 / 0,84 px. Mốc nào cũng
+  còn một khoảng σ vượt 3 mã, nên bỏ F.
+- **Đã thử và bỏ:** D với σ² trừ 1/6 (bước 133 mã quanh σ 0,41 px); giữ A nhưng thu nhỏ σ để bù phần song tuyến làm mờ thêm (không cần đổi shader, nhưng còn
+  5 mã ở σ 1 px, 57 ở 0,5 px, bước 43).
+- **Bậc `d > 1`:** không cần đổi. Offset lẻ, σ 9 tới 48 px, lệch nhiều nhất 2 mã (trần 8).
+
+**Chọn M.** Bóng `d = 1`, từng trục, `r` là phần lẻ của offset:
+
+- `σ ≥ 0,25` px: Gauss rời rạc lấy mẫu tại `j − r`, cắt `⌈4σ⌉`, chuẩn hoá (cách B).
+- `0 ≤ σ < 0,25` px: vẫn dịch song tuyến trong `Merge` như bóng sắc, chỉ thay phần lẻ `r` bằng `m'`. Với `m = min(r, 1 − r)`, `t = σ/0,25`,
+  `q = 1/(1 + e^{8(1 − 2m)})`: `m' = ((1 − t)·m^{1/2,4} + t·q^{1/2,4})^{2,4}`; `r > 0,5` dùng `1 − m'`; `r = 0` giữ 0. `q` là trọng số texel xa của B ở đúng 0,25 px;
+  mũ 1/2,4 để mã sRGB đổi đều theo σ (trộn tuyến tính cho bước 38 mã). Không thêm pass, lần đọc hay lề.
+- Bậc `d > 1` không đổi.
+
+Quét σ mỗi 1/64 px từ 0 tới 2,5 px (thêm 3, 4, 8 px), offset mỗi 1/32 px, cỡ bóng 1, 2, 40 px ở mọi cặp hai trục:
+
+| Kiểm | Kết quả |
+|---|---|
+| Lệch lớn nhất so Gauss rời rạc, σ từ 0,25 px | 1 mã (Q4: 3) |
+| Nhảy khi σ qua 0,25 px | 4 mã, bằng hiện nay |
+| Bước lớn nhất khi σ tăng 1/32 px: dưới ngưỡng / vắt qua ngưỡng / từ 0,25 px | 17 / 11 / 27 mã (hiện nay 25 từ 0,25 px) |
+| Tổng trọng số; đối xứng `r` với `1 − r` | sai dưới 1e-15 |
+| σ = 0, và offset nguyên ở mọi σ | đúng bằng hiện nay |
+| **Giá:** bóng `0 < σ < 0,25` px, offset lẻ, so với bóng sắc hiện nay | tăng dần từ 0 tới 119 mã ở σ 15/64 px |
+
+**Hệ quả ở dưới 0,25 px.** Lý tưởng của `blur_ref::ideal` cho bóng sắc là dịch song tuyến (C-B16), nên với mốc đó M lệch tới 119 mã khi `0 < σ < 0,25` px. Q4 so với Gauss
+nên không áp ở đây; `bl6` phải đổi định nghĩa C-B16 cho khoảng này, và giữ nó bằng phép kiểm hai đầu và bước. ADR 0019 QĐ-1 ghi bóng dưới ngưỡng "vẫn là bóng sắc dịch
+`offset`": câu làm rõ về `m'` đã ghi ở QĐ-1 và ở hàng C-B16 (mục 1) dưới dạng **đề nghị**, chưa quyết; phải quyết trước khi `bl6` merge.
+
+**Làm trong `bl6`:**
+
+1. `graphics/blur_ref.rs`: nối `shadow_kernel` vào `run`; `Merge` của bóng `d = 1` mờ chỉ dịch phần nguyên, của bóng sắc dịch phần nguyên cộng `m'`; `ideal` của bóng sắc đổi theo
+   định nghĩa mới. Đổi test ghim phần hở thành cổng Q4 từ σ 0,25 px.
+2. `gpu/blur_plan.rs`: `shadow_weights(σ_px, r)`, dài nhất `2K + 2 = 66` (`K ≤ 32` ở `d = 1`), vừa 132 chỗ của U-B: `SIZE` 624 không đổi. Bóng sắc: tính `m'` ở CPU, đưa vào
+   offset của `Merge`.
+3. `gpu/effect.wgsl`: entry mới cho nhân không đối xứng; **không** sửa `fs_blur`, để `Blur` giữ nguyên từng byte. `gpu/effect_draw.rs`: `H` nhận `r_x`, `V` nhận
+   `r_y`, `Merge` nhận phần nguyên của offset. Vết không rộng ra (`K + 1` như nhân cộng song tuyến), nên lề và `T` không đổi.
+4. Ghim lại G-B4 của các ảnh bóng có offset lẻ, PM xem ảnh. Chạy lại bề rộng khoảng G-B2 (A.4) với nhân mới (chưa tính).
+5. Đột biến: đổi dấu `r`; đổi chỗ `r_x`, `r_y`; bỏ `m'` (`t = 0`); luôn dùng `q` (`t = 1`); trộn tuyến tính thay mũ 1/2,4; `Merge` còn dịch phần lẻ khi σ ≥ 0,25 px; dùng nhân
+   lệch pha ở `d > 1`. Mỗi cái phải đỏ.
+
+**Việc còn lại của #325:**
+
+| Mục | Trạng thái (2026-12-25) |
+|---|---|
+| Sai số ghi có trộn của WARP trên nền 0 và 255 | **Xong.** CI Windows của main (`fe7ee82e`, lượt 51762640137): nhiều nhất 0,34387 (nền 0, nguồn đỏ); nền 255 là 0,34321. Trần 0,35 giữ, dư 0,006 |
+| Q4 của bóng offset lẻ | Đã chọn cách M, có mô hình và test CPU; làm trong `bl6` |
+| Ba điều kiện G-B2 của `bl5`; chi phí `effect_anchor`; A/B cảnh lớp | Chờ PR #379: chưa có khung nào vẽ lớp |
+| `allow(dead_code)` còn lại của phần hiệu ứng | Chờ #379 (mã được gọi) và `bl9` (công khai) |
+| Hình ngoài miền số của mặt nạ (11.5) | Chờ `bl6`: cần lớp có hình |
+| Duyệt 34 ảnh G-B4 | Chờ PM xem ảnh |
+| Chữ X2 của ADR 0019 | Chờ `bl9` và chủ dự án (sửa ADR) |
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 

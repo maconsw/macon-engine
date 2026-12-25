@@ -306,7 +306,6 @@ impl Gpu {
             .filter_map(|pass| match pass.work {
                 PassWork::Effect(effect) => Some(effect),
                 PassWork::Draw(_) | PassWork::Copy { .. } => None,
-                #[cfg(test)]
                 PassWork::Scene3d(_) => None,
             })
             .peekable();

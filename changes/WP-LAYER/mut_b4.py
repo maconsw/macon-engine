@@ -35,6 +35,8 @@ import sys
 import time
 
 SRC = "crates/macon-engine/src/"
+QUADS = SRC + "gpu/draw/quads.rs"
+SCENE = SRC + "gpu/draw/scene3d.rs"
 LAYER = SRC + "gpu/draw/layer.rs"
 BOUNDS = SRC + "gpu/layer_bounds.rs"
 DRAW = SRC + "gpu/draw.rs"
@@ -57,6 +59,8 @@ MUTATIONS = [
                 // khung (`gpu/paint.rs`), như lớp cull ở giai đoạn A. Chẩn đoán của lần dựng (lá bỏ vì ngân sách) giữ
                 // nguyên: lần dựng này là kết quả cuối của lớp.
                 self.refund_frame_stops(&mark);
+                debug_assert!(first.cells.is_empty(), "ô 3D đã vẽ thì mực khác rỗng");
+                self.release_cells(first.cells);
                 self.layer_counts.culled += 1;
                 log.row = Row::L6;
                 None
@@ -69,11 +73,11 @@ MUTATIONS = [
      "instance[0] -= self.origin.0 as f32;",
      "instance[0] -= self.origin.0 as f32 + 1.0;"),
     ("M4", "Làm phẳng bỏ clip (nội dung cắt theo đích thay K ∩ S)", LAYER,
-     "self.layer_into_parent(build, layer, inner, 1.0, None)",
-     "self.layer_into_parent(build, layer, PixelBox::full(build.physical), 1.0, None)"),
+     "self.layer_into_parent(build, layer, inner, 1.0, None, Vec::new())",
+     "self.layer_into_parent(build, layer, PixelBox::full(build.physical), 1.0, None, Vec::new())"),
     ("M5", "PL-18: lùi không nhân alpha_scale", LAYER,
-     "let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay);",
-     "let out = self.layer_into_parent(build, layer, inner, 1.0, replay);"),
+     "let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay, cells);",
+     "let out = self.layer_into_parent(build, layer, inner, 1.0, replay, cells);"),
     ("M6", "Bộ đếm sai: lớp làm phẳng đếm vào layers", LAYER,
      "self.layer_counts.flattened += 1;",
      "self.layer_counts.layers += 1;"),
@@ -155,8 +159,12 @@ MUTATIONS = [
 """),
     ("M20", "r1-3: cull sau dựng (L6) không hoàn trả stop của khung", LAYER,
      """                self.refund_frame_stops(&mark);
+                debug_assert!(first.cells.is_empty(), "ô 3D đã vẽ thì mực khác rỗng");
+                self.release_cells(first.cells);
                 self.layer_counts.culled += 1;""",
-     """                self.layer_counts.culled += 1;"""),
+     """                debug_assert!(first.cells.is_empty(), "ô 3D đã vẽ thì mực khác rỗng");
+                self.release_cells(first.cells);
+                self.layer_counts.culled += 1;"""),
     ("M21", "r1-1: lần lùi gradient của lần dựng bị bỏ rò vào bộ đếm cộng dồn (nhóm PaintState.fallbacks)", PAINT,
      """        self.frame_stops = frame_stops;
         self.fallbacks = fallbacks;""",
@@ -243,15 +251,15 @@ MUTATIONS = [
      "let _ =\n                            nested_skipped("),
     # Codex layerb4-r7 (fix7).
     ("M41", "r7-1: cổng cache đầy đòi thêm cờ atlas_full (đổi đường không lớp, như fix6)", TEXT,
-     "        if self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
-     "        if self.atlas_full && self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
+     "        if self.cache_entries() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
+     "        if self.atlas_full && self.cache_entries() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
      "            self.texts_skipped"),
     ("M42", "r7-2: tính biên nội dung trước khi cull L2 (dàn chữ của lớp ngoài vùng vẽ)", LAYER,
      "        if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {",
      "        if opacity != OpacityClass::Zero {"),
     ("M43", "r7-5: lần phát lại bỏ qua cache glyph (tải lại glyph)", TEXT,
-     "        if let Some(&cached) = self.slots.get(&key) {",
-     "        if let Some(&cached) = self.slots.get(&key).filter(|_| self.stale.is_empty()) {"),
+     "        if let Some(&cached) = self.table.slots.get(&key) {",
+     "        if let Some(&cached) = self.table.slots.get(&key).filter(|_| self.stale.is_empty()) {"),
     # Codex layerb4-r8 (fix8).
     ("M44", "r8-1: bộ xếp atlas không lùi về bản chụp (glyph được cấp chỗ mới)", TEXT,
      "        self.packer = packer.clone();",
@@ -263,8 +271,8 @@ MUTATIONS = [
      "            self.stale.remove(&key)",
      "            self.stale.keys().next().copied().and_then(|other| self.stale.remove(&other))"),
     ("M47", "r8-1: lần phát lại bỏ cả khối chữ khi chạm trần tính cả glyph cũ của lần bị bỏ", TEXT,
-     "        if self.slots.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
-     "        if self.slots.len() + self.stale.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
+     "        if self.cache_entries() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
+     "        if self.cache_entries() + self.stale.len() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n"
      "            self.texts_skipped"),
     # Codex layerb4-r9 (fix9): phát lại glyph màu (`layer_replay_color_glyphs_match_single_build`).
     ("M48", "r9-3: bộ xếp atlas màu không lùi về bản chụp (glyph màu được cấp chỗ mới, tải lại)", TEXT,
@@ -325,6 +333,24 @@ MUTATIONS = [
     ("M62", "layer-n2: lớp không dùng buffer chung, mỗi lớp tạo buffer riêng", DRAW,
      "let drawn = |i: usize| children[i].kind == NodeKind::Layer && !skipped[i];",
      "let drawn = |i: usize| children[i].kind == NodeKind::Viewport && !skipped[i];"),
+    ("M65", "Bảng chữ theo hệ: thứ tự chèn chỉ đếm bảng của hệ đang vẽ", TEXT,
+     "let order = self.cache_entries();",
+     "let order = self.table.slots.len();"),
+    ("M66", "Bảng chữ theo hệ: bản chụp chỉ đếm bảng của hệ đang vẽ", TEXT,
+     "entries: table.slots.len() + parked_slots,",
+     "entries: table.slots.len() + 0 * parked_slots,"),
+    ("M67", "Nhóm tứ giác trong lớp lùi không nhân alpha_scale", QUADS,
+     "        build.alpha,\n",
+     "        1.0,\n"),
+    ("M68", "Nhóm tứ giác không góp mực của lớp", QUADS,
+     "        build.note_ink(ink);\n",
+     ""),
+    ("M69", "Ô 3D trong lớp lùi không nhân alpha_scale", SCENE,
+     "instance[11] *= build.alpha;",
+     ""),
+    ("M70", "Lần phát lại không dùng lại ô 3D đã nhận chỗ", SCENE,
+     "build.spare_cells.iter().position(same)?;",
+     "build.spare_cells.iter().position(same).filter(|_| false)?;"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp

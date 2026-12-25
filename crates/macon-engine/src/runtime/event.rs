@@ -9,7 +9,9 @@ use crate::memory::MemoryPressure;
 use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
-use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
+use crate::runtime::input::{
+    ButtonState, Key, Modifiers, PhysicalKey, PinchPhase, PointerButton, ScrollDelta,
+};
 use crate::runtime::scheduler::TimerId;
 use crate::runtime::window::{SystemTheme, WindowFrame};
 
@@ -66,6 +68,8 @@ pub struct WindowConfig {
     pub resizable: bool,
     /// Biểu tượng cửa sổ. Mặc định `None`: hệ điều hành tự chọn. Xem [`WindowConfig::with_icon`].
     pub icon: Option<DecodedImage>,
+    /// Whether two fingers produce [`PlatformEvent::Pinch`]. Default `false`. See [`WindowConfig::with_pinch`].
+    pub pinch: bool,
     /// Vẽ một phần qua `R` (E-D4 bước 1). Cờ nội bộ, mặc định tắt: API công khai chờ số đo (ADR 0017 QĐ-9.2, QĐ-11).
     pub(crate) damage_rendering: bool,
 }
@@ -92,6 +96,7 @@ impl WindowConfig {
             min_size: None,
             resizable: true,
             icon: None,
+            pinch: false,
             damage_rendering: false,
         }
     }
@@ -215,6 +220,29 @@ impl WindowConfig {
     #[must_use]
     pub fn with_icon(mut self, icon: DecodedImage) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// **Experimental.** Turns two-finger pinches into [`PlatformEvent::Pinch`].
+    ///
+    /// Off by default: a second finger is ignored and the first one keeps acting as the mouse. When on, a second finger cancels
+    /// that mouse press (`PointerLeft`, then the release, as for any cancelled touch) and starts a pinch.
+    ///
+    /// Works where touch does: Windows, Android, iOS and the web. On the web, `Ctrl` + wheel then also arrives as one whole
+    /// pinch instead of `Scroll`, because that is how Chrome, Edge and Firefox report a touchpad pinch; it is dropped while
+    /// two fingers are pinching. Safari has not been checked. Touchpad pinches are not supported outside the browser.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Map", Size::new(400.0, 300.0));
+    /// assert!(!config.pinch);
+    /// assert!(config.with_pinch(true).pinch);
+    /// ```
+    #[must_use]
+    pub const fn with_pinch(mut self, pinch: bool) -> Self {
+        self.pinch = pinch;
         self
     }
 
@@ -376,6 +404,74 @@ pub enum PlatformEvent {
         delta: ScrollDelta,
         /// Vị trí con trỏ lúc đó (dp).
         position: Point,
+    },
+    /// **Experimental.** Two fingers pinch or drag. Only sent after [`WindowConfig::with_pinch`].
+    ///
+    /// Every gesture is one `Started`, any number of `Moved`, then one `Ended`. `scale` counts from `Started`, not from the
+    /// previous event, so remember the state at `Started` and compute each `Moved` from it. Clamping the zoom then never
+    /// makes the content drift.
+    ///
+    /// The finger left on the screen after `Ended` does nothing until another finger joins it. Third and later fingers are
+    /// ignored; when one of the pair lifts, the pinch ends and a new one starts with the two earliest fingers left.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// struct Map {
+    ///     zoom: f32,
+    ///     /// Window position of the map origin.
+    ///     origin: Point,
+    ///     /// Zoom and map point under the fingers when the pinch started.
+    ///     pinch: Option<(f32, Point)>,
+    /// }
+    ///
+    /// impl Map {
+    ///     fn event(&mut self, event: &PlatformEvent) {
+    ///         let PlatformEvent::Pinch { phase, center, scale, .. } = *event else {
+    ///             return;
+    ///         };
+    ///         match (phase, self.pinch) {
+    ///             (PinchPhase::Started, _) => {
+    ///                 let x = (center.x - self.origin.x) / self.zoom;
+    ///                 let y = (center.y - self.origin.y) / self.zoom;
+    ///                 self.pinch = Some((self.zoom, Point::new(x, y)));
+    ///             }
+    ///             (PinchPhase::Moved, Some((zoom, held))) => {
+    ///                 self.zoom = (zoom * scale).clamp(0.1, 10.0);
+    ///                 let x = center.x - held.x * self.zoom;
+    ///                 let y = center.y - held.y * self.zoom;
+    ///                 self.origin = Point::new(x, y);
+    ///             }
+    ///             _ => self.pinch = None,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The variant is `#[non_exhaustive]`: outside the crate, build it with [`PlatformEvent::pinch`] and end patterns with
+    /// `..`, so that a later field does not break your code.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::Pinch {
+    ///     phase: PinchPhase::Started,
+    ///     center: Point::new(0.0, 0.0),
+    ///     scale: 1.0,
+    /// };
+    /// ```
+    #[non_exhaustive]
+    Pinch {
+        /// Stage of the gesture.
+        phase: PinchPhase,
+        /// Point halfway between the two fingers (dp), or the pointer position for `Ctrl` + wheel.
+        center: Point,
+        /// Distance between the fingers divided by their distance at `Started`. Always finite and above zero.
+        scale: f32,
     },
     /// Nhấn hoặc nhả phím.
     ///
@@ -594,7 +690,7 @@ pub enum PlatformEvent {
     ///
     /// Lúc mất đã có [`Frame`](PlatformEvent::Frame) mang [`Error::DeviceLost`]. Từ sự kiện này mọi `TextureHandle` tạo
     /// trước đó là `Error::InvalidHandle` với mọi lời gọi, kể cả `destroy_texture`: engine không giữ bản sao ảnh để tự nạp
-    /// lại. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
+    /// lại. `MeshHandle` cũng vậy. Font, bố cục chữ, hẹn giờ, ngân sách và số liệu cộng dồn giữ nguyên. GPU mới có thể là card hay backend khác: đọc
     /// lại `Context::max_texture_dimension`.
     ///
     /// Engine tự xin một khung ngay sau sự kiện này. Do engine sở hữu: không đưa được vào kịch bản headless.
@@ -721,6 +817,28 @@ impl PlatformEvent {
             repeat,
             modifiers,
             text: None,
+        }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::Pinch`] outside the crate, for tests and headless scripts.
+    ///
+    /// The values are taken as they are. The engine itself only sends a `scale` that is finite and above zero, and 1 at
+    /// `Started`.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::pinch(PinchPhase::Moved, Point::new(20.0, 10.0), 1.5);
+    /// assert!(matches!(event, PlatformEvent::Pinch { scale: 1.5, .. }));
+    /// ```
+    #[must_use]
+    pub const fn pinch(phase: PinchPhase, center: Point, scale: f32) -> Self {
+        Self::Pinch {
+            phase,
+            center,
+            scale,
         }
     }
 
