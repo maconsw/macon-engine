@@ -1618,6 +1618,11 @@ X2 của ADR 0019 vẫn ghi mọi ca thuộc WP-LAYER, sửa chữ ADR cần ch�
 | bl5, bl6 | Shader, uniform, pipeline, encode đã có (11.6). Phần nối vào lớp viết trên nhánh `feat/wp-blur-bl5-next` (11.4), dựng trên bản `L-b4` cũ | `L-b4`; bl6 thêm `L-b5`. Cần đặt lại trên bản `L-b4` được merge |
 | bl7..bl14 | Chưa làm | Bước trước và các bước `L-b*` ở bảng mục 5 |
 
+**Ghi cho bl6 (từ eng-layer-b5b):** `ShapeMask::of` (`gpu/compose.rs`) trả `None` khi hình ngoài miền số của mặt nạ. `None` ở đây
+không có nghĩa là "không hình": bl6 phải tự cắt theo hộp bao của hình. Lượt ghép của lớp không hiệu ứng được cắt sẵn vì target nằm
+trong hộp hình; target của lớp có hiệu ứng thì lớn hơn hộp hình (`T ⊋ S`), nên bỏ mặt nạ mà không cắt sẽ để nội dung ngoài hình
+lọt vào ảnh. Cần một test cho ca này.
+
 Sau 11.6, WP-BLUR không còn phần nào làm trước được. Việc làm trước của backdrop và kính ở WP-BACKDROP mục 11 và WP-GLASS A.9.
 
 ### 11.6 Encode pass hiệu ứng, không cần bộ vẽ lớp (#325)
