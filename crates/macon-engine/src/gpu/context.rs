@@ -156,8 +156,9 @@ pub(crate) struct Gpu {
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
     /// Việc GPU của lớp chính ở lần vẽ gần nhất (chỉ test): vẽ cả list, và thật sự vẽ theo đường đã đi.
+    /// Chỉ đếm khi test đặt `Some` trước: phép đếm duyệt mọi instance, và bản test cũng là bản dùng để đo thời gian khung.
     #[cfg(test)]
-    pub(crate) draw_cost: [super::partial::Cost; 2],
+    pub(crate) draw_cost: Option<[super::partial::Cost; 2]>,
     /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
     #[cfg(test)]
     pub(crate) scene_pinned_frames: u64,
@@ -289,7 +290,7 @@ impl Gpu {
             #[cfg(test)]
             path_caps: super::retained::policy::PathCaps::ALL,
             #[cfg(test)]
-            draw_cost: Default::default(),
+            draw_cost: None,
             #[cfg(test)]
             scene_pinned_frames: 0,
             #[cfg(test)]
