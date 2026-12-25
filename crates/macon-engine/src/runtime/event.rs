@@ -41,6 +41,21 @@ pub(crate) fn sanitize_preedit_cursor(
 /// đọc quá mặt nạ mà winit dựng (mỗi hàng của mặt nạ tròn lên 16 bit).
 const ICON_EDGE: std::ops::RangeInclusive<u32> = 16..=256;
 
+/// Độ dài tối đa của tên D-Bus, mà mã ứng dụng của tệp `.desktop` theo.
+const APP_ID_MAX: usize = 255;
+
+/// `id` theo quy tắc tên của tệp `.desktop` (Desktop Entry Specification): các phần cách nhau bằng dấu chấm, mỗi phần không rỗng,
+/// chỉ gồm chữ ASCII, số, `-`, `_` và không bắt đầu bằng số.
+fn app_id_is_valid(id: &str) -> bool {
+    let part = |part: &str| {
+        part.starts_with(|c: char| !c.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    id.len() <= APP_ID_MAX && id.split('.').all(part)
+}
+
 /// Cấu hình cửa sổ.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
@@ -72,6 +87,8 @@ pub struct WindowConfig {
     pub icon: Option<DecodedImage>,
     /// Whether two fingers produce [`PlatformEvent::Pinch`]. Default `false`. See [`WindowConfig::with_pinch`].
     pub pinch: bool,
+    /// Application id on Linux. Default `None`. See [`WindowConfig::with_app_id`].
+    pub app_id: Option<String>,
     /// Vẽ một phần qua `R` (E-D4 bước 1). Cờ nội bộ, mặc định tắt: API công khai chờ số đo (ADR 0017 QĐ-9.2, QĐ-11).
     pub(crate) damage_rendering: bool,
 }
@@ -99,6 +116,7 @@ impl WindowConfig {
             resizable: true,
             icon: None,
             pinch: false,
+            app_id: None,
             damage_rendering: false,
         }
     }
@@ -248,6 +266,31 @@ impl WindowConfig {
         self
     }
 
+    /// **Experimental.** Names the application for Linux desktops: `app_id` on Wayland, both parts of `WM_CLASS` on X11.
+    ///
+    /// Use the name of your `.desktop` file without the `.desktop` suffix, e.g. `org.example.Viewer`. The desktop then shows the
+    /// icon and name from that file and groups the windows of the application. Without it, Wayland gets no id and X11 gets the
+    /// name of the executable, as before.
+    ///
+    /// The name is made of parts separated by dots. Each part holds ASCII letters, digits, `-` and `_`, and does not start with
+    /// a digit; the whole name has at most 255 bytes. `platform::run` returns [`Error::Window`] for any other name, on every
+    /// platform, before opening the window. Only Linux uses the name. Not yet checked on a real desktop.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Viewer", Size::new(800.0, 600.0));
+    /// assert_eq!(config.app_id, None);
+    /// let config = config.with_app_id("org.example.Viewer");
+    /// assert_eq!(config.app_id.as_deref(), Some("org.example.Viewer"));
+    /// ```
+    #[must_use]
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
+        self.app_id = Some(app_id.into());
+        self
+    }
+
     /// Lỗi nếu cấu hình có giá trị mà cửa sổ không dùng được. Gọi trước khi tạo vòng lặp sự kiện, trên mọi nền tảng.
     pub(crate) fn check(&self) -> Result<(), Error> {
         if let Some(min) = self.min_size
@@ -269,6 +312,14 @@ impl WindowConfig {
                 ICON_EDGE.end(),
                 icon.width(),
                 icon.height()
+            )));
+        }
+        if let Some(id) = &self.app_id
+            && !app_id_is_valid(id)
+        {
+            return Err(Error::Window(format!(
+                "invalid app id {id:?}: use dot-separated parts of ASCII letters, digits, '-' and '_', none starting with a \
+                 digit, at most {APP_ID_MAX} bytes"
             )));
         }
         Ok(())

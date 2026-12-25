@@ -336,7 +336,7 @@ fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
 /// mất thiết bị, còn lại `Error::Device`.
 ///
 /// Trả `Error::InvalidSize` ngay nếu `config.min_size` có cạnh âm hoặc không hữu hạn, hoặc `config.icon` không vuông hay có cạnh
-/// ngoài khoảng 16 đến 256 pixel.
+/// ngoài khoảng 16 đến 256 pixel. Trả `Error::Window` ngay nếu `config.app_id` sai quy tắc (xem [`WindowConfig::with_app_id`]).
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
     // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
