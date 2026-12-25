@@ -959,6 +959,7 @@ impl Gpu {
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
         self.textures.drain_progress();
+        self.quads.drain_progress();
         #[cfg(test)]
         self.meshes.drain_progress();
         self.targets.drain_progress();

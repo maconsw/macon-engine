@@ -677,6 +677,26 @@ fn quad_groups_reach_the_window_on_every_path() {
     }
 }
 
+/// Byte của nhóm đã huỷ về sổ ở đầu lần thử khung kế tiếp sau khi GPU xong, như texture.
+#[test]
+fn a_destroyed_quad_group_returns_its_bytes_at_the_next_attempt() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let mut side = Side::new(&gpu, true, Kind::Copy, FORMATS[0]);
+    let quad = Quad::new([0.0, 0.0], [4.0, 4.0], Color::WHITE);
+    let group = side.gpu.create_quads(&[quad; 10]).expect("nhóm");
+    let list = mark(4.0);
+    side.frame(Turn::Draw, shot(&list), None);
+    side.gpu.destroy_quads(group).expect("huỷ");
+    // Khung này gửi mốc; `read` chờ GPU xong nên mốc đã tới.
+    side.frame(Turn::Draw, shot(&list), None);
+    assert_eq!(side.gpu.quads.bytes(), 280, "chưa ai rút tiến độ");
+    side.gpu.open_texture_attempt();
+    assert_eq!(side.gpu.quads.bytes(), 0);
+}
+
 /// Mất GPU khi cửa sổ thu nhỏ: `R` được thả ngay ở lần thử đó, dù nó không vẽ gì.
 fn a_lost_device_while_hidden() -> Option<bool> {
     let gpu = software_device()?;
