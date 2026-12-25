@@ -389,10 +389,18 @@ fn the_window_loop_drives_gpu_recovery() {
             user,
             "self.runner.serve_gpu(self.event_loop);",
         ),
-        ("about_to_wait", sleep, "self.serve_gpu(event_loop);"),
+        // `serve_turn` là `serve_gpu` kèm lời xin dừng của trang (issue #459).
+        (
+            "about_to_wait",
+            sleep,
+            "serve_turn(&mutself.host(event_loop));",
+        ),
     ] {
         assert_eq!(code.matches(call).count(), 1, "{name}");
     }
+    let teardown = compact(include_str!("../platform/teardown.rs"));
+    let turn = body(&teardown, "fnserve_turn<", "enumOpened<");
+    assert_eq!(turn.matches("serve_gpu(host);").count(), 1, "serve_turn");
     assert!(sleep.contains("self.next_gpu_attempt()"), "ngủ của winit");
     let alarm = body(&platform, "fnarm_alarm(", "fnnext_gpu_attempt(");
     assert!(alarm.contains("self.next_gpu_attempt()"), "chuông");

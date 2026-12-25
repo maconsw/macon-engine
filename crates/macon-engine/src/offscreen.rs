@@ -865,8 +865,8 @@ impl OffscreenRenderer {
     /// [`destroy_mesh`](Self::destroy_mesh); its bytes count in `ResourceStats::gpu_bytes_held`. The answer of the GPU is in
     /// [`mesh_status`](Self::mesh_status).
     ///
-    /// When the budget is short but the bytes of destroyed meshes and textures would cover it, the call waits for the GPU, up
-    /// to 10 seconds.
+    /// When the budget is short but the bytes of destroyed meshes, textures and quad groups would cover it, the call waits
+    /// for the GPU, up to 10 seconds.
     ///
     /// # Errors
     /// `Error::Budget` when the mesh does not fit the [`ResourceBudget`], one of its buffers is larger than the device allows,
