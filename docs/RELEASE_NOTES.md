@@ -78,6 +78,14 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Gói `.crate` không có test, giấy phép và README. Hãy dùng git tag.
 - `cargo deny` bỏ qua một cảnh báo: RUSTSEC-2026-0192, `ttf-parser` không còn được bảo trì. Đó không phải lỗ hổng đã biết. Engine nhận nó qua `cosmic-text`; bản mới nhất vẫn cần nó. Xem lại trước 2027-03-10.
 
+## Chưa phát hành (sau beta.1)
+
+Không có trong `v0.1.0-beta.1`.
+
+**Sửa lỗi**
+- Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
+- Path tô gộp nhiều hình nằm sát nhau không còn bị bỏ cả hình (issue #462). Trước đây trần 4.096 cặp đếm cả những cạnh chỉ chồng hộp bao, nên một path gộp khoảng 1.000 tới 2.500 tứ giác xoay đã bị từ chối. Nay path vượt trần được tách thành các phần không chồng nhau, tô riêng. Trong mỗi phần, hai cạnh thẳng chỉ bị đếm khi cắt, chạm hoặc chồng nhau; cặp có đường cong vẫn bị đếm khi hộp bao chồng nhau. Lưới 5.000 tứ giác xoay vẽ được. Trần công mỗi path giữ nguyên, và path trước đây vẽ được cho ảnh như cũ. Path vẫn vượt trần thì bị bỏ như trước và đếm ở `Diagnostics::paths_dropped`. Chi tiết: `docs/SDK.md`, mục path, "Gộp nhiều hình".
+
 ## Thay đổi so với `v0.1.0-alpha.1`
 
 **Tính năng mới**

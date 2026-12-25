@@ -1274,6 +1274,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // Trước mọi lối bỏ sự kiện: lần cuộn bị bỏ (vd. GPU chưa sẵn sàng) cũng phải lấy lượt của nó.
+        #[cfg(target_arch = "wasm32")]
+        let wheel_at = match event {
+            WindowEvent::MouseWheel { .. } => {
+                self.wheel.as_ref().and_then(web::WheelPosition::next)
+            }
+            _ => None,
+        };
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
@@ -1386,8 +1394,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::MouseWheel { delta, .. } => {
                 #[cfg(target_arch = "wasm32")]
                 {
-                    let at = self.wheel.as_ref().and_then(web::WheelPosition::take);
-                    self.pointer = page::wheel_position(self.pointer, at);
+                    self.pointer = page::wheel_position(self.pointer, wheel_at);
                 }
                 let event = PlatformEvent::Scroll {
                     delta: input::map_scroll(delta, gfx.window.scale_factor()),
