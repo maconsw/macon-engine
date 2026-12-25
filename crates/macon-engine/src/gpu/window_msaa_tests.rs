@@ -226,7 +226,7 @@ fn window_x4_asks_the_real_surface_format() {
                 w.format,
                 "{case}: định dạng đích của bộ vẽ"
             );
-            (w.format, w.gpu.samples, w.post.is_some())
+            (w.format, w.gpu.msaa.samples(), w.post.is_some())
         });
         match want {
             Ok(want) => assert!(
@@ -513,7 +513,7 @@ fn post_multiplied_x4_matches_off() {
 
 /// Đích trung gian của bề mặt `PostMultiplied` (3.6, 3.7): khi tạo nó vượt trần cứng chỉ vì attachment nhiều mẫu RẢNH của
 /// khung trước, attachment đó được thả TRƯỚC khi từ chối, rồi đích trung gian được tạo; thiếu dù đã thả thì vẫn từ chối
-/// (attachment vẫn đã thả). Ô rảnh khác của pool (texture viewport) giữ nguyên, như `Off`. Gọi `staging` đúng chỗ
+/// (attachment vẫn đã thả). Texture viewport rảnh là bậc sau: giữ nguyên khi thả attachment là đủ, chỉ nhường khi còn thiếu. Gọi `staging` đúng chỗ
 /// `Renderer` gọi: sau `resized` (cấu hình bề mặt cỡ mới), ngoài khung. Byte tính độc lập: attachment `4 mẫu × 4 B ×
 /// rộng × cao`, viewport `8 × 8 × 4`.
 #[test]
@@ -556,7 +556,11 @@ fn staging_releases_idle_msaa_before_refusing() {
         base
     };
     // (ca, ngân sách so với `base + ảnh b`, đích trung gian được tạo)
-    for (case, short, created) in [("thiếu 1 byte", 1, false), ("vừa đúng trần", 0, true)] {
+    for (case, short, created, kept) in [
+        ("thiếu 1 byte dù thả hết", viewport + 1, false, 0),
+        ("chỉ vừa khi thả viewport", viewport, true, 0),
+        ("vừa đúng trần", 0, true, viewport),
+    ] {
         let base = first_frame(&mut gpu, &mut post);
         let before = post.created;
         let budget = base + rgba_bytes(b) - short;
@@ -569,11 +573,7 @@ fn staging_releases_idle_msaa_before_refusing() {
             "{what}: attachment rảnh phải được thả: {:?}",
             gpu.msaa_targets()
         );
-        assert_eq!(
-            gpu.pool_bytes().1,
-            viewport,
-            "{what}: texture viewport rảnh giữ nguyên"
-        );
+        assert_eq!(gpu.pool_bytes().1, kept, "{what}: texture viewport rảnh");
         let staging = if created { rgba_bytes(b) } else { 0 };
         assert_eq!(
             (post.held_bytes(), gpu.acct.staging_bytes),
@@ -595,6 +595,78 @@ fn staging_releases_idle_msaa_before_refusing() {
         frame_with(&device, &mut gpu, &mut post, b, &scene(b), red, 1.0, false);
     assert_eq!((drawn, errors), (Some(false), Default::default()));
     assert_eq!(gpu.drawn_samples, [1, 1], "khung cỡ b hạ xuống 1 mẫu");
-    assert_eq!(post.created, 3, "đích trung gian cỡ b dùng lại");
+    assert_eq!(post.created, 5, "đích trung gian cỡ b dùng lại");
     assert_straight_pixels(&device, &queue, &target, "khung cỡ b");
+}
+
+/// Đường cửa sổ, `Off` và `X4`: texture viewport rảnh của khung trước nhường chỗ (1) cho đích trung gian của bề mặt
+/// `PostMultiplied`, không có nó thì cả khung bị từ chối, và (2) cho hình của khung. Không gì bị bỏ.
+#[test]
+fn idle_viewports_yield_in_the_window() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let size = (64, 48);
+    let place = |x, y, w, h| Rect::new(Point::new(x, y), Size::new(w, h));
+    let mut hidden = DisplayList::new();
+    hidden.push_viewport(ViewportPrimitive::new(
+        place(0.0, 0.0, 32.0, 16.0),
+        Color::new(0.0, 0.0, 1.0, 1.0),
+        DisplayList::new(),
+    ));
+    let mut shapes = DisplayList::new();
+    for i in 0..60 {
+        shapes.push_rect(RectPrimitive::new(
+            place((i % 10) as f32 * 6.0, (i / 10) as f32 * 6.0, 4.0, 4.0),
+            Color::new(1.0, 0.0, 0.0, 1.0),
+        ));
+    }
+    for samples in [1, 4] {
+        let (mut gpu, mut post) = post_multiplied_gpu(&device, &queue, samples);
+        let frame = |gpu: &mut Gpu, post: &mut PostMultipliedOutput, list: &DisplayList| {
+            let (drawn, errors, _) =
+                frame_with(&device, gpu, post, size, list, Color::BLACK, 1.0, false);
+            assert_eq!(errors, Default::default(), "{samples} mẫu");
+            let d = gpu.stats().diagnostics;
+            (drawn, d.over_budget, d.rects_dropped)
+        };
+        let view = rgba_bytes((32, 16));
+        let fixed = gpu.gpu_bytes_held();
+        for resized in [true, false] {
+            let what = format!("{samples} mẫu, đổi cỡ bề mặt {resized}");
+            gpu.acct.budget = ResourceBudget::new(u64::MAX, u64::MAX);
+            post.resized(size, &mut gpu.acct);
+            assert_eq!(frame(&mut gpu, &mut post, &hidden), (Some(false), 0, 0));
+            assert!(gpu.pool_bytes().1 >= view, "{what}: texture viewport rảnh");
+            if resized {
+                // Bề mặt đổi cỡ thả đích trung gian: khung sau phải xin lại chỗ cho nó.
+                post.resized((8, 8), &mut gpu.acct);
+            }
+            // Vừa khít đích trung gian và 60 hình khi pool rỗng.
+            let budget = fixed + rgba_bytes(size) + 60 * crate::resource::BYTES_PER_QUAD as u64;
+            gpu.acct.budget = ResourceBudget::new(budget, u64::MAX);
+            if resized {
+                // Chỉ còn chỗ cho đích trung gian khi texture rảnh đã đi.
+                gpu.acct.budget = ResourceBudget::new(fixed + rgba_bytes(size), u64::MAX);
+                assert!(post.staging(&mut gpu, size).is_some(), "{what}: bị từ chối");
+                assert_eq!(gpu.pool_bytes().1, 0, "{what}");
+                gpu.acct.budget = ResourceBudget::new(budget, u64::MAX);
+            }
+            assert_eq!(
+                frame(&mut gpu, &mut post, &shapes),
+                (Some(false), 0, 0),
+                "{what}: không hình nào bị bỏ"
+            );
+        }
+        // List rỗng không xin thêm gì, nhưng phần giữ vượt trần chỉ vì texture rảnh thì texture vẫn nhường.
+        gpu.acct.budget = ResourceBudget::new(u64::MAX, u64::MAX);
+        frame(&mut gpu, &mut post, &hidden);
+        gpu.acct.budget = ResourceBudget::new(fixed + rgba_bytes(size), u64::MAX);
+        frame(&mut gpu, &mut post, &DisplayList::new());
+        assert!(
+            !gpu.acct.gpu_over_budget(gpu.gpu_bytes_held()),
+            "{samples} mẫu: list rỗng"
+        );
+    }
 }

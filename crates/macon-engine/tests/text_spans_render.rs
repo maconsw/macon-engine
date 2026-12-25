@@ -1,11 +1,11 @@
-//! E6a.2 và #294: màu, độ đậm và kiểu nghiêng theo span đến tận pixel khi vẽ offscreen (cần adapter GPU; thiếu thì `skip_required`).
+//! E6a.2, #294 và #396: màu, độ đậm, kiểu nghiêng theo span và canh lề đến tận pixel khi vẽ offscreen (cần adapter GPU; thiếu thì `skip_required`).
 
 mod common;
 
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::offscreen::Image;
-use macon_engine::text::{FontStyle, FontWeight, Span, TextStyle, TextSystem};
+use macon_engine::text::{FontStyle, FontWeight, Span, TextAlign, TextStyle, TextSystem};
 
 const RED: Color = Color::rgb(1.0, 0.0, 0.0);
 const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
@@ -133,4 +133,58 @@ fn span_weight_and_style_reach_pixels() {
     let italic = ink(vec![Span::new(0..1).with_style(FontStyle::Italic)]);
     assert!(italic.1 >= plain.1 + 5, "{plain:?} {italic:?}");
     assert!(italic.2 * 10 > plain.2 * 7, "{plain:?} {italic:?}");
+}
+
+/// Canh lề tới tận pixel, ở scale 1 và scale lẻ: mực của từng dòng nằm đúng mép mà `measure` suy ra.
+#[test]
+fn alignment_reaches_pixels_at_every_scale() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = common::renderer(true) else {
+        return;
+    };
+    let font = include_bytes!("fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut text = TextSystem::with_font_data(font).expect("font");
+    let plain = TextStyle::new(24.0);
+    let widths = ["MMM", "M"].map(|line| text.measure(line, &plain).width);
+    let line_height = text.measure("M", &plain).height;
+    const LEFT: f32 = 10.0;
+    const BOX: f32 = 140.0;
+    for scale in [1.0_f32, 1.25, 1.5] {
+        for (align, share) in [
+            (TextAlign::Start, 0.0_f32),
+            (TextAlign::Left, 0.0),
+            (TextAlign::Center, 0.5),
+            (TextAlign::Right, 1.0),
+            (TextAlign::End, 1.0),
+        ] {
+            let mut list = DisplayList::new();
+            let style = plain.with_max_width(BOX).with_align(align);
+            let origin = Point::new(LEFT, 0.0);
+            list.push_text(TextPrimitive::new(origin, "MMM\nM", Color::BLACK, style));
+            let white = Color::rgb(1.0, 1.0, 1.0);
+            let img = r
+                .render(&list, Size::new(160.0, 64.0), scale, white, Some(&mut text))
+                .expect("render");
+            for (row, width) in widths.iter().enumerate() {
+                let top = (row as f32 * line_height * scale) as u32;
+                let bottom = ((row + 1) as f32 * line_height * scale) as u32;
+                let dark: Vec<u32> = (0..img.width)
+                    .filter(|&x| (top..bottom).any(|y| blackish(img.pixel(x, y))))
+                    .collect();
+                let (first, last) = (dark[0] as f32, dark[dark.len() - 1] as f32 + 1.0);
+                let left = (LEFT + (BOX - width) * share) * scale;
+                let right = left + width * scale;
+                // Chữ M chừa lề hai bên: mực lọt trong hộp của dòng và cách mép không quá 4 dp.
+                let near = 4.0 * scale;
+                assert!(
+                    first >= left - 1.0 && first <= left + near,
+                    "{align:?} @{scale} dòng {row}: mực từ {first}, mép {left}"
+                );
+                assert!(
+                    last <= right + 1.0 && last >= right - near,
+                    "{align:?} @{scale} dòng {row}: mực tới {last}, mép {right}"
+                );
+            }
+        }
+    }
 }
