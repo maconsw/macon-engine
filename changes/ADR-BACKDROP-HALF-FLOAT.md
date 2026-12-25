@@ -1,7 +1,7 @@
-# Đề nghị sửa ADR: target mờ của backdrop dùng `Rgba16Float` (#384)
+# Sửa ADR: target mờ của backdrop dùng `Rgba16Float` (#384)
 
-**Trạng thái:** ĐỀ NGHỊ 2026-12-25, chờ chủ dự án duyệt. Bản sửa đã soạn ở ADR 0019 QĐ-8 và mục 12 (sửa 17) và ADR 0015 QĐ-10
-(sửa 21); tóm tắt và câu hỏi cho chủ dự án ở đầu ADR 0019 mục 12. Chưa có mã nào nối vào bộ vẽ. Bằng chứng: test
+**Trạng thái:** Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận. Quyết định nằm ở ADR 0019 QĐ-8
+và mục 12 (sửa 17) và ADR 0015 QĐ-10 (sửa 21). Chưa có mã nào nối vào bộ vẽ; điều kiện trước khi merge mã ở mục 6. Bằng chứng: test
 `backdrop_chain_with_half_float_targets_in_interval` (`gpu/effect_draw/backdrop_tests.rs`) và
 `changes/WP-BACKDROP-model/survey.py`.
 
@@ -57,30 +57,30 @@ home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2), chuỗi `Down`/`H`/`V`/`fs_backdrop` 
 ## 3. Các cách đã so
 
 Bề rộng khoảng (mã) theo thứ tự cảnh a, b, c, d, e, f. "Lệch thật" là lệch lớn nhất **mô phỏng** ở cảnh (c) và (e) so thuật
-toán `f64`, giải mã của llvmpipe rồi WARP. Mô phỏng cho cách hiện nay 13,7 mã ở (c) trong khi GPU đo được 8 (so cùng thuật
+toán `f64`, giải mã của llvmpipe rồi WARP. Mô phỏng cho cách cũ 13,7 mã ở (c) trong khi GPU đo được 8 (so cùng thuật
 toán), nên cột này chỉ dùng để xếp hạng.
 
 | Cách vẽ | llvmpipe | WARP | Lệch thật (c) | Lệch thật (e) | Byte target thêm | Đạt 24? |
 |---|---|---|---|---|---|---|
-| Hiện nay: 8 bit mọi target | 10, 12, 53, 12, 19, 12 | 6, 5, 29, 13, 20, 3 | 13,7; 4,3 | 4,9; 4,9 | 0 | không |
+| Cách cũ: 8 bit mọi target | 10, 12, 53, 12, 19, 12 | 6, 5, 29, 13, 20, 3 | 13,7; 4,3 | 4,9; 4,9 | 0 | không |
 | f16 chỉ `Down` | 8, 8, 48, 12, 18, 9 | 7, 4, 35, 13, 20, 4 | 13,7; 4,3 | 4,9; 4,9 | xem dưới | không |
 | f16 chỉ `H` | 7, 8, 45, 11, 19, 9 | 4, 5, 27, 13, 13, 4 | 8,0; 6,1 | 4,8; 4,8 | nửa của "mọi pass" | không |
 | f16 chỉ `V` | 7, 9, 47, 11, 14, 10 | 4, 4, 27, 13, 12, 3 | 8,4; 5,4 | 4,8; 4,8 | xem dưới | không |
 | f16 `Down` và `V` (cùng target `L1`) | 5, 5, 35, 11, 11, 7 | 5, 3, 30, 13, 12, 4 | 8,4; 5,4 | 4,8; 4,8 | nửa của "mọi pass" | không |
-| **f16 mọi pass mờ (đề nghị)** | 3, 2, **24**, 2, 6, 3 | 4, 1, **24**, 3, 5, 3 | 1,1; 0,6 | 1,6; 0,6 | bảng ở mục 4 | **có** |
+| **f16 mọi pass mờ (đã chọn)** | 3, 2, **24**, 2, 6, 3 | 4, 1, **24**, 3, 5, 3 | 1,1; 0,6 | 1,6; 0,6 | bảng ở mục 4 | **có** |
 | 8 bit, nhiễu ±0,5 mã trước lượng tử | 9, 9, 49, 15, 22, 10 | 7, 6, 37, 22, 20, 8 | 10,7; 4,8 | 7,7; 7,7 | 0 | không |
 | 8 bit, chỉ đọc nền chính xác (view unorm) | 8, 9, 44, 11, 18, 9 | 6, 5, 29, 13, 20, 3 | 13,7; 4,3 | 4,9; 4,9 | 0 | không |
 | 8 bit, view unorm, shader giải mã và mã hoá | 3, 2, 6, 2, 6, 2 | 3, 3, 6, 2, 7, 3 | 4,3; 4,3 | 4,9; 4,9 | 0 | có |
-| f16 mọi pass và đọc nền chính xác | 3, 1, 24, 2, 4, 3 | 4, 1, 24, 3, 5, 3 | 0,6; 0,6 | 0,6; 0,6 | như hàng đề nghị | có |
+| f16 mọi pass và đọc nền chính xác | 3, 1, 24, 2, 4, 3 | 4, 1, 24, 3, 5, 3 | 0,6; 0,6 | 0,6; 0,6 | như hàng đã chọn | có |
 
 - **f16 chỉ một pass:** `Down` và `V` ghi cùng target `L1`, nên tách riêng chúng đòi thêm một target.
 - **Shader tự mã hoá, giữ 8 bit:** qua cổng với khoảng hẹp nhất, nhưng ảnh vẫn lệch 4–5 mã ở (c) và (e): sửa cổng, không sửa
   ảnh. Nó còn cần giải mã sRGB trong shader cho **mỗi** texel nhân đọc, và cần view khác định dạng (backend GL có thể
-  thiếu). Sai số mã hoá 0,03 mã của hàng này là giả định, chưa đo. Đây là phương án dự phòng nếu không duyệt thêm byte.
+  thiếu). Sai số mã hoá 0,03 mã của hàng này là giả định, chưa đo. Đây là phương án dự phòng nếu các phép đo ở mục 6 không đạt.
 - **Đổi thứ tự:** bão hoà hiện đã chạy sau cùng, trong lệnh ghép, trước lần lượng tử cuối. Đưa nó lên trước khi mờ là đột
   biến PK-9: phép kẹp phi tuyến làm đổi ảnh. Không có thứ tự nào tốt hơn để thử.
 - **Đột biến:** 12 đột biến mô phỏng (PK-2, 6, 7, 8, 9, 10, 21, 25, nhân cắt 2σ, σ +5 %, phóng lệch nửa texel, `H` lệch một
-  texel) bị bắt đủ ở mọi cách, trong đó 10 ngay ở cảnh (c). f16 bắt nhiều pixel-kênh hơn cách hiện nay (1.169.067 so với
+  texel) bị bắt đủ ở mọi cách, trong đó 10 ngay ở cảnh (c). f16 bắt nhiều pixel-kênh hơn cách cũ (1.169.067 so với
   1.096.597 trên llvmpipe). Trên GPU, bốn sửa sai ở cảnh (c) đều đỏ với f16: đọc 0 ngoài `G_P`, đọc lệch một pixel, σ +5 %,
   bão hoà 1,7 thay 1,8.
 
@@ -90,7 +90,7 @@ toán), nên cột này chỉ dùng để xếp hạng.
 `B̂` và target của `Cap` (khúc xạ ở σ 0) giữ 8 bit: `Cap` chỉ chép, và đọc rồi ghi lại 8 bit không đổi mã nào (đo trên llvmpipe,
 WP-BACKDROP 11.3). Không cảnh nào trong bảng có pass `Cap`; khúc xạ ở σ 0 không tốn thêm byte.
 
-| Cảnh ngân sách | N-K2 hiện nay (B) | f16 (B) | Tăng |
+| Cảnh ngân sách | 8 bit (B) | f16 (B) | Tăng |
 |---|---|---|---|
 | S-BD4 1080p, σ 24, `k` = 0 | 10.094.080 | 11.893.760 | 17,8 % |
 | S-BD4 1080p, σ 24, `k` = 1 | 8.744.320 | 9.194.240 | 5,1 % |
@@ -124,21 +124,27 @@ WP-BACKDROP 11.3). Không cảnh nào trong bảng có pass `Cap`; khúc xạ �
   storage, nên dùng được trên WebGPU, DX12, Vulkan và Metal mà không cần feature. Pass mờ ghi thay, không trộn; WebGPU có
   cho trộn định dạng này (theo hiểu biết, chưa kiểm lại đặc tả). Đã chạy thật: chỉ Vulkan/llvmpipe. WebGL2 cần extension.
 
-## 5. Nội dung đề nghị
+## 5. Nội dung sửa
 
 Câu chữ nằm ở ADR, không chép lại ở đây: ADR 0019 QĐ-8 (gạch "Sửa 17") và mục 12; ADR 0015 QĐ-10 (gạch "Sửa 21").
 
-**Sau khi duyệt**, sửa cùng một PR: WP-BACKDROP 3.4–3.6, công thức 3.5, N-K2, N-K7, bảng sinh của `model.py` (byte, thang H-K),
-cột cổng của 6.1 (thêm sai số ghi f16); rồi `backdrop_plan` và `backdrop_ref::level`. `bk6` dùng khoảng cộng dồn làm cổng
-cho cả sáu cảnh, bỏ phương án kiểm từng pass. WP-BACKDROP 3.2 (danh sách "KHÔNG làm ở WP này", dòng ghi `Rgba16Float` (Q10)):
-bỏ `Rgba16Float` (Q10) khỏi danh sách đó.
+**Đã làm cùng PR này:** WP-BACKDROP 3.2, 3.4–3.6, 3.8, N-K2, N-K7, 6.1 (bảng cổng có sai số ghi f16), 11.4 và bảng sinh của
+`model.py` (byte, thang H-K, khoảng); WP-GLASS (byte khi có khúc xạ); số byte trong `backdrop_plan` và `backdrop_ref::level`,
+hai hàm này mới chỉ test gọi. `bk6` dùng khoảng cộng dồn làm cổng cho cả sáu cảnh, bỏ phương án kiểm từng pass.
 
-## 6. Cần chủ dự án quyết
+**Còn lại, thuộc `bk6`:** định dạng target thật trong sổ target, pipeline mờ cho `Rgba16Float`, nối vào bộ vẽ.
 
-Câu hỏi và năm dòng tóm tắt: đầu ADR 0019 mục 12. Khuyến nghị: có. Nếu không thì giữ cách vẽ hiện nay và kiểm từng bước.
+## 6. Quyết định và điều kiện trước khi merge mã
 
-Ghi chú kỹ thuật: điều kiện (1) của Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) không vượt Q4 (2 mã); cảnh vượt là (e). Đồng ý
-nghĩa là nhận (e) làm bằng chứng (1).
+Tóm tắt và quyết định: đầu ADR 0019 mục 12. Điều kiện (ADR 0019 mục 12.6):
+
+- Mã nối vào bộ vẽ chỉ merge sau tag Beta.
+- Đo sai lệch cả hai định dạng trên RTX 5060; f16 phải trong Q4 và trần 24.
+- Đo N-K1 cho cả hiệu ứng trên RTX 5060.
+- Không đạt thì mở lại ADR.
+
+Ghi chú kỹ thuật: điều kiện (1) của Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) không vượt Q4 (2 mã); cảnh vượt là (e).
+Quyết định nhận (e) làm bằng chứng (1).
 
 ## 7. Chưa chắc
 
