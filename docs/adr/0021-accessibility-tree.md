@@ -1,7 +1,17 @@
 # ADR 0021 — Cây trợ năng: trình đọc màn hình đọc và điều khiển được ứng dụng Macon
 
+> **Nói ngắn gọn**
+> 1. Người khiếm thị dùng máy tính nhờ trình đọc màn hình (Narrator, NVDA). Hôm nay chúng không thấy gì trong ứng dụng Macon.
+> 2. Cách làm: macon-ui đưa cho engine một danh sách "đây là nút Lưu, đây là ô Họ tên"; engine chuyển nó cho Windows.
+> 3. Không ai bật trình đọc thì không dựng danh sách này. Làm cho Windows trước.
+> 4. Bước đầu (A0) là một bản thử bỏ đi. Phần máy tự kiểm (A0.1–A0.3) được làm trước, xếp sau việc Beta.
+> 5. Phần còn lại (A0.4) cần **một người** ngồi nghe Narrator và NVDA; máy không nghe thay được. Chủ dự án còn phải chỉ định người đó.
+
 - **Trạng thái: Chấp nhận — 2026-12-24** (Opus quyết theo ủy quyền chủ dự án 2026-12-24). Phạm vi duyệt: hướng thiết kế và Q1–Q6 (mục 7). **API ở mục 3 chỉ chốt sau khi A0 đạt**; trước đó không thêm API công khai nào. Chưa có mã, chưa thêm phụ thuộc nào.
-- **Còn chờ chủ dự án:** chỉ định người kiểm tay Narrator và NVDA, **trước khi mở A0** (Q5).
+- **Bổ sung (mục 9): Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận.** Nội dung: bẫy mới đọc được từ mã AccessKit (F10–F18, **A0 phải thử**), tám loại widget macon-ui có thêm, luồng, nền sau Windows. Cùng lần này, Q5 và hàng A0 (mục 5) đổi thứ tự: phần tự động của A0 không còn chờ người kiểm. Phần còn lại của mục 1–8 giữ nguyên.
+- **Kế hoạch theo bước nhỏ và bảng kiểm tay:** `changes/WP-A11Y.md`.
+- **Còn chờ chủ dự án:** chỉ định người kiểm tay Narrator và NVDA, **trước A0.4** (Q5). A0.1–A0.3 không chờ việc này.
+- **Còn chờ PM:** chọn nơi build bản Windows, trước A0.1.
 - **Ngày:** 2026-12-23
 - **Issue:** #293 (đích: Production, không chặn Beta). Điều kiện xong của issue: (1) thiết kế được duyệt để công bố vai trò, tên, focus và hành động trên Windows; (2) widget chuẩn và ô nhập chữ của macon-ui đọc và thao tác được bằng Narrator và NVDA, kiểm tay.
 - **Phạm vi:**
@@ -301,7 +311,7 @@ Cỡ là so sánh giữa các gói với nhau, không phải ước lượng th�
 
 | WP | Repo | Nội dung | Phụ thuộc | Cỡ |
 |---|---|---|---|---|
-| **A0** Thử | nhánh bỏ đi | Cửa sổ engine thật với ba node (nhãn, nút, ô nhập) nối `accesskit_windows`. Trả lời: Narrator và NVDA có thấy không; gắn vào cửa sổ của `winit` có ổn không, và có mượn lồng không (ca thử F2 dưới bảng); phát sự kiện có gọi lồng vào vòng lặp không; cỡ bản nhị phân; thời gian mở | chủ dự án chỉ định người kiểm (Q5) | S |
+| **A0** Thử | nhánh bỏ đi | Cửa sổ engine thật với ba node (nhãn, nút, ô nhập) nối `accesskit_windows`. Trả lời: Narrator và NVDA có thấy không; gắn vào cửa sổ của `winit` có ổn không, và có mượn lồng không (ca thử F2 dưới bảng); phát sự kiện có gọi lồng vào vòng lặp không; cỡ bản nhị phân; thời gian mở; các bẫy F10–F18 có đúng như đọc mã không | **A0.1–A0.3 (tự động):** làm trước, sau việc Beta; cần PM chọn nơi build Windows. **A0.4 (người nghe):** cần chủ dự án chỉ định người kiểm (Q5) | S |
 | **A1** Dữ liệu | engine | Module `accessibility`, kiểm hợp lệ, so khác, luật ranh giới, headless (`with_accessibility`, `run_with_accessibility`) và `InputScript` | A0 đạt, chốt API | M |
 | **A2** Windows | engine | Phụ thuộc mới, bộ nối trong `platform/`, hàng đợi hành động, `cargo deny` qua, ghi công giấy phép (ba crate, QĐ-3), kịch bản UIA | A0 đạt, A1 | M |
 | **A3** Widget | macon-ui | Dựng cây, định danh, tên, focus, hành động cho mọi widget trừ ô nhập chữ, bảng, dock và thanh chia. `Table`, `Dock`, `SplitPane` có node `Group` và con của chúng vẫn vào cây | A1 (kiểm thật cần A2) | L |
@@ -309,7 +319,8 @@ Cỡ là so sánh giữa các gói với nhau, không phải ước lượng th�
 | **A5** Phần còn lại | macon-ui | `Table` (hàng, ô, widget trong ô, tiêu đề cột nhấn được), `Dock`, `SplitPane`/`Splitter` (`SetNumericValue`), tên cho `Canvas` | A3 | M |
 | **A6** Kiểm tay và tài liệu | cả hai | Bảng Narrator và NVDA; sửa `docs/SDK.md`, `docs/RELEASE_NOTES.md` | A2–A5 | M |
 
-- **A0 là cổng.** Rủi ro lớn nhất là Narrator và NVDA với cửa sổ `winit`: chưa ai thử. Không đạt thì dừng, sửa ADR này. Chưa thêm API công khai nào trước khi A0 đạt.
+- **A0 là cổng.** Rủi ro lớn nhất là Narrator và NVDA với cửa sổ `winit`: chưa ai thử. Không đạt thì dừng, sửa ADR này. A0 chỉ đạt khi có cả A0.4: A0.1–A0.3 xong vẫn **chưa** được chốt hay thêm API công khai.
+- **Máy chạy A0:** không chạy trên máy RTX khi máy đó đang kiểm tay hoặc đang chạy soak 8 giờ.
 - **Ca thử F2 trong A0**, với trình đọc đang bật và cây được cập nhật liên tục: chuyển focus cửa sổ qua lại (Alt+Tab); kéo và đổi cỡ cửa sổ; mở và đóng menu hệ thống; trình đọc hỏi cây đúng lúc cập nhật. Đạt khi không panic, không treo, và focus vẫn đúng sau mỗi ca.
 - Bảng kiểm tay của A6, chạy với cả Narrator và NVDA: Tab qua mọi widget; mũi tên trong danh sách và tab; nhấn nút; đổi ô đánh dấu; mở và đóng hộp thoại; gõ, xoá, chọn, đọc từng ký tự và từng từ; gõ tiếng Việt; nút thanh tiêu đề tự vẽ; DPI khác 100 %; bật trình đọc sau khi ứng dụng đã mở; mất GPU rồi phục hồi.
 - Mức tối thiểu để đóng #293: A0–A4 và A6. A5 không chặn Production (Q4); chưa xong thì ghi vào giới hạn đã biết.
@@ -333,14 +344,14 @@ Cỡ là so sánh giữa các gói với nhau, không phải ước lượng th�
 | Q2 | Production chỉ cần Windows? | **Có**, chỉ Windows. Linux và macOS làm sau |
 | Q3 | Cho ứng dụng công tắc tắt trợ năng? | **Không có công tắc** |
 | Q4 | `Table`, `Dock`, `SplitPane` có chặn Production không? | **Không chặn** (đều Experimental). Nhưng A3 phải cho chúng node `Group` để nội dung con không mất |
-| Q5 | Ai kiểm tay Narrator và NVDA, trên máy nào? | Kiểm trên máy Windows 11 hiện có. **Chủ dự án cần chỉ định người kiểm trước A0** (chưa có). Mời người dùng trình đọc thật là nên có, không chặn |
+| Q5 | Ai kiểm tay Narrator và NVDA, trên máy nào? | Kiểm trên máy Windows 11 hiện có. **Chủ dự án cần chỉ định người kiểm trước A0.4** (chưa có). Sửa 2026-12-25: A0.1–A0.3 là phần tự động, làm trước được, sau việc Beta; A0.4 và API công khai vẫn chờ người nghe. Mời người dùng trình đọc thật là nên có, không chặn |
 | Q6 | Ghi công phần Chromium (QĐ-3) và yêu cầu người dùng SDK kèm theo? | **Có** |
 | — | Engine tự so khác (QĐ-6) | **Duyệt** |
 | — | Tên vai trò | **Duyệt**, thêm `Cell` và `ColumnHeader` |
 | — | Cỡ bản nhị phân | A0 đo; tăng quá 1 MiB thì hỏi lại chủ dự án |
 | — | Phạm vi | Đúng Production, không chặn Beta |
 
-**Còn mở:** người kiểm tay (Q5, chủ dự án); chữ ký API ở mục 3 (chốt sau A0); mọi điều ở mục 8.
+**Còn mở:** người kiểm tay (Q5, chủ dự án); nơi build Windows cho A0 (PM); chữ ký API ở mục 3 (chốt sau A0); mọi điều ở mục 8.
 
 **Để sau:** Linux qua `accesskit_unix` (kéo D-Bus và bộ chạy bất đồng bộ, cần xét riêng); macOS; cầu nối DOM; nội dung terminal; vùng đọc tự động (live region) cho thông báo; điều hướng bảng theo ô.
 
@@ -353,7 +364,100 @@ Cỡ là so sánh giữa các gói với nhau, không phải ước lượng th�
 - Toàn bộ số ở mục 4.
 - Tìm kiếm trên web không dùng được khi soạn ADR này. Vì vậy chưa đối chiếu danh sách lỗi đã biết của AccessKit với Narrator và NVDA; A0 phải làm việc đó.
 
+## 9. Bổ sung 2026-12-25
+
+**Trạng thái: Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận.**
+
+Đối chiếu lại với engine `fe7ee82e`, macon-ui `e18df76` (`origin/main`) và mã nguồn AccessKit ở đúng các bản nêu trên. Vẫn là **đọc mã, chưa chạy**.
+Các quyết định ở mục 2 còn đúng với mã hiện tại; những chỗ dưới đây là thiếu hoặc nói chưa đủ.
+
+### 9.1 Bẫy của AccessKit chưa ghi ở mục 1.3
+
+**F10–F18 là đọc mã, chưa chạy, và lần soát 2026-12-25 không kiểm được chúng** (người soát không có mã AccessKit). Coi mỗi dòng là một điều A0 phải thử; thử ra khác thì sửa bảng này trước A1.
+
+| # | Đọc được | Engine hoặc macon-ui phải làm |
+|---|---|---|
+| F10 | Hàm xử lý thông điệp là `extern "system"`. Panic ở trong đó (F1, F2) **làm sập cả tiến trình**, `catch_unwind` của engine không đỡ được | Cây chưa kiểm không bao giờ được tới AccessKit. Ca thử F2 của A0 phải xem mã thoát của tiến trình |
+| F11 | `QueuedEvents::raise` gọi `.unwrap()` trên kết quả của Windows: Windows báo lỗi là **panic** ở luồng vòng lặp | A0 thử phát sự kiện khi đang đóng cửa sổ và khi trình đọc vừa bị tắt đột ngột |
+| F12 | Node vai trò `Label` lấy tên từ `value`, không từ `label` | Phần đổi sang AccessKit đặt chữ của `AccessRole::Label` vào `value`; nếu không, nhãn đọc ra rỗng |
+| F13 | Hành động chỉ có khi node **khai** nó; focus cũng vậy (`Action::Focus`) | Widget bấm được phải khai `Press`, widget focus được phải khai `Focus`. Test cây của từng widget kiểm điều này |
+| F14 | Mục danh sách, tab có trạng thái chọn thì chỉ có "chọn", không có "nhấn". Chọn mục **đang được chọn** thì không gửi gì | Mục phải khai `Press`. Giới hạn đã biết: trình đọc không "nhấn lại" được mục đang chọn qua UIA, phải dùng Enter |
+| F15 | `MenuItem` mà đặt trạng thái chọn thì mất "nhấn" và cũng không có "chọn": **không bấm được bằng cách nào** | Không đặt trạng thái chọn cho `MenuItem`; mục của `Select` dùng `ListItem` |
+| F16 | Mục chọn một (`RadioButton`) lấy trạng thái từ `toggled`, không từ `selected` | Phần đổi sang AccessKit lo; ứng dụng chỉ thấy một kiểu trạng thái |
+| F17 | Cha đặt `clips_children` thì con nằm ngoài khung **bị bỏ khỏi cây**, chỉ trừ con sát mép | Không đặt cờ này cho `ScrollView` và `ScrollRow`, nếu không câu "con ngoài vùng nhìn vẫn có trong cây" ở QĐ-8 sai |
+| F18 | Tổng số mục đọc từ node **cha**, thứ tự đọc từ node con và đếm từ 0 | Danh sách ảo đặt tổng ở `List`, thứ tự ở từng mục |
+
+F10 làm kiểm hợp lệ (QĐ-6) thành điều bắt buộc về an toàn, không chỉ là tiện cho người viết ứng dụng.
+
+### 9.2 Widget macon-ui có thêm sau mốc `410129e`
+
+Bảng QĐ-8 thiếu các widget sau. Bổ sung:
+
+| Widget | Vai trò | Tên | Trạng thái, hành động | Gói |
+|---|---|---|---|---|
+| `Switch` | `Switch` | nhãn | Bật, tắt; nhấn | A3 |
+| `RadioGroup` | `RadioGroup` | tên ứng dụng đặt | Con: các `Radio`. Focus báo ở **mục hiện tại**, như danh sách | A3 |
+| `Radio` | `RadioButton` | nhãn | Đang chọn, thứ mấy trên tổng; nhấn | A3 |
+| `Popup` | `Group` | tên ứng dụng đặt | Như `Modal`: phần bên dưới không có trong cây khi đang mở. Đóng vẫn bằng Esc | A3 |
+| `Menu` | `Menu`, mục là `MenuItem` | tên ứng dụng đặt; nhãn mục | Nhấn; vô hiệu. Đường ngăn bỏ khỏi cây | A3 |
+| `Select` | nút là `ComboBox`; menu là `List` và `ListItem` | tên ứng dụng đặt; giá trị là lựa chọn hiện tại, **không** gồm dấu ▾ | Mở/thu | A3 |
+| `Slider` | `Slider` | tên ứng dụng đặt | Giá trị số, nhỏ nhất, lớn nhất, bước; `SetNumericValue` | A5 |
+| `ProgressBar` | `ProgressIndicator` | tên ứng dụng đặt | Giá trị số, chỉ đọc | A5 |
+| `Element::tooltip` | không có node | — | Chữ thành **mô tả** của phần tử mang nó, kể cả khi chưa hiện | A3 |
+
+- **Vì sao `Popup` và `Menu` phải ở A3:** mở ra là focus vào bên trong. Thiếu node thì trình đọc mất focus, tệ hơn là đọc thiếu tên. `Slider` và `ProgressBar` ở A5, nhưng từ A3 đã có node `Group` mang tên, cùng quy tắc với Q4.
+- **`match` trên `ElementKind` là chưa đủ.** `Menu` dựng từ `Popup`, `ScrollView` và `List`; nút của `Select` là một `Button` thường. Nhìn `ElementKind` không phân biệt được chúng. macon-ui cần một **vai trò gắn thêm** trên `Element`, chỉ dùng trong crate, do `Element::menu`, `Select::button` và `Select::menu` đặt.
+- **`AccessRole` thêm:** `Switch`, `RadioGroup`, `RadioButton`, `Menu`, `MenuItem`, `ComboBox`, `Slider`, `ProgressIndicator`. Enum là `#[non_exhaustive]` và chưa có trong mã, nên thêm lúc này không phá gì.
+
+### 9.3 Luồng và vòng lặp `winit` 0.30
+
+| Việc | Luồng | Cách làm |
+|---|---|---|
+| Gắn, gỡ, đưa cây, phát sự kiện | Luồng vòng lặp | `SubclassingAdapter` không `Send`, trình biên dịch giữ điều này |
+| Trình đọc hỏi cây lần đầu | Luồng vòng lặp, **bên trong** hàm xử lý thông điệp | Chỉ đặt một bit ở `Proxy` rồi trả `None`. Không gọi `App`, không gọi cửa sổ |
+| Trình đọc đọc node | Có thể là luồng của UIA | AccessKit tự khoá; engine không tham gia |
+| Trình đọc yêu cầu hành động | Có thể là luồng của UIA | Xếp hàng rồi đặt bit; `App` nhận ở luồng vòng lặp |
+
+- `Proxy` đang dùng 4 trên 8 bit, nên đủ chỗ. `drain_proxy` không xoá bit khi chưa có cửa sổ, nên yêu cầu tới sớm không mất.
+- Khi menu hệ thống mở hay cửa sổ đang bị kéo, engine vẫn xử lý `Proxy` qua `user_event` (`serve_message`). Hành động của trình đọc vì vậy vẫn tới. Suy từ mã, A2 phải có test.
+- `HWND` lấy qua `winit::raw_window_handle`, đã bật sẵn (`rwh_06`): không thêm phụ thuộc nào ngoài bốn crate ở QĐ-2. Nâng `winit` sau này chỉ đụng chỗ lấy `HWND`.
+- **Thứ tự huỷ** (câu hỏi ở mục 8): đọc mã thấy bộ nối chịu được cả hai thứ tự, vì nó ghi nhớ lúc cửa sổ đã bị huỷ. Đặt nó **trước** `window` trong `Gfx` để được thả trước. `Gfx::drop` ẩn cửa sổ khi bộ nối còn sống, và lúc đó có thể có sự kiện focus: A0 thử (F11).
+
+### 9.4 Cửa sổ tự vẽ thanh tiêu đề
+
+- `WindowFrame::Custom` không cần đường riêng: nút thu nhỏ, phóng to, đóng là node `Button` do ứng dụng đưa.
+- Nút phóng to phải **đổi tên** theo `PlatformEvent::MaximizedChanged` ("Phóng to" thành "Khôi phục").
+- Vùng kéo cửa sổ không có node. Alt+Space và Win+mũi tên do Windows lo, vẫn dùng được không cần chuột.
+- Dải đổi cỡ 4 dp ở mép không ảnh hưởng: hành động của trình đọc không đi qua toạ độ chuột.
+- Tên cửa sổ lấy từ tiêu đề đặt ở `WindowConfig` và `Context::set_title`. Node gốc mang cùng tên; engine tự điền, ứng dụng không phải lặp lại.
+
+### 9.5 Nền sau Windows
+
+Kiểu dữ liệu ở mục 3 không nhắc Windows, nên nền sau chỉ thêm một bộ nối trong `platform/`. Số bản dưới đây đọc từ manifest của `accesskit_winit` 0.34.3; **chưa đọc mã các bộ nối này**.
+
+| Nền | Đường đi | Điều phải trả lời trước |
+|---|---|---|
+| Linux | `accesskit_unix` 0.24.2 (AT-SPI qua D-Bus) | Kéo thêm bộ chạy bất đồng bộ: số crate, giấy phép |
+| macOS | `accesskit_macos` 0.27.3 | Cần máy Mac để kiểm bằng VoiceOver |
+| Android | `accesskit_android` 0.10.0 | Có dùng được với `NativeActivity` không; kiểm bằng TalkBack |
+| iOS | `accesskit_ios` 0.3.0 | Còn mới; iOS của engine chưa chạy lần nào |
+| Web | Không có bộ nối AccessKit trong danh sách trên. Phải dựng phần tử DOM ẩn có ARIA | ADR riêng (ADR 0018 QĐ-8) |
+
+Trên các nền này `accessibility_active()` là `false`: không lỗi, chỉ không bật.
+
+### 9.6 Đã cân nhắc và loại thêm
+
+| Phương án | Vì sao loại |
+|---|---|
+| Engine giữ cây widget và tự suy vai trò | Engine không biết widget (ADR 0009); suy từ hình vẽ thì đoán sai |
+| macon-ui nối thẳng AccessKit, bỏ qua engine | macon-ui phải biết `HWND` và gắn trước khi cửa sổ hiện, mà cửa sổ do engine tạo và hiện |
+| Lộ kiểu AccessKit ở API công khai | Mỗi lần AccessKit đổi bản `0.x` là phá API của engine |
+| Gửi cây ở mỗi khung | Đứng yên vẫn tốn; cửa sổ thu nhỏ không có khung nào nên cây sẽ cũ |
+| Gửi từng phần thay đổi | Hai bên dễ lệch nhau, mà cây lệch là sập (F1, F10). Để dành khi số đo đòi |
+
 ## Lịch sử
 
 - 2026-12-23: Đề xuất, soạn trên engine `cc482810` cho issue #293.
 - 2026-12-24: Chấp nhận (Opus quyết theo ủy quyền chủ dự án 2026-12-24). Sửa theo review: hành động khớp thứ bộ nối Windows thật sự phát, thêm `SetNumericValue` (F9, QĐ-9); cách bật và đọc cây khi chạy headless (QĐ-12); bảng widget theo macon-ui `410129e` (QĐ-8); ghi công đủ ba crate (QĐ-3); đủ các thông điệp mượn `RefCell` và ca thử A0 (F2). Ghi các quyết Q1–Q6 (mục 7).
+- 2026-12-25: Thêm phần tóm tắt và mục 9 (lúc đó là đề nghị), đối chiếu với engine `fe7ee82e` và macon-ui `e18df76`. Không đổi ý nghĩa mục 1–8. Kế hoạch bước nhỏ ở `changes/WP-A11Y.md`.
+- 2026-12-25: Mục 9 được chấp nhận (chủ dự án giao Opus soát, chấp nhận). Sửa Q5 và hàng A0: A0.1–A0.3 làm trước, sau việc Beta; A0.4 và API công khai chờ người nghe. Ghi rõ F10–F18 là đọc mã, A0 phải thử.
