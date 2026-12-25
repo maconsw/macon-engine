@@ -310,7 +310,7 @@ fn a_minimized_custom_window_on_windows_has_no_size() {
 
 #[test]
 fn only_the_custom_frame_on_windows_asks_whether_it_is_minimized() {
-    let asks = |frame| FrameState::new(frame).minimized_has_area;
+    let asks = |frame| FrameState::new(frame, true).minimized_has_area;
     assert!(!asks(WindowFrame::System));
     // Trên X11 mỗi lần hỏi là một lượt hỏi máy chủ.
     assert_eq!(asks(WindowFrame::Custom), cfg!(target_os = "windows"));
@@ -526,13 +526,42 @@ fn a_maximized_window_and_a_system_frame_have_no_band() {
     assert_eq!(reaction.event, moved(TOP));
     assert!(window.take().is_empty());
 
-    let mut system = FrameState::new(WindowFrame::System);
+    let mut system = FrameState::new(WindowFrame::System, true);
     let reaction = system.pointer_moved(TOP, || panic!("khung hệ thống không cần cỡ cửa sổ"));
     assert_eq!((reaction.cursor, reaction.event), (None, moved(TOP)));
     assert_eq!(
-        FrameState::new(WindowFrame::Custom).edges,
+        FrameState::new(WindowFrame::Custom, true).edges,
         !cfg!(target_os = "macos")
     );
+}
+
+#[test]
+fn a_fixed_custom_window_gives_its_edges_to_the_app() {
+    let window = FakeWindow::default();
+    let mut state = FrameState::new(WindowFrame::Custom, false);
+    let reaction = state.pointer_moved(TOP, || SIZE);
+    assert_eq!((reaction.cursor, reaction.event), (None, moved(TOP)));
+    for change in [DOWN, UP] {
+        assert!(state.button(&window, LEFT, change, TOP, || SIZE).1);
+    }
+    assert!(window.take().is_empty(), "không bắt đầu đổi cỡ");
+}
+
+#[test]
+fn a_fixed_window_cannot_be_maximized_by_a_command() {
+    for frame in [WindowFrame::System, WindowFrame::Custom] {
+        let window = FakeWindow::default();
+        let mut state = FrameState::new(frame, false);
+        state.run(&window, WindowCommand::Maximize);
+        state.run(&window, WindowCommand::ToggleMaximize);
+        assert!(window.take().is_empty(), "{frame:?}");
+        // Trình quản lý cửa sổ có thể đã phóng to: vẫn trở về được.
+        for command in [WindowCommand::ToggleMaximize, WindowCommand::Restore] {
+            window.maximized.set(true);
+            state.run(&window, command);
+            assert_eq!(window.take(), ["maximized false"], "{frame:?} {command:?}");
+        }
+    }
 }
 
 #[test]
