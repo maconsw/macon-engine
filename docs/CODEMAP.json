@@ -1246,7 +1246,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 14
+            "tests": 15
           }
         ],
         "unit": 57
@@ -1747,7 +1747,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 14
+            "tests": 15
           }
         ],
         "unit": 2
@@ -9912,7 +9912,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 14
+            "tests": 15
           }
         ],
         "unit": 115
@@ -11788,7 +11788,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 14
+            "tests": 15
           }
         ],
         "unit": 252
@@ -14484,7 +14484,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 14
+            "tests": 15
           }
         ],
         "unit": 98

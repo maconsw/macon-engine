@@ -123,6 +123,17 @@ fn bad_page_data_is_refused_with_a_reason() {
     }
 }
 
+/// Mã là thứ duy nhất trang nhận lại và là thứ giữ lô đang chọn: hai lô cùng mã thì không phân biệt được.
+#[test]
+fn a_repeated_id_is_refused_and_names_both_lots() {
+    let lot = |id: &str| format!(r#"{{"id":"{id}","x":0,"y":0,"w":1,"h":1,"state":"free"}}"#);
+    let json = format!(r#"{{"lots":[{},{},{}]}}"#, lot("a"), lot("b"), lot("a"));
+    assert_eq!(
+        parse_lots(&json),
+        Err("lô thứ 3: mã \"a\" trùng với lô thứ 1".to_owned())
+    );
+}
+
 #[test]
 fn a_click_reports_the_topmost_lot_under_the_pointer() {
     let mut map = map();

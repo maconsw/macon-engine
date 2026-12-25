@@ -2,6 +2,7 @@
 //! nhận dữ liệu từ ngoài vòng lặp. `tests/web_map.rs` kiểm tệp này, không cần GPU.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 // Repo không có `serde_json` trực tiếp; `gltf` (chỉ dùng cho ví dụ và test) re-export nó. Ứng dụng thật khai `serde_json`.
@@ -72,7 +73,8 @@ impl Lot {
     }
 }
 
-/// Đọc `{"lots":[{"id":"A-1","x":0,"y":0,"w":10,"h":20,"state":"free"}]}`. Một lô sai thì từ chối cả gói.
+/// Đọc `{"lots":[{"id":"A-1","x":0,"y":0,"w":10,"h":20,"state":"free"}]}`. Một lô sai, hoặc hai
+/// lô cùng mã, thì từ chối cả gói.
 pub fn parse_lots(json: &str) -> Result<Vec<Lot>, String> {
     let root: Value = from_str(json).map_err(|e| format!("JSON không đọc được: {e}"))?;
     let lots = root
@@ -82,7 +84,15 @@ pub fn parse_lots(json: &str) -> Result<Vec<Lot>, String> {
     let lot = |(index, value): (usize, &Value)| {
         parse_lot(value).map_err(|reason| format!("lô thứ {}: {reason}", index + 1))
     };
-    lots.iter().enumerate().map(lot).collect()
+    let lots: Vec<Lot> = lots.iter().enumerate().map(lot).collect::<Result<_, _>>()?;
+    let mut seen = HashMap::new();
+    for (index, lot) in lots.iter().enumerate() {
+        if let Some(first) = seen.insert(lot.id.as_str(), index) {
+            let (id, here, first) = (&lot.id, index + 1, first + 1);
+            return Err(format!("lô thứ {here}: mã {id:?} trùng với lô thứ {first}"));
+        }
+    }
+    Ok(lots)
 }
 
 fn parse_lot(value: &Value) -> Result<Lot, String> {
