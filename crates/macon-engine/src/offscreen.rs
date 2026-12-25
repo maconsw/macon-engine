@@ -207,8 +207,9 @@ impl OffscreenConfig {
 
     /// Turns the retained target `R` on or off (ADR 0017 QĐ-9). Off by default.
     ///
-    /// With `R`, each `render` keeps the previous image and picks the cheapest path that gives the same
-    /// bytes as drawing directly:
+    /// With `R`, each `render` keeps the previous image and picks the cheapest path that gives the same image
+    /// as drawing directly. Tests compare the two byte for byte, so far only on lavapipe (software Vulkan), not
+    /// on a hardware GPU or WARP:
     ///
     /// - nothing changed: copy `R` to the image (`RenderPath::RetainedCopyOnly`);
     /// - a small part changed: redraw only the damaged regions of `R`, then copy
