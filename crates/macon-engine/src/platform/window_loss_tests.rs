@@ -247,6 +247,10 @@ impl Drill {
                     // Bộ vẽ thay thế cũng có `R`, và đã đưa nó lên bề mặt thật.
                     let (enabled, bytes, copied, blitted) = renderer.scene_probe();
                     assert_eq!(enabled, damage_rendering);
+                    if damage_rendering && bytes == 0 {
+                        // Khung vừa rồi đổi cỡ nên vẽ thẳng, không có `R`: xem khung sau. `R` không bao giờ tới thì hết hạn.
+                        return self.runner.request_frame();
+                    }
                     assert_eq!(bytes > 0, damage_rendering);
                     assert_eq!(copied + blitted > 0, damage_rendering);
                     if damage_rendering {
