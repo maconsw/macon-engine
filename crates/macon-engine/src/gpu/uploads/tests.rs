@@ -197,3 +197,30 @@ fn a_lost_device_drops_the_ring() {
     let _ = gpu.open_texture_attempt();
     assert_eq!(gpu.stats().upload_buffer_bytes, 0);
 }
+
+/// Thả vòng trả bộ nhớ ngay cả khi còn một tay cầm khác của bộ đệm: trên web, tay cầm sống tới khi JS dọn rác, nên chỉ `drop`
+/// thì bộ nhớ còn đó.
+#[test]
+fn a_dropped_ring_gives_its_memory_back_at_once() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    gpu.create_texture(&image(1024, [1, 2, 3, 255])).expect("a");
+    let handles: Vec<_> = gpu
+        .textures
+        .uploads
+        .slots
+        .iter()
+        .map(|s| s.buffer.clone())
+        .collect();
+    assert!(!handles.is_empty());
+    let held = |gpu: &Gpu| {
+        let report = gpu.core.device.generate_allocator_report().expect("report");
+        let names = report.allocations.iter().map(|a| a.name.as_str());
+        names.filter(|name| *name == "upload ring").count()
+    };
+    gpu_done(&gpu);
+    assert_eq!(held(&gpu), handles.len());
+    gpu.textures.uploads.clear();
+    gpu_done(&gpu);
+    assert_eq!(held(&gpu), 0);
+}

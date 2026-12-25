@@ -35,7 +35,7 @@ Hai ca log cho thấy còn nguồn khác: nạp ảnh 1440p và 4K, 4 mẫu. Ở
 | Sổ | `ResourceStats::upload_buffer_bytes`, ngoài `gpu_bytes_held` vì đây là bộ nhớ CPU ghi được |
 | Rảnh | Thả sau 1 giây không có lần nạp lớn. Cửa sổ đứng yên có hẹn thức một lần cho việc này. Headless và offscreen thả ở khung hay sự kiện đầu tiên sau hạn đó, kể cả khi không khung nào theo sau lần nạp |
 | Mất device | Thả ngay ở lời gọi đầu tiên thấy nó |
-| Web | Không chỗ nào chờ map: callback tới sau một lượt của vòng lặp sự kiện. Chưa chạy trên trình duyệt |
+| Web | Không chỗ nào chờ map: callback tới sau một lượt của vòng lặp sự kiện. Thả bộ đệm bằng `destroy()`, vì `drop` ở đó phải chờ JS dọn rác. Chưa chạy trên trình duyệt |
 
 Cái giá: thêm một `queue.submit` cho mỗi lần nạp lớn, ngoài submit duy nhất của khung (S-1), và tối đa 64 MiB trong lúc đang nạp.
 

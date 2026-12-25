@@ -7952,65 +7952,65 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 72,
+          "line": 80,
           "methods": [
             {
               "class": "production",
-              "line": 73,
+              "line": 81,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 90,
+              "line": 98,
               "name": "bytes",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 95,
+              "line": 103,
               "name": "set_room",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 110,
+              "line": 118,
               "name": "wants_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 127,
+              "line": 135,
               "name": "write",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 252,
+              "line": 260,
               "name": "take_sent",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 257,
+              "line": 265,
               "name": "tick",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 268,
+              "line": 276,
               "name": "needs_tick",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 273,
+              "line": 281,
               "name": "deadline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 287,
               "name": "clear",
               "vis": "pub(super)"
             }
@@ -8452,6 +8452,22 @@
           "path": "src/gpu/targets/book.rs",
           "trait": "PoolState",
           "type": "PoolBook"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 52,
+          "methods": [
+            {
+              "class": "production",
+              "line": 53,
+              "name": "drop",
+              "vis": ""
+            }
+          ],
+          "path": "src/gpu/uploads.rs",
+          "trait": "Drop",
+          "type": "Slot"
         }
       ],
       "name": "gpu",
@@ -8459,7 +8475,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 727
+        "unit": 728
       },
       "used_by": [
         "offscreen",
@@ -16478,7 +16494,7 @@
       ]
     }
   ],
-  "src_tests": 2229,
+  "src_tests": 2230,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

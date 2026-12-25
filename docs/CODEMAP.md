@@ -516,7 +516,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Observed` (`src/gpu/textures.rs:911`): `before_create` L913, `since` L920
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L244, `draw` L263, `resolve` L297
-  - `UploadRing` (`src/gpu/uploads.rs:72`): `new` L73, `bytes` L90, `set_room` L95, `wants_progress` L110, `write` L127, `take_sent` L252, `tick` L257, `needs_tick` L268, `deadline` L273, `clear` L279
+  - `UploadRing` (`src/gpu/uploads.rs:80`): `new` L81, `bytes` L98, `set_room` L103, `wants_progress` L118, `write` L135, `take_sent` L260, `tick` L265, `needs_tick` L276, `deadline` L281, `clear` L287
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:301`): `fits`, `admit`
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:587`): `pool`
@@ -535,9 +535,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `From<Error> for CreateError` (`src/gpu/surface.rs:71`): `from`
   - `Quota for EngineCache` (`src/gpu/targets/book.rs:288`): `quota`, `cache`, `report`
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1274`): `lent`, `persistent_desc`
+  - `Drop for Slot` (`src/gpu/uploads.rs:52`): `drop`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 727
+- Test đơn vị trong module (`#[test]`): 728
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

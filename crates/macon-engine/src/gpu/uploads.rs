@@ -47,6 +47,14 @@ impl Slot {
     }
 }
 
+/// Trả bộ nhớ ngay: trên web, `drop` của `wgpu::Buffer` không làm gì và bộ nhớ chờ JS dọn rác. Bộ đệm GPU còn đọc vẫn sống tới
+/// khi GPU xong.
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+    }
+}
+
 /// Vòng của một kho texture.
 pub(super) struct UploadRing {
     slots: Vec<Slot>,

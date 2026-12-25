@@ -25,6 +25,7 @@ MUTATIONS = {
     "upload_keeps_old_deadline": (RING, "} else if std::mem::take(&mut self.used) {\n            self.since = Some(now);",
                                   "} else if std::mem::take(&mut self.used) {\n            self.since.get_or_insert(now);"),
     "kept_until_the_next_frame": (OFFSCREEN, "            self.gpu.note_uploads(t);\n", "            let _ = t;\n"),
+    "dropped_without_destroy": (RING, "        self.buffer.destroy();\n", ""),
     "kept_after_loss": (STORE, "            self.uploads.clear();\n", ""),
     "frame_does_not_shrink": (CONTEXT, "        self.fit_uploads(now);\n        self.advance", "        self.advance"),
 }
