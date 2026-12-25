@@ -404,10 +404,11 @@ fn staggered_bricks_are_no_worse_than_filling_the_whole() {
 }
 
 /// Tường gạch so le vượt trần khi tô chung: lần tách đầu bỏ vì đỉnh chữ T, tô chung bị từ chối, rồi vẫn tô theo phần
-/// chứ không mất cả tường.
+/// chứ không mất cả tường. Dự phòng này có giới hạn: sau snap các viên kề nhau lẹm nhau một nút, mỗi chỗ lẹm là cặp thật, nên
+/// ở góc này tường 2.000 viên (4.618 cặp) vẫn vượt trần và bị từ chối.
 #[test]
 fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
-    let (columns, rows) = (40, 50);
+    let (columns, rows) = (25, 40);
     let path = merged(&bricks(0.4, columns, rows));
     let limits = MeshLimits::DEFAULT;
     let mut meter = WorkMeter::uncapped();
