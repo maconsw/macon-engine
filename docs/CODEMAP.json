@@ -9849,11 +9849,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 2074,
+          "line": 2076,
           "methods": [
             {
               "class": "production",
-              "line": 2075,
+              "line": 2077,
               "name": "from",
               "vis": ""
             }
@@ -9941,7 +9941,7 @@
             "tests": 5
           }
         ],
-        "unit": 406
+        "unit": 407
       },
       "used_by": [
         "damage",
@@ -17245,7 +17245,7 @@
       ]
     }
   ],
-  "src_tests": 2339,
+  "src_tests": 2340,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

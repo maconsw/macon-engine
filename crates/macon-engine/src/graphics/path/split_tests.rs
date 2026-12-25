@@ -398,7 +398,46 @@ fn staggered_bricks_are_no_worse_than_filling_the_whole() {
         }
     }
     eprintln!("bricks tổng (hở, phủ nhiều lần): trước {before:?}, nay {now:?}");
-    assert!(now.0 <= before.0 && now.1 <= before.1, "{before:?} {now:?}");
+    // Mốc phải kín: nếu chính nó hở thì phép so dưới không bắt được gì.
+    assert_eq!(before, (0, 0));
+    assert_eq!(now, (0, 0));
+}
+
+/// Tường gạch so le vượt trần khi tô chung: lần tách đầu bỏ vì đỉnh chữ T, tô chung bị từ chối, rồi vẫn tô theo phần
+/// chứ không mất cả tường.
+#[test]
+fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
+    let (columns, rows) = (40, 50);
+    let path = merged(&bricks(0.4, columns, rows));
+    let limits = MeshLimits::DEFAULT;
+    let mut meter = WorkMeter::uncapped();
+    let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
+    assert!(prepared.has_convex_contours());
+    let first = prepared.check_parts(0.05, limits, true, &mut meter);
+    assert!(matches!(first, Ok(None)), "không gặp đỉnh chữ T");
+    let whole = prepared.check_fill(0.05, limits, &mut meter);
+    assert!(
+        matches!(&whole, Err(Stop::Failed(Error::Budget(_)))),
+        "tô chung không vượt trần"
+    );
+    for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+        let mut meter = WorkMeter::unlimited();
+        meter.begin_path(false);
+        let plan = path.plan(&MeshStyle::Fill(rule), 1.0, 0.05, limits, &mut meter);
+        assert!(matches!(plan, Ok((Plan::FillParts { .. }, _))), "{rule:?}");
+        let mesh = path.fill_mesh(rule, 1.0, 0.05).expect("tô");
+        let area: f64 = mesh
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize]);
+                let side = |p: [f32; 2], axis: usize| f64::from(p[axis] - a[axis]);
+                (side(b, 0) * side(c, 1) - side(b, 1) * side(c, 0)).abs() / 2.0
+            })
+            .sum();
+        let expected = (columns * rows * 16 * 8) as f64;
+        assert!((area / expected - 1.0).abs() < 1e-3, "{rule:?}: {area}");
+    }
 }
 
 #[test]

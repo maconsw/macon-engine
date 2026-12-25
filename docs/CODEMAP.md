@@ -627,12 +627,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GeometryBuilder for Collector` (`src/graphics/path.rs:1539`): `add_triangle`
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1552`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1561`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:2074`): `from`
+  - `From<Error> for Stop` (`src/graphics/path.rs:2076`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:227`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:755`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 406
+- Test đơn vị trong module (`#[test]`): 407
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
