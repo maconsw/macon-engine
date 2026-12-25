@@ -4172,19 +4172,22 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
 
   - **Sửa:** path không vượt trần đi đúng đường cũ (`a_path_under_every_limit_is_not_split`). Path vượt trần cặp hay `U_PATH` thì
     `Prepared::split` tách thành phần có vùng trong rời nhau sau snap 1/256 px (hộp bao rời nhau, hoặc một cạnh ngăn được hai đa giác
-    ≤ 16 cạnh, tính bằng số nguyên). Phần là một đa giác lồi thì chia quạt; phần khác qua lyon, đếm cặp cắt hoặc chồng nhau thật. Công
+    ≤ 16 cạnh, tính bằng số nguyên). Phần là một đa giác lồi thì chia quạt; phần khác qua lyon, chỉ bỏ khỏi phép đếm
+    hai đoạn thẳng không chạm nhau (cặp có đường cong vẫn đếm theo hộp bao). Công
     của lần kiểm thất bại vẫn tính, tổng vẫn bị `U_PATH` chặn, và trần cặp tính trên cả path. Trọng số mới `CONTOUR` 1.200, `PART` 1.500.
-  - **Kết quả** (release, home1 đang có việc khác, nhỏ nhất của 60 lần; `e462-g4`), đơn vị công: 5.000 ô chung đỉnh 15,60 triệu, góc từ
-    tâm 12,41 triệu, có khe 14,74 triệu: đều vẽ được, 18,0 / 17,7 / 21,5 ms. Cùng lượt, 1.000 ô chung đỉnh đi đường cũ tốn 6,5 ms, ở lượt
-    ít tải hơn là 3,7 ms; quy đổi theo tỉ số đó là khoảng 10 tới 12 ms. **Chưa đo độc quyền**, nên hàng "một path ≤ 16 ms" chưa được
-    xác nhận cho các lưới này. Lưới 6.000 ô: chỉ kiểu góc từ tâm còn vẽ được. Mũi tên lõm: 2.000 hình vẽ được, 3.000 thì không.
+  - **Kết quả**, đơn vị công của 5.000 ô: chung đỉnh 15,60 triệu, góc từ tâm 12,41 triệu, có khe 14,74 triệu, đều vẽ được. Thời gian
+    (release, home1, cổng độc quyền, `NonZero`, nhỏ nhất của 60 lần, ba vòng; `e462b-measure`): 17,8–17,9 / 11,4–11,5 / 14,2–14,4 ms; 1.000 ô
+    chung đỉnh đi đường cũ 4,0–4,4 ms. Hàng "một path ≤ 16 ms" **không đạt** ở 5.000 ô chung đỉnh (vượt khoảng 12 %), đạt ở hai lưới kia.
+    Số cũ khi máy có việc khác là 18,0 / 17,7 / 21,5 ms (`e462-g4`); ước lượng 10 tới 12 ms quy từ đó đã bị bỏ. Lưới 6.000 ô: chỉ kiểu góc từ tâm còn vẽ được. Mũi tên lõm: 2.000 hình vẽ được, 3.000 thì không.
   - **Đúng luật tô:** lưới khớp từng mẫu với tô riêng từng ô, ở cả hai luật và hai chế độ mẫu. 2.000 path ngẫu nhiên, tô theo phần so với tô chung:
     lệch 3 mẫu mỗi luật, ở một path; số vòng quấn tính thẳng từ biên cho thấy cả 3 là lỗi của lượt lyon tô chung. 14 đột biến, xem lượt
     `e462-mut0`, `e462-mut1`.
   - **Chi phí path nhỏ:** path dưới trần không tách, tiêu đúng số đơn vị công như trước, chỉ thêm một phép so với `U_PATH`. **Chưa đếm được
     lệnh máy:** `perf stat` trên home1 không cho số (`e462-count`), và không cài thêm công cụ.
-  - **Lỗi có sẵn, chưa sửa:** 400 ô góc từ tâm, `EvenOdd`: lyon tô chung sai 41 pixel ở 1 mẫu (159 mẫu ở 4 mẫu). Path đó dưới mọi trần nên
-    ảnh giữ như cũ.
+  - **Lỗi có sẵn, chưa sửa (issue #474):** 400 ô góc từ tâm, `EvenOdd`: lyon tô chung sai 41 pixel ở 1 mẫu (159 mẫu ở 4 mẫu). Path đó dưới
+    mọi trần nên ảnh giữ như cũ. `NonZero` kín ở đúng lưới này nhưng **không** tránh được lỗi: khảo sát 150 góc 0,01–1,50 rad, góc từ tâm,
+    100 ô ở 0,60 rad thiếu 81 pixel, 225 ô ở 0,51 rad thiếu 79. Dùng chung toạ độ đỉnh, hay có khe 1 px, thì 0 mẫu sai ở cả 150 góc, sáu cỡ
+    lưới 100–1.200 ô, hai luật (`e462b-survey`, `e462b-survey2`).
   - **Với #175: không giải được phần nào.** Tô biểu đồ 10.000 điểm và chuỗi 1.000 cubic Bézier mỗi hình chỉ có một đường con (0 cặp xa ở
     chuỗi Bézier), nên không tách được và vẫn bị `U_PATH` từ chối.
   - **Đề xuất cho ứng dụng, không thêm API:** đọc `Diagnostics::paths_dropped` trước và sau khung; tìm đúng path bằng cách vẽ thử từng path
