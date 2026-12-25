@@ -12,6 +12,7 @@ use super::*;
 use crate::damage::PixelBox;
 use crate::geometry::Color;
 use crate::gpu::clip::PixelRect;
+use crate::resource::ledger::EngineCache;
 
 const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
 const SIZE: (u32, u32) = (64, 32);
@@ -23,11 +24,9 @@ impl Quota for NoQuota {
         u64::MAX
     }
 
-    fn try_reserve(&mut self, _: u64) -> bool {
-        true
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-
-    fn release(&mut self, _: u64) {}
 
     fn report(&mut self, _: u64, _: u64) {}
 }

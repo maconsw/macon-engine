@@ -118,6 +118,11 @@ impl SubmitMarks {
         self.issued + 1
     }
 
+    /// Mốc của submit gần nhất (0: chưa có).
+    pub(super) fn issued(&self) -> u64 {
+        self.issued
+    }
+
     /// Vừa submit: cấp mốc cho nó.
     pub(super) fn issue(&mut self) -> u64 {
         self.issued += 1;
@@ -161,17 +166,18 @@ impl SubmitMarks {
         self.upload_total > 0 || ledger.pending_release() > 0
     }
 
-    /// Phần CPU của lần rút tiến độ: đọc ô, trả về sổ mọi byte có mốc đã xong, bỏ upload đã xong.
-    pub(super) fn drain(&mut self, ledger: &mut ResourceLedger) {
+    /// Phần CPU của lần rút tiến độ: đọc ô, trả về sổ mọi byte có mốc đã xong, bỏ upload đã xong. Trả số byte GPU
+    /// vừa rời sổ.
+    pub(super) fn drain(&mut self, ledger: &mut ResourceLedger) -> u64 {
         let done = self.progress.load(Ordering::Acquire);
-        self.finish(done, ledger);
+        self.finish(done, ledger)
     }
 
-    /// GPU đã xong mọi submit tới `mark`.
-    pub(super) fn finish(&mut self, mark: u64, ledger: &mut ResourceLedger) {
+    /// GPU đã xong mọi submit tới `mark`. Trả số byte GPU vừa rời sổ.
+    pub(super) fn finish(&mut self, mark: u64, ledger: &mut ResourceLedger) -> u64 {
         self.finish_uploads(mark);
         let epoch = ledger.epoch();
-        ledger.complete_up_to(epoch, mark);
+        ledger.complete_up_to(epoch, mark)
     }
 
     /// Mất device: không còn upload nào chờ. Ô mới, nên callback muộn của thế hệ cũ ghi vào ô không ai đọc.
