@@ -30,6 +30,10 @@ pub(crate) const MAX_BACKDROPS: u32 = 8;
 /// Cạnh ô lưới của vùng thu (px): bội của bậc thô nhất, nên `A / d` nguyên ở mọi bậc.
 const GRID_PX: i64 = blur_plan::MAX_DIVISOR as i64;
 
+/// Định dạng của cặp target mờ: `Rgba16Float`, 8 byte mỗi pixel (ADR 0019 mục 12). Kế hoạch chỉ cần số byte; định dạng thật
+/// của target do bộ vẽ khai (bk6).
+const BLUR_FORMAT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
+
 /// Nấc hạ thô nhất của thang.
 const MAX_LEVEL: u32 = blur_plan::MAX_DIVISOR.ilog2();
 
@@ -97,18 +101,19 @@ pub(crate) struct BackdropLevel {
     pub(crate) degraded: u32,
 }
 
-/// Phần backdrop của hộp ghép `shape` ở nấc `level`. σ đồng nhất không có gì để hạ: mọi nấc như nhau.
+/// Phần backdrop của hộp ghép `shape` ở nấc `level`; `format` là định dạng đích, dùng cho `B̂`. σ đồng nhất
+/// không có gì để hạ: mọi nấc như nhau.
 pub(crate) fn backdrop_level(
     shape: PixelBox,
     sigma_px: f32,
     level: u32,
     format: TargetFormat,
 ) -> BackdropLevel {
-    let bytes = |b: PixelBox, d: i64| {
+    let bytes = |b: PixelBox, d: i64, format: TargetFormat| {
         let side = |length: i64| u32::try_from(length / d).unwrap_or(u32::MAX);
         TargetDesc::viewport((side(b.x1 - b.x0), side(b.y1 - b.y0)), format).bytes()
     };
-    let copy = bytes(shape, 1);
+    let copy = bytes(shape, 1, format);
     if blur_plan::is_identity(sigma_px) {
         return BackdropLevel {
             divisor: None,
@@ -125,7 +130,7 @@ pub(crate) fn backdrop_level(
     BackdropLevel {
         divisor: Some(divisor),
         side: (region.x1 - region.x0).max(region.y1 - region.y0) / d,
-        bytes: copy.saturating_add(bytes(region, d).saturating_mul(2)),
+        bytes: copy.saturating_add(bytes(region, d, BLUR_FORMAT).saturating_mul(2)),
         // `d = 1`: `H`, `V`; `d > 1`: thêm `Down` (phóng lên nằm trong lệnh ghép).
         passes: if divisor == 1 { 2 } else { 3 },
         degraded: (divisor / base).ilog2(),
