@@ -167,6 +167,100 @@ impl Extra {
     }
 }
 
+/// Cảnh ngẫu nhiên đổi dần theo khung, dùng chung cho oracle offscreen và oracle cửa sổ (`gpu/window_scene_tests.rs`).
+pub(crate) struct Script {
+    pub(crate) rng: Rng,
+    /// Font của mọi chữ trong cảnh.
+    pub(crate) font: &'static [u8],
+    pub(crate) clear: Color,
+    word: &'static str,
+    scene: Scene,
+    /// `scene` của khung hiện tại, chung cho mọi bộ vẽ ([`Script::step`] dựng một lần mỗi khung).
+    middle: std::sync::Arc<DisplayList>,
+    extras: Vec<Extra>,
+}
+
+impl Script {
+    pub(crate) fn new(seed: u64) -> Self {
+        let (font, word) = if seed % 4 == 3 {
+            (EMOJI, "😀😀")
+        } else {
+            (FONT, "Hàm gỡ")
+        };
+        let mut rng = Rng::new(0xED3B + seed);
+        let mut part = || rng.range(0.0, 1.0);
+        let clear = Color::new(part(), part(), part(), [1.0, 0.3][(seed % 2) as usize]);
+        let scene = Scene::random(&mut rng, AREA, true);
+        let extras = (0..KINDS + 4)
+            .map(|i| Extra::random(&mut rng, i % KINDS))
+            .collect();
+        Self {
+            rng,
+            font,
+            clear,
+            word,
+            scene,
+            middle: std::sync::Arc::default(),
+            extras,
+        }
+    }
+
+    /// Một thay đổi ngẫu nhiên (`first`: không đổi gì), tên của nó, và sắc mới của texture nếu nó là đổi texture.
+    pub(crate) fn step(&mut self, first: bool) -> (&'static str, Option<u8>) {
+        let mut shade = None;
+        let Self { rng, extras, .. } = self;
+        let op = rng.below(14);
+        let at = rng.below(extras.len());
+        let name = match op {
+            _ if first => "đầu",
+            0..=2 => {
+                extras[at].x += rng.range(-3.0, 3.0);
+                extras[at].y += rng.range(-3.0, 3.0);
+                "dời"
+            }
+            3 | 4 => {
+                extras[at].recolor(rng);
+                "đổi màu"
+            }
+            5 | 6 => {
+                extras[at].shown = !extras[at].shown;
+                "hiện/ẩn"
+            }
+            7 => {
+                let other = rng.below(extras.len());
+                extras.swap(at, other);
+                "đổi thứ tự"
+            }
+            8 => {
+                shade = Some(rng.below(256) as u8);
+                "đổi texture"
+            }
+            9 | 10 => "không đổi",
+            _ => self.scene.mutate(rng),
+        };
+        self.middle = std::sync::Arc::new(self.scene.list());
+        (name, shade)
+    }
+
+    /// Danh sách của khung, với texture và lưới của bộ vẽ sẽ vẽ nó.
+    pub(crate) fn list(&self, texture: TextureHandle, mesh: MeshHandle) -> DisplayList {
+        let mut list = DisplayList::new();
+        for (i, extra) in self.extras.iter().enumerate() {
+            if i == self.extras.len() / 2 {
+                list.push_segment(SegmentPrimitive::new(
+                    SegmentKey(20_000),
+                    std::sync::Arc::clone(&self.middle),
+                ));
+            }
+            list.push_segment(SegmentPrimitive::new(
+                SegmentKey(10_000 + i as u64),
+                extra.list(texture, mesh, self.word),
+            ));
+        }
+        list
+    }
+}
+
 /// Bộ vẽ được thử (có `R`, P và C bật) và bộ vẽ cờ tắt; mỗi bên có texture, lưới và `TextSystem` riêng.
 struct Twin {
     r: OffscreenRenderer,
@@ -175,7 +269,7 @@ struct Twin {
     mesh: MeshHandle,
 }
 
-fn texels(shade: u8) -> DecodedImage {
+pub(crate) fn texels(shade: u8) -> DecodedImage {
     let pixels = (0..16_u8).flat_map(|i| [shade, i * 15, 255 - shade, 255]);
     DecodedImage::from_rgba8(4, 4, pixels.collect()).expect("image")
 }
@@ -239,8 +333,8 @@ fn first_difference(a: &Image, b: &Image) -> Option<(u32, u32)> {
 /// Chạy chuỗi `steps` khung của hạt `seed` trên hai bộ vẽ mới. `Err`: khung đầu tiên khác ảnh vẽ thẳng. `tight`: thỉnh thoảng
 /// đổi ngân sách chung của hai bộ vẽ sang một mức quanh phần đang giữ, từ thiếu cho cả khung vẽ thẳng tới đủ cho `R`.
 fn run(seed: u64, steps: usize, tight: bool) -> Result<Option<Paths>, String> {
-    let emoji = seed % 4 == 3;
-    let font = if emoji { EMOJI } else { FONT };
+    let mut script = Script::new(seed);
+    let font = script.font;
     // `Auto`: pass của viewport có path vẽ 4 mẫu, lớp chính về 4 mẫu khi path nằm ở đó.
     let msaa = if seed % 5 == 4 { Msaa::Auto } else { Msaa::Off };
     let (Some(on), Some(off)) = (Twin::new(true, msaa, font), Twin::new(false, msaa, font)) else {
@@ -248,76 +342,28 @@ fn run(seed: u64, steps: usize, tight: bool) -> Result<Option<Paths>, String> {
     };
     let mut twins = [on, off];
     let scale = [1.0, 1.25, 2.0][(seed % 3) as usize];
-    let mut rng = Rng::new(0xED3B + seed);
-    let mut part = || rng.range(0.0, 1.0);
-    let clear = Color::new(part(), part(), part(), [1.0, 0.3][(seed % 2) as usize]);
-    let mut scene = Scene::random(&mut rng, AREA, true);
-    let mut extras: Vec<Extra> = (0..KINDS + 4)
-        .map(|i| Extra::random(&mut rng, i % KINDS))
-        .collect();
     let mut paths = Paths::default();
     let image_bytes = (AREA.width * scale) as u64 * (AREA.height * scale) as u64 * 4;
     for step in 0..steps {
-        if tight && step > 0 && rng.chance(1, 4) {
+        if tight && step > 0 && script.rng.chance(1, 4) {
             // Phần giữ của bộ vẽ thẳng, ảnh đích và buffer đọc về; `R` cần thêm một `image_bytes`.
             let base = twins[1].r.resource_stats().gpu_bytes_held + 2 * image_bytes;
-            let room = rng.below(5 * image_bytes as usize / 2) as u64;
+            let room = script.rng.below(5 * image_bytes as usize / 2) as u64;
             let budget = ResourceBudget::new(base - image_bytes / 8 + room, 1 << 30);
             for t in &mut twins {
                 t.r.set_budget(budget);
             }
         }
-        let op = rng.below(14);
-        let at = rng.below(extras.len());
-        let name = match op {
-            _ if step == 0 => "đầu",
-            0..=2 => {
-                extras[at].x += rng.range(-3.0, 3.0);
-                extras[at].y += rng.range(-3.0, 3.0);
-                "dời"
+        let (name, shade) = script.step(step == 0);
+        if let Some(shade) = shade {
+            for t in &mut twins {
+                let done = t.r.update_texture(t.texture, (0, 0), &texels(shade));
+                done.expect("update");
             }
-            3 | 4 => {
-                extras[at].recolor(&mut rng);
-                "đổi màu"
-            }
-            5 | 6 => {
-                extras[at].shown = !extras[at].shown;
-                "hiện/ẩn"
-            }
-            7 => {
-                let other = rng.below(extras.len());
-                extras.swap(at, other);
-                "đổi thứ tự"
-            }
-            8 => {
-                let shade = rng.below(256) as u8;
-                for t in &mut twins {
-                    let done = t.r.update_texture(t.texture, (0, 0), &texels(shade));
-                    done.expect("update");
-                }
-                "đổi texture"
-            }
-            9 | 10 => "không đổi",
-            _ => scene.mutate(&mut rng),
-        };
-        let middle = std::sync::Arc::new(scene.list());
-        let word = if emoji { "😀😀" } else { "Hàm gỡ" };
+        }
         let [now, want] = twins.each_mut().map(|t| {
-            let mut list = DisplayList::new();
-            for (i, extra) in extras.iter().enumerate() {
-                if i == extras.len() / 2 {
-                    list.push_segment(SegmentPrimitive::new(
-                        SegmentKey(20_000),
-                        std::sync::Arc::clone(&middle),
-                    ));
-                }
-                let content = extra.list(t.texture, t.mesh, word);
-                list.push_segment(SegmentPrimitive::new(
-                    SegmentKey(10_000 + i as u64),
-                    content,
-                ));
-            }
-            t.render(&list, scale, clear)
+            let list = script.list(t.texture, t.mesh);
+            t.render(&list, scale, script.clear)
         });
         let stats = twins[0].r.last_frame_stats();
         let at = format!(
@@ -601,6 +647,41 @@ fn a_failed_partial_frame_is_followed_by_a_full_one() {
     assert_eq!(first_difference(&now, &want), None);
     let after = on.r.last_frame_stats().render_path;
     assert_eq!(after, Some(RenderPath::RetainedFull));
+}
+
+/// Texture màu xoá hỏng lúc tạo ở khung P đầu tiên: chỉ khung đó lỗi, mọi khung P sau vẽ được và đúng ảnh.
+#[test]
+fn a_broken_clear_color_fails_only_its_own_frame() {
+    use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    let list = |frame: u8| views(&[20.0], (150.0, 100.0), f32::from(frame) / 8.0);
+    on.render(&list(0), 1.0, Color::BLACK).expect("render");
+    let health = on.r.gpu.textures.health();
+    arm(Stage::ClearColor, FrameFault::Validation, health);
+    let broken = on.render(&list(1), 1.0, Color::BLACK);
+    assert!(!disarm(), "lỗi tiêm không tới khung P");
+    assert!(broken.is_err());
+    let (mut paths, mut failed) = (Vec::new(), Vec::new());
+    for frame in 2..8 {
+        let now = on.render(&list(frame), 1.0, Color::BLACK);
+        let path = on.r.last_frame_stats().render_path.expect("path");
+        paths.push(path);
+        let direct = off.render(&list(frame), 1.0, Color::BLACK);
+        let direct = direct.expect("render");
+        match now {
+            Ok(now) => assert_eq!(first_difference(&now, &direct), None, "khung {frame}"),
+            Err(e) => failed.push((frame, path, e)),
+        }
+    }
+    assert!(failed.is_empty(), "đường {paths:?}, khung lỗi: {failed:#?}");
+    assert_eq!(paths[0], RenderPath::RetainedFull);
+    assert_eq!(paths[1..], [RenderPath::RetainedPartial; 5]);
 }
 
 /// Kế hoạch của khung P bị từ chối: khung lùi về D vẽ đủ mọi viewport, kể cả viewport ngoài vùng hỏng.
