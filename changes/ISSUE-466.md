@@ -80,4 +80,5 @@ hinting): đỏ 11 trên 11.
 - Chưa đo chi phí của bộ đi với font CFF thường, và chưa đo thời gian của glyph nằm ngay dưới trần ở bản release.
 - Bộ đi chép lại hành vi của `read-fonts` 0.37 và 0.41. Nâng swash hoặc cosmic-text thì phải so lại với bản mới và quét lại font thật.
 - Fuzz hiếm khi sinh font gần trần; các font đó do test dựng tay phủ.
-- Font có CFF2 không đọc được kèm một bảng CFF tốt vẫn bị để trống, dù `skrifa` dùng được bảng CFF.
+- Font có CFF2 không đọc được kèm một bảng CFF tốt vẫn bị để trống, dù `skrifa` dùng được bảng CFF. Chiều ngược lại cũng vậy: CFF2 tốt
+  kèm một bảng CFF không đọc được thì để trống, vì bộ đếm đòi mọi bảng CFF có trong font phải đọc được (`Outlines::spend`).
