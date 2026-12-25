@@ -62,7 +62,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Chưa có: blur và hiệu ứng lớp; gradient cho chữ hay viền; bóng cho chữ hay path; clip theo path; render pass riêng; mipmap.
 - Cửa sổ vẽ lại toàn bộ ở mỗi khung, kể cả khi chỉ một phần nhỏ đổi (issue #444).
 - Cạnh path có răng cưa ở mặc định `Msaa::Off`. Muốn mịn thì bật `Msaa::Auto`.
-- Path quá phức tạp bị từ chối, vd. tô biểu đồ 10.000 điểm (issue #175).
+- Path quá phức tạp bị bỏ cả hình, vd. tô biểu đồ 10.000 điểm (issue #175), hoặc tô một path gộp vài trăm hình chữ nhật xoay nằm sát nhau (issue #462). `Diagnostics::paths_dropped` đếm các path này.
 - Path tô bán trong suốt hiếm khi có chấm đậm. Nét kiểu `Round` có thể rộng hơn thiết kế vài pixel khi nét rất dày.
 - Clip chữ nhật có cạnh cứng. Clip bo góc lồng nhiều nhất 4 lớp, và có thể lộ màu bên dưới ở mép, dày khoảng 1 pixel; chưa thử trên cửa sổ thật.
 - Giải mã ảnh chỉ có PNG. Texture chỉ dùng được với bộ vẽ đã tạo ra nó.
@@ -73,6 +73,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Hướng đoạn chỉ tự dò, chưa ép được. Không có đậm giả: phông không có mặt chữ đậm thì vẽ chữ thường.
 - Emoji chỉ có dữ liệu COLR v1 hoặc SVG thì để trống (issue #396).
 - Chữ Thái chưa ngắt dòng theo từ. Không có chữ dọc. Chưa kiểm Hangul và phông CJK đầy đủ.
+- Phông cố ý làm hỏng, có glyph lồng nhau nhiều tầng, có thể làm việc vẽ chữ rất chậm. Mới thấy khi đọc mã, chưa tái hiện. Chỉ nạp phông từ nguồn tin cậy (issue #460).
 
 ### Hiệu năng
 

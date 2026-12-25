@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
     # `edited` để đổi base của PR chồng (retarget sang main) chạy lại CI với workflow và tools/ của main.
     types: [opened, synchronize, reopened, edited]
