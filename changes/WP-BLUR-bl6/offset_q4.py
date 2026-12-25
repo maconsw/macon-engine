@@ -1,5 +1,6 @@
 """Độ lệch của thuật toán bóng đổ (WP-BLUR 3.7: chập ở `d = 1` rồi dịch `offset` bằng song tuyến) so lý tưởng (nhân Gaussian
-dịch đúng `offset`), `f64`, mã sRGB, lớn nhất qua bóng đen/nền trắng và trắng/đen. Hình 40 × 40 px. Số ở WP-BLUR 11.8.
+dịch đúng `offset`), `f64`, mã sRGB, lớn nhất qua bóng đen/nền trắng và trắng/đen. Hình 40 × 40 px. Số ở WP-BLUR 11.7.
+Còn hở: Q4 (tối đa 3 mã) CHƯA đạt khi σ dưới khoảng 2,5 px với offset lẻ; chờ quyết ở issue #325.
 
 Lề 24 px đủ cho σ tới 4 px (`⌈4σ⌉ + 1 + offset`). Chạy: python3 changes/WP-BLUR-bl6/offset_q4.py
 """
