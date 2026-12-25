@@ -90,6 +90,8 @@ mod frame;
 #[cfg(test)]
 pub(crate) mod frame_fault;
 mod frame_timer;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod growth_tests;
 mod image;
 mod instance;
 mod layer_bounds;

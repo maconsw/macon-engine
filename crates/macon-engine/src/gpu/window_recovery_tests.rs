@@ -31,9 +31,9 @@ use crate::resource::{GpuHealth, ResourceBudget};
 use crate::text::{TextStyle, TextSystem};
 use crate::time::Instant;
 
-const LATIN: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+pub(super) const LATIN: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
 /// Font chỉ có emoji màu (CBDT).
-const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+pub(super) const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
 const SIZE: (u32, u32) = (64, 48);
 
 /// Bộ vẽ của một cửa sổ, chưa có bề mặt.
@@ -180,7 +180,7 @@ fn scene() -> DisplayList {
 
 /// Mỗi loại lượt vẽ một lệnh (đúng tám loại của `ClipPipelines`), mỗi lệnh trong clip bo góc riêng ở một ô 16 x 24 nếu
 /// `clipped`. Mực phủ các góc của ô, nên thiếu mặt nạ thì ảnh khác.
-fn every_kind(texture: TextureHandle, clipped: bool) -> DisplayList {
+pub(super) fn every_kind(texture: TextureHandle, clipped: bool) -> DisplayList {
     let ink = Color::rgb(0.9, 0.7, 0.1);
     let stops = vec![
         GradientStop::new(0.0, Color::rgb(0.9, 0.3, 0.2)),
