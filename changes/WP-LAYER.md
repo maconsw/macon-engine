@@ -4756,4 +4756,13 @@ biệt đến từ main, nên cây đối chứng phải là main `c812cf24` ho�
 ### Test
 
 `offscreen/layer_tests/leaf_kinds.rs`: từng loại lá (nhóm tứ giác, nhóm không khe, ô 3D, nét đứt) ở làm phẳng, trong target, dựng lại và ba kiểu lùi;
-damage, `R`, huỷ trước khi gửi, mất device, thiếu chỗ và đổi hệ chữ. Đột biến mới của kit bắt đầu từ mã sau M62.
+damage, `R`, huỷ trước khi gửi, mất device, thiếu chỗ và đổi hệ chữ. Đột biến mới của kit: M65 tới M70.
+
+### Kiểm (2026-12-26, laptop và home2, llvmpipe)
+
+- fmt, clippy, `cargo doc`, ranh giới, CODEMAP, tài liệu người dùng, 348 test Python của `tools`: đạt.
+- `MACON_REQUIRE_GPU=1 cargo test --workspace`, chia phần, gồm `offscreen_` và golden, bỏ hai test OOM
+  (`gpu_out_of_memory_is_an_error_not_a_panic`, `texture_out_of_memory_fails_the_texture`): 0 trượt; `--lib` 2.470 đạt.
+- Hai lệnh wasm của CI (thư viện, `--tests`): đạt.
+- M65 tới M70: đều bị bắt, chạy tay thành hai bản dựng, mỗi bản ba đột biến. Chưa chạy lại cả kit.
+- Chưa làm: A/B I-L1 trên cây gộp, N-1, N-2, adapter thật.
