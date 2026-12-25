@@ -28,6 +28,10 @@ pub(crate) enum Stage {
     Viewport,
     /// Render target bền vững `R`.
     Scene,
+    /// Texture 1 × 1 giữ màu xoá của đường P.
+    ClearColor,
+    /// Pipeline đưa `R` lên đích không nhận bản chép.
+    SceneBlit,
     /// Attachment nhiều mẫu.
     Attachment,
     /// Atlas glyph màu.

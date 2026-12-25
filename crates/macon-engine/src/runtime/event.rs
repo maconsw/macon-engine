@@ -66,6 +66,8 @@ pub struct WindowConfig {
     pub resizable: bool,
     /// Biểu tượng cửa sổ. Mặc định `None`: hệ điều hành tự chọn. Xem [`WindowConfig::with_icon`].
     pub icon: Option<DecodedImage>,
+    /// Vẽ một phần qua `R` (E-D4 bước 1). Cờ nội bộ, mặc định tắt: API công khai chờ số đo (ADR 0017 QĐ-9.2, QĐ-11).
+    pub(crate) damage_rendering: bool,
 }
 
 impl WindowConfig {
@@ -90,6 +92,7 @@ impl WindowConfig {
             min_size: None,
             resizable: true,
             icon: None,
+            damage_rendering: false,
         }
     }
 

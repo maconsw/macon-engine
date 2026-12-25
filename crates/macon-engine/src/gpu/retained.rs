@@ -10,7 +10,7 @@
 //! `R` mô tả bằng `TargetDesc::scene` (cỡ đích, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT |
 //! TEXTURE_BINDING | COPY_SRC`, ngoại lệ E-D3a); máy trạng thái không đổi (`changes/E-D3.md` mục 2, A1).
 //!
-//! Chỉ bật qua `OffscreenConfig::with_retained_target`; tắt (mặc định, và mọi bộ vẽ cửa sổ) thì không có
+//! Chỉ bật qua `OffscreenConfig::with_retained_target`, hoặc cờ nội bộ của cửa sổ (`gpu/scene_output.rs`); tắt (mặc định) thì không có
 //! texture, không đăng ký byte nào, khung đi D y hệt trước.
 
 pub(crate) mod policy;

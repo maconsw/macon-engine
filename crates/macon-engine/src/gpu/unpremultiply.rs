@@ -179,9 +179,9 @@ impl PostMultipliedOutput {
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
     /// có ô rảnh của khung trước: thả từng bậc rồi kiểm lại (attachment nhiều mẫu, rồi texture viewport,
-    /// `TargetPool::release_next_idle`), vì từ chối ở đây là bỏ cả khung. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
-    /// (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa về (issue #281). `None` nếu
-    /// vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
+    /// `TargetPool::release_next_idle`; sau cùng là `R`), vì từ chối ở đây là bỏ cả khung. Vẫn không vừa thì hẹn trả
+    /// byte của texture đã huỷ (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa
+    /// về (issue #281). `None` nếu vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
         if let Some((texture, view)) = &self.staging
             && (texture.width(), texture.height()) == size
@@ -196,7 +196,8 @@ impl PostMultipliedOutput {
         };
         // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi ô rảnh đều thả được.
         while over(gpu) && gpu.release_next_idle() > 0 {}
-        if over(gpu) {
+        // `R` nhường chỗ sau chúng (ADR 0015 QĐ-4): nó là tối ưu, không được làm khung bị từ chối.
+        if over(gpu) && (!gpu.yield_scene() || over(gpu)) {
             gpu.textures.submit_release(&gpu.core.queue);
             gpu.meshes.submit_release(&gpu.core.queue);
             if over(gpu) {
@@ -207,6 +208,11 @@ impl PostMultipliedOutput {
         {
             self.peak_bytes = self.peak_bytes.max(self.held_bytes().saturating_add(bytes));
             self.created += 1;
+        }
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if gpu.retained.enabled() {
+            usage |= wgpu::TextureUsages::COPY_DST;
         }
         let texture = gpu.core.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("post-multiplied staging"),
@@ -219,7 +225,7 @@ impl PostMultipliedOutput {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -264,7 +270,9 @@ impl PostMultipliedOutput {
         physical: (u32, u32),
     ) -> Option<bool> {
         let staging = self.staging(gpu, size)?;
-        let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
+        let (texture, _) = self.staging.as_ref()?;
+        let overflowed =
+            gpu.draw_to_surface(&staging, texture, color, list, text_system, scale, physical);
         // Pass cuối của cảnh: nhóm `Scene` (WP-RT1 3.7).
         let timed = gpu.next_timed_pass(super::plan::PassGroup::Scene);
         // Cùng encoder với các pass của khung (WP-RT1 3.6): người gọi submit một lần (`Gpu::submit_frame`).
