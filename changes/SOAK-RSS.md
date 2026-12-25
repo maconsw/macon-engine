@@ -199,7 +199,7 @@ Mã engine (không tính test) chỉ gọi `queue.submit` ở bốn hàm; test q
 
 | Chỗ | Khi nào | Có command buffer không |
 |---|---|---|
-| `Gpu::submit_frame` (`gpu/context.rs:472`) | mỗi khung có vẽ, đúng một lần | có |
+| `Gpu::submit_frame` (`gpu/context.rs:467`) | mỗi khung có vẽ, đúng một lần | có |
 | `wait_idle` (`gpu/textures.rs:1069`) | upload chờ vượt 64 MiB, hoặc thiếu ngân sách mà còn byte chờ trả | chỉ khi còn lệnh `write_*` chưa gửi |
 | `TextureStore::submit_release` (`gpu/textures.rs:438`) | khung bị từ chối vì ngân sách | như trên |
 | `MeshStore::submit_release` (`gpu/meshes.rs:271`) | như trên; hiện chỉ biên dịch trong test | như trên |
