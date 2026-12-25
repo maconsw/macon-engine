@@ -16,12 +16,13 @@ không chỉ là khoảng của mô hình quá rộng: **ảnh thật cũng sai*
   diện cho GPU khác: mô phỏng với giải mã đúng chỉ còn 4 mã so thuật toán `f64` (4 và 6 so lý tưởng).
 
 Đổi target của `Down`, `H`, `V` sang `Rgba16Float` đưa mọi cảnh về trong 24 mã trên cả hai cặp hằng và đưa lệch thật về
-trong 3 mã. Không thêm pass, không đổi shader. **Cảnh (c) đúng 24 mã, không còn dư** (mục 7).
+trong 3 mã, đều ở opacity 0,75. Không thêm pass, không đổi shader. **Cảnh (c) đúng 24 mã, không còn dư; ở opacity 1 khoảng
+cộng dồn vượt trần** (mục 7).
 
 ## 2. Lệch thật trên GPU
 
 home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2), chuỗi `Down`/`H`/`V`/`fs_backdrop` thật với texture dựng sẵn; σ 4, 12, 24, 48,
-128 px, bốn lọc của 6.1. "Lý tưởng" là Gaussian `f64` cắt 6σ. Đơn vị: mã; số là lệch lớn nhất.
+128 px, bốn lọc của 6.1, opacity 0,75. "Lý tưởng" là Gaussian `f64` cắt 6σ. Đơn vị: mã; số là lệch lớn nhất.
 
 | Cảnh | 8 bit so lý tưởng, `d` = 1 | 8 bit so lý tưởng, `d` > 1 | 8 bit: kênh lệch > 3 mã (so lý tưởng) | f16 so lý tưởng, `d` = 1 | f16 so lý tưởng, `d` > 1 | f16: kênh lệch > 3 mã | f16: khoảng rộng nhất |
 |---|---|---|---|---|---|---|---|
@@ -56,8 +57,8 @@ home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2), chuỗi `Down`/`H`/`V`/`fs_backdrop` 
 
 ## 3. Các cách đã so
 
-Bề rộng khoảng (mã) theo thứ tự cảnh a, b, c, d, e, f. "Lệch thật" là lệch lớn nhất **mô phỏng** ở cảnh (c) và (e) so thuật
-toán `f64`, giải mã của llvmpipe rồi WARP. Mô phỏng cho cách cũ 13,7 mã ở (c) trong khi GPU đo được 8 (so cùng thuật
+Bề rộng khoảng (mã) ở opacity 0,75 theo thứ tự cảnh a, b, c, d, e, f. "Lệch thật" là lệch lớn nhất
+**mô phỏng** ở cảnh (c) và (e) so thuật toán `f64`, giải mã của llvmpipe rồi WARP. Mô phỏng cho cách cũ 13,7 mã ở (c) trong khi GPU đo được 8 (so cùng thuật
 toán), nên cột này chỉ dùng để xếp hạng.
 
 | Cách vẽ | llvmpipe | WARP | Lệch thật (c) | Lệch thật (e) | Byte target thêm | Đạt 24? |
@@ -130,7 +131,8 @@ Câu chữ nằm ở ADR, không chép lại ở đây: ADR 0019 QĐ-8 (gạch "
 
 **Đã làm cùng PR này:** WP-BACKDROP 3.2, 3.4–3.6, 3.8, N-K2, N-K7, 6.1 (bảng cổng có sai số ghi f16), 11.4 và bảng sinh của
 `model.py` (byte, thang H-K, khoảng); WP-GLASS (byte khi có khúc xạ); số byte trong `backdrop_plan` và `backdrop_ref::level`,
-hai hàm này mới chỉ test gọi. `bk6` dùng khoảng cộng dồn làm cổng cho cả sáu cảnh, bỏ phương án kiểm từng pass.
+hai hàm này mới chỉ test gọi. `bk6` kiểm từng pass ở opacity 1 cho cả sáu cảnh (mỗi khoảng
+tính từ đầu vào đọc lại từ GPU, trần 24 mã); khoảng cộng dồn chỉ là cổng ở opacity 0,75.
 
 **Còn lại, thuộc `bk6`:** định dạng target thật trong sổ target, pipeline mờ cho `Rgba16Float`, nối vào bộ vẽ.
 
@@ -139,7 +141,8 @@ hai hàm này mới chỉ test gọi. `bk6` dùng khoảng cộng dồn làm c�
 Tóm tắt và quyết định: đầu ADR 0019 mục 12. Điều kiện (ADR 0019 mục 12.6):
 
 - Mã nối vào bộ vẽ chỉ merge sau tag Beta.
-- Đo sai lệch cả hai định dạng trên RTX 5060; f16 phải trong Q4 và trần 24.
+- Đo sai lệch cả hai định dạng trên RTX 5060; f16 phải trong Q4 ở opacity 0,75 và 1.
+- Khoảng không quá 24 mã: từng pass ở opacity 1, cộng dồn ở opacity 0,75.
 - Đo N-K1 cho cả hiệu ứng trên RTX 5060.
 - Không đạt thì mở lại ADR.
 
@@ -148,8 +151,19 @@ Quyết định nhận (e) làm bằng chứng (1).
 
 ## 7. Chưa chắc
 
+- **Opacity 1.** Khoảng cộng dồn rộng nhất, tính bằng `changes/WP-BACKDROP-model/margin_f16.py` ở nhánh `docs/blur-shadow-offset`
+  (`26459592`; chạy lại 2026-12-25), theo thứ tự cảnh a, b, c, d, e, f:
+
+  | Cặp `δ`, `ε_q`; sai số ghi f16 | Opacity 0,75 | Opacity 1 |
+  |---|---|---|
+  | llvmpipe, cắt về 0 (đang dùng, đã đo) | 3, 2, **24**, 2, 6, 3 | 3, 3, **28**, 3, 15, 4 |
+  | WARP, ±1 ulp (đang dùng) | 4, 1, **24**, 3, 5, 3 | 4, 2, **29**, 3, 10, 4 |
+  | WARP, cắt về 0 (đo được trong CI) | 3, 1, 14, 2, 3, 2 | 3, 1, 17, 2, 6, 3 |
+
+  Đây là bề rộng khoảng kiểm, không phải ảnh sai. Riêng lệnh ghép, với nền mờ coi là đã biết, chỉ rộng 1–2 mã ở cả sáu cảnh;
+  nên `bk6` kiểm từng pass ở opacity 1. Cách này chưa chạy thử trên GPU, và lệch ảnh thật ở opacity 1 chưa đo.
 - **Dư 0 ở cảnh (c) mỏng ở sai số ghi f16**, không ở `ε_q`: `ε_q` 0,4 vẫn ra 24 trên cả hai cặp. Bề rộng cảnh (c) theo sai số ghi
-  (đã gồm 0,02 ulp mỗi phía cho tổng `f32` của shader):
+  (opacity 0,75; đã gồm 0,02 ulp mỗi phía cho tổng `f32` của shader):
 
   | Cặp `δ`, `ε_q` | Sai số ghi f16 (ulp) | Cảnh (c) |
   |---|---|---|
