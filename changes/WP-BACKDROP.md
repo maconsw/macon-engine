@@ -1360,6 +1360,13 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 - **Mã, chỉ test:** `Precision::Wide` và `HalfErrors` (`backdrop_ref`), `gpu/effect_draw/backdrop_tests.rs`, phép đo sai số ghi
   `Rgba16Float` (`gpu::srgb_probe_tests`). Khảo sát: `changes/WP-BACKDROP-model/survey.py`.
 
+### 11.5 Độ dư khi target mờ là nửa số thực, và bước làm sau khi duyệt (#384, 2026-12-25)
+
+- **Phát hiện:** bề rộng khoảng ở 11.4 tính với opacity 0,75. Tấm kính opacity 1, đúng ca của `bk6`, thì cảnh (c) **vẫn vượt** ngưỡng 24 trên cả hai cặp hằng đang
+  dùng. Ngưỡng không đổi. Đây là độ rộng của khoảng kiểm; ảnh thật ở opacity 1 chưa đo.
+- **Khuyến nghị:** `bk6` vẫn kiểm từng pass (11.3) ở opacity 1, kể cả khi ADR nửa số thực được duyệt.
+- Bảng số, phép đo còn thiếu và các bước triển khai: `changes/WP-BACKDROP-HALF-FLOAT-STEPS.md`.
+
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 
 Từ glassplan-fix2 mọi số "tính"/"mô hình" của kế hoạch này **và** của `changes/WP-GLASS.md` do một script sinh: `python3
