@@ -199,6 +199,7 @@ impl PostMultipliedOutput {
         // `R` nhường chỗ sau chúng (ADR 0015 QĐ-4): nó là tối ưu, không được làm khung bị từ chối.
         if over(gpu) && (!gpu.yield_scene() || over(gpu)) {
             gpu.textures.submit_release(&gpu.core.queue);
+            gpu.quads.submit_release(&gpu.core.queue);
             #[cfg(test)]
             gpu.meshes.submit_release(&gpu.core.queue);
             if over(gpu) {

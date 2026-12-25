@@ -1,18 +1,19 @@
 //! Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười,
-//! tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
+//! tính vào ngân sách) cho glyph màu (emoji bitmap, COLR).
 
 use std::collections::{HashMap, HashSet};
 
 use cosmic_text::CacheKey;
 
 use super::admit::{Admit, Item, SceneHolder};
+use super::glyph_images::GlyphImages;
 use super::instance::{linear_rgba, write_floats};
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
 use crate::text::TextSystem;
-use crate::text::{PlacedGlyph, Raster};
+use crate::text::{GlyphBitmap, PlacedGlyph, Raster};
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
 const ATLAS_SIZE: u32 = 2048;
@@ -150,7 +151,8 @@ const MAX_CACHE_ENTRIES: usize = 4096;
 struct GlyphTable {
     /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
     slots: HashMap<CacheKey, Option<Slot>>,
-    /// Khoá glyph màu đã biết (để khỏi rasterize lại); xoá cùng `slots`.
+    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font, không ở atlas, và
+    /// khi atlas đầy thì `slots` bị xoá ở mọi khung. Dọn ở `TextRenderer::remember_unsupported`.
     unsupported: HashSet<CacheKey>,
 }
 
@@ -171,7 +173,7 @@ pub(crate) struct TextRenderer {
     owner: u64,
     /// Bảng của hệ chữ đang vẽ: tra mỗi glyph chỉ đụng bảng này, hệ chữ được chọn một lần mỗi primitive.
     table: GlyphTable,
-    /// Bảng (không rỗng) của các hệ chữ khác, theo mã hệ. Chung atlas với `table` nên xoá cùng lúc.
+    /// Bảng (không rỗng) của các hệ chữ khác, theo mã hệ. Chung atlas với `table` nên `slots` xoá cùng lúc.
     parked: HashMap<u64, GlyphTable>,
     /// Tổng số mục `slots` và `unsupported` trong `parked`: giới hạn cache tính chung mọi hệ chữ.
     parked_slots: usize,
@@ -185,6 +187,15 @@ pub(crate) struct TextRenderer {
     uploaded_bytes: u64,
     /// Glyph màu gặp phải (chưa hỗ trợ), tính mỗi lần xuất hiện.
     glyphs_unsupported: u64,
+    /// Khoá glyph màu bị từ chối vì atlas màu không vừa ngân sách: khung sau hỏi lại ngân sách TRƯỚC khi rasterize. Xoá
+    /// khi tạo được atlas màu, cùng `slots`, và khi chữ đến từ `TextSystem` khác `refused_by`.
+    refused: HashSet<CacheKey>,
+    /// `TextSystem::identity` của các khoá trong `refused` (cùng khoá ở bộ font khác có thể là glyph khác).
+    refused_by: (u64, u64),
+    /// Ảnh glyph COLR v1 giữ lại trong lúc atlas không chứa hết một khung.
+    pub(super) images: GlyphImages,
+    /// Atlas vừa bị xoá vì khung trước không vừa: khung này có lẽ cũng vậy, nên giữ ảnh ngay từ đầu khung.
+    keep_images: bool,
 }
 
 impl TextRenderer {
@@ -241,6 +252,10 @@ impl TextRenderer {
             texts_skipped: 0,
             uploaded_bytes: 0,
             glyphs_unsupported: 0,
+            refused: HashSet::new(),
+            refused_by: (0, 0),
+            images: GlyphImages::new(),
+            keep_images: false,
         };
         text.ensure_pipelines(device, format, 1);
         text
@@ -344,10 +359,33 @@ impl TextRenderer {
         if reset {
             self.reset();
         }
+        self.keep_images = reset;
+        self.images.begin_frame();
         reset
     }
 
-    /// Quên mọi glyph đã nạp; texture của atlas giữ nguyên.
+    /// Cuối một lần vẽ khung (chưa submit): atlas chứa đủ khung này thì thả các ảnh glyph giữ ở CPU.
+    pub(crate) fn end_frame(&mut self) {
+        self.images.end_frame(self.atlas_full);
+    }
+
+    /// Nhớ `key` của hệ chữ đang vẽ là không vẽ được. Trần tính chung mọi hệ; đầy thì quên phần của các hệ đang cất trước
+    /// (gồm hệ đã thả, không bao giờ quay lại), và chỉ quên phần của hệ đang vẽ khi riêng nó đã đầy.
+    fn remember_unsupported(&mut self, key: CacheKey) {
+        if self.table.unsupported.len() + self.parked_unsupported >= MAX_CACHE_ENTRIES {
+            self.parked.retain(|_, table| {
+                table.unsupported = HashSet::new();
+                !table.slots.is_empty()
+            });
+            self.parked_unsupported = 0;
+            if self.table.unsupported.len() >= MAX_CACHE_ENTRIES {
+                self.table.unsupported.clear();
+            }
+        }
+        self.table.unsupported.insert(key);
+    }
+
+    /// Quên mọi glyph đã nạp của mọi hệ chữ; texture của atlas và `unsupported` giữ nguyên.
     fn reset(&mut self) {
         self.atlas_full = false;
         self.packer.reset();
@@ -355,10 +393,12 @@ impl TextRenderer {
             atlas.packer.reset();
         }
         self.table.slots.clear();
-        self.table.unsupported.clear();
-        self.parked.clear();
+        self.parked.retain(|_, table| {
+            table.slots = HashMap::new();
+            !table.unsupported.is_empty()
+        });
         self.parked_slots = 0;
-        self.parked_unsupported = 0;
+        self.refused.clear();
     }
 
     /// Lượt vẽ gặp lỗi GPU (issue #202): glyph nạp trong lượt có thể chưa tới atlas, và atlas màu có thể là texture hỏng.
@@ -537,7 +577,18 @@ impl TextRenderer {
             self.glyphs_unsupported += 1;
             return None;
         }
-        let (bitmap, color) = match system.rasterize(key) {
+        let fonts = system.identity();
+        if self.refused_by == fonts
+            && self.refused.contains(&key)
+            && !self.admit_color_atlas(device, admit, queued_bytes)
+        {
+            return None;
+        }
+        let raster = match self.images.take(key, fonts) {
+            Some(bitmap) => Raster::Color(bitmap),
+            None => system.rasterize(key),
+        };
+        let (bitmap, color) = match raster {
             Raster::Mask(bitmap) => (bitmap, false),
             Raster::Color(bitmap) => (bitmap, true),
             Raster::Empty => {
@@ -549,14 +600,41 @@ impl TextRenderer {
                 return None;
             }
             Raster::Unsupported => {
-                // Glyph màu định dạng không hỗ trợ (COLR v1, SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
-                if self.table.unsupported.len() + self.parked_unsupported < MAX_CACHE_ENTRIES {
-                    self.table.unsupported.insert(key);
-                }
+                // Glyph màu không vẽ được (vd. SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
+                self.remember_unsupported(key);
                 self.glyphs_unsupported += 1;
                 return None;
             }
         };
+        let slot = self.place(
+            queue,
+            device,
+            key,
+            fonts,
+            &bitmap,
+            color,
+            admit,
+            queued_bytes,
+        );
+        if bitmap.painted && (self.keep_images || self.atlas_full) {
+            self.images.keep(key, fonts, bitmap);
+        }
+        slot
+    }
+
+    /// Xếp `bitmap` của `key` vào atlas và ghi texel; `None`: glyph bị bỏ, đã đếm.
+    #[allow(clippy::too_many_arguments)]
+    fn place<S: SceneHolder>(
+        &mut self,
+        queue: &wgpu::Queue,
+        device: &wgpu::Device,
+        key: CacheKey,
+        fonts: (u64, u64),
+        bitmap: &GlyphBitmap,
+        color: bool,
+        admit: &mut Admit<'_, S>,
+        queued_bytes: u64,
+    ) -> Option<Slot> {
         if self.cache_entries() >= MAX_CACHE_ENTRIES {
             // Cache đầy GIỮA khung (vd. 1e6 glyph khác nhau): bỏ glyph này, đếm, và đòi vẽ lại sau
             // khi xoá cache ở đầu khung kế tiếp.
@@ -564,21 +642,13 @@ impl TextRenderer {
             self.glyphs_dropped += 1;
             return None;
         }
-        if color && self.color_atlas.is_none() {
-            // Atlas cùng tồn tại với instance đã dựng (kể cả của primitive này và glyph này) và với `R`:
-            // xin chỗ TRƯỚC khi tạo; chỉ vừa khi không có `R` thì `R` bị thả trước (phiên `admit` cộng atlas
-            // vào phần giữ, nên các glyph sau thấy nó).
-            let demand = Demand {
-                gpu: COLOR_ATLAS_BYTES,
-                instance: queued_bytes.saturating_add(BYTES_PER_QUAD as u64),
-            };
-            if !admit.admit(Item::ColorAtlas, demand) {
-                // Atlas màu không vừa ngân sách: bỏ glyph, đếm cả ở `glyphs_dropped` lẫn `over_budget`
-                // (cộng ở cuối `queue_text`). Không nhớ khoá, để thử lại nếu ngân sách rộng ra.
-                self.over_budget += 1;
-                return None;
+        if color && !self.admit_color_atlas(device, admit, queued_bytes) {
+            if self.refused_by != fonts || self.refused.len() >= MAX_CACHE_ENTRIES {
+                self.refused.clear();
+                self.refused_by = fonts;
             }
-            self.color_atlas = Some(ColorAtlas::new(device, &self.layout, &self.sampler));
+            self.refused.insert(key);
+            return None;
         }
         let (texture, packer) = if color {
             let atlas = self.color_atlas.as_mut()?;
@@ -628,6 +698,33 @@ impl TextRenderer {
         };
         self.table.slots.insert(key, Some(slot));
         Some(slot)
+    }
+
+    /// Có atlas màu cho glyph màu đang xét chưa; chưa có thì xin chỗ rồi tạo. `false`: không vừa ngân sách, glyph phải bị
+    /// bỏ, đã đếm (vào cả `glyphs_dropped` lẫn `over_budget` ở cuối `queue_text`).
+    fn admit_color_atlas<S: SceneHolder>(
+        &mut self,
+        device: &wgpu::Device,
+        admit: &mut Admit<'_, S>,
+        queued_bytes: u64,
+    ) -> bool {
+        if self.color_atlas.is_some() {
+            return true;
+        }
+        // Atlas cùng tồn tại với instance đã dựng (kể cả của primitive này và glyph này) và với `R`:
+        // xin chỗ TRƯỚC khi tạo; chỉ vừa khi không có `R` thì `R` bị thả trước (phiên `admit` cộng atlas
+        // vào phần giữ, nên các glyph sau thấy nó).
+        let demand = Demand {
+            gpu: COLOR_ATLAS_BYTES,
+            instance: queued_bytes.saturating_add(BYTES_PER_QUAD as u64),
+        };
+        if !admit.admit(Item::ColorAtlas, demand) {
+            self.over_budget += 1;
+            return false;
+        }
+        self.color_atlas = Some(ColorAtlas::new(device, &self.layout, &self.sampler));
+        self.refused.clear();
+        true
     }
 }
 

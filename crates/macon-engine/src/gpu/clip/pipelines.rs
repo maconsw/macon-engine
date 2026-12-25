@@ -8,6 +8,7 @@ use crate::gpu::pipeline::{
     PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
     create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline,
 };
+use crate::gpu::quads::create_quad_group_pipeline;
 
 use super::rounded::{RECORD_BYTES, RECORD_STRIDE};
 
@@ -18,7 +19,7 @@ pub(in crate::gpu) const CLIP_GROUP: u32 = 2;
 pub(in crate::gpu) const CLIPPED_ENTRY: &str = "fs_clipped";
 
 /// Số loại pipeline vẽ ([`slot`]).
-const KINDS: usize = 10;
+const KINDS: usize = 11;
 
 /// Mã nguồn `wgsl` với entry fragment `entry` đổi thành hàm thường `clip_content` (WGSL không cho gọi entry point), rồi
 /// `clip.wgsl`. `None` nếu không có đúng một entry dạng `@fragment fn entry(in: Kiểu) -> @location(0) Kiểu {`.
@@ -43,6 +44,7 @@ pub(in crate::gpu) struct SharedLayouts<'a> {
     pub(in crate::gpu) viewport: &'a wgpu::BindGroupLayout,
     pub(in crate::gpu) image: &'a wgpu::BindGroupLayout,
     pub(in crate::gpu) sampler: Option<&'a wgpu::BindGroupLayout>,
+    pub(in crate::gpu) quads: Option<&'a wgpu::BindGroupLayout>,
 }
 
 /// Biến thể có clip của mọi loại pipeline, theo số mẫu, và layout của bản ghi clip.
@@ -66,6 +68,7 @@ fn slot(kind: BatchKind) -> usize {
         BatchKind::ThinRect => 8,
         // Lượt xoá không bao giờ có clip bo góc: ô luôn rỗng.
         BatchKind::Clear => 9,
+        BatchKind::QuadGroup => 10,
     }
 }
 
@@ -129,6 +132,9 @@ impl ClipPipelines {
             BatchKind::Image { .. } => shared.sampler.map(|sampler| {
                 let layouts = [shared.image, sampler];
                 create_image_pipeline(device, format, layouts, samples, Some(clip))
+            }),
+            BatchKind::QuadGroup => shared.quads.map(|camera| {
+                create_quad_group_pipeline(device, format, camera, samples, Some(clip))
             }),
             BatchKind::Clear => None,
         };

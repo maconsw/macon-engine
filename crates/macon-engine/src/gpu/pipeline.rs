@@ -101,7 +101,7 @@ pub(super) fn multisample(samples: u32) -> wgpu::MultisampleState {
 }
 
 /// Mã nguồn và entry fragment của một pipeline: nguyên văn, hoặc bản có mặt nạ clip khi `clipped`.
-fn fragment_source<'a>(
+pub(super) fn fragment_source<'a>(
     wgsl: &'a str,
     entry: &'static str,
     clipped: bool,
