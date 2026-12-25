@@ -9,7 +9,7 @@
 1. Có một kiểu font emoji (COLR v1, ví dụ bản mới của Noto Color Emoji) mà engine hiện để trống. Windows không bị, vì font emoji của Windows có kèm kiểu cũ.
 2. Mã để vẽ kiểu này đã viết xong, không thêm thư viện nào, và không đổi cách vẽ các chữ và emoji khác.
 3. Mỗi emoji có trần thời gian và bộ nhớ: quá phức tạp thì để trống và được đếm. Trần tính cho từng emoji, không cho cả khung. Hình ghép
-   lồng nhau trong font cố tình phá cũng bị chặn (issue #460), trừ font có nét CFF (issue #466).
+   lồng nhau trong font cố tình phá cũng bị chặn, cả nét TrueType (issue #460) lẫn CFF (issue #466).
 4. Cái giá: phải tự giữ khoảng 1200 dòng mã, và lần đầu gặp một emoji lớn có thể làm chậm khung hình đó.
 5. Đã thử với hai bản Noto COLRv1 thật của Google: vẽ được mọi emoji, hình gần như trùng Chrome (mục 5).
 
@@ -49,7 +49,8 @@ nhiều emoji mới thì thời gian cộng lại.
 - **Glyph ghép lồng nhau: đã chặn.** `skrifa` đi glyph ghép sâu 32 tầng và chỉ kiểm số điểm khi đã đi hết, nên một font nhỏ từng có thể làm treo. Nay
   `Recorder::push_clip_glyph` gọi phép đếm của issue #460 trước khi lấy nét. Trần cho cả emoji phải cao hơn trần của chữ thường: một emoji thật của
   Noto có 75 904 điểm nét, quá 65 535. Test: `nested_clip_glyphs_of_a_colr_v1_paint_are_refused`,
-  `the_clip_glyphs_of_one_emoji_share_a_larger_limit`. Nét CFF chưa đếm được (issue #466).
+  `the_clip_glyphs_of_one_emoji_share_a_larger_limit`. Nét CFF cũng được đếm, với một trần
+  chung cho mọi nét của emoji: `the_cff_clip_glyphs_of_one_emoji_share_a_limit` (issue #466).
 
 **Atlas màu đầy.** Atlas màu là 1024×1024, chứa khoảng 25 emoji cỡ 200 px. Cảnh cần nhiều hơn thì atlas bị xoá và nạp lại ở mọi khung. Để không vẽ lại
 COLR v1 mỗi khung, `gpu/glyph_images.rs` giữ ảnh đã vẽ ở CPU:

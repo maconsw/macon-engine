@@ -1,4 +1,5 @@
-//! Chặn glyph ghép lồng nhau quá nhiều TRƯỚC khi giao cho swash (issue #460).
+//! Chặn glyph bắt bộ vẽ làm quá nhiều việc TRƯỚC khi giao cho swash: glyph ghép lồng nhau (issue #460) và chương trình
+//! con CFF lồng nhau (issue #466).
 //!
 //! swash 0.2.10 vẽ nét bằng `skrifa` 0.44. Bản đó chỉ chặn độ sâu (32), và chỉ kiểm số điểm sau khi đã đi HẾT cây ghép, nên
 //! một font hơn một kilobyte có thể bắt nó đi 2^32 lượt mà không dừng giữa chừng được. Bộ đi ở đây đếm trước và bỏ cuộc ở
@@ -8,7 +9,7 @@
 //! `skrifa` tự chọn để đo hệ chữ (glyph được vẽ có thể lành mà glyph mẫu thì không). Glyph của bảng VARC (bản nháp của
 //! chuẩn) bị từ chối hết, dù nét gốc là `glyf` hay CFF.
 //!
-//! Không gồm nét CFF: chương trình con CFF cũng lồng nhau được, bộ đi này không đọc chúng (issue #466).
+//! Nét CFF và CFF2 không có glyph ghép mà có chương trình con gọi nhau; bộ đếm của chúng ở [`cff`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,8 +21,11 @@ use cosmic_text::skrifa::raw::{ReadError, TableProvider};
 use cosmic_text::skrifa::{FontRef, GlyphId, Tag};
 use cosmic_text::{CacheKey, CacheKeyFlags, Font, fontdb};
 
+use self::cff::{Cff, Reader};
 use super::TextSystem;
 use super::color::{u16_at, u32_at};
+
+mod cff;
 
 /// Trần số bước cho một glyph được vẽ (mọi lớp màu cộng lại). Font thật cần ít hơn nhiều: trong 220 mặt font đo ngày
 /// 2026-12-25, nhiều nhất là 307 bước.
@@ -33,6 +37,8 @@ const MAX_POINTS: usize = u16::MAX as usize;
 const MAX_PAINT_STEPS: u32 = 1 << 16;
 /// Trần tổng số điểm cho mọi nét của một emoji COLR v1; từng nét vẫn theo [`MAX_POINTS`].
 const MAX_PAINT_POINTS: usize = 1 << 19;
+/// Trần phần công charstring CFF cho mọi nét của một emoji COLR v1; từng nét vẫn theo [`MAX_CHARSTRING`].
+const MAX_PAINT_CHARSTRING: usize = 1 << 22;
 /// Độ sâu mà `skrifa` còn nhận.
 const MAX_DEPTH: usize = 32;
 /// Giá của một glyph có mã hinting: `skrifa` cho mỗi chương trình chạy tới một triệu lệnh.
@@ -41,6 +47,9 @@ const PROGRAM_STEPS: usize = 32;
 const BYTES_PER_STEP: usize = 64;
 /// Trần số bước khi xét cả font cho hinting tự động.
 const MAX_FONT_STEPS: u32 = 1 << 22;
+/// Trần phần công charstring CFF của một glyph được vẽ, và của việc dựng hinting cho mọi Font DICT. Đơn vị là một lệnh
+/// hay một số của charstring, hay một byte DICT.
+const MAX_CHARSTRING: usize = 1 << 20;
 /// Số glyph bị từ chối được nhớ; đầy thì bỏ hết và xét lại khi gặp.
 const MAX_REFUSED: usize = 4096;
 
@@ -52,8 +61,11 @@ pub(super) struct Refused;
 pub(super) struct Work {
     steps: u32,
     points: usize,
+    charstring: usize,
     /// Giá của một chương trình hinting; 0 khi nét được lấy không hinting.
     program: usize,
+    /// Bản `read-fonts` sẽ đọc nét CFF.
+    reader: Reader,
 }
 
 impl Work {
@@ -61,7 +73,9 @@ impl Work {
         Self {
             steps: MAX_STEPS,
             points: MAX_POINTS,
+            charstring: MAX_CHARSTRING,
             program: PROGRAM_STEPS,
+            reader: Reader::V41,
         }
     }
 
@@ -75,12 +89,19 @@ impl Work {
         self.points = self.points.checked_sub(count).ok_or(Refused)?;
         Ok(())
     }
+
+    /// Trừ phần công của charstring CFF.
+    fn charge(&mut self, count: usize) -> Result<(), Refused> {
+        self.charstring = self.charstring.checked_sub(count).ok_or(Refused)?;
+        Ok(())
+    }
 }
 
 /// Phần công còn lại của một emoji COLR v1. Nét của nó được lấy không hinting, mỗi lần cắt một nét.
 pub(super) struct PaintWork {
     steps: u32,
     points: usize,
+    charstring: usize,
 }
 
 impl PaintWork {
@@ -88,19 +109,32 @@ impl PaintWork {
         Self {
             steps: MAX_PAINT_STEPS,
             points: MAX_PAINT_POINTS,
+            charstring: MAX_PAINT_CHARSTRING,
         }
     }
 
     /// Trừ phần công của việc lấy nét glyph `id`; lỗi khi nét đó vượt trần của một nét, hoặc cả emoji hết phần.
     pub(super) fn spend(&mut self, outlines: &Outlines<'_>, id: GlyphId) -> Result<(), Refused> {
-        let mut outline = Work {
-            program: 0,
-            ..Work::new()
+        let left = |reader| {
+            let mut work = Work {
+                program: 0,
+                reader,
+                ..Work::new()
+            };
+            outlines.spend(id, &mut work).map(|()| work)
         };
-        outlines.spend(id, &mut outline)?;
-        let (steps, points) = (MAX_STEPS - outline.steps, MAX_POINTS - outline.points);
+        let mut outline = left(Reader::V37)?;
+        // Nét CFF phải vừa trần theo cả hai bản `read-fonts`, và tính theo bản tốn hơn.
+        if !outlines.cff.is_empty() {
+            let other = left(Reader::V41)?;
+            outline.points = outline.points.min(other.points);
+            outline.charstring = outline.charstring.min(other.charstring);
+        }
+        let take = |left: usize, used: usize| left.checked_sub(used).ok_or(Refused);
+        let steps = MAX_STEPS - outline.steps;
         self.steps = self.steps.checked_sub(steps).ok_or(Refused)?;
-        self.points = self.points.checked_sub(points).ok_or(Refused)?;
+        self.points = take(self.points, MAX_POINTS - outline.points)?;
+        self.charstring = take(self.charstring, MAX_CHARSTRING - outline.charstring)?;
         Ok(())
     }
 
@@ -113,22 +147,33 @@ impl PaintWork {
 
 /// Các bảng nét của một mặt font.
 pub(super) struct Outlines<'a> {
-    /// `None` khi font có VARC mà nét gốc không phải `glyf` (CFF).
+    /// `None` khi nét gốc không phải `glyf`.
     glyf: Option<(Loca<'a>, Glyf<'a>)>,
     gvar: Option<Gvar<'a>>,
     /// Glyph của bảng VARC; `Err` khi bảng không đọc được ở đây.
     varc: Option<Result<CoverageTable<'a>, ReadError>>,
+    /// Bảng CFF2 và CFF nào có trong font; `None` khi bảng không đọc được ở đây. Xét cả hai: `skrifa` dùng bảng sau khi
+    /// bảng trước hỏng. Rỗng khi có `glyf`: cả hai bản `skrifa` chọn `glyf` trước, với cùng điều kiện đọc được
+    /// (`head`, `loca`), và thiếu `hmtx` thì chúng không vẽ được cả CFF.
+    cff: Vec<Option<Cff<'a>>>,
 }
 
 impl<'a> Outlines<'a> {
-    /// `None` khi font không có nét `glyf` lẫn bảng VARC: không có gì để kiểm.
+    /// `None` khi font không có bảng nét nào: không có gì để kiểm.
     pub(super) fn new(font: &FontRef<'a>) -> Option<Self> {
         let varc = (font.data_for_tag(Tag::new(b"VARC"))).map(|_| font.varc()?.coverage());
         let glyf = font.loca(None).ok().zip(font.glyf().ok());
-        (glyf.is_some() || varc.is_some()).then(|| Self {
+        let cff: Vec<_> = [(b"CFF2", true), (b"CFF ", false)]
+            .into_iter()
+            .filter(|_| glyf.is_none())
+            .filter_map(|(tag, two)| Some((font.data_for_tag(Tag::new(tag))?, two)))
+            .map(|(data, two)| Cff::new(data.as_bytes(), two))
+            .collect();
+        (glyf.is_some() || varc.is_some() || !cff.is_empty()).then(|| Self {
             glyf,
             gvar: font.gvar().ok(),
             varc,
+            cff,
         })
     }
 
@@ -142,6 +187,9 @@ impl<'a> Outlines<'a> {
         };
         if variable {
             return Err(Refused);
+        }
+        for cff in &self.cff {
+            cff.as_ref().ok_or(Refused)?.spend(id, work)?;
         }
         self.glyf_glyph(id, 0, work)
     }
@@ -202,7 +250,8 @@ impl<'a> Outlines<'a> {
             Some(Err(_)) => true,
             None => false,
         };
-        if variable {
+        // Font có VARC thì bộ hinting tự động đo cả nét CFF; không đi hết các charstring để xét.
+        if variable || (self.varc.is_some() && !self.cff.is_empty()) {
             return false;
         }
         let Some((loca, _)) = &self.glyf else {
@@ -221,7 +270,7 @@ impl<'a> Outlines<'a> {
     }
 }
 
-/// swash dùng bộ hinting tự động cho font này? Cùng điều kiện với `skrifa`: có VARC, hoặc không có mã hinting nào.
+/// swash dùng bộ hinting tự động cho font `glyf` này? Cùng điều kiện với `skrifa`: có VARC, hoặc không có mã hinting nào.
 fn hinted_automatically(font: &FontRef<'_>) -> bool {
     let has = |tag| font.data_for_tag(tag).is_some_and(|data| !data.is_empty());
     let programs = has(Tag::new(b"fpgm"))
@@ -271,8 +320,9 @@ pub(super) struct Nesting {
 }
 
 impl Nesting {
-    /// Khoá để giao cho swash, hoặc `None` khi glyph vượt giới hạn. Khoá chỉ khác `key` (tắt hinting) khi font dùng
-    /// hinting tự động mà có glyph vượt giới hạn: bộ hinting có thể chọn đúng glyph đó làm mẫu.
+    /// Khoá để giao cho swash, hoặc `None` khi glyph vượt giới hạn. Khoá chỉ khác `key` (tắt hinting) khi dựng
+    /// hinting cho font có thể vượt giới hạn: bộ tự động có thể chọn đúng glyph vượt giới hạn làm mẫu, và font CFF phải
+    /// đọc mọi Font DICT.
     fn admit(&mut self, font: &Font, index: u32, mut key: CacheKey) -> Option<CacheKey> {
         if self.refused.contains(&(key.font_id, key.glyph_id)) {
             return None;
@@ -296,8 +346,11 @@ impl Nesting {
             self.refused.insert((key.font_id, key.glyph_id));
             return None;
         }
-        let hinting = *(self.hinting.entry(key.font_id))
-            .or_insert_with(|| !hinted_automatically(&face) || outlines.all_within_limits());
+        let hinting = *(self.hinting.entry(key.font_id)).or_insert_with(|| {
+            let mut cff = outlines.cff.iter().flatten();
+            (!hinted_automatically(&face) || outlines.all_within_limits())
+                && cff.all(Cff::hinting_within_limits)
+        });
         if !hinting {
             key.flags |= CacheKeyFlags::DISABLE_HINTING;
         }
@@ -317,6 +370,12 @@ impl TextSystem {
     }
 }
 
+#[cfg(test)]
+mod cff_tests;
+#[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
+mod test_cff;
 #[cfg(test)]
 mod test_font;
 #[cfg(test)]
