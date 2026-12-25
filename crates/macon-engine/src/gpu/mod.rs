@@ -134,6 +134,8 @@ mod service_tests;
 mod shadow;
 #[cfg(test)]
 mod srgb_probe_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod submit_index_tests;
 mod surface;
 mod target;
 mod targets;

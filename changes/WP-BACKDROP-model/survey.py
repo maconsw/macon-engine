@@ -2,7 +2,7 @@
 bị khoảng đó bắt, trên sáu cảnh của WP-BACKDROP 6.1.
 
 Chỉ báo số, không ghi tệp, không phải cổng. Cảnh, lọc và hằng lấy từ `model.py`; chuỗi mờ viết lại ở đây để mỗi lần ghi có
-dạng lưu riêng. Hàng "hiện nay" phải bằng cột cổng của `interval_rows` (tự kiểm lúc chạy, sai thì thoát mã 1).
+dạng lưu riêng. Hàng "8 bit mọi target" phải bằng cột 8 bit của `interval_rows` (tự kiểm lúc chạy, sai thì thoát mã 1).
 
 Chạy: PYTHONIOENCODING=utf-8 python survey.py
 """
@@ -22,13 +22,14 @@ CODEC_EPS = 0.03  # sai số `pow` khi shader tự mã hoá sRGB (mã), giả đ
 
 # Dạng lưu của một target. f16: (cận tương đối dưới, trên) của một lần ghi.
 S, V, D = "srgb8", "view8", "dither8"
-# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe đo được là cắt về 0; WARP chưa đo nên
-# dùng ±1 ulp.
-F_ULP, F_NEAR, F_CUT = ((a / 1024, b / 1024) for a, b in ((1.02, 1.02), (0.52, 0.52), (1.02, 0.02)))
-HALF_WIDTHS = {"llvmpipe": (F_CUT, [3, 2, 24, 2, 6, 3]), "WARP": (F_ULP, [4, 1, 24, 3, 5, 3])}  # ghim ở `backdrop_ref`
+# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe đo được là cắt về 0; WARP đo trong CI
+# cũng cắt về 0, nhưng dùng ±1 ulp cho rộng vì mới một bản đo, chưa siết theo số đo.
+F_ULP, F_NEAR, F_CUT = ((a / 1024, b / 1024) for a, b in (m.HALF_WARP, (0.52, 0.52), m.HALF_LLVMPIPE))
+HALF_WIDTHS = {a: (f, [row[col] for row in m.PINNED["interval_half_rows"]])  # ghim ở `backdrop_ref` và `model.py`
+               for a, f, col in (("llvmpipe", F_CUT, 1), ("WARP", F_ULP, 5))}
 F = F_ULP
 VARIANTS = (  # (tên, nền đọc chính xác?, dạng lưu của `Down`, `H`, `V`)
-    ("hiện nay: mọi target `*Srgb` 8 bit", False, (S, S, S)),
+    ("8 bit mọi target `*Srgb` (đã bỏ)", False, (S, S, S)),
     ("f16 chỉ `Down`", False, (F, S, S)),
     ("f16 chỉ `H`", False, (S, F, S)),
     ("f16 chỉ `V`", False, (S, S, F)),
@@ -265,14 +266,14 @@ def survey(job):
 
 
 def target_bytes():
-    """Byte target của ba cảnh ngân sách khi mọi target mờ đổi từ 4 sang 8 B mỗi texel (`B̂` giữ 4)."""
+    """Byte target của ba cảnh ngân sách với target mờ 4 B (cách đã bỏ) và 8 B mỗi texel (`B̂` luôn 4)."""
     cases = [("S-BD4 1080p, σ 24", (1920, 1080), 24), ("S-BD4 1440p, σ 24", (2560, 1440), 24),
              ("S-BD4 1080p, σ 4 (`d` = 1)", (1920, 1080), 4)]
     for name, dst, sigma in cases:
         for k in range(4):
             ps = [m.panel(b, dst, sigma, k) for b in m.quadrants(*dst)]
-            total, bhat = m.sum_key(ps, "total"), m.sum_key(ps, "bhat")
-            yield name, k, bhat, total, 2 * total - bhat
+            lvl, bhat = m.sum_key(ps, "lvl"), m.sum_key(ps, "bhat")
+            yield name, k, bhat, bhat + lvl * 4 // m.BLUR_BPP, bhat + lvl
 
 
 def main():
@@ -290,7 +291,7 @@ def main():
         want = [row[col] for row in m.PINNED["interval_rows"]]
         if [r[0] for r in done[0][1]] != want:
             fails += 1
-            print(f"FAIL: hàng hiện nay khác `interval_rows` {want}")
+            print(f"FAIL: hàng 8 bit khác `interval_rows` {want}")
         half, pinned = HALF_WIDTHS[adapter]
         got = next([r[0] for r in rows] for (_n, exact, kinds), (_d, rows, _c, _o) in zip(VARIANTS, done)
                    if not exact and kinds == (half,) * 3)
@@ -308,8 +309,8 @@ def main():
             print(f"| {name} | {len(MUTANTS) - len(alive)}/{len(MUTANTS)} | {in_c} | pixel-kênh bắt được {total} | "
                   f"{', '.join(alive) or '—'} |")
     print("\nByte target của khung")
-    for name, k, bhat, now, f16 in target_bytes():
-        print(f"| {name} | k = {k} | `B̂` {bhat} | 8 bit {now} | f16 {f16} | +{100 * (f16 - now) / now:.1f} % |")
+    for name, k, bhat, narrow, f16 in target_bytes():
+        print(f"| {name} | k = {k} | `B̂` {bhat} | 8 bit {narrow} | f16 {f16} | +{100 * (f16 - narrow) / narrow:.1f} % |")
     print("SURVEY FAIL" if fails else "SURVEY OK")
     return fails
 
