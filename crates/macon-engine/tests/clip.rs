@@ -196,10 +196,9 @@ struct Bench {
 impl Bench {
     /// Vẽ `list` ở mức đang xét.
     fn shot(&mut self, list: &DisplayList, scale: f32) -> Shot {
-        let mut draw =
-            |(r, text): &mut (MsaaRenderer, TextSystem)| render(r, list, scale, Some(text));
+        let draw = |(r, text): &mut (MsaaRenderer, TextSystem)| render(r, list, scale, Some(text));
         let off = draw(&mut self.off);
-        let x4 = self.x4.as_mut().map(&mut draw);
+        let x4 = self.x4.as_mut().map(draw);
         let case = self.x4.as_ref().unwrap_or(&self.off).0.case(scale);
         if let Some(x4) = &x4 {
             assert_eq!((off.width, off.height), (x4.width, x4.height), "{case}");
