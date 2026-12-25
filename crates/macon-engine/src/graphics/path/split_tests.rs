@@ -775,6 +775,37 @@ fn only_touching_convex_shapes_are_welded() {
     assert!(welded(&merged(&[at(8.0, 8.0), notched])).is_none());
 }
 
+/// Hình có toạ độ tính bằng nút 1/256 px, gốc ở (8, 8) px.
+fn in_nodes<const N: usize>(ring: [[f32; 2]; N]) -> [[f32; 2]; N] {
+    ring.map(|p| p.map(|v| 8.0 + v / 256.0))
+}
+
+/// Hình mảnh dưới một nút có ba đỉnh chạm cùng một cạnh: chèn cả ba thì cạnh đi theo đỉnh ở phía xa và lấn vào hình.
+#[test]
+fn slivers_with_three_corners_on_one_edge_are_not_welded() {
+    let floor = |y: f32| in_nodes([[0.0, y], [4000.0, y], [4000.0, -2000.0], [0.0, -2000.0]]);
+    // Đỉnh giữa ở phía xa cạnh (snap lên nút 1), hai đỉnh kia ở nút 0; rồi như vậy với hai đỉnh trùng hai đầu cạnh.
+    let inside = in_nodes([[1000.0, 0.4], [2000.0, 0.6], [3000.0, 0.4]]);
+    let corner_to_corner = in_nodes([[0.0, 0.4], [2000.0, 0.6], [4000.0, 0.4]]);
+    for (y, sliver) in [(0.3, inside), (0.4, corner_to_corner)] {
+        let mut reversed = sliver;
+        reversed.reverse();
+        for sliver in [sliver, reversed] {
+            let alone = merged(&[
+                sliver,
+                in_nodes([[0.0, 900.0], [900.0, 900.0], [0.0, 1800.0]]),
+            ]);
+            assert!(welded(&alone).is_some(), "hình mảnh vẫn là đa giác lồi");
+            let rings: [&[[f32; 2]]; 2] = [&floor(y), &sliver];
+            assert!(welded(&merged(&rings)).is_none(), "{y}");
+        }
+    }
+    // Hai đỉnh chạm thì vẫn hàn được.
+    let block = in_nodes([[1000.0, 0.4], [3000.0, 0.4], [2000.0, 900.0]]);
+    let rings: [&[[f32; 2]]; 2] = [&floor(0.3), &block];
+    assert!(welded(&merged(&rings)).is_some());
+}
+
 #[test]
 fn only_a_corner_inside_an_edge_is_a_tee() {
     let tee = |a: &[Node], b: &[Node]| {

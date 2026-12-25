@@ -4,11 +4,13 @@
 //!
 //! Vì sao đúng: xét hai đa giác lồi không lẹm nhau quá [`MAX_WELD`]. Mỗi đỉnh của bên này so với mỗi cạnh của bên kia thì hoặc
 //! là một đỉnh của cạnh đó (sau khi chèn), hoặc cách cạnh hơn [`CLEARANCE`]; khoảng ở giữa thì bỏ cuộc. Chèn và snap dời mỗi
-//! điểm chưa tới 1,3 nút, nên không đỉnh nào vượt qua cạnh nào: hai đa giác vẫn rời nhau sau snap.
+//! điểm chưa tới 1,3 nút, nên không đỉnh nào vượt qua cạnh nào: hai đa giác vẫn rời nhau sau snap. Ngoại lệ là hình mảnh hay
+//! nhọn cỡ một nút có hơn hai đỉnh chạm cùng một cạnh: cạnh đó đi theo cả những đỉnh ở phía xa của hình, nên lấn vào hình.
+//! Gặp hình như vậy cũng bỏ cuộc.
 
 use lyon_tessellation::math::{Point, point};
 
-use super::{MAX_WELD, Mesh, Piece, SNAP_NODES, cross, snap_node};
+use super::{MAX_SEPARATION_EDGES, MAX_WELD, Mesh, Piece, SNAP_NODES, cross, snap_node};
 
 /// Khoảng cách (pixel vật lý) mà một đỉnh không phải chỗ chạm phải cách mọi cạnh của đa giác kia: 4 nút snap.
 const CLEARANCE: f64 = 4.0 / SNAP_NODES;
@@ -76,7 +78,8 @@ fn line_between(own: Convex, other: Convex, tests: &mut u64) -> Option<Line> {
 }
 
 /// Hai đa giác lồi có tô riêng được không, sau khi chèn các đỉnh chữ T ghi thêm vào `tees`. `false` khi chúng chồng nhau, hay
-/// khi một đỉnh ở gần cạnh hay gần đỉnh của bên kia mà không phải chỗ chạm. Cộng số phép so vào `tests`.
+/// khi một đỉnh ở gần cạnh hay gần đỉnh của bên kia mà không phải chỗ chạm, hay khi hơn hai đỉnh của một hình chạm cùng một cạnh
+/// (kể cả ở đầu cạnh). Cộng số phép so vào `tests`.
 pub(super) fn join(a: Convex, b: Convex, tees: &mut Vec<Tee>, tests: &mut u64) -> bool {
     let (line, far) = if let Some(line) = line_between(a, b, tests) {
         (line, b)
@@ -90,9 +93,14 @@ pub(super) fn join(a: Convex, b: Convex, tees: &mut Vec<Tee>, tests: &mut u64) -
         return true;
     }
     for (own, other) in [(a, b), (b, a)] {
+        // Số đỉnh của `other` chạm mỗi cạnh của `own`.
+        let mut touching = [0_u8; MAX_SEPARATION_EDGES];
         for v in other.edges.iter().map(|e| e.start).filter(|&v| near(v)) {
             *tests += own.edges.len() as u64;
-            if own.edges.iter().any(|e| e.start == v) {
+            if let Some(k) = own.edges.iter().position(|e| e.start == v) {
+                let before = k.checked_sub(1).unwrap_or(own.edges.len() - 1);
+                touching[k] += 1;
+                touching[before] += 1;
                 continue;
             }
             for (k, edge) in own.edges.iter().enumerate() {
@@ -116,7 +124,11 @@ pub(super) fn join(a: Convex, b: Convex, tees: &mut Vec<Tee>, tests: &mut u64) -
                     along,
                     at: v,
                 });
+                touching[k] += 1;
             }
+        }
+        if touching.iter().any(|&count| count > 2) {
+            return false;
         }
     }
     true
