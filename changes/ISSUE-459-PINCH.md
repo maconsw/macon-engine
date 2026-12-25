@@ -40,6 +40,7 @@ Biến thể `Pinch` là `#[non_exhaustive]`, dựng bằng `PlatformEvent::pinc
 | Ngón còn lại sau đó | Không gì cả, tới khi có ngón khác chạm (lại thành cặp) hoặc nó nhấc lên |
 | Ngón thứ ba trở đi | Không gì cả. Một ngón của cặp nhấc thì hai ngón chạm sớm nhất còn lại thành cặp mới: `Ended`, `Started` |
 | Mất focus, Alt+Space, mở menu hệ thống (Windows); ứng dụng bị treo (di động) | `Pinch Ended` trước, quên mọi ngón |
+| Trang web dừng ứng dụng giữa lúc chụm (`stop_on_canvas`) | `CloseRequested` là sự kiện cuối, không có `Pinch Ended` |
 | Tỷ lệ màn hình đổi giữa chừng | Lần di chuyển kế tiếp là `Ended`, `Started` theo tỷ lệ mới |
 | Hai ngón báo trùng một chỗ | Khoảng cách được coi là ít nhất 1 pixel, `scale` luôn hữu hạn |
 | Trình duyệt: chụm touchpad, hoặc `Ctrl` + con lăn | `Started`, `Moved`, `Ended` liền nhau ở chỗ con trỏ, thay cho `Scroll`. Trong lúc hai ngón đang chụm thì lần cuộn đó bị bỏ, để hai cú chụm không lồng nhau |

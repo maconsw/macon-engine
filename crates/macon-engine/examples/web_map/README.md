@@ -146,6 +146,7 @@ Làm trên cả hai trình duyệt, cửa sổ thường (không ẩn), mở F12
 | C6 | Sau khi nhấc một ngón, đặt lại ngón đó ở chỗ khác rồi chụm tiếp | Tiếp tục từ chỗ đang đứng, không nhảy |
 | C7 | Đang chụm, đặt thêm ngón thứ ba, kéo nó, rồi nhấc một trong hai ngón đầu | Ngón thứ ba không làm gì; sau đó chụm tiếp bằng hai ngón còn lại, không nhảy |
 | C8 | Đang chụm thì kéo thanh thông báo xuống hoặc chuyển ứng dụng, rồi quay lại và kéo một ngón | Bản đồ không kẹt, kéo như C1 |
+| C9 | Hai ngón đang đè trên bản đồ, nhờ người khác bấm nút gỡ bản đồ; nhấc tay, bấm mở lại rồi chụm | Bản đồ mở lại và phóng theo hai ngón như C2 |
 
 ### Gỡ, mở lại và bộ nhớ GPU
 
