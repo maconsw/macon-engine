@@ -1043,7 +1043,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
-| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi. **Chặn công khai:** hình có cạnh dưới 1 px (#263) phải được xử lý ở `shape_mask` và mô hình CPU trước (nhật ký eng-layer-b5b) | M |
 | **b9** | **Lịch thuần xong** (mục 10); phần nối chờ b8. **Chặn trước khi nối trên web:** vé trễ (ghi chú b9, mục 10). QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | **Phần thuần xong** (mục 10); phần nối chờ b9. `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
@@ -1114,6 +1114,8 @@ Cổng:
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
     **trước** khi chạy test GPU có hình. **Đã chốt (2026-12-25, trước mọi mã và test GPU của b5):**
     `ε_M = 7·10⁻⁵` cho cảnh nằm trong 256 px mỗi trục (mọi test b5; `layer_ref::EPS_M`), `2·10⁻³` cho cảnh tới 8.192 px.
+    **Giới hạn áp dụng (b5b):** bán kính góc dưới 64 px cho số đầu, dưới 2.048 px cho số sau. Vượt giới hạn thì phải chốt
+    và ghi số mới **trước** khi chạy GPU cho cảnh đó (nhật ký eng-layer-b5b).
     Căn cứ và luật chọn: mục "Nhật ký eng-layer-b5". Không nới sau khi có số GPU.
   Cách lấy khoảng đầu ra tuỳ **dạng** tập (b1 sửa; bản trước cho rằng đầu mút của mọi tập là đủ, kể cả `M`: sai):
   - Tập là **tích theo kênh** (hộp mã gradient `sample ± 3`, hộp trạng thái `T_d ± 1`, giá trị đơn): mỗi bước (ghép
@@ -1383,7 +1385,7 @@ của tệp oracle đã khai; lỗi validation của wgpu là `INFRA_ERROR`.
 | PL-21 | `B_eff` hạ theo `B_eff` thay `min(B_eff, U_k)` | X18 (2) |
 | PL-22 | `B_eff` bỏ sàn `P_sạch` | X18 (2) |
 | PL-23 | Lớp `acquire` ở lần kiểm trước (3.6 (i)), như viewport | `layer_rebuild_budget_fits_one_target` |
-| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi). **Sửa ở b5:** ở đường vẽ không thấy được; `layer_decision_table_exhaustive` bắt (nhật ký eng-layer-b5) |
+| PL-24 | Mực có hiệu lực bỏ `∩ S` chỉ trong `I` (3.6; `V'` vẫn giao `S`) | `layer_content_larger_than_shape` (`layer_rebuilds == 1`, `layer_overflow_after_rebuild == 1`; cỡ target không đổi). **Sửa ở b5:** ở đường vẽ không thấy được; `layer_decision_table_exhaustive` bắt (nhật ký eng-layer-b5). Ghép với M73 thì test ảnh bắt được (M80, b5b) |
 | PL-25 | Lần dựng lại đếm lại lá riêng (`primitives`) | `layer_rebuild_keeps_child_target` |
 | PL-26 | Target con kế thừa `alpha_scale` của cha (áp hai lần) | `fallback_parent_half_child_target_half` |
 | PL-27 | Lá damage của lớp có target ghi `None` | `damage_layer_opacity_half_to_0` |
@@ -4532,7 +4534,7 @@ N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng 
 
 | Miền (px) | Sai số `f32` lớn nhất | × 2 (luật 6.1) | Cộng sai số xấu nhất của `length` theo WGSL | `ε_M` chốt |
 |---|---|---|---|---|
-| 256 | 2,272·10⁻⁵ | 4,544·10⁻⁵ | 6,468·10⁻⁵ | **7·10⁻⁵** |
+| 256 | 2,272·10⁻⁵ | 4,544·10⁻⁵ | 6,468·10⁻⁵ (sai: thiếu, xem b5b) | **7·10⁻⁵** |
 | 1.024 | 9,054·10⁻⁵ | 1,811·10⁻⁴ | 2,440·10⁻⁴ | (không dùng) |
 | 8.192 | 6,937·10⁻⁴ | 1,387·10⁻³ | 1,933·10⁻³ | **2·10⁻³** |
 
@@ -4594,3 +4596,75 @@ Ngưỡng G-L1 là 3 mã. `ε_M` chốt trước khi có các số này và khô
 - Hình có cạnh dưới 1 px: `shape_mask` không có nhánh riêng cho hình mảnh như `rect.wgsl` (#263), nên độ phủ sai ở đó.
 - Gốc đích khác 0 chỉ có test đơn vị (`shape_mask_of_a_layer_shape`); test pixel cần lớp lồng của b6.
 - Mọi pixel đo trên adapter phần mềm của laptop; chưa chạy trên GPU thật.
+
+## Nhật ký eng-layer-b5b (2026-12-25, sửa theo review của b5)
+
+### `ε_M`: cột "xấu nhất theo WGSL" của b5 không phải cận
+
+Review đúng. b5 lấy sai số của `length` là 5,5 ULP, tức cộng thẳng số ULP của từng phép. Phải đổi về ULP của **kết quả**: khi phần
+định trị của `length` gần 2, sai số tương đối `2⁻²³` là 2 ULP. `inverseSqrt` 2 ULP thành 4, phép chia 2,5, `dot` 2: tổng **8,5 ULP**.
+`eps_mask.py` đã sửa; bảng dưới là giá trị lớn nhất trong khoảng 2,2 triệu điểm ở dải mép mỗi miền (quét, không phải chứng minh).
+
+| Miền (px) | `length` dưới (px) | `f32` × 2 | Với `length` 8,5 ULP | Thêm 1 ULP mỗi phép cộng trừ | So với `ε_M` chốt |
+|---|---|---|---|---|---|
+| 256 | 32 | 4,541·10⁻⁵ | 3,803·10⁻⁵ | 5,854·10⁻⁵ | trong 7·10⁻⁵ |
+| 256 | 64 | 4,541·10⁻⁵ | 5,157·10⁻⁵ | 7,233·10⁻⁵ | trong 7·10⁻⁵, trừ cột cuối |
+| 256 | 128 | 4,544·10⁻⁵ | 8,377·10⁻⁵ | 1,051·10⁻⁴ | **vượt** |
+| 8.192 | 2.048 | 1,387·10⁻³ | 1,648·10⁻³ | 2,272·10⁻³ | trong 2·10⁻³, trừ cột cuối |
+| 8.192 | 4.096 | 1,387·10⁻³ | 2,595·10⁻³ | 3,275·10⁻³ | **vượt** |
+
+- **`ε_M` không đổi**: đã có số GPU, nên không được nới. Thay vào đó ghi giới hạn áp dụng: `7·10⁻⁵` chỉ dùng khi **bán kính góc
+  dưới 64 px** (ở dải mép, `length` cách bán kính dưới 0,51 px). Số `2·10⁻³` chưa test nào dùng; giới hạn của nó là 2.048 px.
+- Cột cuối là trường hợp chặt nhất: WGSL cho phép cộng, trừ trả một trong hai số kề, không đòi làm tròn gần nhất. Trong cả miền
+  256 px nó vượt `7·10⁻⁵` một chút. Với hình có tâm dưới 128 px mỗi trục nó là 5,74·10⁻⁵, và mọi hình của test b5 đều như vậy (bán
+  kính lớn nhất 51,6 px, "viên thuốc" ở tỉ lệ 2). Vì vậy kết luận của các test b5 không đổi.
+- **Trước khi có cảnh vượt giới hạn** (bán kính từ 64 px, hay miền lớn hơn 256 px): thêm miền đó vào `CHOSEN` và `LIMITS` của
+  `eps_mask.py`, ghi số vào mục 6.1, commit, rồi mới chạy GPU cho cảnh đó. Không dùng lại `EPS_M`.
+- `python changes/WP-LAYER-b5/eps_mask.py --check` đỏ khi số chốt không đúng trong giới hạn, hoặc khi giới hạn không còn là mức
+  lớn nhất đạt được trong các mức của bảng.
+
+### `BatchPlan::push`
+
+Review: `push` chạy cho mỗi hình và b5 thêm một nhánh vào nó. Đếm số lệnh của `encode` trong một khung (kit `layer-n1s0`, chạy từng
+lệnh bằng `ptrace`, lượt `b5b-count2` trên laptop; **không đo thời gian**):
+
+| Bản dựng, cảnh | `79c0a75a` | b5 (`d7bc289e`) | Tách lượt ghép ra hàm riêng (`0e49db67`) |
+|---|---|---|---|
+| test, s0 | 553.977 | 554.392 (+0,07 %) | 568.388 (+2,60 %) |
+| test, direct | 785.275 | 785.567 (+0,04 %) | 806.581 (+2,71 %) |
+| exe, s0 | 530.208 | 529.743 (−0,09 %) | 544.551 (+2,71 %) |
+| exe, direct | 728.417 | 727.817 (−0,08 %) | 750.842 (+3,08 %) |
+
+- **Nhánh của b5 không có trong đường hình thường.** `push` được inline và đường của hình truyền `kind` là hằng, nên trình biên dịch bỏ phép
+  hỏi. Ở bản exe, số lệnh của `add_rect_leaf` không đổi ở cả hai cảnh.
+- **Đã thử bỏ nhánh khỏi mã nguồn và hoàn lại.** Khi lượt ghép ở hàm riêng, `push` không còn được inline và thành một lời gọi cho mỗi
+  hình (`BatchPlan::push`: 21.592 lệnh ở s0, 33.376 ở direct).
+- Kết luận dựa vào inline của trình biên dịch hiện tại; đổi `push` hay bản rustc thì đếm lại.
+
+### Đột biến của `layer_content_larger_than_shape`
+
+- **M79** (PL-40): `LayerFacts::geometry` bỏ `∩ S`.
+- **M80**: M73 và M74 áp cùng lúc. M74 riêng không thấy được ở ảnh vì scissor của nội dung đã giao `S`; M73 bỏ scissor đó.
+- Kit nhận đột biến nhiều chỗ và kỳ vọng `test:<tên>`: hai mã này chỉ tính là bị bắt khi chính test đó đỏ.
+
+Lượt `b5b-test2` trên laptop, mã M72, M73, M74, M79, M80: 5/5 bị bắt. M79 và M80 đều làm đỏ `layer_content_larger_than_shape`; M74
+riêng vẫn chỉ do `layer_decision_table_exhaustive` bắt.
+
+### Hình có cạnh dưới 1 px (#263): chặn công khai ở b8
+
+- `shape_mask` không có nhánh `thin_cover` của `rect.wgsl`: hình rộng 0,01 px có độ phủ khoảng 0,5 thay vì khoảng 0,01.
+- `layer_ref::RoundedBox::mask` dùng cùng công thức, nên test so GPU với mô hình **không thấy** lỗi này.
+- **Chưa sửa.** Cách sửa của #263 đang bị nghi làm chậm `render` (#241), nên chờ kết luận đó trước khi đưa vào `shape_mask`.
+- Trước khi công khai lớp có hình (b8) phải làm cả ba: sửa `shape_mask` (dùng chung với `compose.wgsl` và `effect.wgsl`), sửa mô
+  hình CPU, và thêm test có hình cạnh dưới 1 px với kỳ vọng tính độc lập với công thức SDF.
+
+### Ghi cho `bl6`
+
+`ShapeMask::of` trả `None` khi hình ngoài miền số. Khi đó pass hiệu ứng phải tự cắt theo hộp bao (ghi ở WP-BLUR 11.5).
+
+### Cổng (laptop, cổng đầy đủ vì diff có `.rs`)
+
+- `b5b-test2`: `cargo test --workspace --locked`, `MACON_REQUIRE_GPU=1`: 2.537 qua, 0 đỏ, 46 bỏ qua (`ignored`). Loại bằng `--skip`:
+  `offscreen_`, `gpu_out_of_memory_is_an_error_not_a_panic`, `texture_out_of_memory_fails_the_texture`.
+- `b5b-lint2`: fmt, clippy, rustdoc, `check_boundaries.py`, CODEMAP, self-test của kit đột biến: xanh.
+- Test Python của `tools` (348) và `check_user_docs.py`: xanh, chạy trên máy dev.
