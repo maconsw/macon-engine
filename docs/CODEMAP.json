@@ -5123,67 +5123,67 @@
             },
             {
               "class": "production",
-              "line": 133,
+              "line": 143,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 167,
+              "line": 179,
               "name": "poll_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 188,
               "name": "helped_by_gpu_room",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 230,
+              "line": 241,
               "name": "status",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 239,
+              "line": 250,
               "name": "drawable",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 252,
+              "line": 263,
               "name": "destroy",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 267,
+              "line": 279,
               "name": "note_submit",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 291,
               "name": "pending_release",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 285,
+              "line": 297,
               "name": "submit_release",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 295,
+              "line": 307,
               "name": "drain_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 304,
+              "line": 320,
               "name": "gpu_idle",
               "vis": "pub(super)"
             }
@@ -5195,47 +5195,47 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 328,
+          "line": 346,
           "methods": [
             {
               "class": "production",
-              "line": 331,
+              "line": 349,
               "name": "create_mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 356,
+              "line": 374,
               "name": "reclaim_from",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 383,
+              "line": 401,
               "name": "destroy_mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 397,
+              "line": 415,
               "name": "set_mesh_status",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 403,
+              "line": 421,
               "name": "drain_meshes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 409,
+              "line": 427,
               "name": "mesh_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 414,
+              "line": 432,
               "name": "mesh_status",
               "vis": "pub(crate)"
             }

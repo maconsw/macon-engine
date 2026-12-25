@@ -466,8 +466,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `LayerShapeBox` (`src/gpu/layer_decide.rs:100`): `class` L102, `pixel_box` L111
   - `LayerFacts` (`src/gpu/layer_decide.rs:152`): `geometry` L154, `effective_ink` L176
   - `GpuMesh` (`src/gpu/meshes.rs:44`): `vertices` L72, `indices` L77, `index_count` L81
-  - `MeshStore` (`src/gpu/meshes.rs:106`): `new` L108, `bytes` L124, `create` L133, `poll_progress` L167, `helped_by_gpu_room` L176, `status` L230, `drawable` L239, `destroy` L252, `note_submit` L267, `pending_release` L279, `submit_release` L285, `drain_progress` L295, `gpu_idle` L304
-  - `Gpu` (`src/gpu/meshes.rs:328`): `create_mesh` L331, `reclaim_from` L356, `destroy_mesh` L383, `set_mesh_status` L397 (test-only), `drain_meshes` L403, `mesh_bytes` L409, `mesh_status` L414
+  - `MeshStore` (`src/gpu/meshes.rs:106`): `new` L108, `bytes` L124, `create` L143, `poll_progress` L179, `helped_by_gpu_room` L188, `status` L241, `drawable` L250, `destroy` L263, `note_submit` L279, `pending_release` L291, `submit_release` L297, `drain_progress` L307, `gpu_idle` L320
+  - `Gpu` (`src/gpu/meshes.rs:346`): `create_mesh` L349, `reclaim_from` L374, `destroy_mesh` L401, `set_mesh_status` L415 (test-only), `drain_meshes` L421, `mesh_bytes` L427, `mesh_status` L432
   - `PaintFallback` (`src/gpu/paint.rs:81`): `index` L83
   - `EncodedPaint` (`src/gpu/paint.rs:110`): `stop_count` L112, `bytes` L117, `flags` L122
   - `PaintLayer` (`src/gpu/paint.rs:281`): `find` L283, `push` L291, `len` L309, `push_record` L315

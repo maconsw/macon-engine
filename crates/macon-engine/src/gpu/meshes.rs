@@ -99,8 +99,8 @@ pub(super) struct MeshStore {
     marks: SubmitMarks,
     /// `max_buffer_size` của device.
     max_buffer: u64,
-    /// Đã có lần tạo lưới tới sổ. Chưa thì sổ chắc chắn rỗng, và [`bytes`](Self::bytes) không khoá nó.
-    used: bool,
+    /// Bản chép của `ledger.used()`. Mọi hàm đổi sổ kết thúc bằng [`settle`](Self::settle).
+    held: u64,
 }
 
 impl MeshStore {
@@ -113,16 +113,26 @@ impl MeshStore {
             lost_noted: false,
             marks: SubmitMarks::default(),
             max_buffer: device.limits().max_buffer_size,
-            used: false,
+            held: 0,
         }
     }
 
     /// Byte GPU: lưới còn sống và lưới đã huỷ mà GPU có thể chưa xong.
     ///
-    /// Mỗi hình của khung 2D xin chỗ một lần và đọc số này, nên ứng dụng không dùng 3D chỉ được tốn một phép so ở đây.
+    /// Mỗi hình của khung 2D xin chỗ một lần và đọc số này, nên ở đây chỉ đọc một trường, không khoá sổ.
     #[inline]
     pub(super) fn bytes(&self) -> u64 {
-        if self.used { self.ledger.used() } else { 0 }
+        debug_assert_eq!(
+            self.held,
+            self.ledger.used(),
+            "quên `settle` sau khi đổi sổ"
+        );
+        self.held
+    }
+
+    /// Sổ vừa đổi: chép lại tổng byte cho [`bytes`](Self::bytes).
+    fn settle(&mut self) {
+        self.held = self.ledger.used();
     }
 
     /// Tạo lưới. `budget`: phần ngân sách của bộ vẽ chưa dùng bởi tài nguyên khác. Lỗi CPU (ngân sách, giới hạn buffer,
@@ -160,7 +170,9 @@ impl MeshStore {
             wait_idle(device, queue, &self.health)?;
             self.gpu_idle();
         }
-        self.try_create(device, queue, mesh)
+        let made = self.try_create(device, queue, mesh);
+        self.settle();
+        made
     }
 
     /// Hỏi GPU mà không chờ, rồi [`drain_progress`](Self::drain_progress). Không còn byte chờ thì không `poll`.
@@ -189,7 +201,6 @@ impl MeshStore {
         queue: &wgpu::Queue,
         mesh: &MeshData,
     ) -> Result<MeshHandle, Error> {
-        self.used = true;
         let bytes = mesh.gpu_bytes();
         // Mọi bước có thể lỗi đứng trước khi có buffer: ô trong bảng, byte trong sổ, chỗ cho upload.
         let slot = self
@@ -260,6 +271,7 @@ impl MeshStore {
             self.note_lost();
             self.ledger.maintain();
         }
+        self.settle();
         Ok(())
     }
 
@@ -297,6 +309,10 @@ impl MeshStore {
             self.note_lost();
         } else {
             self.marks.drain(&mut self.ledger);
+            // Rút tiến độ chỉ trả byte: sổ rỗng thì vẫn rỗng, và khung không có lưới khỏi khoá sổ thêm lần nữa.
+            if self.held > 0 {
+                self.settle();
+            }
         }
     }
 
@@ -304,6 +320,7 @@ impl MeshStore {
     pub(super) fn gpu_idle(&mut self) {
         let mark = self.marks.issue();
         self.marks.finish(mark, &mut self.ledger);
+        self.settle();
     }
 
     fn check_health(&mut self) -> Result<(), Error> {
@@ -321,6 +338,7 @@ impl MeshStore {
             self.lost_noted = true;
             self.marks.device_lost();
             self.ledger.device_lost();
+            self.settle();
         }
     }
 }
