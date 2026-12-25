@@ -338,10 +338,6 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
                 let a = used.draw(&scene, SIZE);
                 let log = admit_log::take();
                 let b = plain.draw(&scene, SIZE);
-                if frame == 1 {
-                    let yielded = log.first(|step| step == Step::ReleaseIdle);
-                    assert!(yielded.is_some(), "{what}: hình không thiếu chỗ, ca rỗng");
-                }
                 assert!(b.image.is_ok(), "{what}: {:?}", b.image.err());
                 assert_same(&a, &b, &what);
                 assert_eq!(a.dropped, [0; 10], "{what}: bỏ nội dung");
@@ -358,6 +354,10 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
                         (drawn, 0),
                         "{what}"
                     );
+                }
+                if frame == 1 {
+                    let yielded = log.first(|step| step == Step::ReleaseIdle);
+                    assert!(yielded.is_some(), "{what}: hình không thiếu chỗ, ca rỗng");
                 }
             }
         }
