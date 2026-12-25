@@ -660,7 +660,7 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 ```
 
 - Lời gọi có trên cả `Context` (cửa sổ, headless) và `OffscreenRenderer`: `create_quads(&[Quad])`, `update_quads(group, first, &[Quad])`, `set_quad_colors(group, first, &[Color])`, `destroy_quads(group)`. Có hiệu lực ngay; ứng dụng tự xin khung.
-- `Quad`: tâm (`f64`), cỡ, góc xoay quanh tâm, màu. Toạ độ cỡ hàng triệu không bị rung: engine giữ gốc riêng cho mỗi nhóm.
+- `Quad`: tâm (`f64`), cỡ, góc xoay quanh tâm, màu. Toạ độ cỡ hàng triệu vẫn chính xác: engine giữ gốc riêng cho mỗi nhóm, ở giữa nhóm. Sai số tăng theo khoảng cách tới gốc: dưới 1 mm trong bán kính 8 km (đơn vị là mét), khoảng 1 cm ở 100 km. Bản đồ rộng hơn thì chia thành nhiều nhóm.
 - `Camera2d::new(center, zoom)`: `center` nằm ở giữa `rect` của lệnh vẽ; `zoom` là dp cho mỗi đơn vị bản đồ; `.with_rotation(radians)`. Trục y hướng xuống, góc dương quay theo chiều kim đồng hồ. Bản đồ có y hướng lên thì đổi dấu y và góc.
 - `to_screen(rect, point)` và `to_map(rect, point)` đổi qua lại giữa bản đồ và màn hình: đặt chữ, dò lô dưới con trỏ, phóng quanh con trỏ.
 - Nhóm nằm trong thứ tự vẽ như mọi primitive: thêm trước thì ở dưới, thêm sau thì ở trên. Trong nhóm, hình sau đè hình trước. Bị cắt theo `rect` và mọi clip cha.
@@ -668,7 +668,7 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 - Tốn 28 byte GPU mỗi hình (2,8 MB cho 100.000), tính vào `ResourceBudget` và `gpu_bytes_held`. `update_quads` tải 28 byte mỗi hình, `set_quad_colors` tải 4 byte.
 - Nhóm rỗng, số không hữu hạn, cỡ âm, đoạn vượt nhóm ⇒ `Error::InvalidSize`; thiếu ngân sách ⇒ `Error::Budget`; tay cầm đã huỷ hay của bộ vẽ khác ⇒ `Error::InvalidHandle`; mất device ⇒ `Error::DeviceLost`. Lệnh vẽ nhóm không vẽ được thì bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`.
 - Mất GPU: tạo lại nhóm khi nhận `PlatformEvent::GpuRestored`, như texture.
-- Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh có thể lộ nền rất mờ ở mép. Chưa đo tốc độ trên card thật, chưa chạy trên trình duyệt.
+- Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì cho hai hình chồng lên nhau khoảng 1 px. Chưa đo tốc độ trên card thật, chưa chạy trên trình duyệt.
 
 Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn).
 

@@ -24,6 +24,8 @@ cargo run -p macon-engine --release --locked --example quad_bench -- --software 
 - CPU mỗi khung = dựng danh sách + encode + upload. Với nhóm, số này không tăng theo số hình.
 - 40 byte màu ghi qua `set_quad_colors`, không nằm trong cột `frame_bytes` mà ví dụ in ra; test
   `camera_moves_upload_the_same_bytes_for_any_group_size` kiểm phần này.
+- Cột "Pass vẽ" đo trên `df574ab2`, trước khi `quads.wgsl` đổi sang tính diện tích chính xác (ADR 0023 QĐ-4) và nới hình rộng hơn.
+  Hai cột còn lại không phụ thuộc shader.
 - Thời gian pass vẽ là do CPU giả làm card, hai cách vẽ ngang nhau trong nhiễu của máy. Nó **không** cho biết tốc độ trên card thật.
 
 ## 2. Đo trên RTX (chưa chạy)

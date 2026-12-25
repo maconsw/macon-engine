@@ -35,7 +35,8 @@ chỉ chịu trần cứng).
 - Tách màu ra buffer riêng vì đổi màu là thao tác thường gặp: đổi `n` màu liền nhau tải đúng `4n` byte.
 - Màu còn 8 bit mỗi kênh. Đích vẽ cũng 8 bit nên không thấy khác.
 - Toạ độ ứng dụng là `f64`. Nhóm lấy gốc là tâm hộp bao lúc tạo và lưu `f32` so với gốc đó, nên toạ độ bản đồ cỡ hàng triệu mét
-  không bị rung: trong bán kính 8 km sai số dưới 1 mm. Gốc không đổi khi cập nhật.
+  không bị rung khi nhóm không trải quá rộng: trong bán kính 8 km sai số dưới 1 mm, ở 100 km khoảng 1 cm. Rộng hơn thì chia nhiều nhóm.
+  Gốc không đổi khi cập nhật.
 
 ### QĐ-3 — Camera là tham số của lệnh vẽ
 
@@ -52,8 +53,11 @@ chỉ chịu trần cứng).
 - `Primitive::Quads` nằm trong thứ tự vẽ như mọi primitive: chữ và hình đặt trước ở dưới, đặt sau ở trên. Bị cắt theo `rect` và mọi
   clip cha, kể cả clip bo góc.
 - Trong nhóm, tứ giác sau đè tứ giác trước. Màu có alpha được trộn.
-- Mép khử răng cưa bằng độ phủ giải tích theo hai trục của tứ giác, tính từ `position.xy` (không nội suy varying). Hình nhỏ hơn 1 px
-  nhạt dần theo diện tích, không nhấp nháy khi thu nhỏ. Hai tứ giác chung cạnh có thể lộ nền rất mờ ở mép, như hình chữ nhật hiện nay.
+- Mép khử răng cưa bằng độ phủ giải tích: đúng diện tích tứ giác trong ô pixel, tính từ `position.xy` (không nội suy varying). Tổng độ
+  phủ luôn bằng diện tích hình, nên hình nhỏ hay mảnh hơn 1 px nhạt dần và không nhấp nháy khi dịch, thu nhỏ hay xoay. Hình được nới
+  để phủ trọn mọi pixel nó chạm, nên ảnh ở 4 mẫu giống ở 1 mẫu.
+- Hai tứ giác chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel, tới 25 % (hai hình cùng phủ nửa pixel), như hình chữ nhật hiện
+  nay. Ứng dụng cho hai hình chồng nhau khoảng 1 px nếu cần kín.
 - Một lệnh vẽ là một draw instanced, không bỏ phần ngoài khung nhìn trên CPU.
 - Pipeline tạo lười ở lệnh vẽ đầu tiên. Khung không có nhóm không tạo pipeline, buffer hay bind group nào thêm, ảnh golden cũ giữ
   nguyên từng byte.
@@ -134,3 +138,5 @@ pub quad_groups_skipped: u64
 ## Lịch sử
 
 - 2026-12-25: Chấp nhận cùng bản cài đặt đầu.
+- 2026-12-25: Độ phủ theo hai trục của tứ giác đổi thành diện tích chính xác (review: hình nhỏ xoay nhấp nháy khi dịch, mép sai ở 4 mẫu);
+  ghi đúng mức lộ nền ở cạnh chung và giới hạn độ rộng của nhóm. Chữ ký không đổi.

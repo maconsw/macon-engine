@@ -34,12 +34,17 @@ const CORNERS = array<vec2<f32>, 6>(
     vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
 );
 
-// Nửa pixel cho mép khử răng cưa, thêm một chút vì GPU làm tròn vị trí đỉnh.
-const MARGIN: f32 = 0.5625;
+// Phần nới thêm vì GPU làm tròn vị trí đỉnh.
+const SNAP: f32 = 0.0625;
 
 // `v` quay theo góc có (cos, sin) = `turn`.
 fn turned(v: vec2<f32>, turn: vec2<f32>) -> vec2<f32> {
     return vec2(v.x * turn.x - v.y * turn.y, v.x * turn.y + v.y * turn.x);
+}
+
+// Nửa bề rộng của ô 1 px khi chiếu lên một trục của tứ giác có (cos, sin) = `turn`: 0,5 tới 0,71.
+fn pixel_reach(turn: vec2<f32>) -> f32 {
+    return 0.5 * (abs(turn.x) + abs(turn.y));
 }
 
 fn to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -52,7 +57,9 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
     let extent = inst.extent * camera.scale;
-    let pos = center + turned(CORNERS[index] * (extent + MARGIN), turn);
+    // Phủ TRỌN mọi pixel chạm tứ giác, không chỉ tâm: pass 4 mẫu bỏ mẫu nằm ngoài tam giác.
+    let margin = 2.0 * pixel_reach(turn) + SNAP;
+    let pos = center + turned(CORNERS[index] * (extent + margin), turn);
     var out: QuadOut;
     out.position = vec4(pos.x / camera.size.x * 2.0 - 1.0, 1.0 - pos.y / camera.size.y * 2.0, 0.0, 1.0);
     out.center = center;
@@ -62,10 +69,51 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     return out;
 }
 
+// Tích phân của `clamp(y + 0.5, 0, 1)` từ `y0` tới `y1`. Hai hiệu tính riêng để không mất chính xác khi `y` lớn.
+fn ramp_between(y0: f32, y1: f32) -> f32 {
+    let c0 = clamp(y0 + 0.5, 0.0, 1.0);
+    let c1 = clamp(y1 + 0.5, 0.0, 1.0);
+    return 0.5 * (c1 - c0) * (c1 + c0) + (max(y1 - 0.5, 0.0) - max(y0 - 0.5, 0.0));
+}
+
+// Diện tích có dấu, trong ô 1 px quanh gốc, của phần nằm giữa cạnh `a`→`b` và đáy ô.
+fn edge_area(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let x0 = clamp(a.x, -0.5, 0.5);
+    let x1 = clamp(b.x, -0.5, 0.5);
+    if x0 == x1 {
+        return 0.0;
+    }
+    let slope = (b.y - a.y) / (b.x - a.x);
+    let y0 = a.y + (x0 - a.x) * slope;
+    let y1 = a.y + (x1 - a.x) * slope;
+    let rise = y1 - y0;
+    var height = clamp(0.5 * (y0 + y1) + 0.5, 0.0, 1.0);
+    if abs(rise) > 1e-3 {
+        height = clamp(ramp_between(y0, y1) / rise, 0.0, 1.0);
+    }
+    return (x1 - x0) * height;
+}
+
 @fragment
 fn fs_quads(in: QuadOut) -> @location(0) vec4<f32> {
-    let local = turned(in.position.xy - in.center, vec2(in.turn.x, -in.turn.y));
-    // Phần của ô 1 px (theo trục tứ giác) nằm trong tứ giác, từng trục: đúng cả khi cạnh ngắn hơn 1 px.
-    let cover = clamp(min(local + 0.5, in.extent) - max(local - 0.5, -in.extent), vec2(0.0), vec2(1.0));
-    return in.color * (cover.x * cover.y);
+    let from_center = in.position.xy - in.center;
+    let local = abs(turned(from_center, vec2(in.turn.x, -in.turn.y)));
+    let reach = pixel_reach(in.turn);
+    // Đa số pixel của hình lớn nằm trọn bên trong.
+    if all(local + reach <= in.extent) {
+        return in.color;
+    }
+    if any(local - reach >= in.extent) {
+        return vec4(0.0);
+    }
+    // Độ phủ là đúng diện tích tứ giác trong ô pixel: cộng qua mọi pixel luôn ra diện tích của hình, nên hình nhỏ hay mảnh hơn
+    // 1 px không nhấp nháy khi dịch, ở mọi góc xoay.
+    let u = turned(vec2(in.extent.x, 0.0), in.turn);
+    let v = turned(vec2(0.0, in.extent.y), in.turn);
+    let a = -from_center - u - v;
+    let b = -from_center + u - v;
+    let c = -from_center + u + v;
+    let d = -from_center - u + v;
+    let area = edge_area(a, b) + edge_area(b, c) + edge_area(c, d) + edge_area(d, a);
+    return in.color * clamp(abs(area), 0.0, 1.0);
 }

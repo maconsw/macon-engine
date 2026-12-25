@@ -11286,7 +11286,7 @@
             "tests": 4
           }
         ],
-        "unit": 355
+        "unit": 356
       },
       "used_by": [
         "headless"
@@ -16558,12 +16558,12 @@
       "doc": "Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0023, `gpu/quads.rs`). Kết quả ở pixel vật lý.",
       "entry_points": [
         {
-          "line": 50,
+          "line": 55,
           "name": "vs_quads",
           "stage": "vertex"
         },
         {
-          "line": 66,
+          "line": 98,
           "name": "fs_quads",
           "stage": "fragment"
         }
@@ -16867,7 +16867,7 @@
       ]
     }
   ],
-  "src_tests": 2235,
+  "src_tests": 2236,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

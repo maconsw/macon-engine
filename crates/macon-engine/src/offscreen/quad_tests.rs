@@ -74,7 +74,36 @@ fn lots(columns: usize, rows: usize, origin: [f64; 2]) -> Vec<Quad> {
         .collect()
 }
 
-/// Ảnh tham chiếu của `quads` trên nền `clear` đục: độ phủ theo hai trục của từng tứ giác, trộn tuyến tính, `f64`.
+/// Diện tích phần của đa giác lồi `corners` nằm trong ô 1 px có tâm `p`: cắt lần lượt theo bốn cạnh của ô, rồi công thức dây giày.
+fn area_in_pixel(corners: &[[f64; 2]; 4], p: [f64; 2]) -> f64 {
+    let mut shape: Vec<[f64; 2]> = corners.iter().map(|c| [c[0] - p[0], c[1] - p[1]]).collect();
+    for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0)] {
+        // Dương: ở phía trong của cạnh này.
+        let inside = |v: [f64; 2]| 0.5 - sign * v[axis];
+        let mut kept = Vec::new();
+        for (i, &b) in shape.iter().enumerate() {
+            let a = shape[(i + shape.len() - 1) % shape.len()];
+            let (da, db) = (inside(a), inside(b));
+            if (da > 0.0) != (db > 0.0) {
+                let t = da / (da - db);
+                kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+            if db > 0.0 {
+                kept.push(b);
+            }
+        }
+        shape = kept;
+    }
+    let next = shape.iter().cycle().skip(1);
+    let twice: f64 = shape
+        .iter()
+        .zip(next)
+        .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// Ảnh tham chiếu của `quads` trên nền `clear` đục: độ phủ là diện tích của tứ giác trong ô pixel, trộn tuyến tính, `f64`.
 fn reference(quads: &[Quad], view: Rect, camera: &Camera2d, scale: f32, clear: Color) -> Image {
     let s = f64::from(scale);
     let (width, height) = ((SIZE.width * scale) as u32, (SIZE.height * scale) as u32);
@@ -98,22 +127,30 @@ fn reference(quads: &[Quad], view: Rect, camera: &Camera2d, scale: f32, clear: C
             let turn = f64::from(quad.rotation) + f64::from(camera.rotation);
             let half = quad.size.map(|v| f64::from(v) / 2.0 * camera.zoom * s);
             let alpha = (f64::from(quad.color.a) * 255.0).round() / 255.0;
-            (at, turn.sin_cos(), half, linear(quad.color), alpha)
+            let (sin, cos) = turn.sin_cos();
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|c| {
+                let v = [c[0] * half[0], c[1] * half[1]];
+                [
+                    at[0] + v[0] * cos - v[1] * sin,
+                    at[1] + v[0] * sin + v[1] * cos,
+                ]
+            });
+            (corners, linear(quad.color), alpha)
         })
         .collect();
     for y in 0..height {
         for x in 0..width {
             let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             let mut pixel = linear(clear);
-            for (at, (sin, cos), half, color, alpha) in &placed {
-                let d = [p[0] - at[0], p[1] - at[1]];
-                let local = [d[0] * cos + d[1] * sin, d[1] * cos - d[0] * sin];
-                let cover: f64 = (0..2)
-                    .map(|a| {
-                        let inside = (local[a] + 0.5).min(half[a]) - (local[a] - 0.5).max(-half[a]);
-                        inside.clamp(0.0, 1.0)
-                    })
-                    .product();
+            for (corners, color, alpha) in &placed {
+                let beside = |axis: usize| {
+                    corners.iter().all(|c| c[axis] <= p[axis] - 0.5)
+                        || corners.iter().all(|c| c[axis] >= p[axis] + 0.5)
+                };
+                if beside(0) || beside(1) {
+                    continue;
+                }
+                let cover = area_in_pixel(corners, p);
                 for (out, c) in pixel.iter_mut().zip(color) {
                     *out += (c - *out) * cover * alpha;
                 }
@@ -129,10 +166,18 @@ fn reference(quads: &[Quad], view: Rect, camera: &Camera2d, scale: f32, clear: C
     }
 }
 
-/// Camera dịch, phóng, xoay, tỷ lệ màn hình, toạ độ bản đồ lớn và tứ giác nhỏ hơn 1 px: ảnh khớp tham chiếu.
+/// Camera dịch, phóng, xoay, tỷ lệ màn hình, toạ độ bản đồ lớn và tứ giác nhỏ hơn 1 px: ảnh khớp tham chiếu, ở 1 và 4 mẫu.
 #[test]
 fn quad_pixels_match_the_cpu_reference() {
-    let Some(mut r) = renderer() else { return };
+    for (msaa, samples) in [(Msaa::Off, 1), (Msaa::X4, 4)] {
+        let Some(r) = renderer_with(false, msaa) else {
+            return;
+        };
+        check_pixels(r, samples);
+    }
+}
+
+fn check_pixels(mut r: OffscreenRenderer, samples: u32) {
     let far = [1_200_345.5, 602_100.25];
     for (origin, camera, scale) in [
         ([0.0, 0.0], Camera2d::new([30.0, 20.0], 1.0), 1.0),
@@ -159,8 +204,9 @@ fn quad_pixels_match_the_cpu_reference() {
         let diff = image.max_channel_diff(&expected);
         assert!(
             diff.is_some_and(|d| d <= 2),
-            "{camera:?} x{scale}: {diff:?}"
+            "{camera:?} x{scale}, {samples} mẫu: {diff:?}"
         );
+        assert_eq!(r.gpu.drawn_samples, [samples]);
         let blank = Color::WHITE;
         assert_ne!(
             expected.max_channel_diff(&reference(&[], full(), &camera, scale, blank)),
@@ -169,7 +215,52 @@ fn quad_pixels_match_the_cpu_reference() {
         );
         r.destroy_quads(group).expect("destroy");
     }
+    // Hình 0,3 × 0,2 px đứng rời nhau: không chồng nhiều lớp, vì mỗi lớp thêm một lần làm tròn 8 bit.
+    let mut quads = lots(7, 6, [0.0, 0.0]);
+    for quad in &mut quads {
+        quad.size = [0.3, 0.2];
+    }
+    let group = r.create_quads(&quads).expect("create");
+    let camera = Camera2d::new([30.3, 20.1], 1.0).with_rotation(0.5);
+    let list = list_of(QuadGroupPrimitive::new(group, full(), camera));
+    let image = r
+        .render(&list, SIZE, 1.0, Color::BLACK, None)
+        .expect("render");
+    let diff = image.max_channel_diff(&reference(&quads, full(), &camera, 1.0, Color::BLACK));
+    assert!(diff.is_some_and(|d| d <= 2), "{samples} mẫu: {diff:?}");
     assert_eq!(skipped(&r), (0, 0));
+}
+
+/// Tứ giác có cạnh dưới 1 px không nhấp nháy khi dịch: tổng độ phủ luôn bằng diện tích của nó, ở mọi góc, ở 1 và 4 mẫu.
+#[test]
+fn small_quads_keep_their_area_when_they_move() {
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let Some(mut r) = renderer_with(false, msaa) else {
+            return;
+        };
+        for size in [[0.5, 0.5], [0.1, 0.1], [30.0, 0.2], [0.5, 3.0]] {
+            for turn in [0.0, 0.3, std::f32::consts::FRAC_PI_4] {
+                let quad = Quad::new([0.0, 0.0], size, Color::WHITE).with_rotation(turn);
+                let group = r.create_quads(&[quad]).expect("create");
+                for shift in [[0.0, 0.0], [0.5, 0.5], [0.5, 0.0], [0.27, 0.61]] {
+                    let camera = Camera2d::new(shift, 1.0);
+                    let list = list_of(QuadGroupPrimitive::new(group, full(), camera));
+                    let image = r
+                        .render(&list, SIZE, 1.0, Color::BLACK, None)
+                        .expect("render");
+                    let light = |code: &[u8]| srgb_to_linear(f64::from(code[0]) / 255.0);
+                    let total: f64 = image.rgba.chunks(4).map(light).sum();
+                    let area = f64::from(size[0]) * f64::from(size[1]);
+                    // Phần cộng thêm: làm tròn 8 bit của vài pixel rất tối.
+                    assert!(
+                        (total - area).abs() < 0.03 * area + 1e-3,
+                        "{msaa:?} {size:?} xoay {turn} dịch {shift:?}: {total} thay vì {area}"
+                    );
+                }
+                r.destroy_quads(group).expect("destroy");
+            }
+        }
+    }
 }
 
 /// Hình đặt trước nằm dưới, hình và chữ đặt sau nằm trên; trong nhóm, tứ giác sau đè tứ giác trước.
