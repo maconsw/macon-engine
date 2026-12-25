@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
 Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; với `0.1.0-beta.1` đã bump version, chưa tạo tag, chưa tạo release. Không có workflow phát hành.
-Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `213f16c0` cộng commit bump version (2026-12-23). Chạy lại trên commit phát hành trước khi cắt thật.
+Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `fcda0a45` (2026-12-25). Chạy lại trên commit phát hành trước khi cắt thật.
 
 ## 0. Hai mốc
 
@@ -41,17 +41,17 @@ Ngoài các điều kiện trên còn việc kiểm tay menu hệ thống Window
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
-Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Verify, không dùng `--no-verify`). Đo trên bản chép cây không có `.git`.
+Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Verify, không dùng `--no-verify`); danh sách tệp bằng `--list`. Đo trên Linux, bản chép cây không có `.git`.
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 237 tệp, 6,2 MiB (1,6 MiB nén); đóng gói từ cây git có thêm `.cargo_vcs_info.json` (238 tệp). Bước Verify biên dịch thành công |
+| Đóng gói | 281 tệp, 7,0 MiB (1,8 MiB nén); đóng gói từ cây git có thêm `.cargo_vcs_info.json` (282 tệp). Bước Verify biên dịch thành công |
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
-| Nội dung | `src/` (202 tệp, gồm cả module test), `examples/` (32 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
+| Nội dung | `src/` (241 tệp, gồm cả module test), `examples/` (37 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
 | README | **không có trong gói**: `README.md` ở gốc repo, ngoài thư mục crate; `Cargo.toml` không khai báo `readme` |
 | Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
-| Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib` chạy được; `cargo build --examples` **lỗi** ở `frame_report`, `term_grid_bench`, `text_bench` (`include_bytes!` font trong `tests/fonts/`) |
+| Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib` chạy được; `cargo build --examples` **lỗi** ở đúng ba ví dụ `frame_report`, `term_grid_bench`, `text_bench` (`include_bytes!` font trong `tests/fonts/`) |
 | `cargo test --lib` từ `.crate` đã giải nén | **không biên dịch được**: nhiều module `#[cfg(test)]` trong `src/` đọc tệp dưới `tests/` (font, mã dùng chung) |
 
 Kết luận cho bản chỉ mã nguồn: **không cần sửa**, vì người dùng lấy mã từ git tag (có đủ `tests/`, `LICENSE-*`); `.crate` không được phát hành. Ghi rõ giới hạn trong ghi chú phát hành: "`cargo test` chạy từ cây git, không chạy từ `.crate`". Ba example đo hiệu năng cũng chỉ build được từ cây git.
