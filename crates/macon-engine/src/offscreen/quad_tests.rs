@@ -5,6 +5,7 @@ use super::*;
 use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
+use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::texture::{linear_to_srgb, srgb_to_linear};
 use crate::profile::RenderPath;
@@ -488,4 +489,31 @@ fn frames_without_quads_create_nothing_for_them() {
         &list_of(QuadGroupPrimitive::new(group, full(), camera)),
     );
     assert!(r.gpu.quad_pipeline_created());
+}
+
+/// Khung gặp lỗi GPU bỏ pipeline tạo lười của nhóm; nhóm còn nguyên và khung sau vẽ đúng, kể cả trong clip bo góc.
+#[test]
+fn a_failed_frame_drops_the_pipeline_and_keeps_the_group() {
+    let Some(mut r) = renderer() else { return };
+    let group = r.create_quads(&lots(4, 3, [0.0, 0.0])).expect("create");
+    let mut list = list_of(QuadGroupPrimitive::new(
+        group,
+        full(),
+        Camera2d::new([0.0, 0.0], 1.0),
+    ));
+    let shape = ClipShape::rounded_rect(rect(8.0, 8.0, 60.0, 40.0), 10.0);
+    list.push_clip(ClipGroup::new(shape, list.clone()).expect("clip"));
+    let good = draw(&mut r, &list);
+    arm(
+        Stage::Submit,
+        FrameFault::Validation,
+        r.gpu.textures.health(),
+    );
+    let failed = r
+        .render(&list, SIZE, 1.0, Color::WHITE, None)
+        .map(|_| "một ảnh");
+    assert!(!disarm(), "khung phải gặp lỗi tiêm");
+    assert!(matches!(failed, Err(Error::Device(_))), "{failed:?}");
+    assert!(!r.gpu.quad_pipeline_created());
+    assert_eq!(draw(&mut r, &list).max_channel_diff(&good), Some(0));
 }

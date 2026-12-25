@@ -473,6 +473,12 @@ impl QuadState {
         layout
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại. Các nhóm giữ nguyên.
+    pub(super) fn distrust(&mut self) {
+        self.layout = None;
+        self.pipelines = PerSamples::default();
+    }
+
     /// Pipeline `samples` mẫu, nếu đã tạo.
     pub(super) fn pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
         self.pipelines.get(samples)
