@@ -316,6 +316,8 @@ impl Gpu {
             gpu: mesh.gpu_bytes(),
             instance: 0,
         };
+        #[cfg(test)]
+        assert!(super::lock::holds_gpu_lock(), "tạo lưới ngoài khoá GPU");
         self.admit(Item::AppMesh, 0, demand);
         let others = self.gpu_bytes_held().saturating_sub(self.meshes.bytes());
         let total = self.acct.budget;
@@ -328,6 +330,8 @@ impl Gpu {
     /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô vẽ lưới đó đổi mà danh sách thì không, nên lưới được báo cho damage.
     /// Lưới đang không vẽ được thì không ô nào đổi. Khi lưới có thể đổi trạng thái sau lúc tạo (web), chỗ đổi đó cũng phải báo.
     pub(crate) fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        #[cfg(test)]
+        assert!(super::lock::holds_gpu_lock(), "huỷ lưới ngoài khoá GPU");
         let drawn = self.meshes.drawable(mesh).is_some();
         self.meshes.destroy(mesh)?;
         if drawn {

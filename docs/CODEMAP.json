@@ -10017,61 +10017,61 @@
             },
             {
               "class": "production",
-              "line": 791,
+              "line": 811,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 829,
+              "line": 849,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 846,
+              "line": 866,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 859,
+              "line": 879,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 866,
+              "line": 886,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 891,
+              "line": 911,
               "name": "texture_status",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 926,
+              "line": 946,
               "name": "flush_resources",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 951,
+              "line": 971,
               "name": "create_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 989,
+              "line": 1009,
               "name": "update_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1000,
+              "line": 1020,
               "name": "max_texture_dimension",
               "vis": "pub"
             }

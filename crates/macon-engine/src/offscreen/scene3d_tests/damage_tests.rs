@@ -98,7 +98,7 @@ fn every_part_of_a_scene_damages_its_cell() {
     let Some(mut r) = renderer(counting()) else {
         return;
     };
-    let meshes = [1.0, 0.6].map(|size| r.gpu.create_mesh(&cube(size)).unwrap());
+    let meshes = [1.0, 0.6].map(|size| r.create_mesh(&cube(size)).unwrap());
     let base = small_scene(meshes[0], CELL_A, 0.3);
     let frame = |scene: &Scene3dPrimitive| {
         let other = scene3d(small_scene(meshes[1], CELL_B, 0.7));
@@ -149,7 +149,7 @@ fn destroying_a_mesh_damages_only_the_cells_that_draw_it() {
     let Some(mut r) = copying() else {
         return;
     };
-    let [a, b, unused] = [1.0, 0.6, 0.4].map(|size| r.gpu.create_mesh(&cube(size)).unwrap());
+    let [a, b, unused] = [1.0, 0.6, 0.4].map(|size| r.create_mesh(&cube(size)).unwrap());
     let inner = rect(5.0, 5.0, 40.0, 40.0);
     let list = list_of([
         Primitive::Rect(RectPrimitive::new(rect(0.0, 0.0, 200.0, 100.0), BACK)),
@@ -166,7 +166,7 @@ fn destroying_a_mesh_damages_only_the_cells_that_draw_it() {
         ("lưới của hai ô", a, &[cell_a, block]),
         ("lưới của một ô", b, &[cell_b]),
     ] {
-        r.gpu.destroy_mesh(mesh).unwrap();
+        r.destroy_mesh(mesh).unwrap();
         // Lần thử lỗi trước khi vẽ không làm mất dấu (WP-IMG D3).
         let none = Size::new(0.0, 0.0);
         assert!(r.render(&list, none, 1.0, Color::BLACK, None).is_err());
@@ -191,7 +191,7 @@ fn a_cell_that_changes_quality_damages_only_itself() {
     let Some(mut r) = renderer(counting()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let cell = segment(1, list_of([scene3d(small_scene(mesh, cell_rect(), 0.3))]));
     let mut list = cell_last(None);
     list.push(cell);
@@ -237,7 +237,7 @@ fn a_cell_over_the_device_limit_damages_only_its_box() {
     let Some(mut r) = renderer(counting()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let mut heavy = small_scene(mesh, cell_rect(), 0.3);
     heavy.objects = [heavy.objects[0]; 3].into();
     let light = small_scene(mesh, cell_rect(), 1.0);
@@ -262,7 +262,7 @@ fn an_unchanged_frame_does_not_draw_its_cells() {
     let Some(mut r) = copying() else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let scene = |at| scene3d(small_scene(mesh, at, 0.3));
     let local = rect(0.0, 0.0, 40.0, 40.0);
     for (case, item) in [
@@ -295,7 +295,7 @@ fn a_waiting_cell_is_copied_then_redrawn_alone() {
     let Some(mut r) = copying() else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     render(&mut r, &cell_last(None));
     let list = cell_last(Some(small_scene(mesh, cell_rect(), 0.3)));
     OffscreenRenderer::force_scope_error();
@@ -333,7 +333,7 @@ fn a_cell_lost_by_the_plan_forces_the_next_full_frame() {
         let Some(mut r) = copying() else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let list = list_of([if nested {
             viewport(BLOCK, list_of([scene3d(small_scene(mesh, local, 0.3))]))
         } else {
@@ -401,7 +401,7 @@ fn a_rejected_copy_plan_redraws_every_node() {
         return;
     };
     let frame = |r: &mut OffscreenRenderer, color| {
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let local = rect(0.0, 0.0, 40.0, 40.0);
         list_of([
             Primitive::Rect(RectPrimitive::new(rect(0.0, 0.0, 200.0, 100.0), BACK)),
@@ -465,14 +465,14 @@ fn missing_cell_damage_shows_a_stale_cell() {
         let Some(mut r) = copying() else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let list = cell_last(Some(small_scene(mesh, cell_rect(), 0.3)));
         let shown = render(&mut r, &list);
         // Trần bản ghi nhỏ hơn một vật: ô bị bỏ.
         r.gpu.scene_record_limit = (!destroy).then_some(143);
         MUTATION.with(|m| m.set(mutation));
         if destroy {
-            r.gpu.destroy_mesh(mesh).unwrap();
+            r.destroy_mesh(mesh).unwrap();
         }
         let now = render(&mut r, &list);
         MUTATION.with(|m| m.set(Mutation::None));
@@ -555,7 +555,7 @@ struct Twin {
 
 impl Twin {
     fn new(mut r: OffscreenRenderer) -> Self {
-        let meshes = [1.0, 0.6].map(|size| r.gpu.create_mesh(&cube(size)).unwrap());
+        let meshes = [1.0, 0.6].map(|size| r.create_mesh(&cube(size)).unwrap());
         Self {
             r,
             meshes,
@@ -655,7 +655,7 @@ fn random_cell_frames_match_a_full_redraw() {
                     let mesh = rng.below(2);
                     let destroyed = twins
                         .each_mut()
-                        .map(|t| t.r.gpu.destroy_mesh(t.meshes[mesh]).is_ok());
+                        .map(|t| t.r.destroy_mesh(t.meshes[mesh]).is_ok());
                     assert_eq!(destroyed[0], destroyed[1], "{case}");
                     touched = destroyed[0];
                 }
@@ -663,12 +663,12 @@ fn random_cell_frames_match_a_full_redraw() {
                 5 | 11 => {
                     let mesh = rng.below(2);
                     for t in &mut twins {
-                        if op == 11 && t.r.gpu.destroy_mesh(t.meshes[mesh]).is_ok() {
+                        if op == 11 && t.r.destroy_mesh(t.meshes[mesh]).is_ok() {
                             swapped += 1;
                         }
                         for (mesh, size) in [1.0, 0.6].into_iter().enumerate() {
                             if t.r.gpu.mesh_status(t.meshes[mesh]).is_err() {
-                                t.meshes[mesh] = t.r.gpu.create_mesh(&cube(size)).unwrap();
+                                t.meshes[mesh] = t.r.create_mesh(&cube(size)).unwrap();
                                 t.items = vec![None; CELLS];
                                 touched = true;
                             }

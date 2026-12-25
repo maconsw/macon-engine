@@ -92,7 +92,7 @@ fn scene_of(r: &mut OffscreenRenderer, case: &Case, rect: Rect) -> Scene3dPrimit
     let handles: Vec<_> = case
         .meshes
         .iter()
-        .map(|mesh| r.gpu.create_mesh(mesh).unwrap())
+        .map(|mesh| r.create_mesh(mesh).unwrap())
         .collect();
     let objects: Vec<_> = case
         .objects
@@ -244,7 +244,7 @@ fn a_cell_keeps_its_place_between_2d_content() {
         let Some(mut r) = renderer(OffscreenConfig::new().with_msaa(msaa)) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let plain = render(&mut r, &sandwich(None));
         let image = render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
         let mut object = 0;
@@ -279,7 +279,7 @@ fn a_cell_nests_in_segments_clips_and_viewports() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let one = |primitive: Primitive| {
         let mut list = DisplayList::new();
         list.push(primitive);
@@ -360,7 +360,7 @@ fn the_budget_ladder_degrades_then_skips_only_the_cell() {
         let Some(mut r) = renderer(auto()) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let plain = render(&mut r, &cell_last(None));
         // Đích, buffer đọc về và hai instance hình của phần 2D.
         let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes + 2 * 64;
@@ -411,7 +411,7 @@ fn a_cell_gives_way_to_the_2d_content_behind_it() {
             let Some(mut r) = renderer(auto()) else {
                 return;
             };
-            let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+            let mesh = r.create_mesh(&cube(1.0)).unwrap();
             let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 64 + bytes;
             r.set_budget(ResourceBudget::new(base + room, 1 << 30));
             let mut list = DisplayList::new();
@@ -450,7 +450,7 @@ fn a_cell_never_costs_the_2d_content_its_samples() {
         let Some(mut r) = renderer(config) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
         r.set_budget(ResourceBudget::new(base + room, 1 << 30));
         render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
@@ -479,7 +479,7 @@ fn every_cell_gets_one_sample_before_any_cell_gets_four() {
         let Some(mut r) = renderer(auto()) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes();
         r.set_budget(ResourceBudget::new(base + room, 1 << 30));
         let mut list = DisplayList::new();
@@ -524,7 +524,7 @@ fn a_tight_ceiling_settles_without_recreating_textures() {
         let Some(mut r) = renderer(OffscreenConfig::new().with_msaa(msaa)) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
         r.set_budget(ResourceBudget::new(base + room, 1 << 30));
         let mut list = sandwich(None);
@@ -566,7 +566,7 @@ fn the_retained_target_goes_before_the_cell_loses_anything() {
         let Some(mut r) = renderer(config) else {
             return;
         };
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         render(&mut r, &cell_last(None));
         let stats = r.last_frame_stats();
         assert_eq!(stats.scene_target, SceneTargetState::Valid);
@@ -602,7 +602,7 @@ fn a_cell_with_too_many_objects_is_skipped() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let mut scene = small_scene(mesh, cell_rect(), 0.3);
     scene.objects = [scene.objects[0]; 3].into();
     let plain = render(&mut r, &sandwich(None));
@@ -628,7 +628,7 @@ fn damage_covers_the_whole_cell() {
     let Some(mut r) = renderer(config) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let frame = |turn| {
         let mut content = DisplayList::new();
         content.push(scene3d(small_scene(mesh, cell_rect(), turn)));
@@ -660,7 +660,7 @@ fn damage_covers_the_whole_cell() {
     );
 
     let before = render(&mut r, &frame(0.4));
-    r.gpu.destroy_mesh(mesh).unwrap();
+    r.destroy_mesh(mesh).unwrap();
     let after = render(&mut r, &frame(0.4));
     assert_ne!(before.rgba, after.rgba);
     let damage = r.last_damage();
@@ -684,7 +684,7 @@ fn a_degraded_cell_is_redrawn_when_room_returns() {
     let Some(mut r) = renderer(config) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
     let frame_bytes = u64::from(FRAME.width as u32) * u64::from(FRAME.height as u32) * 4;
     let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes + 2 * 64;
@@ -709,7 +709,7 @@ fn the_profiler_sees_the_3d_pass() {
         return;
     };
     let supported = r.set_gpu_timing(false);
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     render(&mut r, &sandwich(None));
     let plain = r.last_frame_stats();
     render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
@@ -733,7 +733,7 @@ fn a_rejected_3d_pass_costs_only_its_cell() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let plain = render(&mut r, &sandwich(None));
     let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
     r.gpu.plan_fault = Some(PlanFault::FirstScene3d);
@@ -756,7 +756,7 @@ fn a_cell_lost_with_its_viewport_is_counted() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let cell = small_scene(mesh, cell_rect(), 0.3);
     let mut inner = DisplayList::new();
     inner.push(scene3d(cell.clone()));
@@ -794,7 +794,7 @@ fn a_degraded_cell_that_is_dropped_is_not_counted_as_degraded() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes() + 2 * 64;
     r.set_budget(ResourceBudget::new(base + 8 * cell_px() + 208, 1 << 30));
     r.gpu.plan_fault = Some(PlanFault::FirstScene3d);
@@ -813,7 +813,7 @@ fn a_mesh_destroyed_between_draw_and_submit_is_still_drawn() {
         return;
     };
     let data = cube(1.0);
-    let mesh = r.gpu.create_mesh(&data).unwrap();
+    let mesh = r.create_mesh(&data).unwrap();
     let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
     let expected = render(&mut r, &list);
     let size = (FRAME.width as u32, FRAME.height as u32);
@@ -865,7 +865,7 @@ fn a_device_lost_between_draw_and_submit_leaves_nothing_held() {
         return;
     };
     let data = cube(1.0);
-    let mesh = r.gpu.create_mesh(&data).unwrap();
+    let mesh = r.create_mesh(&data).unwrap();
     let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
     render(&mut r, &list);
     arm(Stage::Submit, FrameFault::Lost, r.gpu.textures.health());
@@ -877,11 +877,8 @@ fn a_device_lost_between_draw_and_submit_leaves_nothing_held() {
     assert_eq!((acct.reserved_gpu, acct.pending_instance), (0, 0));
 
     let held = r.resource_stats().gpu_bytes_held;
-    assert!(matches!(
-        r.gpu.create_mesh(&data),
-        Err(Error::DeviceLost(_))
-    ));
-    r.gpu.destroy_mesh(mesh).unwrap();
+    assert!(matches!(r.create_mesh(&data), Err(Error::DeviceLost(_))));
+    r.destroy_mesh(mesh).unwrap();
     assert_eq!(
         r.resource_stats().gpu_bytes_held,
         held - data.gpu_bytes(),
@@ -898,7 +895,7 @@ fn a_failed_attachment_makes_the_cell_wait_at_one_sample() {
     let Some(mut r) = renderer(auto()) else {
         return;
     };
-    let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
     let list = sandwich(Some(small_scene(mesh, cell_rect(), 0.3)));
     OffscreenRenderer::force_scope_error();
     let _ = r.render(&list, FRAME, 1.0, Color::BLACK, None);
@@ -931,7 +928,7 @@ fn a_frame_without_3d_uses_nothing_of_3d() {
         assert!(!depth(&plan));
         assert_eq!(r.gpu.scene_counts, SceneCounters::default());
 
-        let mesh = r.gpu.create_mesh(&cube(1.0)).unwrap();
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
         render(&mut r, &sandwich(Some(small_scene(mesh, cell_rect(), 0.3))));
         assert!(r.gpu.scene3d_used() && depth(r.gpu.last_plan.as_ref().unwrap()));
         assert_eq!(render(&mut r, &list).rgba, image.rgba);

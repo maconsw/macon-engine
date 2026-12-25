@@ -745,6 +745,26 @@ impl OffscreenRenderer {
         FORCE_SCOPE_ERROR.with(|f| f.set(true));
     }
 
+    /// Tạo lưới 3D dưới khoá GPU, như [`create_texture`](Self::create_texture).
+    #[cfg(test)]
+    pub(crate) fn create_mesh(
+        &mut self,
+        mesh: &crate::graphics::scene3d::MeshData,
+    ) -> Result<crate::graphics::scene3d::MeshHandle, Error> {
+        let _gpu = lock_gpu();
+        self.gpu.create_mesh(mesh)
+    }
+
+    /// Huỷ lưới 3D dưới khoá GPU.
+    #[cfg(test)]
+    pub(crate) fn destroy_mesh(
+        &mut self,
+        mesh: crate::graphics::scene3d::MeshHandle,
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.destroy_mesh(mesh)
+    }
+
     /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
     pub(crate) fn simulate_device_lost(&self) {
         self.gpu.textures.simulate_device_lost();
