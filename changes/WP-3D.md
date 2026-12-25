@@ -547,3 +547,19 @@ Từng bước, mã của engine trong `draw_frame` (tất định, chênh tối
 - `add_rect_shape` còn cao hơn `main` khoảng 6 lệnh mỗi hình; phần giảm ở `loose_eq` và `add_list` bù đủ. Hai phần này là do cách biên dịch, có thể đổi khi mã
   quanh đó đổi.
 - Thời gian khung chưa đo.
+
+## 21. Vào `main` cùng nhóm tứ giác, 2026-12-26
+
+`v0.1.0-beta.1` đã có tag và nhánh phát hành riêng, nên điều kiện merge của ADR 0020 đã đạt. Gộp `main` `d2c46b6f` (nhóm tứ giác, COLR v1, path, bảng glyph theo
+`TextSystem`). Chữ ký API không đổi.
+
+- **Byte chờ:** `gpu/reclaim.rs` nay có ba kho (texture, nhóm tứ giác, lưới). `Gpu::reclaim_from` và `reclaim_meshes_for` đã bỏ.
+- **Lỗi thấy khi gộp, có sẵn trên `main`:** `PostMultipliedOutput::refusal` không trừ byte chờ của nhóm tứ giác. Khung chỉ đang chờ GPU trả byte của nhóm vừa huỷ
+  bị coi là lỗi cứng, nên vòng `Continuous` có thể dừng (như issue #281). Nay phép trừ lấy tổng của mọi kho trong `Store::ALL`, thêm kho thì không sót nữa.
+  Test: `a_refused_frame_still_returns_the_bytes_of_a_destroyed_group`.
+- **Khung có cả hai:** `offscreen/scene3d_tests/map_tests.rs` (thứ tự đè từng byte ở ba mức mẫu, profiler, bộ đếm, ngân sách, mất device) và
+  `a_map_and_3d_cells_reach_the_window_on_every_path` (ba kiểu bề mặt; D, F, P, C; khung lỗi; huỷ lưới và nhóm).
+- **Khung chỉ có 2D:** `offscreen/frame_cost_tests.rs` giữ pass, lượt vẽ, buffer, texture và byte bằng số ghi từ `main` `d2c46b6f`, ở 1 và 4 mẫu.
+  `a_map_frame_costs_the_same_after_3d_was_used`: 3D đã dùng rồi huỷ cũng không để lại gì.
+
+**Chưa kiểm:** card thật, cửa sổ thật, web khi chạy, mọi phép đo thời gian (mục 14, và khung 2D trước và sau).
