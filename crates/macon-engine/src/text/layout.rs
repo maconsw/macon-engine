@@ -167,8 +167,9 @@ impl TextLayout {
         self.report
     }
 
-    /// Kích thước (dp) của hộp chữ: rộng bằng dòng dài nhất. Khi có `max_width`, dòng RTL canh sát mép
-    /// phải của `max_width` nên có thể nằm ngoài bề rộng này; không có thì mọi dòng nằm trong hộp.
+    /// Size of the text box in dp, as wide as its longest line. With `max_width`, lines are aligned within
+    /// `max_width`, so centered, right aligned and right-to-left lines can lie outside this width. Without
+    /// `max_width`, every line lies inside the box.
     pub fn size(&self) -> Size {
         self.size
     }
@@ -253,8 +254,8 @@ impl TextLayout {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct TextExtent {
-    /// Mép trái và phải (dp) của các glyph theo bề rộng bút. Có `max_width` thì dòng RTL nằm sát mép phải của
-    /// `max_width`, tức là ngoài [`TextLayout::size`].
+    /// Mép trái và phải (dp) của các glyph theo bề rộng bút. Có `max_width` thì dòng RTL, dòng canh giữa
+    /// hay canh phải nằm theo `max_width`, tức là có thể ngoài [`TextLayout::size`].
     pub(crate) x: (f32, f32),
     /// Chiều cao hộp chữ (dp).
     pub(crate) height: f32,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::footprint::{ALLOC_OVERHEAD, base_bytes, placed_built, placed_bytes, stops_built};
-use super::{FontFamily, FontStyle, FontWeight, Span, TextLayout, TextStyle};
+use super::{FontFamily, FontStyle, FontWeight, Span, TextAlign, TextLayout, TextStyle};
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger, Reservation};
 
 /// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
@@ -133,6 +133,7 @@ pub(super) struct LayoutKey<'a> {
     family: FontFamily,
     weight: FontWeight,
     style: FontStyle,
+    align: TextAlign,
     max_width: Option<u32>,
     scale: u32,
     hash: u64,
@@ -147,6 +148,7 @@ impl<'a> LayoutKey<'a> {
             family: style.family,
             weight: style.weight,
             style: style.style,
+            align: style.align,
             max_width: style.max_width.map(f32::to_bits),
             scale: scale.to_bits(),
             hash: 0,
@@ -177,7 +179,8 @@ impl<'a> LayoutKey<'a> {
         h.write_u8(0xff);
         h.write_u32(self.size);
         std::mem::discriminant(&self.family).hash(&mut h);
-        h.write_u64(face_bits(Some(self.weight), Some(self.style)));
+        // Canh lề nằm ở 32 bit cao, `face_bits` không dùng tới: không thêm bước băm nào.
+        h.write_u64(face_bits(Some(self.weight), Some(self.style)) | (self.align as u64) << 32);
         match self.max_width {
             Some(w) => h.write_u64(u64::from(w) | 1 << 32),
             None => h.write_u64(0),
@@ -229,6 +232,7 @@ struct Entry {
     family: FontFamily,
     weight: FontWeight,
     style: FontStyle,
+    align: TextAlign,
     max_width: Option<u32>,
     layout: TextLayout,
     /// Byte đã tính vào bộ đếm (và vào sổ cái nếu có): phần đã shape, phần cố định, phần lười đã thấy.
@@ -250,6 +254,7 @@ impl Entry {
             family: key.family,
             weight: key.weight,
             style: key.style,
+            align: key.align,
             max_width: key.max_width,
             bytes: entry_bytes_of(&layout, placed, stops),
             placed_counted: placed.is_some(),
@@ -263,6 +268,7 @@ impl Entry {
             && self.family == key.family
             && self.weight == key.weight
             && self.style == key.style
+            && self.align == key.align
             && self.max_width == key.max_width
             && self.layout.scale.to_bits() == key.scale
             && *self.layout.text == *key.text

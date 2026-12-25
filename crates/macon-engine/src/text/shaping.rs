@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, AttrsList, Buffer, BufferLine, Family, LayoutRun, LineEnding, Metrics, Shaping, fontdb,
+    Align, Attrs, AttrsList, Buffer, BufferLine, Family, LayoutRun, LineEnding, Metrics, Shaping,
+    fontdb,
 };
 
 use super::font::FaceAttrs;
 use super::style::{effective_size, line_height, wrap_limit};
-use super::{FontFamily, FontStyle, FontWeight, Span, TextStyle, TextSystem};
+use super::{FontFamily, FontStyle, FontWeight, Span, TextAlign, TextStyle, TextSystem};
 
 /// Ký tự ngắt dòng cứng: mọi ký tự ngắt đoạn BiDi (lớp B). Phải gồm đủ lớp B, vì cosmic-text panic
 /// khi một dòng chứa hai đoạn khác hướng.
@@ -91,15 +92,32 @@ fn add_spans(attrs: &mut AttrsList, line: &Range<usize>, spans: &[AttrsSpan]) {
     }
 }
 
-/// Bề rộng (px) để dàn lại `buffer` không giới hạn chiều rộng, khi có dòng RTL hẹp hơn dòng dài nhất.
-/// Không có giới hạn thì cosmic-text canh phải mỗi dòng RTL theo bề rộng của CHÍNH nó, nên dòng ngắn nằm
-/// ở mép trái hộp chữ. `None` khi không cần dàn lại (mọi đoạn chỉ có LTR, hoặc chỉ một dòng).
-fn rtl_box_width(buffer: &Buffer) -> Option<f32> {
+/// Canh lề của cosmic-text. `Start` là `None`: cosmic-text tự canh theo hướng của dòng.
+fn line_align(align: TextAlign) -> Option<Align> {
+    match align {
+        TextAlign::Start => None,
+        TextAlign::Left => Some(Align::Left),
+        TextAlign::Center => Some(Align::Center),
+        TextAlign::Right => Some(Align::Right),
+        TextAlign::End => Some(Align::End),
+    }
+}
+
+/// Bề rộng (px) để dàn lại `buffer` không giới hạn chiều rộng, khi có dòng hẹp hơn dòng dài nhất mà không
+/// nằm ở mép trái. Không có giới hạn thì cosmic-text canh mỗi dòng cứng theo bề rộng của CHÍNH nó, nên dòng
+/// ngắn nằm ở mép trái hộp chữ. `None` khi không cần dàn lại (mọi dòng canh trái, hoặc dài bằng nhau).
+fn align_box_width(buffer: &Buffer, align: TextAlign) -> Option<f32> {
     let widest = buffer
         .layout_runs()
         .map(|run| run.line_w)
         .fold(0.0, f32::max);
-    let short = |run: LayoutRun| run.rtl && run.line_w < widest;
+    let leaves_left = |rtl: bool| match align {
+        TextAlign::Start => rtl,
+        TextAlign::Left => false,
+        TextAlign::Center | TextAlign::Right => true,
+        TextAlign::End => !rtl,
+    };
+    let short = |run: LayoutRun| leaves_left(run.rtl) && run.line_w < widest;
     if buffer.layout_runs().any(short) {
         wrap_limit(widest)
     } else {
@@ -290,9 +308,14 @@ impl TextSystem {
         // `set_text` đánh dấu bộ đệm là có chữ mới; chỉ gán `lines` thì `shape_until_scroll` không dàn.
         buffer.set_text("", &base, Shaping::Advanced, None);
         buffer.lines = buffer_lines(text, &base, &pieces, &fallbacks);
+        if let Some(align) = line_align(style.align) {
+            for line in &mut buffer.lines {
+                line.set_align(Some(align));
+            }
+        }
         buffer.shape_until_scroll(&mut self.fonts, true);
         if max_width.is_none()
-            && let Some(width) = rtl_box_width(&buffer)
+            && let Some(width) = align_box_width(&buffer, style.align)
         {
             // Chỉ dàn lại vị trí: kết quả shaping của từng dòng được giữ.
             buffer.set_size(Some(width), None);

@@ -116,10 +116,6 @@ pub(crate) struct Gpu {
     /// Mức MSAA của cấu hình: quyết số mẫu mà từng pass vẽ xin (`samples::requested_samples`). Khung vẽ nhiều mẫu ở các
     /// pass xin nhiều mẫu khi đủ chỗ cho mọi attachment của chúng (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_msaa`.
     pub(super) msaa: Msaa,
-    /// Số mẫu mà pass KHÔNG có path xin: 1 (`Off`, `Auto`) hoặc `MSAA_SAMPLES` (`X4`). Cũng là số mẫu của thang thả ô rảnh
-    /// (`SceneHold`, `TargetPool::release_next_idle`): `Auto` dùng thang của `Off`, nên khung không path giống `Off` từng
-    /// byte (WP-PATH 3.10).
-    pub(super) samples: u32,
     /// Pass vẽ nào của khung đang encode xin nhiều mẫu, theo chỉ số lớp (các viewport theo thứ tự dựng, rồi lớp chính):
     /// `Gpu::msaa_attachments` đặt, `Gpu::frame_plan` chỉ gắn attachment cho các pass này.
     pub(super) msaa_layers: Vec<bool>,
@@ -268,7 +264,6 @@ impl Gpu {
             atlas_mark: 0,
             effects_mark: 0,
             msaa: Msaa::Off,
-            samples: 1,
             msaa_layers: Vec::new(),
             attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
@@ -734,7 +729,6 @@ impl Gpu {
                 targets: &mut self.targets,
                 pins: &self.frame_pins,
             },
-            samples: self.samples,
         };
         Admit::new(&self.acct, &mut scene, held, used_here).admit(item, demand)
     }
@@ -776,13 +770,8 @@ impl Gpu {
 
     /// `R` cùng pool, cho phép nhận chỗ (`gpu/admit.rs`).
     pub(super) fn scene_hold(&mut self) -> SceneHold<'_> {
-        let samples = self.samples;
         let (retained, pool) = self.scene_pool();
-        SceneHold {
-            retained,
-            pool,
-            samples,
-        }
+        SceneHold { retained, pool }
     }
 
     /// Kết cục của lần thử đối với `R` (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc mất device; lỗi ở lần thử vừa
@@ -833,6 +822,11 @@ impl Gpu {
     /// (WP-MSAA 3.5), trước texture viewport rảnh và trước `R`.
     pub(super) fn release_idle_attachments(&mut self) -> u64 {
         self.targets.release_idle_msaa(&self.frame_pins)
+    }
+
+    /// Thả bậc ô rảnh kế tiếp của pool (`TargetPool::release_next_idle`), trả số byte đã thả; 0: hết ô rảnh.
+    pub(super) fn release_next_idle(&mut self) -> u64 {
+        self.targets.release_next_idle(&self.frame_pins)
     }
 
     /// Lần vẽ kế tiếp còn vẽ 1 mẫu vì vừa cấp attachment lỗi (chỉ test).
@@ -1046,10 +1040,8 @@ impl Gpu {
     /// của lần thử có thể báo lỗi GPU bất đồng bộ của các attachment đó; gradient, path và bóng tạo lười ở pass đầu cần chúng.
     /// Gọi khi tạo bộ vẽ, sau khi `require_msaa` đã chấp nhận định dạng đích.
     pub(crate) fn set_msaa(&mut self, msaa: Msaa) {
-        let samples = requested_samples(msaa, false);
-        self.ensure_scene_pipelines(samples);
+        self.ensure_scene_pipelines(requested_samples(msaa, false));
         self.msaa = msaa;
-        self.samples = samples;
     }
 
     /// `set_msaa` theo số mẫu: 1 là `Off`, còn lại là `X4` (chỉ test: ca đổi số mẫu giữa hai khung).
