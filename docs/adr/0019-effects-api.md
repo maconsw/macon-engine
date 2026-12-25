@@ -250,6 +250,7 @@ Ngữ nghĩa:
 - **Chất lượng `Full` của blur** là độ phân giải `d_σ` mà bộ lập kế hoạch chọn theo σ (kế hoạch WP-BLUR: `d ∈ {1,2,4,8}`, `σ/d ≤ 8 px`), **không** phải luôn `d = 1`. `Reduced(k)` = `d_σ × 2^k`, trần `1/8`. Khi `d_σ = 8` thì không còn bậc hạ: thiếu nữa là lùi. Đây là cách đọc ADR 0015 QĐ-10/QĐ-15 cho blur (mục 11, M-5). **Chủ dự án chấp nhận 2026-12-14:** `Full` = `d_σ`, chất lượng giảm tính từ mức `Full`, không vượt bậc `1/8`.
 - **σ lớn hơn khả năng của `d ∈ {1,2,4,8}`:** `d_σ` = `d` nhỏ nhất trong `{1,2,4,8}` có `σ_px/d ≤ 8 px`; **không** `d` nào thoả (`σ_px > 64 px`, vd. σ = 64 dp ở scale 2 cho 128 px) ⇒ `d_σ = 8` và nhân Gaussian ở độ phân giải hạ có σ = `σ_px/8` lớn hơn 8 px (tối đa `MAX_BLUR_SIGMA_PX/8` = 32 px): thêm mẫu mỗi pass, không thêm pass, không thêm bậc `d`, không đổi trần `1/8` của ADR 0015 QĐ-10. Đó vẫn là `Full` (không đếm `effects_degraded`); như mọi `d_σ = 8`, không còn bậc hạ, thiếu tài nguyên thì lùi. Không chọn: (a) kẹp `σ_px` ở 64 px (bảng kính σ 20 dp đã bị kẹp ở scale 4, ảnh đổi theo scale ngay ở giá trị thường dùng); (b) thêm bậc `d = 16` (trái trần `1/8` của ADR 0015 QĐ-10); (c) lỗi khi dựng (σ hợp lệ theo dp, scale chỉ biết lúc vẽ, trái K3) (mục 11, M-24).
 - **Định dạng trung gian (Q10):** 8 bit sRGB của đích như ADR 0015 QĐ-10. `Rgba16Float` cho target của chuỗi blur/backdrop **chỉ khi thực sự cần**, tức có **cả hai**: (1) bằng chứng dải màu: golden của cảnh mẫu (gradient tối, σ lớn, backdrop trên nền trơn) lệch tham chiếu CPU `f64` quá dung sai blur (Q4), **hoặc** kiểm tay (MC-GLASS) thấy dải; (2) bằng chứng nguyên nhân là lượng tử 8 bit: chạy lại cùng cảnh với `Rgba16Float` (bản thử, không merge) thì sai số về trong dung sai. Khi bật: byte gấp đôi tính vào sổ (ADR 0015 QĐ-4), biến thể pipeline theo định dạng; API không đổi.
+  - **Sửa 17, ĐỀ NGHỊ 2026-12-25, chờ chủ dự án duyệt:** bật cho chuỗi mờ của `Backdrop` (#384): target của `Down`, `H`, `V` là `Rgba16Float` ở mọi σ và mọi bậc; `B̂`, `Cap`, target gốc và target nội dung giữ sRGB 8 bit của đích. `Blur`/`DropShadow` của nội dung giữ 8 bit cho tới khi có bằng chứng riêng. Trần 24 mã và Q4 không đổi. Bằng chứng, giá và điều chưa chứng minh: mục 12.
 - Phần tử đã lùi hoặc hạ được ghi `quality_used` và thử lại theo ADR 0015 QĐ-15. Hạn thử lại dùng đồng hồ của `runtime::time` (K10).
 
 ### QĐ-9 — Lỗi
@@ -947,6 +948,79 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 
 ---
 
+## 12. Sửa đổi 2026-12-25 — target mờ của `Backdrop` dùng `Rgba16Float` [ĐỀ NGHỊ 2026-12-25, chờ chủ dự án duyệt]
+
+**Tóm tắt cho chủ dự án**
+
+1. Nền kính mờ hiện nay có thể sai màu nhẹ ở vùng tối: tới 5 trên 255 mức, trong khi mức cho phép là 3.
+2. Nguyên nhân là ảnh mờ trung gian được lưu quá thô. Lưu chính xác hơn thì sai lệch lớn nhất còn 2 mức ở cùng cảnh.
+3. Giá bộ nhớ của hiệu ứng: thêm khoảng 18 % ở cảnh 1080p mẫu, khoảng 70 % khi độ mờ nhỏ, tới khoảng 93 % với tấm kính rất nhỏ.
+4. Giá tốc độ của phần làm mờ, đo trên RTX 5060: từ nhanh hơn khoảng 9 % tới chậm hơn khoảng 4 % (thêm 0,012 ms).
+5. Chưa đo trên card khác, và chưa đo cả hiệu ứng từ đầu đến cuối. Chưa có mã nào đổi; cách dùng thư viện không đổi.
+
+**Câu hỏi:** Anh/chị có đồng ý lưu ảnh mờ của kính ở độ chính xác cao hơn, đổi lại tốn thêm bộ nhớ như trên không? (Khuyến nghị: có.)
+
+### 12.1 Nội dung
+
+- Target của ba pass mờ `Down`, `H`, `V` thuộc `Backdrop` là `Rgba16Float`, ở mọi σ và mọi bậc.
+- Giữ sRGB 8 bit của đích: bản chép nền `B̂`, target của `Cap` (khúc xạ ở σ 0), target gốc và target nội dung. `Cap` chỉ chép; đọc rồi ghi lại 8 bit không đổi mã nào (đo trên llvmpipe, WP-BACKDROP 11.3).
+- `Blur` và `DropShadow` của nội dung giữ 8 bit cho tới khi có bằng chứng riêng.
+- **Không đổi** trần khoảng 24 mã (G-K2) và trần Q4 (3 mã khi `d = 1`). Không thêm pass, không đổi shader, không đổi API.
+- ADR 0015 QĐ-10 sửa theo (sửa 21).
+
+### 12.2 Vì sao: hai điều kiện của Q10
+
+- **(1) Lệch quá Q4.** Cảnh (e) của WP-BACKDROP 6.1 (gốc lớp có nội dung lệch), `d = 1`, lọc "không đổi": target 8 bit lệch lý tưởng `f64` 5 mã trên cả llvmpipe và WARP. Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) chỉ lệch 2 mã; duyệt nghĩa là nhận cảnh (e) làm bằng chứng.
+- **(2) Nguyên nhân là lượng tử 8 bit.** Cùng cảnh, chỉ đổi định dạng target mờ: còn 2 mã trên llvmpipe, 1 mã trên WARP. WARP giải mã sRGB gần đúng tuyệt đối (`δ` 0,001 mã) mà vẫn lệch 5 mã ở 8 bit, nên lỗi không do giải mã.
+- **Cổng khoảng.** Ở cảnh (c) (bảng sát mép đích), bề rộng khoảng của mô hình trên llvmpipe từ 53 mã về đúng trần 24; năm cảnh còn lại rộng nhất 6 mã. Đây là bề rộng khoảng kiểm, không phải độ lệch ảnh.
+
+### 12.3 Giá phải trả
+
+**Bộ nhớ** (số tính, byte target của `Backdrop` trong khung):
+
+| Cảnh | 8 bit (B) | `Rgba16Float` (B) | Tăng |
+|---|---|---|---|
+| Bốn bảng 1080p, σ 24 px | 10.094.080 | 11.893.760 | 17,8 % |
+| Bốn bảng 1080p, σ 4 px (`d = 1`) | 27.955.200 | 47.616.000 | 70,3 % |
+| Một bảng 64 × 64 px, σ 8 px | 221.184 | 425.984 | 92,6 % |
+
+Tỉ lệ luôn dưới 100 % vì `B̂` không đổi. Dưới cùng ngân sách, thang hạ bậc sẽ hạ sớm hơn.
+
+**Thời gian GPU** của riêng chuỗi `Down`/`H`/`V`, bốn bảng, mỗi ô là trung vị [khoảng tin cậy 95 %]:
+
+| Khung | σ px | Pass | 8 bit (ms) | `Rgba16Float` (ms) | Tỉ số f16 / 8 bit |
+|---|---|---|---|---|---|
+| 1920 × 1080 | 4 | 8 | 0,495 [0,490; 0,495] | 0,458 [0,455; 0,458] | 0,927 [0,926; 0,927] |
+| 1920 × 1080 | 24 | 12 | 0,197 [0,197; 0,198] | 0,198 [0,197; 0,198] | 1,000 [0,998; 1,002] |
+| 2560 × 1440 | 4 | 8 | 0,830 [0,830; 0,830] | 0,757 [0,756; 0,757] | 0,912 [0,911; 0,912] |
+| 2560 × 1440 | 24 | 12 | 0,292 [0,292; 0,293] | 0,304 [0,304; 0,305] | 1,042 [1,040; 1,043] |
+
+- Điều kiện: NVIDIA GeForce RTX 5060, Vulkan, driver 621.47, Windows, bản release, 2026-12-25; mã đo ở nhánh `measure/backdrop-half-float-time`, `66ee1f85`. Một lần chạy; mỗi hàng 48 vòng ABBA/BAAB sau 4 vòng bỏ, tức 96 mẫu mỗi định dạng. Đối chứng A/A đều bao 1.
+- Tỉ số là trung vị của tỉ số từng vòng, nên có thể lệch nhẹ so với chia hai trung vị. Chưa tìm nguyên nhân f16 nhanh hơn ở σ 4.
+
+### 12.4 Chưa chứng minh
+
+- **Thời gian cả hiệu ứng.** Phép đo chưa gồm chép nền `B̂`, đoạn cắt pass và pass ghép. Nó không thay N-K1 (≤ 1,5 ms ở 1080p, ≤ 2,5 ms ở 1440p).
+- **Card và backend khác.** Thời gian mới có một card và Vulkan; chưa có DX12, Metal, GPU tích hợp hay di động. Băng thông target mờ gấp đôi nên máy yếu băng thông có thể chậm hơn.
+- **Dư 0 ở cảnh (c):** 24 trên trần 24. Adapter vừa giải mã sRGB lệch như llvmpipe vừa ghi f16 lệch ±1 ulp hai phía sẽ ra 27, vượt trần.
+- **WARP.** Mô hình của WARP giả định sai số ghi f16 ±1 ulp và cũng ra đúng 24; ±1,03 ulp đã ra 25. CI Windows ở `53c3fd77` đo được cắt về 0 (−0,997 tới −0,001 ulp), nằm trong giả định; với cắt về 0 mô hình ra 14. Đó là một bản WARP; giả định trong mã chưa siết theo số đo.
+- **Mắt người.** Độ lệch là số đo trên adapter phần mềm; chưa có kiểm tay (MC-GLASS).
+
+### 12.5 Phương án đã bỏ
+
+| Phương án | Vì sao bỏ |
+|---|---|
+| Giữ 8 bit như nay | Cảnh (e) lệch 5 mã, cảnh (c) rộng 53 mã |
+| `Rgba16Float` chỉ một hoặc hai pass | Cảnh (c) vẫn rộng 35–48 mã trên llvmpipe, 27–35 trên WARP |
+| 8 bit, thêm nhiễu trước lượng tử | Cảnh (c) rộng 49 mã; mô phỏng lệch cảnh (e) tăng lên 7,7 mã |
+| 8 bit, chỉ đọc nền chính xác | Cảnh (c) rộng 44 mã |
+| 8 bit, shader tự giải mã và mã hoá | Khoảng chỉ rộng 7 mã nhưng ảnh vẫn lệch 4–5 mã: sửa cổng, không sửa ảnh. Là phương án dự phòng nếu không duyệt thêm bộ nhớ |
+| Nới trần 24 hoặc Q4 | Che lỗi có thật |
+
+Bảng đủ và cách khảo sát: `changes/ADR-BACKDROP-HALF-FLOAT.md`.
+
+---
+
 ## Chưa kiểm
 
 - Mọi số ms/MiB ở mục 6 và mọi `MAX_*`, `SIGMA_IDENTITY_PX`, `MAX_FRAME_PAINT_STOPS`, giá trị preset `glass`: đề xuất, chưa đo, chưa xem bằng mắt.
@@ -990,3 +1064,4 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 - 2026-12-22 (sửa 14): QĐ-9 bảng 2 (f) "Mất device", offscreen báo `Error::DeviceLost` thay `Error::Device`; theo ADR 0013 QĐ-9 (sửa 4) và ADR 0014 4.3 (PR #225). Quyết theo ủy quyền của chủ dự án cho Opus, 2026-12-22. Hàng (e) validation giữ `Error::Device`. Không đổi quyết định khác. Truy vết: `changes/ADR-DEVICE-LOST-FOLLOWUP.md`.
 - 2026-12-23 (sửa 15, **chấp nhận**, chưa có mã): QĐ-9 bảng 2 hàng (f) bỏ `PlatformEvent::GpuLost`, dùng tên sự kiện chung với native (ADR 0014 9.13, ADR 0018 QĐ-9 mục 5). Không đổi quyết định nào về hiệu ứng.
 - 2026-12-24 (sửa 16, chưa có mã `ColorMatrix`): ghi quyết định Q-G12 của chủ dự án (2026-12-21, bình luận trên PR #194; `changes/WP-GLASS.md` A.3.4, C.7) vào QĐ-6: hệ số hữu hạn kẹp `[−2^64, 2^64]`, phần tử trong miền giữ nguyên bit; một hàm chuẩn hoá dùng chung cho hàm dựng và `with_effects`; `then` chuẩn hoá hai đầu vào và tính trung gian bằng `f64` (theo yêu cầu kiểm của chủ dự án khi duyệt). `−0 => +0`: thêm so với Q-G12, Opus duyệt theo ủy quyền 2026-12-24, để `then` với `IDENTITY` giữ bit. Quy tắc phần tử không hữu hạn ⇒ ma trận đồng nhất không đổi. Không đổi quyết định khác, không đổi API.
+- 2026-12-25 (sửa 17, **ĐỀ NGHỊ 2026-12-25, chờ chủ dự án duyệt**; chưa có mã nối vào bộ vẽ): QĐ-8, dòng "Định dạng trung gian (Q10)", bật `Rgba16Float` cho target `Down`, `H`, `V` của `Backdrop` (#384); thêm mục 12. Trần 24 mã, Q4 và API không đổi. ADR 0015 QĐ-10 sửa theo (sửa 21). Truy vết: `changes/ADR-BACKDROP-HALF-FLOAT.md`.
