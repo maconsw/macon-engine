@@ -30,8 +30,11 @@
 //! tâm làm phẳng ở `τ_o` theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1.
 //!
 //! Tái hiện một ca: `MACON_PATH_RANDOM_CASE=<scale>:<ca>` (scale là chỉ số trong `golden_cpu::SCALES`) với test
-//! [`random_selected_case`] chỉ vẽ ca đó, ở đúng ô và đích của nó; bốn test theo scale luôn chạy đủ mọi ca, có đặt biến
+//! [`random_selected_case`] chỉ vẽ ca đó, ở đúng ô và đích của nó; các test theo scale luôn chạy đủ mọi ca, có đặt biến
 //! hay không. Test in lệnh đầy đủ khi đỏ.
+//!
+//! **Chia phần**: mỗi scale chạy thành [`PARTS`] test ([`part_renders`]). Tham chiếu CPU của cả scale mất tới khoảng
+//! 100 s ở máy tải nhẹ; trong một test thì trên máy tải nặng nó vượt hạn chạy của `crate::gpu::test_watchdog` dù không gì treo.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -80,6 +83,10 @@ const AUTO_CASES: usize = if AUTO_RENDERS * PER_RENDER < CASES_PER_SCALE {
 } else {
     CASES_PER_SCALE
 };
+/// Số lần vẽ của mỗi scale (lô cuối có thể thiếu ca).
+const RENDERS_PER_SCALE: usize = CASES_PER_SCALE.div_ceil(PER_RENDER);
+/// Số phần của mỗi scale; mỗi phần là một test có renderer và watchdog riêng. Khớp số test `part_*` của [`scale_tests`].
+const PARTS: usize = 4;
 /// `τ_o` của Oracle 2 (6.4), px.
 const ORACLE_TOLERANCE: f64 = 0.01;
 /// Số mẫu Oracle 2 bốc ngẫu nhiên mỗi lưới (80 % ở 4 mẫu chuẩn, 20 % ở tâm).
@@ -198,9 +205,13 @@ impl Tally {
     }
 }
 
-/// Gộp của các test theo scale: in dòng tổng khi đủ bốn scale (một lượt chạy cả bộ).
-static TOTALS: LazyLock<Mutex<(usize, [Tally; 3])>> =
-    LazyLock::new(|| Mutex::new((0, [Tally::default(), Tally::default(), Tally::default()])));
+/// Số phần đã xong của một scale và số liệu gộp từng chế độ.
+type ScaleTotal = (usize, [Tally; 3]);
+
+/// Gộp các phần của từng scale: phần xong cuối kiểm độ phủ mực của cả scale, và
+/// in dòng tổng khi đủ bốn scale (một lượt chạy cả bộ).
+static TOTALS: LazyLock<Mutex<Vec<ScaleTotal>>> =
+    LazyLock::new(|| Mutex::new(vec![Default::default(); golden_cpu::SCALES.len()]));
 
 fn renderer_at(msaa: Msaa) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
@@ -455,7 +466,7 @@ fn drawn_cases(chunk: &[usize], selected: Option<usize>) -> Vec<usize> {
         .collect()
 }
 
-/// Tên test chạy mọi ca của scale thứ `scale_index` (`random_paths_match_the_reference_at_<tên scale>`).
+/// Mô-đun chứa [`PARTS`] test của scale thứ `scale_index` (`random_paths_match_the_reference_at_<tên scale>`).
 fn scale_test(scale_index: usize) -> String {
     format!(
         "random_paths_match_the_reference_at_{}",
@@ -463,10 +474,29 @@ fn scale_test(scale_index: usize) -> String {
     )
 }
 
-/// Lệnh tái hiện cả scale thứ `scale_index` (mọi lô, đúng như lần chạy theo scale).
+/// Các lần vẽ của phần thứ `part` (từ 0): các đoạn liền nhau, phủ mỗi lần vẽ của scale đúng một lần.
+fn part_renders(part: usize) -> std::ops::Range<usize> {
+    part * RENDERS_PER_SCALE / PARTS..(part + 1) * RENDERS_PER_SCALE / PARTS
+}
+
+/// Số ca của các lần vẽ `renders` (lô cuối của scale có thể thiếu ca).
+fn cases_in(renders: &std::ops::Range<usize>) -> usize {
+    let first = |render: usize| (render * PER_RENDER).min(CASES_PER_SCALE);
+    first(renders.end) - first(renders.start)
+}
+
+/// Số ca phải so ở từng chế độ của [`MODES`] trong các lần vẽ `renders` (`Auto`: chỉ [`AUTO_RENDERS`] lần vẽ đầu).
+fn expected_cases(renders: &std::ops::Range<usize>) -> [usize; 3] {
+    let auto = renders.start.min(AUTO_RENDERS)..renders.end.min(AUTO_RENDERS);
+    let all = cases_in(renders);
+    [all, all, cases_in(&auto)]
+}
+
+/// Lệnh tái hiện cả scale thứ `scale_index` (mọi lô, mọi phần, đúng như lần chạy theo scale): lọc theo mô-đun, không
+/// `--exact`; dấu `::` cuối giữ bộ lọc ở đúng một scale.
 fn repro_scale(scale_index: usize) -> String {
     format!(
-        "MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::path_tests::random::{} --exact \
+        "MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::path_tests::random::{}:: \
          --nocapture",
         scale_test(scale_index)
     )
@@ -553,11 +583,35 @@ fn ink_status((pixels, compared): (usize, usize)) -> &'static str {
     }
 }
 
-/// Oracle 1 và bộ đếm trong khung (Oracle 3) của scale thứ `scale_index` (một test mỗi scale để thư viện chạy song song
-/// phần CPU; khoá GPU tuần tự hoá phần vẽ). `selected`: chỉ vẽ ca này ([`random_selected_case`]); `None`: mọi ca.
-fn run_scale(scale_index: usize, selected: Option<usize>) {
+/// Phần của một scale mà [`run_scale`] vẽ.
+#[derive(Clone, Copy)]
+enum Scope {
+    /// Mọi ca của phần này ([`part_renders`]).
+    Part(usize),
+    /// Chỉ ca này ([`random_selected_case`]).
+    Case(usize),
+}
+
+/// Oracle 1 và bộ đếm trong khung (Oracle 3) của `scope` ở scale thứ `scale_index` (mỗi phần một test để thư viện chạy
+/// song song phần CPU; khoá GPU tuần tự hoá phần vẽ).
+fn run_scale(scale_index: usize, scope: Scope) {
+    // Trước watchdog: phép tìm chỉ dùng CPU, tính một lần cho cả tiến trình.
+    leaving::probe_cells();
     let _watchdog = crate::gpu::test_watchdog();
-    let test = selected.map_or_else(|| scale_test(scale_index), |_| SELECTED_TEST.to_owned());
+    let (test, label, renders, selected) = match scope {
+        Scope::Part(part) => (
+            format!("{}::part_{}", scale_test(scale_index), part + 1),
+            format!(" part={}/{PARTS}", part + 1),
+            part_renders(part),
+            None,
+        ),
+        Scope::Case(case) => (
+            SELECTED_TEST.to_owned(),
+            String::new(),
+            0..RENDERS_PER_SCALE,
+            Some(case),
+        ),
+    };
     // Chỉ để in thời gian chạy; không quyết định gì theo nó.
     let started = Instant::now();
     let (scale, name) = golden_cpu::SCALES[scale_index];
@@ -576,7 +630,7 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
         scissor_leaks(&renderers[2], Msaa::Auto),
     ];
     eprintln!(
-        "path-random {name}: seed 0x{SEED:x}, {CASES_PER_SCALE} ca, {PER_RENDER} ca mỗi render, adapter \"{}\", lọt \
+        "path-random {name}{label}: seed 0x{SEED:x}, render {renders:?}, {PER_RENDER} ca mỗi render, adapter \"{}\", lọt \
          scissor X4 {} Auto {}",
         renderers[0].adapter_name(),
         leaks[1],
@@ -589,7 +643,8 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
     // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
     let mut seconds = [0.0_f64; 3];
     let indices: Vec<usize> = (0..CASES_PER_SCALE).collect();
-    for (render, chunk) in indices.chunks(PER_RENDER).enumerate() {
+    let batches = indices.chunks(PER_RENDER).enumerate();
+    for (render, chunk) in batches.filter(|(render, _)| renders.contains(render)) {
         let drawn = drawn_cases(chunk, selected);
         if drawn.is_empty() {
             continue;
@@ -775,26 +830,39 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
         );
     }
     for (m, t) in tally.iter().enumerate() {
-        eprintln!("{}", t.line(&format!("scale={name} mode={:?}", MODES[m])));
+        eprintln!(
+            "{}",
+            t.line(&format!("scale={name}{label} mode={:?}", MODES[m]))
+        );
     }
     eprintln!(
-        "MEASURED path-random-time scale={name} seconds={:.1} (gồm chờ khoá GPU) gpu={:.1} reference={:.1} judge={:.1}",
+        "MEASURED path-random-time scale={name}{label} seconds={:.1} (gồm chờ khoá GPU) gpu={:.1} reference={:.1} judge={:.1}",
         started.elapsed().as_secs_f64(),
         seconds[0],
         seconds[1],
         seconds[2]
     );
+    // Số liệu của cả scale, chỉ ở phần xong cuối cùng.
+    let mut whole_scale = None;
     if selected.is_none() {
         let mut totals = TOTALS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        totals.0 += 1;
-        for (sum, t) in totals.1.iter_mut().zip(&tally) {
+        let (done, sums) = &mut totals[scale_index];
+        *done += 1;
+        for (sum, t) in sums.iter_mut().zip(&tally) {
             sum.add(t);
         }
-        if totals.0 == golden_cpu::SCALES.len() {
-            for (m, t) in totals.1.iter().enumerate() {
-                eprintln!("{}", t.line(&format!("scale=all mode={:?}", MODES[m])));
+        if *done == PARTS {
+            whole_scale = Some(sums.clone());
+        }
+        if totals.iter().all(|(done, _)| *done == PARTS) {
+            for (m, mode) in MODES.iter().enumerate() {
+                let mut all = Tally::default();
+                for (_, sums) in totals.iter() {
+                    all.add(&sums[m]);
+                }
+                eprintln!("{}", all.line(&format!("scale=all mode={mode:?}")));
             }
         }
     }
@@ -821,13 +889,13 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
     );
     if selected.is_none() {
         // Số ca đúng từng chế độ (review pathb7-r3 mục 2: bớt lần vẽ `Auto` phải đỏ), rồi độ phủ mực riêng từng chế độ,
-        // cả `Auto`.
+        // cả `Auto`, trên mọi ca của scale (tỉ lệ của riêng một phần dao động quanh ngưỡng).
         assert_eq!(
             [tally[0].cases, tally[1].cases, tally[2].cases],
-            [CASES_PER_SCALE, CASES_PER_SCALE, AUTO_CASES],
-            "{name}: số ca đã so (Off, X4, Auto)"
+            expected_cases(&renders),
+            "{name}{label}: số ca đã so (Off, X4, Auto)"
         );
-        for (m, t) in tally.iter().enumerate() {
+        for (m, t) in whole_scale.iter().flatten().enumerate() {
             assert!(
                 t.inked * 100 >= t.cases * MIN_INKED_PERCENT,
                 "{name} {:?}: chỉ {}/{} ca có pixel mực được so (seed 0x{SEED:x})",
@@ -839,46 +907,90 @@ fn run_scale(scale_index: usize, selected: Option<usize>) {
     }
 }
 
-/// Oracle 1 của mọi ca ở scale thứ `scale_index` (test theo scale): [`ONLY_ENV`] không áp dụng ở đây (review pathb7-r2
-/// mục 4: test của scale khác từng xanh mà không vẽ ca nào khi biến chọn ca của scale khác); có đặt thì chỉ nhắc test chạy
-/// ca được chọn. Tên test là [`scale_test`] của scale: lệnh tái hiện cả scale ([`repro_scale`]) gọi đúng test này.
-fn run_all_cases(scale_index: usize) {
+/// Oracle 1 của mọi ca thuộc phần `part` ở scale thứ `scale_index` (test theo scale): [`ONLY_ENV`] không áp dụng ở đây
+/// (review pathb7-r2 mục 4: test của scale khác từng xanh mà không vẽ ca nào khi biến chọn ca của scale khác); có đặt thì
+/// chỉ nhắc test chạy ca được chọn. Mô-đun của test là [`scale_test`] của scale: lệnh tái hiện cả scale ([`repro_scale`])
+/// gọi đủ các phần.
+fn run_part(scale_index: usize, part: usize) {
     if std::env::var_os(ONLY_ENV).is_some() {
         eprintln!(
-            "path-random {}: {ONLY_ENV} chỉ áp dụng cho {SELECTED_TEST}; test này vẫn vẽ đủ {CASES_PER_SCALE} ca",
-            golden_cpu::SCALES[scale_index].1
+            "path-random {}: {ONLY_ENV} chỉ áp dụng cho {SELECTED_TEST}; test này vẫn vẽ đủ {} ca",
+            golden_cpu::SCALES[scale_index].1,
+            cases_in(&part_renders(part))
         );
     }
-    run_scale(scale_index, None);
+    run_scale(scale_index, Scope::Part(part));
 }
 
-/// Oracle 1 (6.4): 500 ca ở 1x, vẽ ở `Off` và `X4` (tập con ở `Auto`), ảnh GPU = tham chiếu cùng lưới theo G-1/G-2/G-4;
-/// bộ đếm của mỗi lần vẽ đúng lớp ca (3.15).
-#[test]
-fn random_paths_match_the_reference_at_1x() {
-    run_all_cases(0);
+/// [`PARTS`] test của một scale trong một mô-đun mang tên scale ([`scale_test`]).
+macro_rules! scale_tests {
+    ($(#[$doc:meta])* $scale:ident, $index:expr) => {
+        $(#[$doc])*
+        mod $scale {
+            const _: () = assert!(super::PARTS == 4, "mỗi phần một test dưới đây");
+
+            #[test]
+            fn part_1() {
+                super::run_part($index, 0);
+            }
+
+            #[test]
+            fn part_2() {
+                super::run_part($index, 1);
+            }
+
+            #[test]
+            fn part_3() {
+                super::run_part($index, 2);
+            }
+
+            #[test]
+            fn part_4() {
+                super::run_part($index, 3);
+            }
+        }
+    };
 }
 
-/// Như [`random_paths_match_the_reference_at_1x`], ở 1,25x.
-#[test]
-fn random_paths_match_the_reference_at_1_25x() {
-    run_all_cases(1);
-}
+scale_tests!(
+    /// Oracle 1 (6.4): 500 ca ở 1x, vẽ ở `Off` và `X4` (tập con ở `Auto`), ảnh GPU = tham chiếu cùng lưới theo
+    /// G-1/G-2/G-4; bộ đếm của mỗi lần vẽ đúng lớp ca (3.15).
+    random_paths_match_the_reference_at_1x,
+    0
+);
+scale_tests!(
+    /// Như [`random_paths_match_the_reference_at_1x`](super::random_paths_match_the_reference_at_1x), ở 1,25x.
+    random_paths_match_the_reference_at_1_25x,
+    1
+);
+scale_tests!(
+    /// Như [`random_paths_match_the_reference_at_1x`](super::random_paths_match_the_reference_at_1x), ở 1,5x.
+    random_paths_match_the_reference_at_1_5x,
+    2
+);
+scale_tests!(
+    /// Như [`random_paths_match_the_reference_at_1x`](super::random_paths_match_the_reference_at_1x), ở 2x.
+    random_paths_match_the_reference_at_2x,
+    3
+);
 
-/// Như [`random_paths_match_the_reference_at_1x`], ở 1,5x.
+/// Chia phần không bớt ca nào: các phần nối nhau phủ mỗi lần vẽ đúng một lần, và số ca phải so cộng lại bằng số ca của cả
+/// scale ở từng chế độ. Không GPU.
 #[test]
-fn random_paths_match_the_reference_at_1_5x() {
-    run_all_cases(2);
-}
-
-/// Như [`random_paths_match_the_reference_at_1x`], ở 2x.
-#[test]
-fn random_paths_match_the_reference_at_2x() {
-    run_all_cases(3);
+fn parts_cover_every_case_of_a_scale_once() {
+    let renders: Vec<usize> = (0..PARTS).flat_map(part_renders).collect();
+    assert_eq!(renders, (0..RENDERS_PER_SCALE).collect::<Vec<_>>());
+    let mut sum = [0; 3];
+    for part in 0..PARTS {
+        for (s, n) in sum.iter_mut().zip(expected_cases(&part_renders(part))) {
+            *s += n;
+        }
+    }
+    assert_eq!(sum, [CASES_PER_SCALE, CASES_PER_SCALE, AUTO_CASES]);
 }
 
 /// Tái hiện một ca của Oracle 1: vẽ đúng ca do [`ONLY_ENV`] chọn (`<chỉ số scale>:<chỉ số ca>`), ở ô và đích của nó, và
-/// khẳng định đã so đúng một ca ở mỗi chế độ. Không đặt biến thì không có gì để tái hiện: test không vẽ gì (bốn test theo
+/// khẳng định đã so đúng một ca ở mỗi chế độ. Không đặt biến thì không có gì để tái hiện: test không vẽ gì (các test theo
 /// scale chạy mọi ca).
 #[test]
 fn random_selected_case() {
@@ -886,7 +998,7 @@ fn random_selected_case() {
         eprintln!("path-random: {ONLY_ENV} không đặt, không có ca nào để tái hiện");
         return;
     };
-    run_scale(scale_index, Some(case));
+    run_scale(scale_index, Scope::Case(case));
 }
 
 // -------------------------------------------------------------- hàm thuần của bộ ngẫu nhiên
@@ -1333,8 +1445,8 @@ fn only_case_rejects_out_of_range_values() {
 /// Lỗi của cả một lần vẽ quy về đúng các ca đã vẽ (review pathb7-r2 mục 5): chạy một ca thì là ca đó, không phải ca đầu
 /// của lô trước khi lọc (`1:66` thuộc lô 64..72 từng hướng dẫn tái hiện `1:64`); chạy cả lô thì chưa biết ca nào, nên
 /// phần tái hiện liệt kê lệnh của từng ca trong lô. Pixel nhiều ca cùng phủ giữ mọi ca làm ứng viên (review pathb7-r3
-/// mục 6). Lệnh từng ca gọi [`random_selected_case`]; mọi phần tái hiện, kể cả khi không biết ca, kèm lệnh cả scale (test
-/// theo scale, `--exact`), vì lỗi chỉ hiện khi vẽ cả lô không tái hiện được bằng một ca. Không GPU.
+/// mục 6). Lệnh từng ca gọi [`random_selected_case`]; mọi phần tái hiện, kể cả khi không biết ca, kèm lệnh cả scale (mọi
+/// phần), vì lỗi chỉ hiện khi vẽ cả lô không tái hiện được bằng một ca. Không GPU.
 #[test]
 fn render_failures_name_the_drawn_cases() {
     let chunk: Vec<usize> = (64..72).collect();
@@ -1344,7 +1456,7 @@ fn render_failures_name_the_drawn_cases() {
     assert_eq!(drawn_cases(&chunk, None), chunk);
     assert_eq!(culprit_of(&one), Culprit::Case(66));
     let scale_command =
-        "offscreen::path_tests::random::random_paths_match_the_reference_at_1_25x --exact";
+        "offscreen::path_tests::random::random_paths_match_the_reference_at_1_25x:: --nocapture";
     let text = reproduce(1, Some(&culprit_of(&one)));
     assert!(text.contains(&format!("{ONLY_ENV}=1:66 ")), "{text}");
     assert!(
@@ -1373,7 +1485,7 @@ fn render_failures_name_the_drawn_cases() {
     let unknown = reproduce(1, None);
     assert!(!unknown.contains(ONLY_ENV), "{unknown}");
     assert!(unknown.contains(scale_command), "{unknown}");
-    // Tên test của lệnh cả scale là tên thật của bốn test theo scale.
+    // Tên trong lệnh cả scale là tên thật của bốn mô-đun theo scale.
     assert_eq!(scale_test(0), "random_paths_match_the_reference_at_1x");
     assert_eq!(scale_test(3), "random_paths_match_the_reference_at_2x");
 }
