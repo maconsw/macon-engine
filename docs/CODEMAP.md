@@ -1010,6 +1010,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/nesting.rs`: Chặn glyph bắt bộ vẽ làm quá nhiều việc TRƯỚC khi giao cho swash: glyph ghép lồng nhau (issue #460) và chương trình con CFF lồng nhau (issue #466).
   - `src/text/nesting/cff.rs`: Đếm công của một charstring CFF hoặc CFF2 trước khi giao cho swash (issue #466).
   - `src/text/nesting/cff_tests.rs` (test-only): Test của `nesting/cff.rs`: font CFF và CFF2 bắt bộ vẽ làm quá nhiều việc phải bị từ chối, font thường thì không.
+  - `src/text/nesting/fuzz_tests.rs` (test-only): Đối chiếu bộ đếm CFF với bộ vẽ thật trên font ngẫu nhiên có hạt giống.
   - `src/text/nesting/test_cff.rs` (test-only): Dựng bảng CFF và CFF2 nhỏ cho test, với charstring, chương trình con, Font DICT và vùng biến thiên tuỳ ý.
   - `src/text/nesting/test_font.rs` (test-only): Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ). [`Font::cff`] đổi nét sang CFF.
   - `src/text/nesting/tests.rs` (test-only): (test đơn vị)
@@ -1042,10 +1043,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
   - `fmt::Display for TextLayoutError` (`src/text/layout.rs:113`): `fmt`
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
-  - `From<Refused> for Stop` (`src/text/nesting/cff.rs:39`): `from`
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 192
+- Test đơn vị trong module (`#[test]`): 202
 - Test tích hợp (`tests/`):
   - `text_align.rs` (theo tên; 10 test)
   - `text_bidi.rs` (theo tên; 15 test)

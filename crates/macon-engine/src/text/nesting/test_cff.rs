@@ -30,14 +30,20 @@ pub(super) struct Cff {
     pub(super) global: Vec<Vec<u8>>,
     /// Mỗi Private DICT một danh sách chương trình con cục bộ.
     pub(super) local: Vec<Vec<Vec<u8>>>,
+    /// Phần đầu của Top DICT.
+    pub(super) top: Vec<u8>,
+    /// Phần đầu của mọi Font DICT; có thì các Private DICT nằm ở Font DICT.
+    pub(super) font: Vec<u8>,
     /// Phần đầu của mọi Private DICT.
     pub(super) private: Vec<u8>,
     /// Font DICT của từng glyph (FDSelect định dạng 0); rỗng thì không có FDSelect.
     pub(super) select: Vec<u8>,
     /// Số Font DICT thêm vào sau, đều dùng Private DICT đầu tiên.
     pub(super) extra_fonts: usize,
-    /// Có thì là CFF2, với ngần này vùng biến thiên trên một trục.
+    /// Có thì là CFF2, với ngần này vùng biến thiên.
     pub(super) regions: Option<u16>,
+    /// Các vùng không có trục nào, thay vì một trục.
+    pub(super) no_axes: bool,
 }
 
 fn index(items: &[Vec<u8>], two: bool) -> Vec<u8> {
@@ -98,9 +104,10 @@ impl Cff {
 
     pub(super) fn table(&self) -> Vec<u8> {
         let two = self.regions.is_some();
-        let dicts = two || !self.select.is_empty() || self.extra_fonts != 0;
+        let dicts =
+            two || !self.select.is_empty() || !self.font.is_empty() || self.extra_fonts != 0;
         let head = |private: [usize; 2], strings, fonts, select, store| {
-            let mut dict = [number(strings), vec![17]].concat();
+            let mut dict = [self.top.clone(), number(strings), vec![17]].concat();
             if dicts {
                 dict.extend([number(fonts), vec![12, 36]].concat());
             } else {
@@ -130,17 +137,18 @@ impl Cff {
         let mut fonts = Vec::new();
         let mut first = [0; 2];
         for local in &self.local {
-            let mut private = self.private.clone();
+            let mut data = self.private.clone();
             if !local.is_empty() {
-                private.extend(number(private.len() + 6));
-                private.push(19);
+                data.extend(number(data.len() + 6));
+                data.push(19);
             }
-            let range = [private.len(), start + body.len()];
+            let range = [data.len(), start + body.len()];
             if fonts.is_empty() {
                 first = range;
             }
-            fonts.push([number(range[0]), number(range[1]), vec![18]].concat());
-            body.extend(private);
+            let private = [number(range[0]), number(range[1]), vec![18]].concat();
+            fonts.push([&self.font[..], &private].concat());
+            body.extend(data);
             if !local.is_empty() {
                 body.extend(index(local, two));
             }
@@ -156,22 +164,25 @@ impl Cff {
         let strings = place(index(&self.glyphs, two));
         let fonts = place(index(&fonts, two));
         let select = place([&[0], &self.select[..]].concat());
-        let store = place(store(self.regions.unwrap_or(0)));
+        let store = place(store(self.regions.unwrap_or(0), !self.no_axes));
         [head(first, strings, fonts, select, store), body].concat()
     }
 }
 
-/// Item variation store: một trục, `regions` vùng, nhóm 0 dùng cả các vùng đó, nhóm 1 không dùng vùng nào; đứng sau độ dài
+/// Item variation store: một trục (hoặc không có trục nào), `regions` vùng, nhóm 0 dùng cả các vùng đó, nhóm 1 không dùng vùng nào; đứng sau độ dài
 /// 16 bit.
-fn store(regions: u16) -> Vec<u8> {
+fn store(regions: u16, axis: bool) -> Vec<u8> {
     let count = usize::from(regions);
+    // Mỗi trục của một vùng là ba số 16 bit.
+    let region: &[u8] = if axis { &[0, 0, 0x40, 0, 0x40, 0] } else { &[] };
+    let regions_len = region.len() * count;
     let mut out = vec![0, 0, 0, 1];
     out.extend(u32s(&[16]));
     out.extend([0, 2]);
-    out.extend(u32s(&[20 + 6 * count, 26 + 8 * count]));
-    out.extend([0, 1]);
+    out.extend(u32s(&[20 + regions_len, 26 + regions_len + 2 * count]));
+    out.extend([0, u8::from(axis)]);
     out.extend(regions.to_be_bytes());
-    out.extend([0, 0, 0x40, 0, 0x40, 0].repeat(count));
+    out.extend(region.repeat(count));
     out.extend([0; 4]);
     out.extend(regions.to_be_bytes());
     out.extend((0..regions).flat_map(u16::to_be_bytes));

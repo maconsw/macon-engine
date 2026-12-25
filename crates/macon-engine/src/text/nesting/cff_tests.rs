@@ -2,9 +2,10 @@
 
 use cosmic_text::skrifa::{FontRef, GlyphId};
 
+use super::cff::MAX_DICT;
 use super::test_cff::{CALL_GLOBAL, CALL_LOCAL, Cff, SQUARE, nested_subrs, subr};
 use super::test_font::{BOX, Font, color_table, varc_table};
-use super::tests::draw;
+use super::tests::{draw, painted};
 use super::{MAX_CHARSTRING, MAX_POINTS, Outlines, Work};
 
 /// Gọi chương trình con cục bộ 0.
@@ -250,12 +251,12 @@ fn work_that_does_not_show_in_the_byte_count_is_charged() {
         assert_eq!(extra(&call), (2 + 8 + 50, 0), "{count}");
     }
 
-    // Hai mươi vùng: mười sáu vùng đầu tính một lần, bốn vùng sau tính lại ở mỗi `blend`.
+    // Hai mươi vùng: mỗi `blend` đi qua 21 toán hạng và 20 vùng; mười sáu vùng đầu tính một lần, bốn vùng sau tính lại.
     // Lệnh 9 không có nghĩa, chỉ xoá ngăn xếp.
     let blend = [vec![139; 21], vec![140, 16, 9]].concat();
     let one = cost(&Cff::with_glyph_2(&blend, 20)).0;
     let two = cost(&Cff::with_glyph_2(&[&blend[..], &blend].concat(), 20)).0;
-    assert_eq!(two - one, 24 + 1 + 4);
+    assert_eq!(two - one, 24 + 21 + 20 + 4);
 }
 
 #[test]
@@ -272,6 +273,153 @@ fn charstring_work_is_shared_by_the_color_layers() {
     };
     assert_eq!(draw(&layered(layers), "B"), ["unsupported"]);
     assert_ne!(draw(&layered(layers - 1), "B"), ["unsupported"]);
+}
+
+/// `read-fonts` không kiểm Private DICT của khai báo bị thay thế, nên số âm ở đó không làm hỏng font.
+#[test]
+fn only_the_last_private_dict_counts() {
+    // Cỡ -1 ở vị trí 0.
+    let replaced = vec![138, 139, 18];
+    let good = Cff::with_glyph(&[&[subr(0), CALL_GLOBAL][..], &SQUARE].concat());
+    for in_top in [false, true] {
+        let with = |mut cff: Cff| {
+            let place = if in_top { &mut cff.top } else { &mut cff.font };
+            place.clone_from(&replaced);
+            cff.global = vec![Vec::new()];
+            cff
+        };
+        assert_eq!(draw(&font(&with(good.clone())), "AB"), ["mask", "mask"]);
+        let hostile = with(poisoned(Cff::with_glyph(&POISON)));
+        assert_eq!(draw(&font(&hostile), "AB"), ["unsupported", "mask"]);
+    }
+}
+
+#[test]
+fn a_replaced_private_dict_does_not_keep_hinting_on() {
+    let mut cff = Cff::squares(3);
+    cff.font = vec![138, 139, 18];
+    cff.private = [149, 20].repeat(20_000);
+    cff.extra_fonts = 60_000;
+    assert_eq!(draw(&font(&cff), "B"), ["mask"]);
+}
+
+/// Vùng không có trục thì hệ số tính rất nhanh, nhưng mỗi `blend` vẫn đi qua mọi vùng, kể cả khi không có giá trị đích.
+#[test]
+fn a_blend_without_targets_pays_for_every_region() {
+    let blends = [139, 16].repeat(300_000);
+    let mut cff = Cff::with_glyph_2(&blends, u16::MAX);
+    cff.no_axes = true;
+    assert_eq!(draw(&font(&cff), "AB"), ["unsupported", "mask"]);
+    // Trong Private DICT: mã `blend` là 23.
+    let mut cff = Cff::with_glyph_2(&[], u16::MAX);
+    cff.no_axes = true;
+    cff.private = [139, 23].repeat(300_000);
+    assert_eq!(draw(&font(&cff), "B"), ["unsupported"]);
+}
+
+/// Mỗi `FontMatrix` làm `read-fonts` đọc lại DICT từ sau toán tử khác gần nhất.
+#[test]
+fn font_matrices_do_not_make_dicts_quadratic() {
+    let matrices = |number: usize, count| {
+        // Một số thực dài, rồi các `FontMatrix` thiếu số.
+        [
+            vec![30],
+            vec![0x11; number],
+            vec![0xFF],
+            [12, 7].repeat(count),
+        ]
+        .concat()
+    };
+    for (long, count) in [(400_000, 200_000), (30_000, 15_000)] {
+        let long = matrices(long, count);
+        for place in 0..3 {
+            let mut cff = Cff::squares(3);
+            match place {
+                0 => cff.top.clone_from(&long),
+                1 => cff.font.clone_from(&long),
+                _ => cff.private.clone_from(&long),
+            }
+            assert_eq!(draw(&font(&cff), "B"), ["unsupported"], "{place}");
+        }
+    }
+    // DICT dài hơn trần thì bị từ chối dù phần công còn vừa. 10 defaultWidthX, lặp lại.
+    let mut cff = Cff::squares(3);
+    cff.private = [149, 20].repeat(MAX_DICT / 2);
+    assert_eq!(draw(&font(&cff), "B"), ["mask"]);
+    cff.private.extend([149, 20]);
+    assert_eq!(draw(&font(&cff), "B"), ["unsupported"]);
+    // Font thường có một ma trận: 0.001 0 0 0.001 0 0.
+    let matrix = [
+        30, 0xA0, 0x01, 0xFF, 139, 139, 30, 0xA0, 0x01, 0xFF, 139, 139, 12, 7,
+    ];
+    let mut cff = Cff::squares(3);
+    cff.top = matrix.to_vec();
+    assert_eq!(draw(&font(&cff), "B"), ["mask"]);
+}
+
+/// INDEX chương trình con cụt chỉ hỏng khi có lời gọi tới nó.
+#[test]
+fn a_truncated_subroutine_index_matters_only_when_called() {
+    let mut cff = Cff::with_glyph(&POISON);
+    // Khai INDEX ở ngay đầu Private DICT: 35603 mục, mỗi vị trí 140 byte.
+    cff.private = vec![139, 19, 140];
+    assert_eq!(draw(&font(&cff), "AB"), ["unsupported", "mask"]);
+}
+
+/// Các nét cắt của một emoji COLR v1 chung một trần, dù nét nào cũng vừa trần của riêng nó.
+#[test]
+fn the_cff_clip_glyphs_of_one_emoji_share_a_limit() {
+    let mut cff = Cff::with_glyph(&[&[subr(5), CALL_LOCAL], &SQUARE[..], &[14]].concat());
+    cff.local[0] = nested_subrs(CALL_LOCAL);
+    assert!((MAX_CHARSTRING / 4..MAX_CHARSTRING).contains(&cost(&cff).0));
+    assert_eq!(draw(&painted(font(&cff), 2, 2), "B"), ["color"]);
+    assert_eq!(draw(&painted(font(&cff), 2, 250), "B"), ["unsupported"]);
+}
+
+/// Nét của COLR v1 do `read-fonts` 0.37 đọc: lệnh lạ không xoá ngăn xếp.
+#[test]
+fn unknown_operators_keep_the_stack_under_a_colr_v1_paint() {
+    // Bản 0.41 xoá ngăn xếp nên gọi số còn sót ở đáy: chương trình 9, rỗng.
+    let mut codes = [&[9][..], &[13], &[12, 0], &[12, 12], &[12, 99]]
+        .map(|unknown| [&[subr(9), subr(0)], unknown, &[CALL_LOCAL, 14]].concat())
+        .to_vec();
+    // callothersubr: bản 0.41 lấy đi hai số ở đỉnh, bản 0.37 thì không.
+    codes.push(vec![subr(9), 139, subr(0), 12, 16, CALL_LOCAL, 14]);
+    for code in codes {
+        let cff = poisoned(Cff::with_glyph(&code));
+        assert_eq!(draw(&painted(font(&cff), 2, 1), "B"), ["unsupported"]);
+    }
+}
+
+/// Bản 0.37 cho `endchar` ghép glyph lồng nhau; bản 0.41 dừng ở lần ghép thứ hai.
+#[test]
+fn nested_accented_characters_under_a_colr_v1_paint_are_refused() {
+    // Mã 65, 66, 67 là glyph 34, 35, 36.
+    let compose = |base: u8, accent: u8| vec![139, 139, 139 + base, 139 + accent, 14];
+    let mut cff = Cff::squares(37);
+    // Có khai bộ ký tự (0 là ISOAdobe) thì bản 0.37 mới ghép.
+    cff.top = vec![139, 15];
+    cff.glyphs[2] = compose(66, 65);
+    assert_eq!(draw(&painted(font(&cff), 2, 1), "B"), ["color"]);
+    let mut cff = poisoned(cff);
+    cff.glyphs[34] = compose(66, 67);
+    cff.glyphs[36] = vec![subr(2), CALL_LOCAL];
+    assert_eq!(draw(&painted(font(&cff), 2, 1), "B"), ["unsupported"]);
+}
+
+/// Có nét `glyf` thì `skrifa` không đọc bảng CFF, dù nó hỏng hay độc.
+#[test]
+fn a_cff_table_beside_good_glyf_outlines_is_ignored() {
+    let hostile = poisoned(Cff::with_glyph(&POISON)).table();
+    for (tag, table) in [
+        (b"CFF ", vec![1, 0]),
+        (b"CFF ", hostile),
+        (b"CFF2", vec![2]),
+    ] {
+        let mut font = Font::nested(1, 1, BOX).with_table(tag, table);
+        font.keeps_glyf = true;
+        assert_eq!(draw(&font, "AB"), ["mask", "mask"]);
+    }
 }
 
 /// Bảng CFF không đọc được ở đây thì không biết glyph tốn bao nhiêu.

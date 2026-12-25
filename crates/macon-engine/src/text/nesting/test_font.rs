@@ -16,6 +16,8 @@ pub(super) struct Font {
     pub(super) chars: Vec<(char, u16)>,
     /// Bảng thêm vào, hoặc thay bảng cùng tên.
     pub(super) tables: Vec<([u8; 4], Vec<u8>)>,
+    /// Giữ bảng `glyf` cả khi có bảng CFF.
+    pub(super) keeps_glyf: bool,
 }
 
 fn be16(data: &[u8], at: usize) -> u16 {
@@ -103,7 +105,7 @@ impl Font {
         Self {
             glyphs,
             chars: vec![('A', BOX + depth), ('B', BOX)],
-            tables: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -155,7 +157,8 @@ impl Font {
         tables.insert(*b"cmap", cmap);
         tables.remove(b"COLR");
         tables.extend(self.tables.iter().cloned());
-        if tables.contains_key(b"CFF ") || tables.contains_key(b"CFF2") {
+        let cff = tables.contains_key(b"CFF ") || tables.contains_key(b"CFF2");
+        if cff && !self.keeps_glyf {
             tables.remove(b"glyf");
             tables.remove(b"loca");
         }

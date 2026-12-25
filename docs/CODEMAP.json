@@ -15447,6 +15447,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Đối chiếu bộ đếm CFF với bộ vẽ thật trên font ngẫu nhiên có hạt giống.",
+          "doc_items": [],
+          "path": "src/text/nesting/fuzz_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Dựng bảng CFF và CFF2 nhỏ cho test, với charstring, chương trình con, Font DICT và vùng biến thiên tuỳ ý.",
           "doc_items": [],
           "path": "src/text/nesting/test_cff.rs"
@@ -16083,22 +16090,6 @@
           "path": "src/text/layout.rs",
           "trait": "std::error::Error",
           "type": "TextLayoutError"
-        },
-        {
-          "class": "production",
-          "impl": "trait",
-          "line": 39,
-          "methods": [
-            {
-              "class": "production",
-              "line": 40,
-              "name": "from",
-              "vis": ""
-            }
-          ],
-          "path": "src/text/nesting/cff.rs",
-          "trait": "From<Refused>",
-          "type": "Stop"
         }
       ],
       "name": "text",
@@ -16237,7 +16228,7 @@
             "tests": 4
           }
         ],
-        "unit": 192
+        "unit": 202
       },
       "used_by": [
         "display_list",
@@ -17282,7 +17273,7 @@
       ]
     }
   ],
-  "src_tests": 2344,
+  "src_tests": 2354,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

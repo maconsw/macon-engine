@@ -14,7 +14,9 @@ use crate::text::{Raster, TextStyle, TextSystem};
 const LIMIT: Duration = Duration::from_secs(20);
 
 /// `None` khi `work` không xong trong hạn.
-fn within_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) fn within_limit<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(work()));
     receive.recv_timeout(LIMIT).ok()
@@ -82,7 +84,7 @@ fn nested_color_layers_are_refused() {
 }
 
 /// `B` là emoji COLR v1 cắt `clips` lần theo glyph `clip` của `font`.
-fn painted(mut font: Font, clip: u16, clips: u8) -> Font {
+pub(super) fn painted(mut font: Font, clip: u16, clips: u8) -> Font {
     let mut table = Table::root(colr::layers(0, clips));
     table.layers = vec![colr::glyph(clip, &colr::solid()); usize::from(clips)];
     assert_eq!(colr::ROOT, BOX, "glyph gốc của emoji là ô vuông");

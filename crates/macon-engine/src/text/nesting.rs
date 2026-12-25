@@ -21,7 +21,7 @@ use cosmic_text::skrifa::raw::{ReadError, TableProvider};
 use cosmic_text::skrifa::{FontRef, GlyphId, Tag};
 use cosmic_text::{CacheKey, CacheKeyFlags, Font, fontdb};
 
-use self::cff::Cff;
+use self::cff::{Cff, Reader};
 use super::TextSystem;
 use super::color::{u16_at, u32_at};
 
@@ -37,6 +37,8 @@ const MAX_POINTS: usize = u16::MAX as usize;
 const MAX_PAINT_STEPS: u32 = 1 << 16;
 /// Trần tổng số điểm cho mọi nét của một emoji COLR v1; từng nét vẫn theo [`MAX_POINTS`].
 const MAX_PAINT_POINTS: usize = 1 << 19;
+/// Trần phần công charstring CFF cho mọi nét của một emoji COLR v1; từng nét vẫn theo [`MAX_CHARSTRING`].
+const MAX_PAINT_CHARSTRING: usize = 1 << 22;
 /// Độ sâu mà `skrifa` còn nhận.
 const MAX_DEPTH: usize = 32;
 /// Giá của một glyph có mã hinting: `skrifa` cho mỗi chương trình chạy tới một triệu lệnh.
@@ -62,6 +64,8 @@ pub(super) struct Work {
     charstring: usize,
     /// Giá của một chương trình hinting; 0 khi nét được lấy không hinting.
     program: usize,
+    /// Bản `read-fonts` sẽ đọc nét CFF.
+    reader: Reader,
 }
 
 impl Work {
@@ -71,6 +75,7 @@ impl Work {
             points: MAX_POINTS,
             charstring: MAX_CHARSTRING,
             program: PROGRAM_STEPS,
+            reader: Reader::V41,
         }
     }
 
@@ -96,6 +101,7 @@ impl Work {
 pub(super) struct PaintWork {
     steps: u32,
     points: usize,
+    charstring: usize,
 }
 
 impl PaintWork {
@@ -103,19 +109,32 @@ impl PaintWork {
         Self {
             steps: MAX_PAINT_STEPS,
             points: MAX_PAINT_POINTS,
+            charstring: MAX_PAINT_CHARSTRING,
         }
     }
 
     /// Trừ phần công của việc lấy nét glyph `id`; lỗi khi nét đó vượt trần của một nét, hoặc cả emoji hết phần.
     pub(super) fn spend(&mut self, outlines: &Outlines<'_>, id: GlyphId) -> Result<(), Refused> {
-        let mut outline = Work {
-            program: 0,
-            ..Work::new()
+        let left = |reader| {
+            let mut work = Work {
+                program: 0,
+                reader,
+                ..Work::new()
+            };
+            outlines.spend(id, &mut work).map(|()| work)
         };
-        outlines.spend(id, &mut outline)?;
-        let (steps, points) = (MAX_STEPS - outline.steps, MAX_POINTS - outline.points);
+        let mut outline = left(Reader::V37)?;
+        // Nét CFF phải vừa trần theo cả hai bản `read-fonts`, và tính theo bản tốn hơn.
+        if !outlines.cff.is_empty() {
+            let other = left(Reader::V41)?;
+            outline.points = outline.points.min(other.points);
+            outline.charstring = outline.charstring.min(other.charstring);
+        }
+        let take = |left: usize, used: usize| left.checked_sub(used).ok_or(Refused);
+        let steps = MAX_STEPS - outline.steps;
         self.steps = self.steps.checked_sub(steps).ok_or(Refused)?;
-        self.points = self.points.checked_sub(points).ok_or(Refused)?;
+        self.points = take(self.points, MAX_POINTS - outline.points)?;
+        self.charstring = take(self.charstring, MAX_CHARSTRING - outline.charstring)?;
         Ok(())
     }
 
@@ -133,8 +152,9 @@ pub(super) struct Outlines<'a> {
     gvar: Option<Gvar<'a>>,
     /// Glyph của bảng VARC; `Err` khi bảng không đọc được ở đây.
     varc: Option<Result<CoverageTable<'a>, ReadError>>,
-    /// Bảng CFF2 và CFF nào có trong font; `None` khi bảng không đọc được ở đây. Font có cả `glyf` vẫn xét: `skrifa` dùng
-    /// bảng sau khi bảng trước hỏng, và hai bản `skrifa` có thể không đồng ý về việc bảng nào hỏng.
+    /// Bảng CFF2 và CFF nào có trong font; `None` khi bảng không đọc được ở đây. Xét cả hai: `skrifa` dùng bảng sau khi
+    /// bảng trước hỏng. Rỗng khi có `glyf`: cả hai bản `skrifa` chọn `glyf` trước, với cùng điều kiện đọc được
+    /// (`head`, `loca`), và thiếu `hmtx` thì chúng không vẽ được cả CFF.
     cff: Vec<Option<Cff<'a>>>,
 }
 
@@ -145,6 +165,7 @@ impl<'a> Outlines<'a> {
         let glyf = font.loca(None).ok().zip(font.glyf().ok());
         let cff: Vec<_> = [(b"CFF2", true), (b"CFF ", false)]
             .into_iter()
+            .filter(|_| glyf.is_none())
             .filter_map(|(tag, two)| Some((font.data_for_tag(Tag::new(tag))?, two)))
             .map(|(data, two)| Cff::new(data.as_bytes(), two))
             .collect();
@@ -351,6 +372,8 @@ impl TextSystem {
 
 #[cfg(test)]
 mod cff_tests;
+#[cfg(test)]
+mod fuzz_tests;
 #[cfg(test)]
 mod test_cff;
 #[cfg(test)]

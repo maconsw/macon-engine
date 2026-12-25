@@ -1,13 +1,15 @@
 //! Đếm công của một charstring CFF hoặc CFF2 trước khi giao cho swash (issue #466).
 //!
-//! `read-fonts` 0.41 (bản swash dùng) cho chương trình con gọi nhau sâu 10 tầng mà không có trần số lệnh, nên một font
-//! chưa tới một kilobyte bắt nó chạy hàng nghìn tỉ lệnh. Bộ đi ở đây chạy đúng luồng điều khiển của nó mà không tính toạ
-//! độ: chỉ giữ những gì quyết định lệnh kế tiếp (ngăn xếp, số nét gợi ý, cờ flex, Font DICT, số vùng biến thiên).
+//! `read-fonts` cho chương trình con gọi nhau sâu 10 tầng mà không có trần số lệnh, nên một font chưa tới một kilobyte
+//! bắt nó chạy hàng nghìn tỉ lệnh. Bộ đi ở đây chạy đúng luồng điều khiển của nó mà không tính toạ độ: chỉ giữ những gì
+//! quyết định lệnh kế tiếp (ngăn xếp, số nét gợi ý, cờ flex, Font DICT, số vùng biến thiên).
 //!
-//! Hai loại dừng, xem [`Stop`]. Chỗ nào `read-fonts` cũng báo lỗi thì nó dừng ở đúng đó, nên glyph được nhận và swash tự
-//! trả lời. Chỗ nào chỉ ở đây không đọc được thì từ chối. Vì vậy mỗi quy tắc dưới đây phải theo đúng `read-fonts`, kể cả
-//! những chỗ lạ: lấy số từ ngăn xếp rỗng thì được số còn sót ở đáy, và `endchar` trong chương trình con không kết thúc
-//! glyph.
+//! Chỗ nào không đọc được thì từ chối, kể cả khi `read-fonts` cũng báo lỗi ở đó (glyph ấy đằng nào cũng không vẽ được):
+//! đọc lệch một chỗ thì glyph lành bị để trống chứ font độc không lọt. Để glyph lành không bị oan, mỗi quy tắc dưới đây
+//! vẫn phải theo đúng `read-fonts`, kể cả những chỗ lạ: lấy số từ ngăn xếp rỗng thì được số còn sót ở đáy, và `endchar`
+//! trong chương trình con không kết thúc glyph. Hai bản đang dùng khác nhau ở vài lệnh, xem [`Reader`].
+
+use std::ops::Range;
 
 use cosmic_text::skrifa::GlyphId;
 use cosmic_text::skrifa::raw::tables::postscript::dict::{self, Operator, Token};
@@ -16,7 +18,7 @@ use cosmic_text::skrifa::raw::tables::variations::ItemVariationStore;
 use cosmic_text::skrifa::raw::{FontData, FontRead};
 
 use super::super::color::{u16_at, u32_at};
-use super::{Refused, Work};
+use super::{MAX_CHARSTRING, Refused, Work};
 
 /// Độ sâu chương trình con mà `read-fonts` còn nhận.
 const MAX_CALLS: u32 = 10;
@@ -29,17 +31,17 @@ const MAX_STEMS: usize = 96;
 /// `read-fonts` tính sẵn hệ số của ngần này vùng biến thiên; các vùng sau tính lại ở mỗi `blend`.
 const CACHED_REGIONS: usize = 16;
 
-enum Stop {
-    /// `read-fonts` cũng dừng ở đây.
-    Broken,
-    /// Hết phần công, hoặc không đọc được ở đây.
-    Refused,
-}
+/// Cỡ lớn nhất của một DICT. DICT của font thật dài vài trăm byte; Top DICT của CFF2 không thể dài hơn mức này.
+pub(super) const MAX_DICT: usize = 1 << 16;
 
-impl From<Refused> for Stop {
-    fn from(_: Refused) -> Self {
-        Self::Refused
-    }
+/// Bản `read-fonts` sẽ chạy charstring.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Reader {
+    /// 0.41, swash dùng. Hiểu thêm vài lệnh của Type 1; lệnh lạ xoá ngăn xếp; `endchar` ghép glyph không lồng nhau được.
+    V41,
+    /// 0.37, `skrifa` của cosmic-text dùng, nên là bản vẽ COLR v1. Bỏ qua lệnh lạ mà giữ nguyên ngăn xếp; `endchar`
+    /// ghép glyph lồng nhau được.
+    V37,
 }
 
 /// INDEX: dãy khối byte.
@@ -52,7 +54,8 @@ struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    /// INDEX ở đầu `data`; CFF2 (`two`) ghi số mục bằng 32 bit.
+    /// INDEX ở đầu `data`; CFF2 (`two`) ghi số mục bằng 32 bit. Danh sách vị trí cụt thì không mục nào đọc được, nhưng tự
+    /// nó chưa phải lỗi: bản 0.41 chỉ báo khi có người cần tới một mục.
     fn read(data: &'a [u8], two: bool) -> Option<Self> {
         let (count, header) = if two {
             (u32_at(data, 0)?, 4)
@@ -64,12 +67,13 @@ impl<'a> Index<'a> {
         }
         let offset_size = usize::from(*data.get(header)?);
         let start = header + 1;
-        let end = start.checked_add(count.checked_add(1)?.checked_mul(offset_size)?)?;
+        let size = count.saturating_add(1).saturating_mul(offset_size);
+        let (offsets, data) = (data.get(start..)?.split_at_checked(size)).unwrap_or_default();
         Some(Self {
             count,
             offset_size,
-            offsets: data.get(start..end)?,
-            data: data.get(end..)?,
+            offsets,
+            data,
         })
     }
 
@@ -120,16 +124,20 @@ impl Stack {
         }
     }
 
-    fn push(&mut self, value: Option<i32>) -> Result<(), Stop> {
-        *self.values.get_mut(self.len).ok_or(Stop::Broken)? = value;
+    fn push(&mut self, value: Option<i32>) -> Result<(), Refused> {
+        *self.values.get_mut(self.len).ok_or(Refused)? = value;
         self.len += 1;
         Ok(())
     }
 
     /// Ngăn xếp rỗng thì trả số còn sót ở đáy, như `read-fonts`.
-    fn pop(&mut self) -> Result<i32, Stop> {
+    fn pop(&mut self) -> Result<i32, Refused> {
         self.len = self.len.saturating_sub(1);
-        self.values[self.len].ok_or(Stop::Broken)
+        self.values[self.len].ok_or(Refused)
+    }
+
+    fn drop(&mut self, count: usize) {
+        self.len = self.len.saturating_sub(count);
     }
 
     fn clear(&mut self) {
@@ -146,7 +154,7 @@ struct Blend<'a> {
 }
 
 impl<'a> Blend<'a> {
-    fn new(store: ItemVariationStore<'a>, group: u16, work: &mut Work) -> Result<Self, Stop> {
+    fn new(store: ItemVariationStore<'a>, group: u16, work: &mut Work) -> Result<Self, Refused> {
         let list = store.variation_region_list().map_err(|_| Refused)?;
         let mut blend = Self {
             axes: usize::from(list.axis_count()),
@@ -158,7 +166,7 @@ impl<'a> Blend<'a> {
         Ok(blend)
     }
 
-    fn select(&mut self, group: u16, work: &mut Work) -> Result<(), Stop> {
+    fn select(&mut self, group: u16, work: &mut Work) -> Result<(), Refused> {
         if self.group != group {
             self.group = group;
             self.load(work)?;
@@ -166,23 +174,25 @@ impl<'a> Blend<'a> {
         Ok(())
     }
 
-    fn load(&mut self, work: &mut Work) -> Result<(), Stop> {
+    fn load(&mut self, work: &mut Work) -> Result<(), Refused> {
         let groups = self.store.item_variation_data();
-        let group = groups.get(usize::from(self.group)).ok_or(Stop::Broken)?;
+        let group = groups.get(usize::from(self.group)).ok_or(Refused)?;
         self.regions = group.map_err(|_| Refused)?.region_indexes().len();
-        work.charge(self.regions.min(CACHED_REGIONS) * self.axes)?;
+        work.charge(self.regions.min(CACHED_REGIONS) * (self.axes + 1))?;
         Ok(())
     }
 
     /// Toán tử `blend`: mỗi giá trị đích kèm một số cho mỗi vùng, chỉ giá trị đích ở lại.
-    fn apply(&self, stack: &mut Stack, work: &mut Work) -> Result<(), Stop> {
-        let targets = usize::try_from(stack.pop()?).map_err(|_| Stop::Broken)?;
+    fn apply(&self, stack: &mut Stack, work: &mut Work) -> Result<(), Refused> {
+        let targets = usize::try_from(stack.pop()?).map_err(|_| Refused)?;
         if targets > stack.len {
-            return Err(Stop::Broken);
+            return Err(Refused);
         }
         let operands = targets * (self.regions + 1);
-        let start = stack.len.checked_sub(operands).ok_or(Stop::Broken)?;
-        work.charge(targets + self.regions.saturating_sub(CACHED_REGIONS) * self.axes)?;
+        let start = stack.len.checked_sub(operands).ok_or(Refused)?;
+        // Không có giá trị đích nào thì `read-fonts` vẫn đi qua mọi vùng.
+        let computed = self.regions.saturating_sub(CACHED_REGIONS) * self.axes;
+        work.charge(operands + self.regions + computed)?;
         stack.values[start..stack.len].fill(None);
         stack.len = start + targets;
         Ok(())
@@ -194,8 +204,11 @@ fn read_dict(
     data: &[u8],
     mut blend: Option<Blend<'_>>,
     work: &mut Work,
-    mut found: impl FnMut(Operator, &mut Stack) -> Result<(), Stop>,
-) -> Result<(), Stop> {
+    mut found: impl FnMut(Operator, &mut Stack) -> Result<(), Refused>,
+) -> Result<(), Refused> {
+    if data.len() > MAX_DICT {
+        return Err(Refused);
+    }
     work.charge(data.len())?;
     let mut stack = Stack::new();
     for token in dict::tokens(data) {
@@ -203,52 +216,53 @@ fn read_dict(
             Ok(Token::Operand(Number::I32(value), _)) => stack.push(Some(value))?,
             Ok(Token::Operand(Number::Fixed(_), _)) => stack.push(None)?,
             Ok(Token::Operator(Operator::Blend)) => {
-                let blend = blend.as_ref().ok_or(Stop::Broken)?;
+                let blend = blend.as_ref().ok_or(Refused)?;
                 blend.apply(&mut stack, work)?;
             }
             Ok(Token::Operator(operator)) => {
+                // `read-fonts` đọc lại các số của ma trận, từ sau toán tử khác gần nhất: có thể là cả DICT.
+                if operator == Operator::FontMatrix {
+                    work.charge(data.len())?;
+                }
                 if operator == Operator::VariationStoreIndex {
-                    let group = stack.values[0].ok_or(Stop::Broken)?;
-                    let blend = blend.as_mut().ok_or(Stop::Broken)?;
+                    let group = stack.values[0].ok_or(Refused)?;
+                    let blend = blend.as_mut().ok_or(Refused)?;
                     blend.select(group as u16, work)?;
                 }
                 found(operator, &mut stack)?;
                 stack.clear();
             }
             Err(Error::InvalidDictOperator(_)) => stack.clear(),
-            Err(_) => return Err(Stop::Broken),
+            Err(_) => return Err(Refused),
         }
     }
     Ok(())
 }
 
 /// Toán hạng cuối là một vị trí trong bảng. Số âm thành vị trí ngoài mọi bảng.
-fn position(stack: &mut Stack) -> Result<usize, Stop> {
+fn position(stack: &mut Stack) -> Result<usize, Refused> {
     Ok(usize::try_from(stack.pop()?).unwrap_or(usize::MAX))
 }
 
-/// Cỡ và vị trí của Private DICT.
-type Private = (usize, usize);
-
-fn private_range(stack: &Stack) -> Result<Private, Stop> {
-    let value = |i: usize| {
-        let value = stack.values[i].ok_or(Stop::Broken)?;
-        usize::try_from(value).map_err(|_| Stop::Broken)
-    };
-    Ok((value(0)?, value(1)?))
+/// Chỗ của Private DICT. Số âm thành số rất lớn như ở `read-fonts`, và chưa phải lỗi: khai báo sau có thể thay nó.
+fn private_range(stack: &Stack) -> Result<Range<usize>, Refused> {
+    let value = |i: usize| stack.values[i].map(|v| v as usize).ok_or(Refused);
+    let (len, start) = (value(0)?, value(1)?);
+    Ok(start..start.checked_add(len).ok_or(Refused)?)
 }
 
 /// Phần của bảng CFF hay CFF2 mà việc lấy nét dùng tới.
 pub(super) struct Cff<'a> {
     data: &'a [u8],
     two: bool,
-    top: &'a [u8],
+    /// Phần công của một lần đọc Top DICT.
+    top_work: usize,
     charstrings: Index<'a>,
     global: Index<'a>,
     /// Các Font DICT; rỗng thì [`Self::private`] nằm ngay ở Top DICT.
     fonts: Index<'a>,
     select: Option<FdSelect<'a>>,
-    private: Private,
+    private: Range<usize>,
     charset: usize,
     store: Option<ItemVariationStore<'a>>,
 }
@@ -271,42 +285,45 @@ impl<'a> Cff<'a> {
         let mut cff = Self {
             data,
             two,
-            top,
+            top_work: 0,
             charstrings: Index::default(),
             global: Index::read(rest, two)?,
             fonts: Index::default(),
             select: None,
-            private: (0, 0),
+            private: 0..0,
             charset: 0,
             store: None,
         };
-        // Phần công của Top DICT không phụ thuộc glyph; chỉ tính theo cỡ bảng.
+        // Bộ vẽ đọc lại Top DICT cho mỗi glyph; nó có phần công riêng, vừa trần của một glyph.
         let mut work = Work::new();
-        work.charstring = usize::MAX;
         let at = |stack: &mut Stack| {
             let at = position(stack)?;
-            Ok::<_, Stop>(data.get(at..).unwrap_or_default())
+            Ok::<_, Refused>(data.get(at..).unwrap_or_default())
         };
         let mut by_id = false;
         let read = read_dict(top, None, &mut work, |operator, stack| {
             match operator {
                 Operator::CharstringsOffset => {
-                    cff.charstrings = Index::read(at(stack)?, two).ok_or(Stop::Refused)?;
+                    cff.charstrings = Index::read(at(stack)?, two).ok_or(Refused)?;
                 }
                 Operator::FdArrayOffset => {
-                    cff.fonts = Index::read(at(stack)?, two).ok_or(Stop::Refused)?;
+                    cff.fonts = Index::read(at(stack)?, two).ok_or(Refused)?;
                 }
                 Operator::FdSelectOffset => {
                     let select = FdSelect::read(FontData::new(at(stack)?));
-                    cff.select = Some(select.map_err(|_| Stop::Refused)?);
+                    cff.select = Some(select.map_err(|_| Refused)?);
                 }
                 Operator::VariationStoreOffset if two => {
                     // Đứng trước là độ dài 16 bit.
                     let store = at(stack)?.get(2..).unwrap_or_default();
                     let store = ItemVariationStore::read(FontData::new(store));
-                    cff.store = Some(store.map_err(|_| Stop::Refused)?);
+                    cff.store = Some(store.map_err(|_| Refused)?);
                 }
-                Operator::PrivateDictRange => cff.private = private_range(stack)?,
+                Operator::PrivateDictRange => {
+                    // `skrifa` giữ khoảng này bằng số 32 bit.
+                    let range = private_range(stack)?;
+                    cff.private = range.start as u32 as usize..range.end as u32 as usize;
+                }
                 Operator::Charset => cff.charset = position(stack)?,
                 Operator::Ros => by_id = true,
                 _ => {}
@@ -317,38 +334,24 @@ impl<'a> Cff<'a> {
         if by_id {
             cff.charset = 0;
         }
+        cff.top_work = MAX_CHARSTRING - work.charstring;
         read.is_ok().then_some(cff)
     }
 
-    /// Trừ vào `work` phần công của việc lấy nét glyph `id`.
-    pub(super) fn spend(&self, id: GlyphId, work: &mut Work) -> Result<(), Refused> {
-        match self.glyph(id, work) {
-            Err(Stop::Refused) => Err(Refused),
-            Ok(()) | Err(Stop::Broken) => Ok(()),
-        }
-    }
-
-    /// Dựng hinting cho font này rẻ? swash đọc mọi Font DICT và Private DICT cho mỗi cỡ chữ mới.
+    /// Dựng hinting cho font này rẻ? swash đọc mọi Font DICT và Private DICT cho mỗi cỡ chữ mới. Một DICT không đọc được
+    /// thì swash cũng không dựng được hinting.
     pub(super) fn hinting_within_limits(&self) -> bool {
         let mut work = Work::new();
-        for index in 0..self.fonts.count.max(1) {
-            match self.font(index, &mut work) {
-                Ok(_) => {}
-                // Bộ dựng của swash cũng dừng ở Font DICT hỏng đầu tiên.
-                Err(Stop::Broken) => return true,
-                Err(Stop::Refused) => return false,
-            }
-        }
-        true
+        (0..self.fonts.count.max(1)).all(|index| self.font(index, &mut work).is_ok())
     }
 
     /// Chương trình con cục bộ và nhóm biến thiên ban đầu của Font DICT `index`.
-    fn font(&self, index: usize, work: &mut Work) -> Result<(Index<'a>, u16), Stop> {
+    fn font(&self, index: usize, work: &mut Work) -> Result<(Index<'a>, u16), Refused> {
         work.charge(CALL_COST)?;
-        let (len, start) = if self.fonts.count == 0 {
-            self.private
+        let range = if self.fonts.count == 0 {
+            self.private.clone()
         } else {
-            let font = self.fonts.get(index).ok_or(Stop::Broken)?;
+            let font = self.fonts.get(index).ok_or(Refused)?;
             let mut private = None;
             read_dict(font, None, work, |operator, stack| {
                 if operator == Operator::PrivateDictRange {
@@ -356,10 +359,10 @@ impl<'a> Cff<'a> {
                 }
                 Ok(())
             })?;
-            private.ok_or(Stop::Broken)?
+            private.ok_or(Refused)?
         };
-        let end = start.checked_add(len).ok_or(Stop::Broken)?;
-        let private = self.data.get(start..end).ok_or(Stop::Broken)?;
+        let start = range.start;
+        let private = self.data.get(range).ok_or(Refused)?;
         let mut subrs = None;
         let mut group = 0;
         read_dict(private, self.blend(0, work)?, work, |operator, stack| {
@@ -372,23 +375,24 @@ impl<'a> Cff<'a> {
         })?;
         let local = match subrs {
             Some(offset) => {
-                let at = start.checked_add(offset).ok_or(Stop::Broken)?;
+                let at = start.checked_add(offset).ok_or(Refused)?;
                 let data = self.data.get(at..).unwrap_or_default();
-                Index::read(data, self.two).ok_or(Stop::Refused)?
+                Index::read(data, self.two).ok_or(Refused)?
             }
             None => Index::default(),
         };
         Ok((local, group))
     }
 
-    fn blend(&self, group: u16, work: &mut Work) -> Result<Option<Blend<'a>>, Stop> {
+    fn blend(&self, group: u16, work: &mut Work) -> Result<Option<Blend<'a>>, Refused> {
         let store = self.store.clone();
         store
             .map(|store| Blend::new(store, group, work))
             .transpose()
     }
 
-    fn glyph(&self, id: GlyphId, work: &mut Work) -> Result<(), Stop> {
+    /// Trừ vào `work` phần công của việc lấy nét glyph `id`.
+    pub(super) fn spend(&self, id: GlyphId, work: &mut Work) -> Result<(), Refused> {
         let font = self
             .select
             .as_ref()
@@ -404,25 +408,25 @@ impl<'a> Cff<'a> {
             stems: 0,
             flexing: false,
             composing: false,
+            width: false,
         };
-        // Thiếu `endchar` ở tầng ngoài cùng (CFF2 không có lệnh này) thì `read-fonts` tự thêm.
-        if !walker.run(code.ok_or(Stop::Broken)?, 0)? {
+        // Thiếu `endchar` ở tầng ngoài cùng (CFF2 không có lệnh này) thì bản 0.41 tự thêm.
+        let ended = walker.run(code.ok_or(Refused)?, 0)?;
+        if !ended && walker.work.reader == Reader::V41 {
             walker.end_char(0)?;
         }
         Ok(())
     }
 
     /// Charstring của ký tự `code` trong bảng mã chuẩn.
-    fn standard_glyph(&self, code: i32) -> Result<&'a [u8], Stop> {
-        let code = u8::try_from(code).map_err(|_| Stop::Broken)?;
-        let count = u32::try_from(self.charstrings.count).map_err(|_| Stop::Refused)?;
+    fn standard_glyph(&self, code: i32) -> Result<&'a [u8], Refused> {
+        let code = u8::try_from(code).map_err(|_| Refused)?;
+        let count = u32::try_from(self.charstrings.count).map_err(|_| Refused)?;
         let charset = Charset::new(FontData::new(self.data), self.charset, count);
-        let charset = charset.map_err(|_| Stop::Refused)?;
+        let charset = charset.map_err(|_| Refused)?;
         let id = charset.glyph_id(StringId::new(standard_name(code)));
-        let id = id.map_err(|_| Stop::Broken)?;
-        self.charstrings
-            .get(id.to_u32() as usize)
-            .ok_or(Stop::Broken)
+        let id = id.map_err(|_| Refused)?;
+        self.charstrings.get(id.to_u32() as usize).ok_or(Refused)
     }
 }
 
@@ -459,20 +463,22 @@ struct Walker<'w, 'a> {
     stems: usize,
     /// Đang gom điểm cho flex kiểu Type 1: lệnh dời bút không xoá ngăn xếp.
     flexing: bool,
-    /// Đang ở trong một glyph ghép bằng `endchar`; `read-fonts` không cho lồng nhau.
+    /// Đang ở trong một glyph ghép bằng `endchar`; ở đây không cho lồng nhau.
     composing: bool,
+    /// Đã gặp bề rộng của glyph; chỉ bản 0.37 cần, để biết `endchar` có ghép glyph hay không.
+    width: bool,
 }
 
 impl<'a> Walker<'_, 'a> {
     /// Chạy `code`; trả `true` khi gặp `endchar` ở chính tầng này.
-    fn run(&mut self, mut code: &'a [u8], depth: u32) -> Result<bool, Stop> {
+    fn run(&mut self, mut code: &'a [u8], depth: u32) -> Result<bool, Refused> {
         if depth > MAX_CALLS {
-            return Err(Stop::Broken);
+            return Err(Refused);
         }
         self.work.charge(CALL_COST)?;
         while let Some(&op) = code.split_off_first() {
             self.work.charge(1)?;
-            let mut take = |count| code.split_off(..count).ok_or(Stop::Broken);
+            let mut take = |count| code.split_off(..count).ok_or(Refused);
             match op {
                 28 => {
                     let bytes = take(2)?;
@@ -502,7 +508,7 @@ impl<'a> Walker<'_, 'a> {
                     } else {
                         &self.cff.global
                     };
-                    let subr = subrs.subr(number).ok_or(Stop::Broken)?;
+                    let subr = subrs.subr(number).ok_or(Refused)?;
                     self.run(subr, depth + 1)?;
                 }
                 // return
@@ -513,11 +519,11 @@ impl<'a> Walker<'_, 'a> {
                 }
                 // vsindex
                 15 => {
-                    let blend = self.blend.as_mut().ok_or(Stop::Broken)?;
+                    let blend = self.blend.as_mut().ok_or(Refused)?;
                     blend.select(self.stack.pop()? as u16, self.work)?;
                 }
                 16 => {
-                    let blend = self.blend.as_ref().ok_or(Stop::Broken)?;
+                    let blend = self.blend.as_ref().ok_or(Refused)?;
                     blend.apply(&mut self.stack, self.work)?;
                 }
                 // hstem, vstem, hstemhm, vstemhm
@@ -532,32 +538,49 @@ impl<'a> Walker<'_, 'a> {
                 }
                 // rmoveto
                 21 => {
+                    self.width |= self.stack.len == 3;
                     if !self.flexing {
                         self.draw(1)?;
                     }
                 }
                 // vmoveto, hmoveto
-                4 | 22 => self.move_along_axis(op == 4)?,
+                4 | 22 => {
+                    self.width |= self.stack.len == 2;
+                    self.move_along_axis(op == 4)?;
+                }
                 // Đường thẳng và đường cong mà mỗi điểm dùng hai số, có thể thêm một đường thẳng thiếu số.
-                5 | 8 | 24 | 25 => self.draw(self.stack.len.div_ceil(2) + 1)?,
+                5 | 8 | 24 => self.draw(self.stack.len.div_ceil(2) + 1)?,
+                // rlinecurve: bản 0.37 luôn thêm một đường cong, dù thiếu số.
+                25 => self.draw(self.stack.len.div_ceil(2) + 3)?,
                 // hlineto, vlineto: mỗi điểm một số.
                 6 | 7 => self.draw(self.stack.len)?,
                 // Các đường cong ngang và dọc: ba điểm dùng ít nhất bốn số.
                 26 | 27 | 30 | 31 => self.draw(3 * self.stack.len.div_ceil(4))?,
                 12 => match code.split_off_first() {
                     Some(&op) => self.escaped(op, depth)?,
-                    None => self.stack.clear(),
+                    None => self.unknown(),
                 },
                 // hsbw: chỉ có nghĩa ở Type 1.
                 13 => {}
-                0 | 2 | 9 | 17 => self.stack.clear(),
+                0 | 2 | 9 | 17 => self.unknown(),
             }
         }
         Ok(false)
     }
 
+    /// Toán tử lạ.
+    fn unknown(&mut self) {
+        if self.work.reader == Reader::V41 {
+            self.stack.clear();
+        }
+    }
+
     /// Toán tử hai byte.
-    fn escaped(&mut self, op: u8, depth: u32) -> Result<(), Stop> {
+    fn escaped(&mut self, op: u8, depth: u32) -> Result<(), Refused> {
+        // Bản 0.37 chỉ biết các lệnh flex.
+        if self.work.reader == Reader::V37 && !(34..=37).contains(&op) {
+            return Ok(());
+        }
         match op {
             // dotsection, sbw, pop, setcurrentpoint: chỉ có nghĩa ở Type 1.
             0 | 7 | 17 | 33 => {}
@@ -565,43 +588,44 @@ impl<'a> Walker<'_, 'a> {
             6 => self.compose(true, depth)?,
             // div
             12 => {
-                self.stack.len = self.stack.len.saturating_sub(2);
+                self.stack.drop(2);
                 self.stack.push(None)?;
             }
             16 => self.call_other()?,
             // hflex, flex, hflex1, flex1
             34..=37 => self.draw(6)?,
-            _ => self.stack.clear(),
+            _ => self.unknown(),
         }
         Ok(())
     }
 
     /// Một lệnh vẽ sinh nhiều nhất `points` điểm rồi xoá ngăn xếp.
-    fn draw(&mut self, points: usize) -> Result<(), Stop> {
+    fn draw(&mut self, points: usize) -> Result<(), Refused> {
         self.work.points(points)?;
         self.stack.clear();
         Ok(())
     }
 
     fn declare_stems(&mut self) {
+        self.width |= self.stack.len % 2 == 1;
         self.stems += self.stack.len / 2;
         self.stack.clear();
     }
 
-    fn move_along_axis(&mut self, vertical: bool) -> Result<(), Stop> {
+    fn move_along_axis(&mut self, vertical: bool) -> Result<(), Refused> {
         if !self.flexing {
             return self.draw(1);
         }
         self.stack.push(Some(0))?;
         if vertical {
-            let below = self.stack.len.checked_sub(2).ok_or(Stop::Broken)?;
+            let below = self.stack.len.checked_sub(2).ok_or(Refused)?;
             self.stack.values.swap(below, below + 1);
         }
         Ok(())
     }
 
     /// `callothersubr` của Type 1, mà `read-fonts` vẫn chạy trong charstring Type 2.
-    fn call_other(&mut self) -> Result<(), Stop> {
+    fn call_other(&mut self) -> Result<(), Refused> {
         let index = self.stack.pop()?;
         let count = self.stack.pop()?;
         match (index, count) {
@@ -616,43 +640,63 @@ impl<'a> Walker<'_, 'a> {
             (12 | 13, _) => self.stack.clear(),
             _ => {
                 let count = usize::try_from(count).unwrap_or(usize::MAX);
-                self.stack.len = self.stack.len.saturating_sub(count);
+                self.stack.drop(count);
             }
         }
         Ok(())
     }
 
-    fn end_char(&mut self, depth: u32) -> Result<(), Stop> {
-        if self.stack.len > 1 {
-            self.compose(false, depth)?;
+    fn end_char(&mut self, depth: u32) -> Result<(), Refused> {
+        let len = self.stack.len;
+        match self.work.reader {
+            Reader::V41 if len > 1 => self.compose(false, depth),
+            Reader::V37 if len == 4 || (len == 5 && !self.width) => self.compose(false, depth),
+            Reader::V37 if len > 0 && !self.width => {
+                self.width = true;
+                self.stack.clear();
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Ghép hai glyph của bảng mã chuẩn: `seac` (`explicit`), hoặc `endchar` còn toán hạng.
-    fn compose(&mut self, explicit: bool, depth: u32) -> Result<(), Stop> {
+    fn compose(&mut self, explicit: bool, depth: u32) -> Result<(), Refused> {
+        // Ghép lồng nhau: bản 0.41 báo lỗi, bản 0.37 chạy tiếp. Font thật không làm vậy, nên từ chối ở cả hai.
         if self.composing {
-            return Err(Stop::Broken);
+            return Err(Refused);
         }
+        let keeps_stack = self.work.reader == Reader::V37;
         let accent = self.stack.pop()?;
         let base = self.stack.pop()?;
         if self.cff.two {
             // CFF2 không có glyph ghép; `read-fonts` đọc bảng như CFF ở đây, không đoán theo.
-            return Err(Stop::Refused);
+            return Err(Refused);
         }
         self.composing = true;
-        // Mỗi lần ghép, `read-fonts` đọc lại Top DICT và dò bộ ký tự.
-        let charset = self.cff.top.len() + self.cff.charstrings.count;
-        self.work.charge(charset)?;
+        // Mỗi lần ghép, `read-fonts` đọc lại Top DICT và dò bộ ký tự hai lần.
+        self.work.charge(
+            (self.cff.charstrings.count.saturating_mul(2)).saturating_add(self.cff.top_work),
+        )?;
         let accent = self.cff.standard_glyph(accent)?;
         let base = self.cff.standard_glyph(base)?;
+        if keeps_stack {
+            // Hai số của độ dời, rồi bề rộng nếu còn.
+            self.stack.drop(2);
+            if self.stack.len > 0 && !self.width {
+                self.stack.pop()?;
+                self.width = true;
+            }
+        }
         let parts = if explicit {
             [base, accent]
         } else {
             [accent, base]
         };
         for part in parts {
-            self.stack.clear();
+            if !keeps_stack {
+                self.stack.clear();
+            }
             self.stems = 0;
             self.run(part, depth + 1)?;
         }
