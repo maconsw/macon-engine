@@ -55,7 +55,8 @@ chỉ chịu trần cứng).
 - Trong nhóm, tứ giác sau đè tứ giác trước. Màu có alpha được trộn.
 - Mép khử răng cưa bằng độ phủ giải tích: đúng diện tích tứ giác trong ô pixel, tính từ `position.xy` (không nội suy varying). Tổng độ
   phủ luôn bằng diện tích hình, nên hình nhỏ hay mảnh hơn 1 px nhạt dần và không nhấp nháy khi dịch, thu nhỏ hay xoay. Hình được nới
-  để phủ trọn mọi pixel nó chạm, nên ảnh ở 4 mẫu giống ở 1 mẫu.
+  để phủ trọn mọi pixel nó chạm, nên ảnh ở 4 mẫu giống ở 1 mẫu. Ở 1 mẫu chỉ cần phủ tâm các pixel đó, nên phần nới hẹp hơn
+  (`margin_reaches`): cùng ảnh từng byte, ít fragment hơn.
 - Hai tứ giác chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel, tới 25 % (hai hình cùng phủ nửa pixel), như hình chữ nhật hiện
   nay. Ứng dụng cho hai hình chồng nhau khoảng 1 px nếu cần kín.
 - Một lệnh vẽ là một draw instanced, không bỏ phần ngoài khung nhìn trên CPU.
@@ -76,6 +77,8 @@ chỉ chịu trần cứng).
 - Trên web lỗi GPU tới sau và được tính vào khung kế tiếp (giới hạn sẵn có của E-W1b). Không có hàm hỏi trạng thái ở bản đầu.
 - Mọi lời gọi thuộc nhóm đồng bộ của ADR 0018 QĐ-13 và không chờ GPU. Ngoại lệ trên native: khi thiếu ngân sách mà byte đã huỷ đủ bù,
   hoặc dữ liệu chờ tải vượt 64 MiB, lời gọi chờ GPU có hạn (như texture).
+- Texture và nhóm lấy lại được byte chờ GPU của nhau (`gpu/reclaim.rs`): tạo texture ngay sau khi huỷ nhóm, hay ngược lại, không bị từ
+  chối khi byte vừa huỷ đủ bù. Khung offscreen thiếu chỗ cho đích cũng lấy lại byte của nhóm.
 
 ### QĐ-6 — Damage
 
@@ -140,3 +143,4 @@ pub quad_groups_skipped: u64
 - 2026-12-25: Chấp nhận cùng bản cài đặt đầu.
 - 2026-12-25: Độ phủ theo hai trục của tứ giác đổi thành diện tích chính xác (review: hình nhỏ xoay nhấp nháy khi dịch, mép sai ở 4 mẫu);
   ghi đúng mức lộ nền ở cạnh chung và giới hạn độ rộng của nhóm. Chữ ký không đổi.
+- 2026-12-25: Phần nới hẹp hơn ở 1 mẫu; kho texture và kho nhóm lấy lại byte chờ của nhau. Chữ ký không đổi.

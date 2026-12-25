@@ -661,6 +661,7 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 
 - Lời gọi có trên cả `Context` (cửa sổ, headless) và `OffscreenRenderer`: `create_quads(&[Quad])`, `update_quads(group, first, &[Quad])`, `set_quad_colors(group, first, &[Color])`, `destroy_quads(group)`. Có hiệu lực ngay; ứng dụng tự xin khung.
 - `Quad`: tâm (`f64`), cỡ, góc xoay quanh tâm, màu. Toạ độ cỡ hàng triệu vẫn chính xác: engine giữ gốc riêng cho mỗi nhóm, ở giữa nhóm. Sai số tăng theo khoảng cách tới gốc: dưới 1 mm trong bán kính 8 km (đơn vị là mét), khoảng 1 cm ở 100 km. Bản đồ rộng hơn thì chia thành nhiều nhóm.
+- Hình rất lớn trên màn hình: GPU tính mép bằng `f32`, nên độ phủ ở pixel mép lệch dần theo cạnh hình sau khi phóng (px vật lý). Lệch tối đa theo mô phỏng: 0,0002 tới 1.000 px, 0,0012 tới 10⁴ px, 0,013 tới 10⁵ px, 0,14 (khoảng 36/255) tới 10⁶ px. Bên trong hình không bị ảnh hưởng. Chưa kiểm cạnh trên 10⁶ px; cần mép đẹp ở mức phóng đó thì chia hình thành nhiều hình nhỏ hơn.
 - `Camera2d::new(center, zoom)`: `center` nằm ở giữa `rect` của lệnh vẽ; `zoom` là dp cho mỗi đơn vị bản đồ; `.with_rotation(radians)`. Trục y hướng xuống, góc dương quay theo chiều kim đồng hồ. Bản đồ có y hướng lên thì đổi dấu y và góc.
 - `to_screen(rect, point)` và `to_map(rect, point)` đổi qua lại giữa bản đồ và màn hình: đặt chữ, dò lô dưới con trỏ, phóng quanh con trỏ.
 - Nhóm nằm trong thứ tự vẽ như mọi primitive: thêm trước thì ở dưới, thêm sau thì ở trên. Trong nhóm, hình sau đè hình trước. Bị cắt theo `rect` và mọi clip cha.

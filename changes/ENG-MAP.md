@@ -29,7 +29,12 @@ cargo run -p macon-engine --release --locked --example quad_bench -- --software 
 - So shader cũ và mới trên home1 (llvmpipe, `--frames 8`, xen kẽ cũ/mới hai lượt, cổng KHÔNG độc quyền nên nhiễu), pass vẽ, ms:
   nhóm 100.000: cũ 145 và 189, mới 226 và 197; nhóm xoay 100.000: cũ 182 và 131, mới 219 và 232. Shader mới chậm hơn khoảng 25–45 % ở
   mức này trên card phần mềm; trên card thật chưa đo.
-- Thời gian pass vẽ là do CPU giả làm card, hai cách vẽ ngang nhau trong nhiễu của máy. Nó **không** cho biết tốc độ trên card thật.
+- Thời gian pass vẽ là do CPU giả làm card. Nó **không** cho biết tốc độ trên card thật. Hai cách vẽ ngang nhau trong nhiễu của máy chỉ
+  đúng với shader cũ (`df574ab2`, bảng trên); với shader diện tích chính xác thì nhóm chậm hơn, xem gạch trên.
+- Sau hai phép đo đó, phần nới ở 1 mẫu hẹp lại (`margin_reaches` của `quads.wgsl`). Số fragment của cảnh 100.000 hình, đếm trên GPU phần
+  mềm bằng test `the_single_sample_margin_draws_fewer_fragments`: không xoay 2.468.469 còn 1.577.304 (giảm 36 %), xoay 0,3 rad
+  2.990.227 còn 1.779.609 (giảm 40 %). Ảnh giống từng byte (`the_single_sample_margin_changes_no_byte`). 4 mẫu không đổi. Chưa đo lại
+  thời gian.
 
 ## 2. Đo trên RTX (chưa chạy)
 
@@ -63,7 +68,32 @@ python -m http.server 8080 --bind 127.0.0.1 --directory target/map_quads
 
 Mở `http://localhost:8080/` bằng cửa sổ Chrome thường, thử các thao tác ở mục 2, console không được có lỗi.
 
-## 4. Chưa kiểm
+## 4. Gộp với nhánh API 3D (PR #458)
+
+Nhánh đó có bước lấy lại byte riêng cho lưới và texture (`Gpu::reclaim_from`). Nhánh này có bản cho nhiều kho ở `gpu/reclaim.rs`; hai hàm
+`wait_gpu` và `helped_by_gpu_room` của `textures.rs` chép nguyên văn từ đó nên git gộp sạch. Khi gộp:
+
+1. Thêm `Meshes` vào `Store`, `Store::ALL` và ba hàm `pending_in`, `poll_stores`, `wait_for_stores`.
+2. `create_texture`, `create_texture_blocking`, `reclaim_textures`: lấy bản của nhánh này, bỏ `reclaim_meshes_for`.
+3. `create_mesh` gọi `reclaim_for(Store::Meshes, demand.gpu)` thay `reclaim_from(Store::Textures, ..)`; bỏ `reclaim_from` và `Store` ở
+   `meshes.rs`.
+4. Giữ test của cả hai nhánh (`meshes/window_tests.rs`, `reclaim/tests.rs`). Bộ canh chờ GPU ở `frame_timer.rs`: lấy bản của nhánh này,
+   rồi thêm phần `meshes.rs` của nhánh kia.
+
+## 5. Đề xuất: bỏ phần ngoài khung nhìn (chưa làm)
+
+Hiện mỗi lệnh vẽ gửi cả nhóm: 100.000 hình là 600.000 đỉnh, kể cả khi chỉ thấy một góc bản đồ. Hình ngoài màn không tốn fragment.
+
+- **Cách làm:** chia nhóm thành các ô, mỗi ô là 1.024 hình **liền nhau trong mảng**, giữ hộp bao của mỗi ô trên CPU. Lúc vẽ, bỏ ô có hộp
+  bao (nới 1 px, xoay theo camera) nằm ngoài vùng cắt, gộp các ô còn lại liền nhau thành một lệnh vẽ. Không đổi API, buffer hay thứ tự đè.
+- **Chi phí, ước lượng:** 98 hộp cho 100.000 hình, dưới 4 KB CPU, dưới 10 µs mỗi lệnh vẽ. `update_quads` nới hộp của ô bị đổi.
+- **Lợi, ước lượng theo số học** (lưới 316 × 316 lô, khung nhìn thấy 1/3 mỗi chiều, tức 11 % số lô): ứng dụng xếp lô theo hàng thì còn vẽ
+  khoảng 35 % số hình; xếp theo khối 32 × 32 lô thì khoảng 20 %, tức 600.000 đỉnh còn khoảng 120.000. Thấy cả bản đồ thì không lợi gì.
+- **Không chọn lúc đầu:** engine tự sắp lại theo lưới không gian. Nó đổi thứ tự đè của hình chồng nhau, và biến `set_quad_colors` một đoạn
+  liền thành nhiều lần ghi rời.
+- **Khi nào làm:** sau khi đo mục 2 trên card thật. Nếu `quads 100000` đã xa dưới 16,6 ms thì chưa cần.
+
+## 6. Chưa kiểm
 
 - Tốc độ trên card thật; cửa sổ thật; trình duyệt (mới `cargo check` cho `wasm32`).
 - Android, iOS, DirectX 12, Metal.
