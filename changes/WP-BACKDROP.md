@@ -996,17 +996,17 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   sáu cảnh, mỗi khoảng tính từ đầu vào đọc lại từ GPU; ở **opacity 0,75** kiểm khoảng **cộng dồn** cả chuỗi. Khoảng cộng dồn ở
   opacity 1 vượt trần ở cảnh (c) (11.5) nên không làm cổng.
 - **Bảng khoảng cộng dồn, opacity 0,75** (khoá `interval_half_rows`), target mờ `Rgba16Float`. Sai số một lần ghi, đơn vị `2^-10`
-  của giá trị: llvmpipe −1,02 tới +0,02 (cắt về 0), WARP ±1,02. Mọi cảnh đạt; cảnh (c) đúng bằng ngưỡng, không còn dư (11.4).
+  của giá trị: −1,02 tới +0,02 (cắt về 0) trên cả llvmpipe và WARP. Mọi cảnh đạt; cảnh (c) trên llvmpipe đúng bằng ngưỡng, không còn dư (11.4).
 
 <!-- model:table interval_half -->
 | Cảnh | cổng llvmpipe (mã) | σ px (llvmpipe) | lọc (llvmpipe) | pixel-kênh rộng hơn 24 mã (llvmpipe) | cổng WARP (mã) | σ px (WARP) | lọc (WARP) | pixel-kênh rộng hơn 24 mã (WARP) |
 |---|---|---|---|---|---|---|---|---|
-| a: bàn cờ | 3 | 12 | `s` 1,8 | 0 | 4 | 12 | `s` 1,8 | 0 |
+| a: bàn cờ | 3 | 12 | `s` 1,8 | 0 | 3 | 12 | `s` 1,8 | 0 |
 | b: gradient tối | 2 | 0 | không đổi | 0 | 1 | 0 | không đổi | 0 |
-| c: sát mép đích | 24 | 12 | `s` 1,8 | 0 | 24 | 12 | `s` 1,8 | 0 |
-| d: nền trong suốt một phần | 2 | 0 | không đổi | 0 | 3 | 12 | `s` 1,8 | 0 |
-| e: gốc lớp có nội dung lệch | 6 | 4 | `s` 1,8 | 0 | 5 | 12 | `s` 1,8 | 0 |
-| f: dải hẹp | 3 | 4 | `s` 1,8 | 0 | 3 | 4 | `s` 1,8 | 0 |
+| c: sát mép đích | 24 | 12 | `s` 1,8 | 0 | 14 | 12 | `s` 1,8 | 0 |
+| d: nền trong suốt một phần | 2 | 0 | không đổi | 0 | 2 | 4 | không đổi | 0 |
+| e: gốc lớp có nội dung lệch | 6 | 4 | `s` 1,8 | 0 | 3 | 4 | `s` 1,8 | 0 |
+| f: dải hẹp | 3 | 4 | `s` 1,8 | 0 | 2 | 4 | không đổi | 0 |
 <!-- /model:table -->
 
 - **Khi mọi target mờ là 8 bit** (cách vẽ đã bỏ, giữ để so; khoá `interval_rows`): cảnh (c) không đạt trên cả hai adapter.
@@ -1282,6 +1282,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-25 | scene-c | Khảo sát cách vẽ cho cảnh (c) (#384, 11.4): target mờ `Rgba16Float` đạt ngưỡng; đề nghị sửa ADR ở `changes/ADR-BACKDROP-HALF-FLOAT.md`, chưa bật. Thiết kế và mô hình không đổi |
 | 2026-12-25 | adr-hf3 | ADR 0019 sửa 17 và ADR 0015 sửa 21 được chấp nhận (chủ dự án giao Opus soát): target mờ `Rgba16Float` vào thiết kế (3.2, 3.4–3.6), mô hình byte và thang (3.5, 3.8, N-K2, N-K7), bảng cổng `table:interval_half` (6.1). `bk6` merge sau tag Beta với điều kiện đo ở 5.1 (6); cổng khoảng xem hàng dưới. A.0 là lượt chạy trước lần sửa này |
 | 2026-12-25 | adr-hf4 | Cổng khoảng của `bk6` theo ADR 0019 mục 12.6: từng pass ở opacity 1 cho cả sáu cảnh, cộng dồn chỉ ở opacity 0,75 (5.1 (6), 6.1, 11.1, 11.3–11.5). Trần 24 mã không đổi |
+| 2026-12-26 | glass-h4 | Siết trần ghi `Rgba16Float` của WARP theo số đo (−1,02/+0,02): cảnh (c) 14 mã (6.1). Cổng từng pass chạy trên chuỗi thật, đo opacity 1 (11.5) |
 
 ## 11. Kết quả thực thi
 
@@ -1382,7 +1383,7 @@ opacity 1; ở opacity 0,75 cổng là khoảng cộng dồn (6.1, 11.5).
 ### 11.4 Cách vẽ đưa cảnh (c) về trong ngưỡng (#384, nhánh `fix/backdrop-scene-c`)
 
 - **Kết quả (mọi số ở mục này tính ở opacity 0,75):** đổi target của cả `Down`, `H`, `V` sang `Rgba16Float` thì sáu cảnh đều trong ngưỡng trên cả hai cặp hằng; cảnh
-  (c) đúng bằng ngưỡng, không còn dư. Ngưỡng không đổi. Đổi định dạng một hay hai pass thì không đủ.
+  (c) đúng bằng ngưỡng trên llvmpipe, không còn dư (WARP: 14 mã từ 2026-12-26). Ngưỡng không đổi. Đổi định dạng một hay hai pass thì không đủ.
 - **Dư 0 mỏng ở sai số ghi `Rgba16Float`:** ±1 ulp với `δ` của llvmpipe ra 27 mã, ±1,1 ulp trên WARP ra 26. WARP đã đo: hai
   test mới xanh trên WARP trong CI Windows ở `53c3fd77`; số đo và cách đọc: ADR 0019 mục 12.
 - **Lệch thật, không chỉ là khoảng rộng:** chạy chuỗi thật trên llvmpipe với texture dựng sẵn, target mờ 8 bit lệch lý tưởng quá
@@ -1398,10 +1399,11 @@ opacity 1; ở opacity 0,75 cổng là khoảng cộng dồn (6.1, 11.5).
 
 ### 11.5 Độ dư khi target mờ là nửa số thực, và các bước còn lại (#384, 2026-12-25)
 
-- **Phát hiện:** bề rộng khoảng ở 11.4 tính với opacity 0,75. Tấm kính opacity 1, đúng ca của `bk6`, thì cảnh (c) **vẫn vượt** ngưỡng 24 trên cả hai cặp hằng đang
-  dùng. Ngưỡng không đổi. Đây là độ rộng của khoảng kiểm; ảnh thật ở opacity 1 chưa đo.
+- **Phát hiện:** bề rộng khoảng ở 11.4 tính với opacity 0,75. Tấm kính opacity 1, đúng ca của `bk6`, thì cảnh (c) **vẫn vượt** ngưỡng 24 trên llvmpipe (28);
+  WARP còn 17 từ khi trần ghi theo số đo (2026-12-26). Ngưỡng không đổi. Đây là độ rộng của khoảng kiểm; ảnh thật ở opacity 1 trên
+  llvmpipe lệch thuật toán nhiều nhất 3 mã.
 - **Cổng của `bk6`:** kiểm **từng pass** (11.3) ở opacity 1 cho cả sáu cảnh (ADR 0019 mục 12.6): khoảng của mỗi pass tính từ đầu vào đọc lại từ GPU, không quá
-  24 mã. Khoảng **cộng dồn** chỉ là cổng ở opacity 0,75.
+  24 mã. Khoảng **cộng dồn** chỉ là cổng ở opacity 0,75. Đã chạy thử trên llvmpipe với texture dựng sẵn (h4, 2026-12-26): rộng nhất 2 mã.
 - Bảng số, phép đo còn thiếu và các bước triển khai: `changes/WP-BACKDROP-HALF-FLOAT-STEPS.md`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
