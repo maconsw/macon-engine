@@ -22,8 +22,8 @@ CODEC_EPS = 0.03  # sai số `pow` khi shader tự mã hoá sRGB (mã), giả đ
 
 # Dạng lưu của một target. f16: (cận tương đối dưới, trên) của một lần ghi.
 S, V, D = "srgb8", "view8", "dither8"
-# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe đo được là cắt về 0; WARP chưa đo nên
-# dùng ±1 ulp.
+# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe đo được là cắt về 0; WARP đo trong CI
+# cũng cắt về 0, nhưng dùng ±1 ulp cho rộng vì mới một bản đo, chưa siết theo số đo.
 F_ULP, F_NEAR, F_CUT = ((a / 1024, b / 1024) for a, b in ((1.02, 1.02), (0.52, 0.52), (1.02, 0.02)))
 HALF_WIDTHS = {"llvmpipe": (F_CUT, [3, 2, 24, 2, 6, 3]), "WARP": (F_ULP, [4, 1, 24, 3, 5, 3])}  # ghim ở `backdrop_ref`
 F = F_ULP

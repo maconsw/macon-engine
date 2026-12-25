@@ -1349,8 +1349,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 
 - **Kết quả:** đổi target của cả `Down`, `H`, `V` sang `Rgba16Float` thì sáu cảnh đều trong ngưỡng trên cả hai cặp hằng; cảnh
   (c) đúng bằng ngưỡng, không còn dư. Ngưỡng không đổi. Đổi định dạng một hay hai pass thì không đủ.
-- **Dư 0 mỏng ở sai số ghi `Rgba16Float`:** ±1 ulp với `δ` của llvmpipe ra 27 mã, ±1,1 ulp trên WARP ra 26. WARP chưa đo: chỉ
-  merge khi hai test mới xanh trên WARP trong CI Windows.
+- **Dư 0 mỏng ở sai số ghi `Rgba16Float`:** ±1 ulp với `δ` của llvmpipe ra 27 mã, ±1,1 ulp trên WARP ra 26. WARP đã đo: hai
+  test mới xanh trên WARP trong CI Windows ở `53c3fd77`; số đo và cách đọc: ADR 0019 mục 12.
 - **Lệch thật, không chỉ là khoảng rộng:** chạy chuỗi thật trên llvmpipe với texture dựng sẵn, target mờ 8 bit lệch lý tưởng quá
   Q4 ở cảnh (c) và (e); cùng chuỗi với `Rgba16Float` thì mọi cảnh trong Q4. Bằng chứng chính là cảnh (e): 5 mã ở `d` = 1 với lọc
   "không đổi", mô phỏng giải mã đúng vẫn 5, nên nguyên nhân là lượng tử 8 bit. Số 8 và 10 mã ở cảnh (c) là riêng của llvmpipe,

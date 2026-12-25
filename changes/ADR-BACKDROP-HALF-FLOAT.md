@@ -130,7 +130,8 @@ Câu chữ nằm ở ADR, không chép lại ở đây: ADR 0019 QĐ-8 (gạch "
 
 **Sau khi duyệt**, sửa cùng một PR: WP-BACKDROP 3.4–3.6, công thức 3.5, N-K2, N-K7, bảng sinh của `model.py` (byte, thang H-K),
 cột cổng của 6.1 (thêm sai số ghi f16); rồi `backdrop_plan` và `backdrop_ref::level`. `bk6` dùng khoảng cộng dồn làm cổng
-cho cả sáu cảnh, bỏ phương án kiểm từng pass.
+cho cả sáu cảnh, bỏ phương án kiểm từng pass. WP-BACKDROP 3.2 (danh sách "KHÔNG làm ở WP này", dòng ghi `Rgba16Float` (Q10)):
+bỏ `Rgba16Float` (Q10) khỏi danh sách đó.
 
 ## 6. Cần chủ dự án quyết
 

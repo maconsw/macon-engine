@@ -97,7 +97,8 @@ impl HalfErrors {
         up: 0.02,
     };
 
-    /// WARP: chưa đo. Một ulp mỗi phía phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
+    /// WARP: đo trong CI Windows (`53c3fd77`): cắt về 0, như llvmpipe. Giữ ±1 ulp mỗi phía cho rộng vì mới một bản đo,
+    /// chưa siết theo số đo; phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
     pub(crate) const WARP: Self = Self {
         down: 1.02,
         up: 1.02,
