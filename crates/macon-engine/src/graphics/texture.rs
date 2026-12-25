@@ -77,6 +77,13 @@ pub(crate) const BYTES_PER_TEXEL: u64 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureHandle(RawHandle);
 
+impl TextureHandle {
+    /// Khoá damage cho tài nguyên của kho khác (`gpu/quads.rs`); id kho khác nhau nên không trùng texture nào.
+    pub(crate) const fn from_raw(raw: RawHandle) -> Self {
+        Self(raw)
+    }
+}
+
 #[cfg(test)]
 impl TextureHandle {
     /// Tay cầm giả cho test không cần kho texture.

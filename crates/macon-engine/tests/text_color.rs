@@ -1,4 +1,4 @@
-//! E6b.4: glyph màu (emoji CBDT, COLR v0, sbix) vẽ bằng atlas RGBA; COLR v1/SVG được ĐẾM (không im
+//! E6b.4: glyph màu (emoji CBDT, COLR v0 và v1, sbix) vẽ bằng atlas RGBA; SVG được ĐẾM (không im
 //! lặng). Cần adapter GPU (thiếu thì `skip_required`; CI đặt `MACON_REQUIRE_GPU`). Font test trong
 //! `tests/fonts/README.md`.
 
@@ -139,12 +139,12 @@ fn text_colour_alpha_scales_the_emoji_but_rgb_does_not_tint_it() {
 }
 
 #[test]
-fn colr_v0_and_sbix_glyphs_are_drawn() {
+fn colr_and_sbix_glyphs_are_drawn() {
     let _watchdog = common::watchdog!();
     let Some(mut r) = common::renderer(true) else {
         return;
     };
-    for (name, font) in [("COLR v0", COLR_V0), ("sbix", SBIX)] {
+    for (name, font) in [("COLR v0", COLR_V0), ("COLR v1", COLR_V1), ("sbix", SBIX)] {
         let mut system = only_font(font);
         let img = render(&mut r, &mut system, &scene(BOX, 48.0, Color::BLACK), 1.0);
         assert!(count(&img, reddish) > 400, "{name}: ô đỏ");
@@ -152,26 +152,24 @@ fn colr_v0_and_sbix_glyphs_are_drawn() {
     assert_eq!(r.resource_stats().diagnostics.glyphs_unsupported, 0);
 }
 
-/// Định dạng backend không vẽ được (COLR v1, SVG): KHÔNG vẽ hình đơn sắc sai, và phải được đếm.
+/// Định dạng không vẽ được (SVG): KHÔNG vẽ hình đơn sắc sai, và phải được đếm.
 #[test]
-fn colr_v1_and_svg_are_counted_not_silently_drawn() {
+fn svg_glyphs_are_counted_not_silently_drawn() {
     let _watchdog = common::watchdog!();
     let Some(mut r) = common::renderer(true) else {
         return;
     };
-    for (name, font) in [("COLR v1", COLR_V1), ("SVG", SVG)] {
-        let before = r.resource_stats().diagnostics.glyphs_unsupported;
-        let mut system = only_font(font);
-        let img = render(
-            &mut r,
-            &mut system,
-            &scene(&BOX.repeat(3), 48.0, Color::BLACK),
-            1.0,
-        );
-        assert_eq!(count(&img, not_background), 0, "{name}: không vẽ gì");
-        let after = r.resource_stats().diagnostics.glyphs_unsupported;
-        assert_eq!(after - before, 3, "{name}: mỗi lần xuất hiện đều đếm");
-    }
+    let before = r.resource_stats().diagnostics.glyphs_unsupported;
+    let mut system = only_font(SVG);
+    let img = render(
+        &mut r,
+        &mut system,
+        &scene(&BOX.repeat(3), 48.0, Color::BLACK),
+        1.0,
+    );
+    assert_eq!(count(&img, not_background), 0, "không vẽ gì");
+    let after = r.resource_stats().diagnostics.glyphs_unsupported;
+    assert_eq!(after - before, 3, "mỗi lần xuất hiện đều đếm");
 }
 
 /// Font đầu tiên của mọi `TextSystem` có cùng id nội bộ, và các glyph trong `cases` cùng số 1, cùng cỡ: chỉ
@@ -227,17 +225,18 @@ fn text_systems_sharing_a_renderer_never_draw_each_others_glyphs() {
         &[
             ("Latin", LATIN, "A"),
             ("COLR v0", COLR_V0, BOX),
+            ("COLR v1", COLR_V1, BOX),
             ("sbix", SBIX, BOX),
         ],
-        3,
+        4,
     );
 }
 
-/// Glyph bị từ chối (COLR v1) của một hệ không làm mất glyph vẽ được của hệ khác, và ngược lại.
+/// Glyph bị từ chối (SVG) của một hệ không làm mất glyph vẽ được của hệ khác, và ngược lại.
 #[test]
 fn a_glyph_refused_in_one_text_system_is_still_drawn_in_another() {
     let _watchdog = common::watchdog!();
-    check_systems_sharing_a_renderer(&[("COLR v1", COLR_V1, BOX), ("Latin", LATIN, "A")], 1);
+    check_systems_sharing_a_renderer(&[("SVG", SVG, BOX), ("Latin", LATIN, "A")], 1);
 }
 
 /// Chữ thường (Latin) và emoji dự phòng cùng một primitive: chữ vẫn theo màu chữ, emoji theo màu của nó.

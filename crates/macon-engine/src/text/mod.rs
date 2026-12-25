@@ -12,6 +12,7 @@ use crate::memory::{CacheError, MemoryLedger};
 mod cache;
 mod caret;
 mod color;
+mod colr;
 mod fallback;
 mod font;
 mod footprint;
@@ -31,16 +32,16 @@ use font::{
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
-pub(crate) use raster::{PlacedGlyph, Raster};
+pub(crate) use raster::{GlyphBitmap, PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextAlign, TextStyle};
 
 /// The text system: the available fonts and the glyph rasterizer.
 ///
-/// Bitmap colour glyphs (CBDT, sbix) and COLR v0 glyphs are drawn through an RGBA atlas. COLR v1 and SVG
-/// glyphs are left blank and counted in `Diagnostics::glyphs_unsupported`, and so is a glyph built from so
-/// many nested components that reading it would not finish in a bounded time; no ordinary font has one.
-/// Normal text and monochrome emoji draw as usual.
+/// Bitmap colour glyphs (CBDT, sbix) and COLR glyphs (v0, v1) are drawn through an RGBA atlas. SVG glyphs are
+/// left blank and counted in `Diagnostics::glyphs_unsupported`, and so is a glyph built from so many nested
+/// components that reading it would not finish in a bounded time; no ordinary font has one. Normal text and
+/// monochrome emoji draw as usual.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
@@ -64,6 +65,12 @@ pub struct TextSystem {
     layout_cache_hits: u64,
     /// Thế hệ chữ: tăng đơn điệu mỗi khi bộ font/generic/dự phòng đổi (xem `bump_generation`).
     generation: u64,
+    /// Số lần gọi `rasterize` (chỉ test: kiểm glyph không bị rasterize lại).
+    #[cfg(test)]
+    pub(crate) rasterized: u64,
+    /// Số lần gọi `colr::render` (chỉ test).
+    #[cfg(test)]
+    pub(crate) colr_rendered: u64,
 }
 
 #[cfg(test)]
@@ -93,6 +100,10 @@ impl TextSystem {
             has_system_fonts: false,
             layout_cache_hits: 0,
             generation: 0,
+            #[cfg(test)]
+            rasterized: 0,
+            #[cfg(test)]
+            colr_rendered: 0,
         }
     }
 
@@ -219,6 +230,8 @@ mod bench_draw;
 mod bench_first_use;
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod colr_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]

@@ -34,6 +34,8 @@ pub(super) enum BatchKind {
     Image {
         source: u32,
     },
+    /// Nhóm tứ giác giữ trên GPU (`draw/quads.rs`): mỗi lệnh một lượt, `first` là số thứ tự lệnh trong lớp.
+    QuadGroup,
     /// Xoá vùng scissor về màu xoá, không trộn (`gpu/partial.rs`, đường P). Chỉ `partial::prepare` tạo; list không có lượt này.
     Clear,
 }
@@ -42,7 +44,7 @@ impl BatchKind {
     /// Lệnh loại `next` có gộp được vào lượt loại `self` liền trước không. Hình mỏng không chặt lượt hình.
     fn merges(self, next: Self) -> bool {
         match next {
-            Self::Viewport => false,
+            Self::Viewport | Self::QuadGroup => false,
             Self::Rect => matches!(self, Self::Rect | Self::ThinRect),
             _ => self == next,
         }
@@ -81,6 +83,7 @@ pub(super) struct BatchPlan {
     viewports: u32,
     path_indices: u32,
     images: u32,
+    quad_groups: u32,
     /// Nguồn của các lượt ảnh, theo thứ tự vẽ; hai mục liền nhau luôn khác nhau.
     image_sources: Vec<ImageSource>,
 }
@@ -132,6 +135,7 @@ impl BatchPlan {
             BatchKind::Viewport => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
             BatchKind::Image { .. } => &mut self.images,
+            BatchKind::QuadGroup => &mut self.quad_groups,
             BatchKind::Clear => {
                 debug_assert!(false, "lượt xoá không vào kế hoạch của lớp");
                 return;
