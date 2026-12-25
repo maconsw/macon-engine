@@ -425,6 +425,9 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::PointerButton { .. }
         | PlatformEvent::Scroll { .. }
         | PlatformEvent::Pinch { .. }
+        | PlatformEvent::FilesHovered { .. }
+        | PlatformEvent::FilesDropped { .. }
+        | PlatformEvent::FilesHoverCancelled
         | PlatformEvent::Key { .. }
         | PlatformEvent::TextInput(_)
         | PlatformEvent::ImeEnabled
@@ -3096,6 +3099,9 @@ mod tests {
             },
             PlatformEvent::ImeEnabled,
             PlatformEvent::ModifiersChanged(Modifiers::default()),
+            PlatformEvent::files_hovered(vec!["a".into()]),
+            PlatformEvent::FilesHoverCancelled,
+            PlatformEvent::files_dropped(vec!["a".into()]),
         ] {
             script.push(Duration::ZERO, event).unwrap();
         }

@@ -18,6 +18,7 @@ mod alarm;
 #[cfg(target_os = "android")]
 pub mod android;
 mod clipboard;
+mod file_drop;
 mod gpu_slot;
 mod input;
 mod maintenance;
@@ -41,6 +42,7 @@ mod window_loss_tests;
 mod window_options;
 
 use self::alarm::Alarm;
+use self::file_drop::FileDrop;
 use self::gpu_slot::{GpuHost, GpuSlot, connected, serve_gpu};
 use self::menu::MenuQueue;
 use self::opening::{ANSWER_LIMIT, Opening};
@@ -465,6 +467,8 @@ struct Runner<A: App> {
     frame: FrameState,
     /// Ngón đang đóng vai con trỏ (Windows, di động và web, xem `TOUCH_IS_POINTER`).
     touch: TouchPointer,
+    /// Tệp đang kéo từ hệ thống vào cửa sổ.
+    files: FileDrop,
     /// Vùng an toàn (chỉ di động khác 0) và giá trị đã báo ứng dụng.
     safe_area: SafeArea,
     /// Theme của hệ thống, cũng là giá trị ứng dụng đã biết; `None` là không biết.
@@ -520,6 +524,7 @@ impl<A: App> Runner<A> {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame, config.resizable),
             touch: TouchPointer::new(config.pinch),
+            files: FileDrop::default(),
             safe_area: SafeArea::default(),
             system_theme: None,
             config,
@@ -1316,6 +1321,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
         self.poll_opening(event_loop);
         #[cfg(target_arch = "wasm32")]
         self.watch_canvas();
+        if let Some(event) = self.files.flush() {
+            self.dispatch(event_loop, event);
+        }
         // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
         serve_turn(&mut self.host(event_loop));
         // Trước mốc ngủ bên dưới: ứng dụng có thể hẹn giờ khi nhận `SafeAreaChanged`.
@@ -1362,6 +1370,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
             (WindowEvent::MouseWheel { .. }, Some(wheel)) => wheel.next(),
             _ => page::Wheel::default(),
         };
+        let files = self.files.window_event(&event);
+        if dispatch_in_order(files, |event| self.dispatch_event(event_loop, event)) {
+            return;
+        }
         let Some(gfx) = self.state.as_mut() else {
             return;
         };

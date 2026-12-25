@@ -1,5 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
+use std::path::PathBuf;
+
 use crate::error::Error;
 use crate::geometry::{EdgeInsets, Point, Size};
 use crate::graphics::image::DecodedImage;
@@ -473,6 +475,78 @@ pub enum PlatformEvent {
         /// Distance between the fingers divided by their distance at `Started`. Always finite and above zero.
         scale: f32,
     },
+    /// **Experimental.** Files dragged from another application are now over the window.
+    ///
+    /// Sent once per drag, with every file. It is followed by [`FilesDropped`](Self::FilesDropped) or
+    /// [`FilesHoverCancelled`](Self::FilesHoverCancelled). Dragging something that is not a file sends nothing.
+    ///
+    /// There is no position: winit 0.30 does not report one, and no `PointerMoved` arrives during the drag. Highlight the
+    /// whole window rather than one part of it. A drag never asks for a frame by itself, so call
+    /// [`Context::request_redraw`].
+    ///
+    /// Works on Windows, X11 and macOS. Not on Wayland (winit 0.30 does not support it), the web, Android or iOS. The
+    /// application cannot refuse a drag: the system always shows that the files are accepted. Checked by automated tests
+    /// only, not yet with a real drag.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    ///
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer {
+    ///     highlighted: bool,
+    ///     open: Vec<PathBuf>,
+    /// }
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::FilesHovered { .. } => self.highlighted = true,
+    ///             PlatformEvent::FilesHoverCancelled => self.highlighted = false,
+    ///             PlatformEvent::FilesDropped { paths, .. } => {
+    ///                 self.highlighted = false;
+    ///                 self.open.extend(paths);
+    ///             }
+    ///             _ => return,
+    ///         }
+    ///         ctx.request_redraw();
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The variant is `#[non_exhaustive]`: outside the crate, build it with [`PlatformEvent::files_hovered`] and end
+    /// patterns with `..`, so that a later field does not break your code.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::FilesHovered { paths: Vec::new() };
+    /// ```
+    #[non_exhaustive]
+    FilesHovered {
+        /// Files and folders, in the order the system lists them. Never empty.
+        paths: Vec<PathBuf>,
+    },
+    /// **Experimental.** The user dropped files on the window. All files of one drop arrive together.
+    ///
+    /// The paths come from another application: a path can be a folder, and the file can be gone or unreadable by the time you
+    /// open it. X11 only: symbolic links are already resolved, and winit drops the whole list when one path does not exist or
+    /// is not valid UTF-8.
+    ///
+    /// See [`FilesHovered`](Self::FilesHovered) for the platforms, the missing position and an example. Build it with
+    /// [`PlatformEvent::files_dropped`]; patterns need `..`.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::FilesDropped { paths: Vec::new() };
+    /// ```
+    #[non_exhaustive]
+    FilesDropped {
+        /// Files and folders, in the order the system lists them. Never empty.
+        paths: Vec<PathBuf>,
+    },
+    /// **Experimental.** The files announced by [`FilesHovered`](Self::FilesHovered) left the window without being dropped.
+    FilesHoverCancelled,
     /// Nhấn hoặc nhả phím.
     ///
     /// Biến thể là `#[non_exhaustive]`: bên ngoài crate dựng bằng [`PlatformEvent::key`] hoặc
@@ -840,6 +914,32 @@ impl PlatformEvent {
             center,
             scale,
         }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::FilesHovered`] outside the crate, for tests and headless scripts.
+    ///
+    /// ```
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::files_hovered(vec!["map.png".into()]);
+    /// assert!(matches!(event, PlatformEvent::FilesHovered { paths, .. } if paths.len() == 1));
+    /// ```
+    #[must_use]
+    pub const fn files_hovered(paths: Vec<PathBuf>) -> Self {
+        Self::FilesHovered { paths }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::FilesDropped`] outside the crate, for tests and headless scripts.
+    ///
+    /// ```
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::files_dropped(vec!["map.png".into(), "notes.txt".into()]);
+    /// assert!(matches!(event, PlatformEvent::FilesDropped { paths, .. } if paths.len() == 2));
+    /// ```
+    #[must_use]
+    pub const fn files_dropped(paths: Vec<PathBuf>) -> Self {
+        Self::FilesDropped { paths }
     }
 
     /// Đặt `text` của sự kiện [`PlatformEvent::Key`] (văn bản mà lần nhấn sinh ra, xem trường đó)
