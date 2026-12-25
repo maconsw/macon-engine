@@ -16,6 +16,7 @@ mod fallback;
 mod font;
 mod footprint;
 mod layout;
+mod nesting;
 mod raster;
 mod report;
 mod shaping;
@@ -34,14 +35,16 @@ pub(crate) use raster::{PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextAlign, TextStyle};
 
-/// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
+/// The text system: the available fonts and the glyph rasterizer.
 ///
-/// Glyph màu bitmap (CBDT, sbix) và COLR v0 được vẽ bằng atlas RGBA. Giới hạn: COLR v1 và SVG không
-/// vẽ được: chúng không được vẽ và được đếm trong `Diagnostics::glyphs_unsupported`. Chữ thường và
-/// emoji đơn sắc vẽ bình thường.
+/// Bitmap colour glyphs (CBDT, sbix) and COLR v0 glyphs are drawn through an RGBA atlas. COLR v1 and SVG
+/// glyphs are left blank and counted in `Diagnostics::glyphs_unsupported`, and so is a glyph built from so
+/// many nested components that reading it would not finish in a bounded time; no ordinary font has one.
+/// Normal text and monochrome emoji draw as usual.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
+    nesting: nesting::Nesting,
     loaded: Vec<LoadedFont>,
     /// Face do app nạp bằng `load_font` (không phải font hệ điều hành); `system_font` bỏ qua chúng.
     app_faces: HashSet<fontdb::ID>,
@@ -77,6 +80,7 @@ impl TextSystem {
         Self {
             fonts,
             swash: SwashCache::new(),
+            nesting: nesting::Nesting::default(),
             loaded: Vec::new(),
             app_faces: HashSet::new(),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),

@@ -850,9 +850,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` [L393](../crates/macon-engine/src/resource/mod.rs#L393), `Demand` [L412](../crates/macon-engine/src/resource/mod.rs#L412), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L325](../crates/macon-engine/src/resource/mod.rs#L325), `Handover` [L287](../crates/macon-engine/src/resource/mod.rs#L287), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L179](../crates/macon-engine/src/resource/mod.rs#L179)
-  - enum: `Admission` [L431](../crates/macon-engine/src/resource/mod.rs#L431)
-  - fn: `admission_calls` [L566](../crates/macon-engine/src/resource/mod.rs#L566) (test-only), `surface_bytes_estimate` [L296](../crates/macon-engine/src/resource/mod.rs#L296)
+  - struct: `Accounting` [L395](../crates/macon-engine/src/resource/mod.rs#L395), `Demand` [L414](../crates/macon-engine/src/resource/mod.rs#L414), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L327](../crates/macon-engine/src/resource/mod.rs#L327), `Handover` [L289](../crates/macon-engine/src/resource/mod.rs#L289), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L181](../crates/macon-engine/src/resource/mod.rs#L181)
+  - enum: `Admission` [L433](../crates/macon-engine/src/resource/mod.rs#L433)
+  - fn: `admission_calls` [L568](../crates/macon-engine/src/resource/mod.rs#L568) (test-only), `surface_bytes_estimate` [L298](../crates/macon-engine/src/resource/mod.rs#L298)
   - const: `BYTES_PER_QUAD` [L19](../crates/macon-engine/src/resource/mod.rs#L19), `FLOATS_PER_QUAD` [L17](../crates/macon-engine/src/resource/mod.rs#L17)
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -868,10 +868,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1373`): `gpu_bytes` L1389, `cpu_scratch_bytes` L1394, `soft_quota_bytes` L1399, `release_scratch` L1404, `object_created` L1416, `abort_before_object` L1424
   - `HeldGrant` (`src/resource/ledger.rs:1455`): `gpu_bytes` L1457, `cpu_scratch_bytes` L1462, `soft_quota_bytes` L1467, `release_scratch` L1472, `commit` L1479, `begin_release` L1486
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
-  - `ResourceStats` (`src/resource/mod.rs:217`): `continuing` L220
-  - `GpuHealth` (`src/resource/mod.rs:331`): `record_lost` L339, `on_lost` L354, `is_lost` L365, `lost_message` L370, `record_uncaptured` L378, `uncaptured_count` L385
-  - `Demand` (`src/resource/mod.rs:419`): `instance` L421
-  - `Accounting` (`src/resource/mod.rs:444`): `admission` L454, `checked_admission` L475, `gpu_short` L496, `fits` L503, `headroom` L527, `headroom_split` L535, `gpu_over_budget` L547, `clear_reservations` L552
+  - `ResourceStats` (`src/resource/mod.rs:219`): `continuing` L222
+  - `GpuHealth` (`src/resource/mod.rs:333`): `record_lost` L341, `on_lost` L356, `is_lost` L367, `lost_message` L372, `record_uncaptured` L380, `uncaptured_count` L387
+  - `Demand` (`src/resource/mod.rs:421`): `instance` L423
+  - `Accounting` (`src/resource/mod.rs:446`): `admission` L456, `checked_admission` L477, `gpu_short` L498, `fits` L505, `headroom` L529, `headroom_split` L537, `gpu_over_budget` L549, `clear_reservations` L554
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:
@@ -975,6 +975,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/generation_tests.rs` (test-only): Test thế hệ chữ (`TextSystem::generation`, E-TEXTGEN): tăng đơn điệu, tăng đúng ở các điểm đổi font, không tăng khi chỉ đo/vẽ/đổi scale/đuổi cache, và đột biến (bỏ một điểm tăng) làm test đỏ.
   - `src/text/layout.rs`: Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
   - `src/text/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/text/nesting.rs`: Chặn glyph ghép lồng nhau quá nhiều TRƯỚC khi giao cho swash (issue #460).
+  - `src/text/nesting/test_font.rs` (test-only): Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ). [`Font::cff`] đổi nét sang CFF.
+  - `src/text/nesting/tests.rs` (test-only): (test đơn vị)
   - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash).
   - `src/text/report.rs`: Báo cáo glyph (thiếu/dự phòng) và bộ đếm của hệ thống chữ.
   - `src/text/shaping.rs`: Shaping (cosmic-text): dựng `Buffer` từ văn bản, kiểu và span.
@@ -982,8 +985,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/tests.rs` (test-only): (test đơn vị)
   - `src/text/weight_tests.rs` (test-only): Đậm/nghiêng (#294): chọn face theo `TextStyle` và span, face thiếu, font dự phòng, bộ nhớ đệm.
 - API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
-  - struct: `TextSystem` [L42](../crates/macon-engine/src/text/mod.rs#L42)
-  - `pub use`: `Affinity` [L24](../crates/macon-engine/src/text/mod.rs#L24), `CaretPosition` [L24](../crates/macon-engine/src/text/mod.rs#L24), `DEFAULT_MAX_FONT_BYTES` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontConfig` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontFamily` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontId` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontMode` [L30](../crates/macon-engine/src/text/mod.rs#L30), `FontStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35), `FontWeight` [L35](../crates/macon-engine/src/text/mod.rs#L35), `GlyphReport` [L34](../crates/macon-engine/src/text/mod.rs#L34), `MAX_FONTS` [L30](../crates/macon-engine/src/text/mod.rs#L30), `MAX_FONT_DP` [L35](../crates/macon-engine/src/text/mod.rs#L35), `Span` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextAlign` [L35](../crates/macon-engine/src/text/mod.rs#L35), `TextLayout` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextLayoutError` [L31](../crates/macon-engine/src/text/mod.rs#L31), `TextStats` [L34](../crates/macon-engine/src/text/mod.rs#L34), `TextStyle` [L35](../crates/macon-engine/src/text/mod.rs#L35)
+  - struct: `TextSystem` [L44](../crates/macon-engine/src/text/mod.rs#L44)
+  - `pub use`: `Affinity` [L25](../crates/macon-engine/src/text/mod.rs#L25), `CaretPosition` [L25](../crates/macon-engine/src/text/mod.rs#L25), `DEFAULT_MAX_FONT_BYTES` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontConfig` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontFamily` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontId` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontMode` [L31](../crates/macon-engine/src/text/mod.rs#L31), `FontStyle` [L36](../crates/macon-engine/src/text/mod.rs#L36), `FontWeight` [L36](../crates/macon-engine/src/text/mod.rs#L36), `GlyphReport` [L35](../crates/macon-engine/src/text/mod.rs#L35), `MAX_FONTS` [L31](../crates/macon-engine/src/text/mod.rs#L31), `MAX_FONT_DP` [L36](../crates/macon-engine/src/text/mod.rs#L36), `Span` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextAlign` [L36](../crates/macon-engine/src/text/mod.rs#L36), `TextLayout` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextLayoutError` [L32](../crates/macon-engine/src/text/mod.rs#L32), `TextStats` [L35](../crates/macon-engine/src/text/mod.rs#L35), `TextStyle` [L36](../crates/macon-engine/src/text/mod.rs#L36)
 - Phương thức (`impl Type`):
   - `TextLayout` (`src/text/caret.rs:232`): `caret_rect` L318, `hit_test` L352, `selection_rects` L413
   - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
@@ -991,7 +994,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Span` (`src/text/layout.rs:45`): `new` L47, `with_size` L59, `with_color` L66, `with_weight` L73, `with_style` L80
   - `TextLayout` (`src/text/layout.rs:164`): `glyph_report` L166, `size` L173, `line_count` L178
   - `TextSystem` (`src/text/layout.rs:313`): `measure` L320, `layout_text` L472
-  - `TextSystem` (`src/text/mod.rs:75`): `new` L104, `deterministic` L134, `with_font_data` L150
+  - `TextSystem` (`src/text/mod.rs:78`): `new` L108, `deterministic` L138, `with_font_data` L154
   - `TextSystem` (`src/text/report.rs:82`): `stats` L84, `validate` L94
   - `TextStyle` (`src/text/style.rs:50`): `new` L52, `with_max_width` L65, `with_family` L72, `with_weight` L79, `with_style` L86, `with_align` L93, `wrapped` L101, `family` L108
   - `FontWeight` (`src/text/style.rs:131`): `new` L157, `value` L168
@@ -1004,7 +1007,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 131
+- Test đơn vị trong module (`#[test]`): 142
 - Test tích hợp (`tests/`):
   - `text_align.rs` (theo tên; 10 test)
   - `text_bidi.rs` (theo tên; 15 test)
