@@ -46,7 +46,7 @@ Mã: `main` = `fe7ee82e`. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là �
 | Texture P8 (thời gian `resource_stats`) | 2026-12-25 | Theo dõi ở #290 |
 | Kiểm tay mất surface thật | 2026-12-25 | #311 là giới hạn đã biết |
 
-**Issue còn mở gắn với Desktop Beta.** Không issue nào có nhãn hay milestone cho Beta. Theo nội dung: #283 (đã miễn), #289 (việc này), #116 (phần "Chặn Desktop Beta"). #452 (bộ nhớ lúc rảnh) không ghi mục tiêu; ghi chú phát hành đã nêu, PM chốt có chặn hay không.
+**Issue còn mở gắn với Desktop Beta.** Không issue nào có nhãn hay milestone cho Beta. Theo nội dung: #283 (đã miễn), #289 (việc này), #116 (phần "Chặn Desktop Beta"). #452 (bộ nhớ lúc rảnh) không chặn Beta (PM chốt 2026-12-25); ghi chú phát hành đã nêu kèm số đo.
 
 ### 0.2 Rủi ro với CI của commit đóng băng
 
