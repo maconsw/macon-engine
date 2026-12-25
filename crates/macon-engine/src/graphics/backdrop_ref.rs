@@ -97,7 +97,8 @@ impl HalfErrors {
         up: 0.02,
     };
 
-    /// WARP: chưa đo. Một ulp mỗi phía phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
+    /// WARP: đo trong CI Windows (`53c3fd77`): cắt về 0, như llvmpipe. Giữ ±1 ulp mỗi phía cho rộng vì mới một bản đo,
+    /// chưa siết theo số đo; phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
     pub(crate) const WARP: Self = Self {
         down: 1.02,
         up: 1.02,
@@ -567,7 +568,7 @@ pub(crate) struct Level {
     pub(crate) degraded: u32,
 }
 
-/// Phần backdrop ở nấc `k` (bảng P-K).
+/// Phần backdrop ở nấc `k` (bảng P-K): `B̂` 4 byte mỗi pixel, hai target mờ `Rgba16Float` 8 byte mỗi pixel.
 pub(crate) fn level(shape: &IRect, sigma: f64, k: u32) -> Level {
     let copy = 4 * (shape.width() * shape.height()) as u64;
     if sigma < blur_ref::SIGMA_IDENTITY_PX {
@@ -586,7 +587,7 @@ pub(crate) fn level(shape: &IRect, sigma: f64, k: u32) -> Level {
     Level {
         divisor,
         side: a.width().max(a.height()) / d,
-        bytes: copy + (8 * a.width() * a.height() / (d * d)) as u64,
+        bytes: copy + (2 * 8 * a.width() * a.height() / (d * d)) as u64,
         passes: if divisor == 1 { 2 } else { 3 },
         degraded: (divisor / full).trailing_zeros(),
     }
