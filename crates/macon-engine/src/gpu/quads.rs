@@ -110,7 +110,7 @@ fn geometry(quad: &Quad, origin: [f64; 2]) -> [f32; 6] {
 }
 
 /// Bốn kênh 8 bit; ngoài `[0, 1]` thì kẹp, NaN thành 0.
-fn color_bytes(color: Color) -> [u8; 4] {
+pub(super) fn color_bytes(color: Color) -> [u8; 4] {
     [color.r, color.g, color.b, color.a].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
@@ -525,7 +525,7 @@ fn group_bytes(count: usize) -> u64 {
 }
 
 /// Byte một bản ghi camera (`QuadCamera` trong `quads.wgsl`).
-pub(super) const CAMERA_BYTES: u64 = 48;
+pub(super) const CAMERA_BYTES: u64 = 80;
 /// Bước giữa hai bản ghi: trần của `min_uniform_buffer_offset_alignment` trong WebGPU.
 pub(super) const CAMERA_STRIDE: u64 = 256;
 
@@ -535,7 +535,7 @@ pub(super) fn camera_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         label: Some("quad camera"),
         entries: &[wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: true,

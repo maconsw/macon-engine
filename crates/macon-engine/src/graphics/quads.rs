@@ -158,7 +158,7 @@ pub(crate) fn middle(rect: Rect) -> [f64; 2] {
 ///
 /// A visible group that cannot be drawn is skipped and counted in `Diagnostics::quad_groups_skipped`; the frame is still
 /// drawn. This happens when the handle is dead or belongs to another renderer, or when the camera has a value that is not
-/// finite or a `zoom` that is not positive.
+/// finite or a `zoom` that is not positive, or when `min_size` or `outline_width` is negative or not finite.
 ///
 /// ```no_run
 /// use macon_engine::display_list::DisplayList;
@@ -192,6 +192,14 @@ pub struct QuadGroupPrimitive {
     /// Whether opaque quads that share an edge hide the background there. `false` by default. See
     /// [`QuadGroupPrimitive::with_seamless`].
     pub seamless: bool,
+    /// The smallest width and height a quad has on screen, in dp. 0 by default: quads shrink freely. See
+    /// [`QuadGroupPrimitive::with_min_size`].
+    pub min_size: f32,
+    /// Width of the outline inside the edges of every quad, in dp. 0 by default: no outline. See
+    /// [`QuadGroupPrimitive::with_outline`].
+    pub outline_width: f32,
+    /// Color of the outline. Stored like [`Quad::color`].
+    pub outline_color: Color,
 }
 
 impl QuadGroupPrimitive {
@@ -202,6 +210,9 @@ impl QuadGroupPrimitive {
             rect,
             camera,
             seamless: false,
+            min_size: 0.0,
+            outline_width: 0.0,
+            outline_color: Color::BLACK,
         }
     }
 
@@ -228,6 +239,66 @@ impl QuadGroupPrimitive {
     /// or upload, and it can change from frame to frame.
     pub const fn with_seamless(mut self, seamless: bool) -> Self {
         self.seamless = seamless;
+        self
+    }
+
+    /// Sets [`QuadGroupPrimitive::min_size`]: a side that would be shorter than `size` dp on screen is drawn `size` dp long.
+    ///
+    /// Each side is handled on its own, and the center and the rotation stay: a long thin road only gets thicker. Use it for
+    /// roads and markers that must stay visible when the map is zoomed out. Quads that grow cover their neighbours, so a
+    /// group of densely packed lots turns into one patch; draw whole blocks instead.
+    ///
+    /// Quads with a zero side or a zero alpha stay hidden. The value must be finite and not negative, otherwise the group is
+    /// skipped and counted in `Diagnostics::quad_groups_skipped`. It costs no extra pass, memory or upload.
+    ///
+    /// The engine does not do hit testing. To hit what is visible, compare against the drawn size, which in map units is
+    /// `max(side, min_size / zoom)`:
+    ///
+    /// ```
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::quads::{Camera2d, Quad};
+    ///
+    /// fn hit(quad: &Quad, at: [f64; 2], camera: &Camera2d, min_size: f32) -> bool {
+    ///     if quad.size[0] <= 0.0 || quad.size[1] <= 0.0 {
+    ///         return false;
+    ///     }
+    ///     let smallest = f64::from(min_size) / camera.zoom;
+    ///     let half = quad.size.map(|side| f64::from(side).max(smallest) / 2.0);
+    ///     let (sin, cos) = f64::from(quad.rotation).sin_cos();
+    ///     let (x, y) = (at[0] - quad.center[0], at[1] - quad.center[1]);
+    ///     (x * cos + y * sin).abs() <= half[0] && (y * cos - x * sin).abs() <= half[1]
+    /// }
+    ///
+    /// let view = Rect::new(Point::new(0.0, 0.0), Size::new(200.0, 100.0));
+    /// let camera = Camera2d::new([0.0, 0.0], 0.1);
+    /// let road = Quad::new([0.0, 0.0], [900.0, 8.0], Color::BLACK); // 0.8 dp thick on screen
+    /// let at = camera.to_map(view, Point::new(100.0, 51.0)); // 1 dp below its middle
+    /// assert!(!hit(&road, at, &camera, 0.0));
+    /// assert!(hit(&road, at, &camera, 3.0));
+    /// ```
+    #[must_use]
+    pub const fn with_min_size(mut self, size: f32) -> Self {
+        self.min_size = size;
+        self
+    }
+
+    /// Draws an outline `width` dp wide inside the edges of every quad of the group.
+    ///
+    /// The width stays the same on screen at any zoom; for a width in map units, pass that width times `zoom`. Quads do not
+    /// grow. A quad narrower than twice the width is all outline.
+    ///
+    /// The outline is laid **over** the color of the quad, and the quad keeps its own alpha. One translucent color therefore
+    /// gives each quad an outline in its own shade, for example black with an alpha of 0.35. This differs from the border of
+    /// a [`RectPrimitive`](crate::display_list::RectPrimitive), which replaces the fill.
+    ///
+    /// Where two quads share an edge, both outlines show, side by side. The group has one outline for all quads; put quads
+    /// that need another one in another group. A width of 0 or an alpha of 0 draws no outline. The width must be finite and
+    /// not negative, otherwise the group is skipped and counted in `Diagnostics::quad_groups_skipped`. It costs no extra
+    /// pass, memory or upload.
+    #[must_use]
+    pub const fn with_outline(mut self, width: f32, color: Color) -> Self {
+        self.outline_width = width;
+        self.outline_color = color;
         self
     }
 }
