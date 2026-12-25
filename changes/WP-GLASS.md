@@ -451,7 +451,7 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 | # | Nguồn | Vấn đề | Xử lý |
 |---|---|---|---|
 | C-R1 | ADR QĐ-7: `Δmax` là supremum "chính xác"; X17 (a) ca (2) lề `⌈12 × 2⌉ = 24` px, ca (3) 20 px; X17 (a) là "ca số tính tay", "test viết kỳ vọng theo hằng thật" (`0019:725`) | `f64` theo thứ tự công thức ADR: ca (2) `12,000000000000002` dp ⇒ `⌈24,000000000000004⌉ = 25`; ca (3) `10,000000000000002` ⇒ 21; `f32` cho 24 và 20 (tính, C.4). Bản đầu khuyến nghị kỳ vọng X17 (a) tính bằng **cùng hàm** đang kiểm: hàm sai thì kỳ vọng sai theo, test không bắt được (review r1) | Q-G8: quy tắc `m = ⌈c⌉`, `c = Δmax × scale` tính `f64` đúng thứ tự công thức ADR, không dung sai. `c` lệch giá trị thật vài ulp: dư 1 px khi giá trị thật nguyên (ca (2), (3)); thiếu chỉ khi giá trị thật vượt một số nguyên dưới vài ulp (< 1e-13 px), phần đó nằm trong lề vết lọc mà X17 (b) kiểm. Kỳ vọng X17 (a) là **bảng số viết sẵn** (B.2) cho `K_DISP = 0,5`, không gọi hàm nào của `gpu/`; đổi `K_DISP` ⇒ PR đó đổi `K_DISP` trong mô hình `changes/WP-BACKDROP-model/model.py`, tính lại bảng (khoá `x17`) và sửa kế hoạch. Quy tắc làm tròn kiểm riêng (`refraction_margin_rounding_rule`, B.3) |
-| C-R2 | `ENGINE-FX-PLAN.md:164`: lấy mẫu "backdrop đã blur nhẹ (σ nhỏ)"; ADR không đặt σ cho `Refraction` | σ nhỏ (≤ 8 px) ⇒ `d = 1` ⇒ hai target cỡ `A` (WP-BACKDROP R-K2): phần tử 25 % màn hình 1080p σ 8 px: 7.630.848 B (tính, C.3) | Ngân sách RF-2 đăng ký theo mô hình; M-V4 dùng σ do chủ dự án chọn |
+| C-R2 | `ENGINE-FX-PLAN.md:164`: lấy mẫu "backdrop đã blur nhẹ (σ nhỏ)"; ADR không đặt σ cho `Refraction` | σ nhỏ (≤ 8 px) ⇒ `d = 1` ⇒ hai target cỡ `A` (WP-BACKDROP R-K2): phần tử 25 % màn hình 1080p σ 8 px: 13.188.096 B (tính, C.3) | Ngân sách RF-2 đăng ký theo mô hình; M-V4 dùng σ do chủ dự án chọn |
 | C-R3 | ADR 4.4 `specular`: "Fresnel Schlick + đèn hướng cố định", không hằng | Cần `F0`, hướng đèn, mũ | Q-G9: đề xuất `F0 = ((ior − 1)/(ior + 1))²`, đèn hướng `normalize(−1, −1, 1)`, Blinn-Phong mũ 32; chốt ở M-V4 |
 | C-R4 | ADR `K_DISP` (0,5 trong ví dụ) | Chốt ở WP-REFRACT bằng mắt | Q-G10; `rf0` dựng ảnh mẫu 0,25/0,5/1 cho chủ dự án |
 | C-R5 | `0019:224` góc bo có `bevel` > bán kính: đường nối | Chấp nhận ở bản đầu, chốt bằng mắt M-V4 | Q-G11: giữ, hoặc kẹp `bevel ≤ radius` (đổi hành vi) |
@@ -597,7 +597,7 @@ baseline D-G3, nên `gl0` là tổ tiên của mọi bước `gl1`..`gl6` (WP-BA
 - **Ngân sách:** RF-1 GPU thêm ≤ 0,3 ms mỗi phần tử 25 % màn hình 1080p (`dispersion = 0`) so glass; RF-2 byte = mô hình P-K
   với `r` nới (CI); RF-3 3 điều khiển 1440p ≤ 2 ms tổng (M-V4); RF-4 `dispersion = 1`: chưa có ngân sách (ADR), đo và báo.
   Ví dụ (tính, C.3): S-GL1 scale 2, `thickness` 12 dp, `ior` 1,5, `bevel` 18 dp: `dispersion` 0 ⇒ lề 16 px, byte
-  2.065.632 B (so 2.057.088 B không khúc xạ); `dispersion` 1 (`K_DISP` 0,5) ⇒ lề 25 px (C-R1), 2.070.000 B. Cùng bảng với
+  2.211.264 B (so 2.194.176 B không khúc xạ); `dispersion` 1 (`K_DISP` 0,5) ⇒ lề 25 px (C-R1), 2.220.000 B. Cùng bảng với
   σ 0 (đường 3d; WP-BACKDROP A.5): `dispersion` 0 ⇒ `m_Δ = 17`, 4.118.016 B; `dispersion` 1 ⇒ `m_Δ = 26`, 4.214.784 B (so
   1.920.000 B khi σ 0 không khúc xạ): `X` cỡ `A` độ phân giải đầy đủ làm σ 0 có khúc xạ đắt hơn σ 40 px có khúc xạ.
 

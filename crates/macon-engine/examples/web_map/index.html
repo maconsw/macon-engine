@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Macon Engine: web_map</title>
+  <style>
+    body { margin: 1.5rem; font: 16px/1.5 system-ui, sans-serif; background: #f4f4f6; color: #1c1c22; }
+    /* Viền và chỗ kéo đổi cỡ nằm ở khung ngoài: canvas không được có viền hay đệm, toạ độ con trỏ sẽ lệch. */
+    #frame { width: 100%; height: 540px; box-sizing: border-box; padding-bottom: 16px; border: 1px solid #b8b8c0;
+             resize: both; overflow: hidden; }
+    /* Engine ghi cỡ ban đầu vào `style` của canvas; `!important` để canvas theo khung ngoài. */
+    canvas { display: block; outline: none; width: 100% !important; height: 100% !important; }
+    #status[data-failed] { color: #b00020; }
+    dl { display: grid; grid-template-columns: max-content 1fr; gap: 0 1rem; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    #below { height: 120vh; }
+  </style>
+</head>
+<body>
+  <h1>Bản đồ lô đất (dữ liệu bịa)</h1>
+  <p>
+    <button id="small">Gửi 60 lô</button>
+    <button id="large">Gửi 2.000 lô</button>
+    <button id="shuffle">Đổi tình trạng</button>
+    <button id="empty">Gửi danh sách rỗng</button>
+    <button id="broken">Gửi JSON hỏng</button>
+  </p>
+  <div id="frame"><canvas id="macon"></canvas></div>
+  <p id="status" role="status">Đang tải…</p>
+  <dl>
+    <dt>Lô vừa bấm</dt><dd id="clicked">chưa bấm</dd>
+    <dt>Lần gửi gần nhất</dt><dd id="sent">chưa gửi</dd>
+    <dt>Canvas</dt><dd id="pixels"></dd>
+  </dl>
+  <p>Kéo để dịch, cuộn trên bản đồ để phóng quanh con trỏ, bấm một lô để chọn.</p>
+  <div id="below">Phần trang bên dưới, để thử cuộn trang.</div>
+
+  <script type="module">
+    const element = (id) => document.getElementById(id);
+    const canvas = element("macon");
+    const status = element("status");
+    const fail = (message) => {
+      status.dataset.failed = "";
+      status.textContent = `Lỗi: ${message}`;
+    };
+
+    // Engine ghi trạng thái khởi tạo lên canvas (xem rustdoc của `platform::run_on_canvas`).
+    new MutationObserver(() => {
+      const state = canvas.dataset.maconState;
+      if (state === "failed") fail(canvas.dataset.maconError);
+      else status.textContent = state === "ready" ? "Đang chạy." : "Đang xin GPU…";
+    }).observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
+
+    // Nét khi số pixel của canvas bằng cỡ hiển thị nhân tỷ lệ.
+    const showPixels = () => {
+      const box = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio;
+      const want = `${Math.round(box.width * ratio)} × ${Math.round(box.height * ratio)}`;
+      element("pixels").textContent =
+        `${canvas.width} × ${canvas.height} pixel, cần ${want} (tỷ lệ ${Math.round(ratio * 100)} %)`;
+    };
+    setInterval(showPixels, 500);
+
+    const STATES = ["free", "held", "sold"];
+    // Khu dân cư tưởng tượng: từng dãy 20 lô, hai dãy một đường.
+    const makeLots = (count) => Array.from({ length: count }, (_, index) => {
+      const column = index % 20;
+      const row = Math.floor(index / 20);
+      return {
+        id: `${String.fromCharCode(65 + (row % 26))}${Math.floor(row / 26) || ""}-${column + 1}`,
+        x: column * 6 + (column >= 10 ? 8 : 0),
+        y: row * 18 + Math.floor(row / 2) * 8,
+        w: 5.5,
+        h: 17,
+        state: STATES[(index * 7 + row) % 3],
+      };
+    });
+
+    if (!navigator.gpu) {
+      fail("trình duyệt này không có WebGPU, hoặc trang không mở qua https hay localhost.");
+    } else {
+      try {
+        const { default: init, setLots, onLotClick } = await import("./web_map.js");
+        await init();
+
+        let lots = [];
+        let times = 0;
+        const send = (json) => {
+          try {
+            const count = setLots(json);
+            times += 1;
+            element("sent").textContent = `lần ${times}: ${count} lô`;
+            return true;
+          } catch (error) {
+            element("sent").textContent = `bị từ chối: ${error.message}`;
+            return false;
+          }
+        };
+        const show = (next) => {
+          if (send(JSON.stringify({ lots: next }))) lots = next;
+        };
+
+        onLotClick((id) => {
+          const lot = lots.find((lot) => lot.id === id);
+          element("clicked").textContent = lot ? `${lot.id} (${lot.state})` : "chỗ trống";
+        });
+        element("small").onclick = () => show(makeLots(60));
+        element("large").onclick = () => show(makeLots(2000));
+        element("shuffle").onclick = () => show(lots.map((lot) =>
+          ({ ...lot, state: STATES[(STATES.indexOf(lot.state) + 1) % 3] })));
+        element("empty").onclick = () => show([]);
+        element("broken").onclick = () => send('{"lots":[{"id":"X"}]}');
+        // Gửi ngay, không đợi `ready`: gói này chờ tới khi ứng dụng chạy.
+        show(makeLots(60));
+      } catch (error) {
+        fail(error);
+      }
+    }
+  </script>
+</body>
+</html>
