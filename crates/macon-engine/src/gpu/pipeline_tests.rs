@@ -57,7 +57,7 @@ fn per_samples_creates_each_variant_once() {
     assert_eq!(calls.get(), 2, "có rồi thì không tạo lại");
 }
 
-fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+pub(super) fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: true,

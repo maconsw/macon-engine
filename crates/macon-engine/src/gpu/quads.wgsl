@@ -37,6 +37,10 @@ const CORNERS = array<vec2<f32>, 6>(
 // Phần nới thêm vì GPU làm tròn vị trí đỉnh.
 const SNAP: f32 = 0.0625;
 
+// Phần nới của hình, tính bằng `pixel_reach`. Pass 1 mẫu chỉ hỏi tâm pixel: 1 là vừa đủ cho mọi pixel chạm hình. Pass 4 mẫu
+// bỏ mẫu nằm ngoài tam giác nên phải phủ TRỌN mọi pixel đó: 2. `create_quad_group_pipeline` đặt theo số mẫu.
+override margin_reaches: f32 = 2.0;
+
 // `v` quay theo góc có (cos, sin) = `turn`.
 fn turned(v: vec2<f32>, turn: vec2<f32>) -> vec2<f32> {
     return vec2(v.x * turn.x - v.y * turn.y, v.x * turn.y + v.y * turn.x);
@@ -57,8 +61,7 @@ fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
     let extent = inst.extent * camera.scale;
-    // Phủ TRỌN mọi pixel chạm tứ giác, không chỉ tâm: pass 4 mẫu bỏ mẫu nằm ngoài tam giác.
-    let margin = 2.0 * pixel_reach(turn) + SNAP;
+    let margin = margin_reaches * pixel_reach(turn) + SNAP;
     let pos = center + turned(CORNERS[index] * (extent + margin), turn);
     var out: QuadOut;
     out.position = vec4(pos.x / camera.size.x * 2.0 - 1.0, 1.0 - pos.y / camera.size.y * 2.0, 0.0, 1.0);

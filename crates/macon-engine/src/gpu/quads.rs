@@ -4,6 +4,7 @@
 //!
 //! Tệp cũng giữ pipeline của nhóm ([`QuadState`]), tạo lười. Dựng và ghi lệnh vẽ: `draw/quads.rs`.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -525,7 +526,22 @@ pub(super) fn create_quad_group_pipeline(
     samples: u32,
     clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
-    let (source, entry) = fragment_source(include_str!("quads.wgsl"), "fs_quads", clip.is_some());
+    let fragment = fragment_source(include_str!("quads.wgsl"), "fs_quads", clip.is_some());
+    // Xem `margin_reaches` ở `quads.wgsl`.
+    let reaches = if samples == 1 { 1.0 } else { 2.0 };
+    build_pipeline(device, format, camera, samples, clip, reaches, fragment)
+}
+
+/// Phần chung của [`create_quad_group_pipeline`]: `reaches` là `margin_reaches` của shader, `fragment` là mã nguồn và entry.
+fn build_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    camera: &wgpu::BindGroupLayout,
+    samples: u32,
+    clip: Option<&wgpu::BindGroupLayout>,
+    reaches: f64,
+    (source, entry): (Cow<'_, str>, &str),
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quad group"),
         source: wgpu::ShaderSource::Wgsl(source),
@@ -555,7 +571,10 @@ pub(super) fn create_quad_group_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("margin_reaches", reaches)],
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(BLEND),
@@ -662,6 +681,9 @@ mod tests {
             Quad::new([f64::NAN, 0.0], [1.0, 1.0], Color::BLACK),
             Quad::new([1e300, 0.0], [1.0, 1.0], Color::BLACK),
             Quad::new([0.0, 0.0], [-1.0, 1.0], Color::BLACK),
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod margin_tests;
+
             Quad::new([0.0, 0.0], [1.0, f32::INFINITY], Color::BLACK),
             good.with_rotation(f32::NAN),
         ] {
