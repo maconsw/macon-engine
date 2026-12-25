@@ -692,6 +692,39 @@ fn layer_leaves_in_target_match_direct() {
     );
 }
 
+/// #263 trong lớp: hình rộng hay cao 0,5 px phủ đúng nửa pixel, cả khi lớp có target (`o = 0,5`) lẫn khi làm phẳng (`o = 1`),
+/// có bóng hay không. Mỗi cảnh chỉ một hình mỏng cạnh một hình thường: hình mỏng khác trong cùng lượt sẽ che lỗi chọn sai
+/// loại lượt. Pipeline hình thường cho độ phủ 0,75 thay 0,5.
+#[test]
+fn layer_thin_rects_cover_half_a_pixel() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let red = color(lr::RED);
+    let clear_shadow = BoxShadow::css(0.0, 0.0, 1.0, 0.0, TRANSPARENT);
+    let column = solid(rect(10.25, 5.0, 10.75, 30.0), red);
+    let row = solid(rect(8.0, 12.25, 18.0, 12.75), red);
+    for (name, thin, (x, y)) in [
+        ("cột", column.clone(), (10, 15)),
+        ("hàng", row, (13, 12)),
+        ("cột có bóng", column.with_shadow(clear_shadow), (10, 15)),
+    ] {
+        for (opacity, target) in [(0.5_f32, true), (1.0, false)] {
+            let what = format!("{name}, o = {opacity}");
+            let normal = solid(rect(20.0, 20.0, 30.0, 30.0), red);
+            let mut list = DisplayList::new();
+            list.push_layer(layer(list_of(&[thin.clone(), normal]), opacity));
+            let (image, _) = rig.draw(&list, (40.0, 40.0), 1.0, TRANSPARENT);
+            assert_eq!(only_record(&what).target.is_some(), target, "{what}");
+            let want = (127.5 * opacity).round() as u8;
+            let got = image.pixel(x, y);
+            assert!(got[3].abs_diff(want) <= 1, "{what}: {got:?}, alpha {want}");
+        }
+    }
+}
+
 /// Lớp chỉ có một rect đỏ `r` (dp) với opacity `o`.
 fn red_layer(r: Rect, o: f32) -> LayerPrimitive {
     layer(list_of(&[solid(r, color(lr::RED))]), o)

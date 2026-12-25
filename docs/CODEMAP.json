@@ -10364,7 +10364,7 @@
             "tests": 4
           }
         ],
-        "unit": 342
+        "unit": 343
       },
       "used_by": [
         "headless"
@@ -15686,7 +15686,7 @@
       ]
     }
   ],
-  "src_tests": 2137,
+  "src_tests": 2138,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
