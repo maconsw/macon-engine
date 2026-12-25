@@ -1246,7 +1246,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 13
+            "tests": 15
           }
         ],
         "unit": 57
@@ -1747,7 +1747,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 13
+            "tests": 15
           }
         ],
         "unit": 2
@@ -9919,7 +9919,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 13
+            "tests": 15
           }
         ],
         "unit": 115
@@ -11674,11 +11674,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 133,
+          "line": 136,
           "methods": [
             {
               "class": "production",
-              "line": 134,
+              "line": 137,
               "name": "drop",
               "vis": ""
             }
@@ -11795,10 +11795,10 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 13
+            "tests": 15
           }
         ],
-        "unit": 250
+        "unit": 252
       },
       "used_by": [],
       "visibility": "pub"
@@ -14491,7 +14491,7 @@
           {
             "file": "tests/web_map.rs",
             "match": "import",
-            "tests": 13
+            "tests": 15
           }
         ],
         "unit": 98
@@ -16438,7 +16438,7 @@
       ]
     }
   ],
-  "src_tests": 2239,
+  "src_tests": 2241,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
