@@ -191,7 +191,7 @@ pub(crate) enum NodeKind {
     Scene3d(Scene3dSlots),
 }
 
-/// Ô của pool mà một ô 3D cần ngoài ảnh kết quả. Số mẫu của ô độc lập với phần 2D của khung (đề xuất sửa 20 của ADR 0015).
+/// Ô của pool mà một ô 3D cần ngoài ảnh kết quả. Số mẫu của ô độc lập với phần 2D của khung (sửa 20 của ADR 0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Scene3dSlots {
     pub(crate) depth: PoolSlot,

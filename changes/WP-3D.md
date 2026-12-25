@@ -341,8 +341,8 @@ GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm 
 Mọi thứ sau `#[cfg(test)]`, không API công khai. Làm trên PR #379 (đường vẽ lớp) trước, rồi tách sang `main` ngày 2026-12-25 mà không mang mã lớp nào;
 phần để lại: mục 17.
 
-> **Số mẫu theo một đề xuất CHƯA DUYỆT.** Mã viết theo sửa 20 của ADR 0015 (PR #416, chờ chủ dự án): ô 3D xin 4 mẫu ở `Msaa::X4` và `Msaa::Auto`, 1 mẫu
-> ở `Off`, và tự hạ về 1 mẫu mà không kéo theo phần 2D hay ô khác. Nếu đề xuất bị bác thì sửa `Gpu::scene3d_samples` (`gpu/draw/scene3d.rs`).
+> **Số mẫu** theo sửa 20 của ADR 0015 (PR #416, chủ dự án duyệt 2026-12-25): ô 3D xin 4 mẫu ở `Msaa::X4` và `Msaa::Auto`, 1 mẫu
+> ở `Off`, và tự hạ về 1 mẫu mà không kéo theo phần 2D hay ô khác. Chỗ chọn: `Gpu::scene3d_samples` (`gpu/draw/scene3d.rs`).
 
 **Kế hoạch khung**
 
@@ -480,4 +480,4 @@ chỉ đếm vật của ô được vẽ ở khung đó. Ô không vẽ lại v
 GPU thật chưa chạy.
 
 **Chưa kiểm:** GPU thật, cửa sổ thật (các bước ở `docs/SDK.md` mục 9), web khi chạy, phép đo mục 14. `scene3d_headless` chưa có trong CI vì đợt này không
-sửa `.github`. Số mẫu mỗi ô vẫn theo sửa 20 của ADR 0015 (PR #416), chưa duyệt.
+sửa `.github`. Số mẫu mỗi ô vẫn theo sửa 20 của ADR 0015 (PR #416), chủ dự án duyệt 2026-12-25.

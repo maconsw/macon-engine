@@ -8,7 +8,7 @@
 //!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
 //!   Cả hai bước đứng trước khi khung chọn đường và pin `R` (`Gpu::choose_path`), và không dựng lại khung.
 //! - Khung đọc `R` thì `R` không bao giờ bị thả vì ô 3D.
-//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Đây là đề xuất sửa 20 của ADR 0015 (PR #416), CHƯA được duyệt.
+//! - Số mẫu của từng ô độc lập với phần 2D và với ô khác. Theo sửa 20 của ADR 0015 (PR #416).
 //! - Mỗi khung chọn lại số mẫu của từng ô, nên ô thiếu chỗ được thử lại ngay. Kết quả đổi so với khung trước thì damage là
 //!   đúng ô đó (`damage/cells.rs`); khung không thành khung thiếu (`Gpu::drop_mark`).
 

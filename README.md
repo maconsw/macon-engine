@@ -1,12 +1,13 @@
 # macon-engine
 
-A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit) and [cosmic-text](https://github.com/pop-os/cosmic-text). It provides an event-driven window loop, a headless driver with virtual time, an offscreen renderer that produces RGBA images, and a display list of rectangles, text, paths, viewports and clip groups. The engine knows nothing about widgets: `macon-ui` builds on top of it, never the other way around.
+A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit) and [cosmic-text](https://github.com/pop-os/cosmic-text). It provides an event-driven window loop, a headless driver with virtual time, an offscreen renderer that produces RGBA images, and a display list of rectangles, text, images, paths, viewports and clip groups. The engine knows nothing about widgets: `macon-ui` builds on top of it, never the other way around.
 
 What the renderer draws today:
 
 - Rectangles (`RectPrimitive`) with rounded corners (`rounded`) and borders (`bordered`), and text.
 - Paths, filled or stroked (`PathPrimitive::fill`, `PathPrimitive::stroke`), added with `DisplayList::push_path`.
 - Linear and radial gradients (`LinearGradient`, `RadialGradient` in `graphics::gradient`) on rectangles with `RectPrimitive::with_paint`; paths take them too through `PathPrimitive::with_paint`.
+- Images from application textures (`create_texture`, then `ImagePrimitive` and `DisplayList::push_image`). Only PNG decoding is provided.
 - Shadows of (rounded) rectangles (`BoxShadow` in `graphics::effect`), computed analytically in the shader with CSS semantics: an outer box shadow with `RectPrimitive::with_shadow` and an inner (inset) shadow with `RectPrimitive::with_inner_shadow`.
 - Optional 4x MSAA (`Msaa::X4` in `graphics::msaa`), set with `with_msaa` on `WindowConfig`, `HeadlessConfig` or `OffscreenConfig`. The default is `Msaa::Off`: rectangles, borders, text and shadows are already anti-aliased in the shader, so MSAA is meant for path edges (`Msaa::Auto` uses 4 samples only in passes that draw paths).
 
@@ -25,7 +26,7 @@ Geometry is in dp (device-independent pixels); the renderer multiplies dp by the
 
 ## Status
 
-Preparing the Desktop Beta (`0.1.0-beta.1`): it has not been released, and some of its criteria are not met yet ([status table](docs/RELEASE_ALPHA_BETA.md), in Vietnamese). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
+This tree is version `0.1.0-beta.1`, the Desktop Beta. The [releases page](https://github.com/maconsw/macon-engine/releases) shows which versions have been released. Read the [release notes and known limits](docs/RELEASE_NOTES.md) first; the [release criteria](docs/RELEASE_ALPHA_BETA.md) are listed separately (both in Vietnamese). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
 
 ## Requirements
 
@@ -33,9 +34,9 @@ Preparing the Desktop Beta (`0.1.0-beta.1`): it has not been released, and some 
 - A GPU with a Vulkan, DX12 or Metal driver (through wgpu), or a software adapter (WARP on Windows, lavapipe on Linux).
 - Linux, headless (as in CI): `mesa-vulkan-drivers`, `libvulkan1`, and fonts such as `fonts-dejavu-core` and `fonts-noto-core`.
 
-Platforms checked so far, and how far:
+Platforms checked as of 2026-12-25, and how far:
 
-- Windows: one Windows 11 machine only (NVIDIA RTX 5060, Vulkan, plus the WARP software adapter). Checked by hand on real windows on 2026-12-23 and 2026-12-24: resizing, including dragging the edge ([#154](https://github.com/maconsw/macon-engine/issues/154), closed), minimizing, closing, DPI 100/125/150/200%, lock and sleep, the Windows Telex input method, clipboard, window title, one physical-key case (Shift+1 with Shift released first), GPU timestamps with the window covered and minimized, and one 8-hour run. With DirectX 12, `texture_window` was checked by hand and 21 examples were driven by a script (no keys, no mouse). **Not** checked: a real surface or device loss, turning the input method off during composition, and some system-menu cases ([#116](https://github.com/maconsw/macon-engine/issues/116)). None of this ran on a frozen release commit.
+- Windows: one Windows 11 machine only (NVIDIA RTX 5060, Vulkan, plus the WARP software adapter). Checked by hand on real windows on 2026-12-23 and 2026-12-24: resizing, including dragging the edge ([#154](https://github.com/maconsw/macon-engine/issues/154), closed), minimizing, closing, DPI 100/125/150/200%, lock and sleep, the Windows Telex input method, clipboard, window title, one physical-key case (Shift+1 with Shift released first), GPU timestamps with the window covered and minimized, and one 8-hour run. With DirectX 12, `texture_window` was checked by hand and 21 examples were driven by a script (no keys, no mouse). **Not** checked: a real surface or device loss, turning the input method off during composition, and some system-menu cases ([#116](https://github.com/maconsw/macon-engine/issues/116)). These checks ran on development builds before the release.
 - Linux: CI (lavapipe, headless and offscreen paths) and one 90-second window run on a virtual display (Xvfb). No window has been opened on a physical display.
 - macOS: **not** checked.
 - Intel and AMD GPUs: **not** checked on Windows (no hardware was available). One short test run on Linux used an Intel integrated GPU, without a window.
@@ -141,7 +142,7 @@ Run the headless example that CI runs (software adapter, compares each frame wit
 cargo run -p macon-engine --example runtime_headless -- --software --check
 ```
 
-Limits to know about: rectangles can be filled with linear or radial gradients (`RectPrimitive::with_paint`), and paths are drawn through the display list (`PathPrimitive::fill` or `PathPrimitive::stroke`, then `DisplayList::push_path`), and images are drawn from application textures (`create_texture`, then `ImagePrimitive` and `DisplayList::push_image`; only PNG decoding is provided). See [`docs/SDK.md`](docs/SDK.md) for the full list.
+Before you build on it, read the known limits in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) (in Vietnamese): among others, there is no accessibility tree, no 3D, and AMD and Intel GPUs have not been tried on Windows.
 
 ## Documentation
 
@@ -159,6 +160,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --locked
 cargo test --workspace --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 python -m unittest discover -s tools -p "test_*.py"
 python tools/check_boundaries.py
 python tools/generate_codemap.py --check
