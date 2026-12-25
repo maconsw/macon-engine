@@ -9,12 +9,10 @@
 //! - không vừa kể cả khi thả `R` ⇒ bỏ; nếu `R` góp vào phần thiếu GPU thì thả `R` TRƯỚC khi bỏ (QĐ-9.1
 //!   "thả `R` trước khi bỏ bất kỳ primitive nào"). Thiếu chỉ ở CPU thì giữ `R` (thả không giúp gì).
 //!
-//! Ô rảnh của pool (WP-MSAA b4, 3.5) đứng TRƯỚC `R` trong thang: attachment nhiều mẫu rảnh của khung trước, rồi, ở bộ vẽ
-//! xin nhiều mẫu, ô rảnh khác (texture viewport). `Off` không có attachment nào, nên không bước nào được bị bỏ, và `R`
-//! không bị thả, vì chúng. Khi một bước thiếu chỗ GPU (tính cả `R`), phiên thả từng bậc ([`Admit::reclaim`]), tính lại
-//! chỗ rồi xét bước như trên. Ở `Off` không có gì để thả ở đây: hành vi, số lần đọc `R` và gọi [`Accounting::admission`]
-//! như trước (texture viewport rảnh của `Off` chỉ được thả ở nơi cần texture: viewport, đích). Phép chọn số mẫu của khung
-//! KHÔNG đi qua đây (`gpu/samples.rs`).
+//! Ô rảnh của pool đứng TRƯỚC `R` trong thang, ở mọi mức MSAA: attachment nhiều mẫu rảnh của khung trước, rồi ô rảnh khác
+//! (texture viewport), rồi `R`, rồi mới bỏ nội dung. Không bước nào bị bỏ, và `R` không bị thả, vì ô rảnh. Khi một bước
+//! thiếu chỗ GPU (tính cả `R`), phiên thả từng bậc ([`Admit::reclaim`]), tính lại chỗ rồi xét bước như trên. Bước vừa chỗ
+//! không hỏi pool. Phép chọn số mẫu của khung KHÔNG đi qua đây (`gpu/samples.rs`).
 //!
 //! Phép tính thuần nằm ở [`Accounting::admission`]; ở đây là phần hành động (thả `R`) và nhật ký test.
 //! Mọi nơi kiểm chỗ trong lúc vẽ (hình, glyph, atlas màu, texture viewport, đích offscreen, texture của ứng
@@ -44,8 +42,7 @@ pub(crate) trait SceneHolder {
     fn scene_bytes(&self) -> u64;
     /// Thả `R` vì trần cứng (`SceneEvent::HardBudget`): thả texture, trả byte về sổ.
     fn shed_scene(&mut self);
-    /// Thả bậc ô rảnh kế tiếp của pool (attachment nhiều mẫu rảnh, rồi ô rảnh khác nếu bộ vẽ xin nhiều mẫu); trả số
-    /// byte đã thả, vốn nằm trong phần giữ của phiên. 0: không còn gì để thả.
+    /// Thả bậc ô rảnh kế tiếp của pool (attachment nhiều mẫu rảnh, rồi ô rảnh khác); trả số byte đã thả, vốn nằm trong phần giữ của phiên. 0: không còn gì để thả.
     fn shed_idle(&mut self) -> u64;
 }
 
