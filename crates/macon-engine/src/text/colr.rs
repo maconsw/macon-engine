@@ -1,19 +1,23 @@
 //! Vẽ glyph COLR v1 (cây paint: gradient, biến đổi, trộn lớp) thành ảnh RGBA8 đã nhân alpha, trên CPU. Swash chỉ vẽ
 //! COLR v0. Ở đây `skrifa` (cosmic-text re-export) đi cây paint, `zeno` (swash re-export) tô mặt nạ của từng hình.
 //!
-//! Hai bước: [`Recorder`] ghi lệnh vẽ theo toạ độ pixel (y hướng xuống, gốc ở bút), rồi [`draw`] chạy lệnh trên một
-//! khung vừa đúng vùng có thể có mực. Màu trộn và nội suy ở sRGB đã mã hoá, đã nhân alpha, cùng quy ước với atlas.
+//! Ba bước: `walk.rs` đi thử cây và từ chối cây quá lớn, [`Recorder`] ghi lệnh vẽ theo toạ độ pixel (y hướng xuống, gốc
+//! ở bút), rồi [`draw`] chạy lệnh trên một khung vừa đúng vùng có thể có mực, mỗi lệnh chỉ trong vùng cắt của nó.
+//! Màu trộn và nội suy ở sRGB đã mã hoá, đã nhân alpha, cùng quy ước với atlas.
 
 use cosmic_text::skrifa::color::{
     Brush, ColorGlyphFormat, ColorPainter, ColorStop, CompositeMode, Extend, Transform,
 };
-use cosmic_text::skrifa::instance::{LocationRef, Size};
+use cosmic_text::skrifa::instance::{Location, LocationRef, Size};
 use cosmic_text::skrifa::outline::{DrawSettings, OutlineGlyphCollection, OutlinePen};
+use cosmic_text::skrifa::raw::TableProvider;
 use cosmic_text::skrifa::raw::types::BoundingBox;
 use cosmic_text::skrifa::{FontRef, GlyphId, MetadataProvider, Tag};
 use swash::zeno::{Command, Mask, Vector};
 
 use super::raster::GlyphBitmap;
+
+mod walk;
 
 /// Cạnh lớn nhất của ảnh (pixel), bằng cạnh atlas màu: glyph lớn hơn không có chỗ để vẽ.
 const MAX_SIDE: i32 = 1024;
@@ -23,8 +27,16 @@ const MAX_COORD: f32 = 16384.0;
 const MAX_COMMANDS: usize = 1 << 18;
 /// Trần số lớp trộn lồng nhau (mỗi lớp là một khung `f32` RGBA).
 const MAX_LAYERS: usize = 16;
-/// Trần tổng số pixel phải xử lý (số lệnh nhân diện tích khung): chặn font cố tình làm treo khung hình.
+/// Trần tổng công tô của một glyph: chặn font cố tình làm treo khung hình. Đơn vị là một pixel của một mặt nạ cắt; các
+/// việc khác quy về đơn vị đó bằng những hệ số dưới đây. Đo thô bản release trên một laptop đang bận (2026-12-25): mỗi
+/// đơn vị khoảng 0,4 tới 2 ns, nên trần này là khoảng nửa giây ở ca xấu nhất.
 const MAX_WORK: u64 = 1 << 28;
+/// Tô một pixel bằng màu đặc (đo: 5 ns).
+const FILL_WORK: u64 = 4;
+/// Tô một pixel bằng gradient (đo: 27 tới 58 ns).
+const GRADIENT_WORK: u64 = 32;
+/// Cấp và trộn một pixel của một lớp (đo: 9 tới 33 ns, tuỳ chế độ trộn).
+const LAYER_WORK: u64 = 16;
 /// Chỉ số bảng màu nghĩa là "màu chữ".
 const FOREGROUND: u16 = 0xFFFF;
 /// Atlas màu không nhuộm theo màu chữ, nên màu chữ là xám cố định, đúng như swash làm với COLR v0.
@@ -56,6 +68,23 @@ pub(super) fn render(
     let location = font
         .axes()
         .location([(Tag::new(b"wght"), f32::from(placement.weight))]);
+    let recorder = record(&font, &location, glyph, placement)?;
+    if recorder.failed {
+        return None;
+    }
+    draw(&recorder.ops, recorder.ink)
+}
+
+/// Ghi lệnh vẽ của `glyph`; người gọi phải xem `failed`. `None`: font hỏng hoặc cây paint quá lớn.
+fn record<'a>(
+    font: &FontRef<'a>,
+    location: &'a Location,
+    glyph: u16,
+    placement: &Placement,
+) -> Option<Recorder<'a>> {
+    let glyph = GlyphId::from(glyph);
+    // Trước mọi việc khác: `skrifa` không dừng giữa chừng được.
+    walk::Walk::new(font.colr().ok()?).glyph(glyph)?;
     let upem = font
         .metrics(Size::unscaled(), LocationRef::default())
         .units_per_em;
@@ -74,7 +103,7 @@ pub(super) fn render(
     });
     let mut recorder = Recorder {
         outlines: font.outline_glyphs(),
-        location: LocationRef::from(&location),
+        location: LocationRef::from(location),
         palette,
         transforms: vec![Transform {
             xx: scale,
@@ -92,13 +121,10 @@ pub(super) fn render(
         failed: false,
     };
     font.color_glyphs()
-        .get_with_format(GlyphId::from(glyph), ColorGlyphFormat::ColrV1)?
-        .paint(&location, &mut recorder)
+        .get_with_format(glyph, ColorGlyphFormat::ColrV1)?
+        .paint(location, &mut recorder)
         .ok()?;
-    if recorder.failed {
-        return None;
-    }
-    draw(&recorder.ops, recorder.ink)
+    Some(recorder)
 }
 
 /// Vùng pixel nửa mở `[x0, x1) × [y0, y1)`.
@@ -117,6 +143,35 @@ impl Area {
         x1: 0,
         y1: 0,
     };
+
+    /// Chưa bị vùng cắt nào chặn; phải giao với khung mực trước khi đo.
+    const ALL: Self = Self {
+        x0: i32::MIN,
+        y0: i32::MIN,
+        x1: i32::MAX,
+        y1: i32::MAX,
+    };
+
+    fn width(self) -> i32 {
+        self.x1 - self.x0
+    }
+
+    fn height(self) -> i32 {
+        self.y1 - self.y0
+    }
+
+    /// Số pixel.
+    fn len(self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        self.width() as usize * self.height() as usize
+    }
+
+    /// Vị trí của pixel `(x, y)` (phải nằm trong vùng) khi xếp từng hàng.
+    fn index(self, x: i32, y: i32) -> usize {
+        (y - self.y0) as usize * self.width() as usize + (x - self.x0) as usize
+    }
 
     fn is_empty(self) -> bool {
         self.x0 >= self.x1 || self.y0 >= self.y1
@@ -147,13 +202,24 @@ impl Area {
     }
 }
 
-/// Một lệnh vẽ, toạ độ pixel.
+/// Một lệnh vẽ, toạ độ pixel. `area` là giao của mọi vùng cắt có hiệu lực (kể cả của lớp ngoài).
 enum Op {
     /// Thu vùng cắt của lớp hiện tại theo một hình (luật nonzero).
-    Clip(Vec<Command>),
+    Clip {
+        path: Vec<Command>,
+        /// Tổng |dx| + |dy| của nét: trên số pixel mà nét đi qua.
+        length: f32,
+        area: Area,
+    },
     Unclip,
-    Fill(Shader),
-    PushLayer(CompositeMode),
+    Fill {
+        shader: Shader,
+        area: Area,
+    },
+    PushLayer {
+        mode: CompositeMode,
+        area: Area,
+    },
     PopLayer,
 }
 
@@ -245,22 +311,30 @@ impl Recorder<'_> {
         self.commands = self.commands.saturating_add(cost);
         if self.commands > MAX_COMMANDS {
             self.failed = true;
+            return;
         }
-        // Đã hỏng thì ngừng ghi: cây paint còn lại vẫn được đi hết nhưng không tốn thêm bộ nhớ.
-        if !self.failed {
-            self.ops.push(op);
-        }
+        self.ops.push(op);
+    }
+
+    /// Giao của mọi vùng cắt đang mở.
+    fn area(&self) -> Area {
+        self.clips.last().copied().unwrap_or(Area::ALL)
     }
 
     fn clip(&mut self, path: PathPen) {
-        self.failed |= path.invalid;
-        let area = self
-            .clips
-            .last()
-            .map_or(path.area(), |outer| outer.intersect(path.area()));
+        if path.invalid {
+            self.failed = true;
+            return;
+        }
+        let area = self.area().intersect(path.area());
         self.clips.push(area);
         let cost = path.commands.len() + 1;
-        self.push(Op::Clip(path.commands), cost);
+        let op = Op::Clip {
+            path: path.commands,
+            length: path.length,
+            area,
+        };
+        self.push(op, cost);
     }
 
     /// Màu bảng `index` (alpha thẳng) nhân `alpha`; chỉ số lạ dùng màu chữ, như swash.
@@ -344,16 +418,26 @@ impl Recorder<'_> {
     }
 }
 
+/// Đã hỏng thì mọi callback không làm gì: `skrifa` vẫn đi hết cây, nhưng không lấy nét glyph và không tốn bộ nhớ.
 impl ColorPainter for Recorder<'_> {
     fn push_transform(&mut self, transform: Transform) {
+        if self.failed {
+            return;
+        }
         self.transforms.push(self.transform() * transform);
     }
 
     fn pop_transform(&mut self) {
+        if self.failed {
+            return;
+        }
         self.transforms.pop();
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
+        if self.failed {
+            return;
+        }
         let mut path = PathPen::new(self.transform());
         // Không có nét: vùng cắt rỗng.
         if let Some(outline) = self.outlines.get(glyph_id) {
@@ -364,6 +448,9 @@ impl ColorPainter for Recorder<'_> {
     }
 
     fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        if self.failed {
+            return;
+        }
         let mut path = PathPen::new(self.transform());
         path.move_to(clip_box.x_min, clip_box.y_min);
         path.line_to(clip_box.x_max, clip_box.y_min);
@@ -374,11 +461,17 @@ impl ColorPainter for Recorder<'_> {
     }
 
     fn pop_clip(&mut self) {
+        if self.failed {
+            return;
+        }
         self.clips.pop();
         self.push(Op::Unclip, 1);
     }
 
     fn fill(&mut self, brush: Brush<'_>) {
+        if self.failed {
+            return;
+        }
         let Some(area) = self.clips.last().copied() else {
             // Tô không có biên: đặc tả coi glyph này là không hợp lệ.
             self.failed = true;
@@ -386,17 +479,28 @@ impl ColorPainter for Recorder<'_> {
         };
         if let Some(shader) = self.shader(&brush) {
             self.ink = self.ink.union(area);
-            self.push(Op::Fill(shader), 1);
+            self.push(Op::Fill { shader, area }, 1);
         }
     }
 
     fn push_layer(&mut self, composite_mode: CompositeMode) {
+        if self.failed {
+            return;
+        }
         self.layers += 1;
-        self.failed |= self.layers > MAX_LAYERS;
-        self.push(Op::PushLayer(composite_mode), 1);
+        if self.layers > MAX_LAYERS {
+            self.failed = true;
+            return;
+        }
+        let area = self.area();
+        let mode = composite_mode;
+        self.push(Op::PushLayer { mode, area }, 1);
     }
 
     fn pop_layer(&mut self) {
+        if self.failed {
+            return;
+        }
         self.layers = self.layers.saturating_sub(1);
         self.push(Op::PopLayer, 1);
     }
@@ -408,6 +512,10 @@ struct PathPen {
     commands: Vec<Command>,
     min: (f32, f32),
     max: (f32, f32),
+    /// Điểm đầu của đường con hiện tại, điểm vừa thêm, và tổng |dx| + |dy| giữa các điểm liên tiếp.
+    start: Vector,
+    last: Vector,
+    length: f32,
     invalid: bool,
 }
 
@@ -418,6 +526,9 @@ impl PathPen {
             commands: Vec::new(),
             min: (f32::INFINITY, f32::INFINITY),
             max: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            start: Vector::ZERO,
+            last: Vector::ZERO,
+            length: 0.0,
             invalid: false,
         }
     }
@@ -430,7 +541,13 @@ impl PathPen {
         }
         self.min = (self.min.0.min(x), self.min.1.min(y));
         self.max = (self.max.0.max(x), self.max.1.max(y));
-        Vector::new(x, y)
+        self.advance(Vector::new(x, y))
+    }
+
+    fn advance(&mut self, to: Vector) -> Vector {
+        self.length += (to.x - self.last.x).abs() + (to.y - self.last.y).abs();
+        self.last = to;
+        to
     }
 
     fn area(&self) -> Area {
@@ -448,7 +565,11 @@ impl PathPen {
 
 impl OutlinePen for PathPen {
     fn move_to(&mut self, x: f32, y: f32) {
+        let length = self.length;
         let p = self.point(x, y);
+        // Nhấc bút: không có nét nào từ điểm trước.
+        self.length = length;
+        self.start = p;
         self.commands.push(Command::MoveTo(p));
     }
 
@@ -471,85 +592,129 @@ impl OutlinePen for PathPen {
     }
 
     fn close(&mut self) {
+        self.advance(self.start);
         self.commands.push(Command::Close);
     }
 }
 
-/// Một lớp trộn. Vùng cắt mở trong lớp chỉ thuộc lớp đó; vùng cắt bên ngoài áp dụng một lần, khi gộp lớp xuống.
+/// Độ phủ 0..=255 trên `area`, đã giao với vùng cắt ngoài nó trong cùng lớp.
+struct Clip {
+    area: Area,
+    coverage: Vec<u8>,
+}
+
+/// Một lớp trộn, chỉ rộng bằng vùng cắt lúc mở lớp: ngoài vùng đó lớp dưới không nhận gì. Vùng cắt mở trong lớp chỉ
+/// thuộc lớp đó; vùng cắt bên ngoài áp dụng một lần, khi gộp lớp xuống.
 struct Layer {
+    area: Area,
     pixels: Vec<Rgba>,
     mode: CompositeMode,
-    /// Độ phủ 0..=255 của mỗi vùng cắt, đã giao với vùng ngoài nó trong cùng lớp.
-    clips: Vec<Vec<u8>>,
+    clips: Vec<Clip>,
 }
 
 impl Layer {
-    fn new(len: usize, mode: CompositeMode) -> Self {
+    fn new(area: Area, mode: CompositeMode) -> Self {
         Self {
-            pixels: vec![[0.0; 4]; len],
+            area,
+            pixels: vec![[0.0; 4]; area.len()],
             mode,
             clips: Vec::new(),
         }
     }
 
-    /// Trộn `source(i)` lên từng pixel, trong vùng cắt hiện tại.
-    fn blend(&mut self, mode: CompositeMode, source: impl Fn(usize) -> Rgba) {
+    /// Trộn `source(x, y)` lên từng pixel của vùng cắt hiện tại.
+    fn blend(&mut self, mode: CompositeMode, source: impl Fn(i32, i32) -> Rgba) {
         let clip = self.clips.last();
-        for (i, below) in self.pixels.iter_mut().enumerate() {
-            let coverage = clip.map_or(255, |c| c[i]);
-            if coverage == 0 {
-                continue;
-            }
-            let mixed = composite(mode, source(i), *below);
-            let k = f32::from(coverage) / 255.0;
-            for (b, m) in below.iter_mut().zip(mixed) {
-                *b += (m - *b) * k;
+        let area = clip.map_or(self.area, |clip| clip.area);
+        for y in area.y0..area.y1 {
+            for x in area.x0..area.x1 {
+                let coverage = clip.map_or(255, |clip| clip.coverage[area.index(x, y)]);
+                if coverage == 0 {
+                    continue;
+                }
+                let below = &mut self.pixels[self.area.index(x, y)];
+                let mixed = composite(mode, source(x, y), *below);
+                let k = f32::from(coverage) / 255.0;
+                for (b, m) in below.iter_mut().zip(mixed) {
+                    *b += (m - *b) * k;
+                }
             }
         }
     }
 }
 
+/// Công của `op` trên khung `ink`, theo đơn vị của [`MAX_WORK`]; khớp với việc [`draw`] làm.
+fn work(op: &Op, ink: Area) -> u64 {
+    let area = |area: &Area| area.intersect(ink).len() as u64;
+    match op {
+        Op::Clip {
+            area: clip, length, ..
+        } => {
+            let clip = clip.intersect(ink);
+            if clip.is_empty() {
+                return 0;
+            }
+            // `zeno` giữ mỗi hàng pixel là một danh sách nối, tìm từ đầu hàng cho mỗi pixel mà nét đi qua.
+            let scan = 1 + clip.width() as u64 / 8;
+            clip.len() as u64 + (*length as u64).saturating_mul(scan)
+        }
+        Op::Unclip => 0,
+        Op::Fill { area: a, shader } => match shader {
+            Shader::Solid(_) => FILL_WORK * area(a),
+            Shader::Gradient { .. } => GRADIENT_WORK * area(a),
+        },
+        // Cấp khung, rồi trộn nó xuống lúc đóng lớp.
+        Op::PushLayer { area: a, .. } => LAYER_WORK * area(a),
+        Op::PopLayer => 0,
+    }
+}
+
 fn draw(ops: &[Op], ink: Area) -> Option<GlyphBitmap> {
-    let (width, height) = if ink.is_empty() {
-        (0, 0)
+    // Rỗng: khung 0×0, không chạy lệnh nào.
+    let (ink, ops) = if ink.is_empty() {
+        (Area::EMPTY, &[][..])
     } else {
-        (ink.x1 - ink.x0, ink.y1 - ink.y0)
+        (ink, ops)
     };
-    if width > MAX_SIDE || height > MAX_SIDE {
+    if ink.width() > MAX_SIDE || ink.height() > MAX_SIDE {
         return None;
     }
-    let (columns, rows) = (width as usize, height as usize);
-    let len = columns * rows;
-    if (ops.len() as u64).saturating_mul(len as u64) > MAX_WORK {
+    let total = ops
+        .iter()
+        .fold(0_u64, |sum, op| sum.saturating_add(work(op, ink)));
+    if total > MAX_WORK {
         return None;
     }
-    let mut layers = vec![Layer::new(len, CompositeMode::SrcOver)];
-    if len > 0 {
-        for op in ops {
-            let top = layers.last_mut()?;
-            match op {
-                Op::Clip(path) => {
-                    let mut mask = coverage(path, ink, columns, rows);
-                    if let Some(outer) = top.clips.last() {
-                        for (m, o) in mask.iter_mut().zip(outer) {
-                            *m = ((u16::from(*m) * u16::from(*o) + 127) / 255) as u8;
+    let mut layers = vec![Layer::new(ink, CompositeMode::SrcOver)];
+    for op in ops {
+        let top = layers.last_mut()?;
+        match op {
+            Op::Clip { path, area, .. } => {
+                let area = area.intersect(ink);
+                let mut coverage = coverage(path, area);
+                if let Some(outer) = top.clips.last() {
+                    for y in area.y0..area.y1 {
+                        for x in area.x0..area.x1 {
+                            let m = &mut coverage[area.index(x, y)];
+                            let o = outer.coverage[outer.area.index(x, y)];
+                            *m = ((u16::from(*m) * u16::from(o) + 127) / 255) as u8;
                         }
                     }
-                    top.clips.push(mask);
                 }
-                Op::Unclip => {
-                    top.clips.pop();
-                }
-                Op::Fill(shader) => top.blend(CompositeMode::SrcOver, |i| {
-                    let x = ink.x0 as f32 + (i % columns) as f32 + 0.5;
-                    let y = ink.y0 as f32 + (i / columns) as f32 + 0.5;
-                    shader.color(x, y)
-                }),
-                Op::PushLayer(mode) => layers.push(Layer::new(len, *mode)),
-                Op::PopLayer => {
-                    let source = layers.pop()?;
-                    layers.last_mut()?.blend(source.mode, |i| source.pixels[i]);
-                }
+                top.clips.push(Clip { area, coverage });
+            }
+            Op::Unclip => {
+                top.clips.pop();
+            }
+            Op::Fill { shader, .. } => top.blend(CompositeMode::SrcOver, |x, y| {
+                shader.color(x as f32 + 0.5, y as f32 + 0.5)
+            }),
+            Op::PushLayer { mode, area } => layers.push(Layer::new(area.intersect(ink), *mode)),
+            Op::PopLayer => {
+                let source = layers.pop()?;
+                layers
+                    .last_mut()?
+                    .blend(source.mode, |x, y| source.pixels[source.area.index(x, y)]);
             }
         }
     }
@@ -565,21 +730,21 @@ fn draw(ops: &[Op], ink: Area) -> Option<GlyphBitmap> {
         })
         .collect();
     Some(GlyphBitmap {
-        width: width as u32,
-        height: height as u32,
+        width: ink.width() as u32,
+        height: ink.height() as u32,
         left: ink.x0,
         top: -ink.y0,
         data,
     })
 }
 
-/// Độ phủ khử răng cưa của `path` trên khung `ink`.
-fn coverage(path: &[Command], ink: Area, columns: usize, rows: usize) -> Vec<u8> {
-    let mut mask = vec![0; columns * rows];
-    if !path.is_empty() {
+/// Độ phủ khử răng cưa của `path` trên `area`.
+fn coverage(path: &[Command], area: Area) -> Vec<u8> {
+    let mut mask = vec![0; area.len()];
+    if !path.is_empty() && !mask.is_empty() {
         Mask::new(path)
-            .size(columns as u32, rows as u32)
-            .offset((-ink.x0 as f32, -ink.y0 as f32))
+            .size(area.width() as u32, area.height() as u32)
+            .offset((-area.x0 as f32, -area.y0 as f32))
             .render_into(&mut mask, None);
     }
     mask
@@ -796,6 +961,11 @@ fn with_luminosity(c: [f32; 3], target: f32) -> [f32; 3] {
     }
     c
 }
+
+#[cfg(test)]
+mod graph_tests;
+#[cfg(test)]
+pub(super) mod test_font;
 
 #[cfg(test)]
 mod tests {

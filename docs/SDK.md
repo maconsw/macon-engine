@@ -833,7 +833,7 @@ let renderer = match OffscreenRenderer::new(config) {
   | Bitmap CBDT, sbix | Vẽ màu |
   | COLR v0 | Vẽ màu |
   | COLR v1 có kèm bản ghi v0 cho glyph đó (Segoe UI Emoji 1.70 của Windows 11: đủ cả 3487 glyph) | Vẽ màu bằng lớp v0, không có gradient của v1 |
-  | Chỉ COLR v1 (vd. bản COLRv1 của Noto Color Emoji) | Vẽ màu trên CPU: gradient, biến đổi, trộn lớp. "Màu chữ" trong bảng màu là xám cố định, như COLR v0. Glyph lớn hơn 1024 pixel hoặc hỏng: để trống, đếm ở `Diagnostics::glyphs_unsupported` |
+  | Chỉ COLR v1 (vd. bản COLRv1 của Noto Color Emoji) | Vẽ màu trên CPU: gradient, biến đổi, trộn lớp. "Màu chữ" trong bảng màu là xám cố định, như COLR v0. Glyph lớn hơn 1024 pixel, hỏng, hoặc quá nhiều chi tiết (trần 16384 nút và trần công tô): để trống, đếm ở `Diagnostics::glyphs_unsupported` |
   | SVG | Để trống đúng bề rộng của glyph, đếm ở `Diagnostics::glyphs_unsupported` |
   | Không font nào có ký tự | Glyph `.notdef` của font: thường là ô vuông, có font để trống (Be Vietnam Pro); đếm ở `GlyphReport::missing` |
 - Headless (`headless::run`) luôn tạo `TextSystem::new()?` bên trong, nên chữ trong cảnh headless dùng font hệ thống, và máy không có font hệ thống thì `headless::run` trả `Error::Font` ngay khi khởi tạo, kể cả app không vẽ.

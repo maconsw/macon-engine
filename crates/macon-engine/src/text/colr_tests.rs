@@ -1,6 +1,7 @@
 //! Test glyph COLR v1 không có bản ghi v0 (cấu trúc của bản COLRv1 của Noto Color Emoji), vẽ bằng `colr.rs`.
 //! Font thử: `tests/fonts/synth_color_fonts.py`, mỗi ký tự một tính năng của cây paint.
 
+use super::colr::test_font;
 use super::raster::GlyphBitmap;
 use super::{Raster, TextStyle, TextSystem};
 
@@ -140,4 +141,34 @@ fn an_unbounded_paint_and_an_oversized_glyph_are_unsupported() {
         system.rasterize(placed[0].key),
         Raster::Unsupported
     ));
+}
+
+/// Font độc: hai cây hợp lệ mà đi hết cần khoảng 2^64 bước. Phải từ chối ngay (đi hết thì test không bao giờ xong).
+#[test]
+fn a_paint_tree_that_doubles_at_every_level_is_unsupported() {
+    for table in test_font::exploding() {
+        assert!(matches!(
+            raster(&table.font(), "\u{E000}", SIZE),
+            Raster::Unsupported
+        ));
+    }
+}
+
+/// Dáng của lá cờ có nhiều chi tiết (cờ của Noto có tới khoảng 6700 nút): 4096 hình nhỏ ở 200 px vẫn trong giới hạn,
+/// vì mỗi hình chỉ tốn công trên diện tích của nó.
+#[test]
+fn thousands_of_small_shapes_are_drawn_at_200_px() {
+    let Raster::Color(bitmap) = raster(&test_font::mosaic(64).font(), "\u{E000}", 200.0) else {
+        panic!("glyph nhiều hình nhỏ phải vẽ được");
+    };
+    let inked = |x: u32, y: u32| bitmap.data[((y * bitmap.width + x) * 4 + 3) as usize] > 0;
+    // Ô rộng 2,8 px, hình rộng 1,8 px: mọi khối 4×4 px đều chạm ít nhất một hình.
+    for y in (0..bitmap.height - 4).step_by(4) {
+        for x in (0..bitmap.width - 4).step_by(4) {
+            assert!(
+                (0..16).any(|i| inked(x + i % 4, y + i / 4)),
+                "khối ({x}, {y}) trống"
+            );
+        }
+    }
 }
