@@ -66,9 +66,10 @@ Với macon-ui (chưa làm): `version` của workspace, `rev` của `macon-engin
 
 ## 3. cargo-deny và hạn RUSTSEC-2026-0192
 
-- CI của `main` tại `213f16c0` (2026-12-23): job `cargo-deny` đạt. Chưa chạy sau khi bump version (máy kiểm không có `cargo-deny`); CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
-- Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá). Đường duy nhất: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`. `cargo tree -i ttf-parser --locked` xác nhận đường này (2026-12-23). Lần kiểm bản mới gần nhất (`cargo update --dry-run`, 2026-12-11) không đưa ra bản `cosmic-text`/`fontdb` nào bỏ `ttf-parser`; chưa kiểm lại.
-- **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn: kiểm `fontdb`/`cosmic-text` đã chuyển sang `skrifa` chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
+- CI của `main` tại `fcda0a45` (2026-12-25, đã bump version): job `cargo-deny` đạt. CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
+- Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; không có bản vá). Đường duy nhất trong `Cargo.lock`: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`.
+- **Xem lại 2026-12-25: vẫn phải bỏ qua, nhưng lý do ghi trong `deny.toml` đã cũ.** `deny.toml` ghi chờ `fontdb` chuyển sang `skrifa`. Thật ra `fontdb` 0.24.0 (2026-07-29) đã bỏ `ttf-parser`. Thứ đang chờ là `cosmic-text`: bản mới nhất trên crates.io (0.19.0) vẫn đòi `fontdb ^0.23`; nhánh `main` của nó đã dùng `fontdb` 0.24 nhưng chưa phát hành. Nên sửa câu lý do ở `deny.toml` (cần PR riêng, chưa làm).
+- **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn, hoặc sớm hơn nếu có bản mới: kiểm `cosmic-text` đã phát hành bản dùng `fontdb` 0.24 trở lên chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
 - Chạy lại `cargo deny --all-features check` ở cả hai repo trước khi tag.
 
 ## 4. Lệnh thủ công (không có workflow phát hành)
