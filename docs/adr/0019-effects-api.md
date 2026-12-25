@@ -952,13 +952,13 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 
 **Tóm tắt cho chủ dự án**
 
-1. Nền kính mờ hiện nay có thể sai màu nhẹ ở vùng tối: tới 5 trên 255 mức, trong khi mức cho phép là 3.
-2. Nguyên nhân là ảnh mờ trung gian được lưu quá thô. Lưu chính xác hơn thì sai lệch lớn nhất còn 2 mức ở cùng cảnh.
+1. Nền kính mờ hiện nay có thể sai màu: 5 trên 255 mức ở một cảnh (`d = 1`, mức làm bằng chứng là 3), tới 10 mã ở cảnh sát mép đích trên bộ vẽ phần mềm llvmpipe (phần lớn do nó giải mã sRGB lệch, không đại diện cho GPU khác) và 6 mã trên WARP.
+2. Nguyên nhân là ảnh mờ trung gian được lưu quá thô. Lưu chính xác hơn thì cảnh đầu còn 2 mức; tính mọi cảnh, sai lệch lớn nhất còn 3 mức.
 3. Giá bộ nhớ của hiệu ứng: thêm khoảng 18 % ở cảnh 1080p mẫu, khoảng 70 % khi độ mờ nhỏ, tới khoảng 93 % với tấm kính rất nhỏ.
 4. Giá tốc độ của phần làm mờ, đo trên RTX 5060: từ nhanh hơn khoảng 9 % tới chậm hơn khoảng 4 % (thêm 0,012 ms).
-5. Chưa đo trên card khác, và chưa đo cả hiệu ứng từ đầu đến cuối. Chưa có mã nào đổi; cách dùng thư viện không đổi.
+5. Độ lệch trên mới đo trên hai bộ vẽ phần mềm (llvmpipe, WARP), chưa đo trên card thật, chưa ai xem bằng mắt, và chưa đo cả hiệu ứng từ đầu đến cuối. Chưa có mã nào đổi; cách dùng thư viện không đổi.
 
-**Câu hỏi:** Anh/chị có đồng ý lưu ảnh mờ của kính ở độ chính xác cao hơn, đổi lại tốn thêm bộ nhớ như trên không? (Khuyến nghị: có.)
+**Câu hỏi:** Anh/chị có đồng ý lưu ảnh mờ của kính ở độ chính xác cao hơn, đổi lại tốn thêm bộ nhớ như trên không? (Khuyến nghị: có; nếu không thì giữ cách vẽ hiện nay và kiểm từng bước.)
 
 ### 12.1 Nội dung
 
@@ -970,7 +970,7 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 
 ### 12.2 Vì sao: hai điều kiện của Q10
 
-- **(1) Lệch quá Q4.** Cảnh (e) của WP-BACKDROP 6.1 (gốc lớp có nội dung lệch), `d = 1`, lọc "không đổi": target 8 bit lệch lý tưởng `f64` 5 mã trên cả llvmpipe và WARP. Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) chỉ lệch 2 mã; duyệt nghĩa là nhận cảnh (e) làm bằng chứng.
+- **(1) Lệch quá mốc bằng chứng của Q10.** Mốc lấy theo con số của Q4 (3 mã khi `d = 1`, 8 mã khi `d > 1`), đo ở ảnh cuối trên GPU so với lý tưởng `f64` — khác với cổng Q4 của thuật toán `f64` trên CPU (sửa 11, `0019:693`): lệch ảnh GPU so với lý tưởng vẫn chỉ đo, không phải cổng tự động. Cảnh (e) của WP-BACKDROP 6.1 (gốc lớp có nội dung lệch), `d = 1`, lọc "không đổi": target 8 bit lệch lý tưởng `f64` 5 mã trên cả llvmpipe và WARP, vượt mốc 3 mã. Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) chỉ lệch 2 mã; duyệt nghĩa là nhận cảnh (e) làm bằng chứng.
 - **(2) Nguyên nhân là lượng tử 8 bit.** Cùng cảnh, chỉ đổi định dạng target mờ: còn 2 mã trên llvmpipe, 1 mã trên WARP. WARP giải mã sRGB gần đúng tuyệt đối (`δ` 0,001 mã) mà vẫn lệch 5 mã ở 8 bit, nên lỗi không do giải mã.
 - **Cổng khoảng.** Ở cảnh (c) (bảng sát mép đích), bề rộng khoảng của mô hình trên llvmpipe từ 53 mã về đúng trần 24; năm cảnh còn lại rộng nhất 6 mã. Đây là bề rộng khoảng kiểm, không phải độ lệch ảnh.
 
