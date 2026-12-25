@@ -18,7 +18,7 @@ use super::scope::with_frame_scopes;
 use super::surface::{acquire_within_budget, begin_attempt, settle_frame};
 use super::test_gpu;
 use super::unpremultiply::{PostMultipliedOutput, software_device};
-use crate::display_list::{DisplayList, RectPrimitive};
+use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::MeshHandle;
@@ -673,6 +673,64 @@ fn the_scene_makes_room_for_a_larger_staging() {
     let _gpu = test_gpu();
     if let Some(gpu) = software_device() {
         assert!(a_larger_staging_needs_the_room_of_the_scene(&gpu));
+    }
+}
+
+/// Texture viewport rảnh nhường chỗ TRƯỚC `R`, và `R` chỉ nhường khi vẫn thiếu: cho đích trung gian của `PostMultiplied`, và
+/// cho khung có list rỗng mà phần giữ đã vượt trần từ trước (kể cả khi `R` vắng).
+#[test]
+fn idle_viewports_yield_before_the_scene_of_the_window() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    let mut hidden = DisplayList::new();
+    hidden.push_viewport(ViewportPrimitive::new(
+        rect(0.0, 0.0, 32.0, 16.0),
+        Color::WHITE,
+        DisplayList::new(),
+    ));
+    let empty = DisplayList::new();
+    let limit = |side: &mut Side, bytes| side.gpu.acct.budget = ResourceBudget::new(bytes, 1 << 30);
+    // (`R`, ô rảnh của pool).
+    let kept = |side: &Side| (side.gpu.targets.scene_bytes(), side.gpu.pool_bytes().1);
+    for kind in KINDS {
+        let mut side = Side::new(&gpu, true, kind, FORMATS[0]);
+        let size = shot(&hidden).size;
+        let scene = side.bytes(size);
+        let view = side.bytes((32, 16));
+        for short in [0, 1] {
+            let expected = if short == 0 { scene } else { 0 };
+            limit(&mut side, 1 << 40);
+            side.frame(Turn::Draw, shot(&hidden), None);
+            assert_eq!(kept(&side), (scene, view), "{kind:?}");
+            if let Some(post) = &mut side.post {
+                post.resized((8, 8), &mut side.gpu.acct);
+                let held = side.gpu.gpu_bytes_held();
+                limit(&mut side, held + scene - view - short);
+                let post = side.post.as_mut().expect("Post");
+                assert!(post.staging(&mut side.gpu, size).is_some(), "{short}");
+                assert_eq!(kept(&side), (expected, 0), "đích trung gian, {short}");
+                limit(&mut side, 1 << 40);
+                side.frame(Turn::Draw, shot(&hidden), None);
+                assert_eq!(kept(&side), (scene, view), "{kind:?}");
+            }
+            let held = side.gpu.gpu_bytes_held();
+            limit(&mut side, held - view - short);
+            let shown = side.frame(Turn::Draw, shot(&empty), None);
+            assert!(!shown.over && !shown.refused, "{kind:?} {short}");
+            assert_eq!((shown.dropped, shown.error), (0, None));
+            assert_eq!(kept(&side), (expected, 0), "{kind:?} {short}: list rỗng");
+        }
+        // `R` vắng vì không đủ chỗ: ô rảnh vẫn nhường.
+        let rest = side.gpu.gpu_bytes_held();
+        limit(&mut side, rest + view + scene / 4);
+        let shown = side.frame(Turn::Draw, shot(&hidden), None);
+        assert_eq!((shown.dropped, kept(&side)), (0, (0, view)), "{kind:?}");
+        limit(&mut side, rest);
+        let shown = side.frame(Turn::Draw, shot(&empty), None);
+        assert!(!shown.over, "{kind:?}: `R` vắng");
+        assert_eq!((shown.dropped, kept(&side)), (0, (0, 0)), "{kind:?}");
     }
 }
 
