@@ -319,7 +319,7 @@ Không thiếu `//!` trong các tệp được kiểm.
     - `src/gpu/shadow/tests.rs` (test-only): (test đơn vị)
   - Path:
     - `src/gpu/path.rs`: Bộ vẽ path, phần CPU (WP-PATH b2, nối vào `draw.rs` ở b3): khoá cache, cache lưới qua khung có ghim tập đang dùng, tolerance hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), van redraw tự xin cho path hoãn, ghi đỉnh NDC/chỉ số đã cộng gốc, và liên kết của cache với sổ bộ nhớ (mức áp lực, byte ghi nhận).
-  - Cảnh 3D (chỉ biên dịch trong test tới khi mở API):
+  - Cảnh 3D:
     - `src/gpu/meshes.rs`: Kho lưới 3D của ứng dụng (ADR 0020 QĐ-4): buffer đỉnh và buffer chỉ số sống qua khung, byte qua sổ `ResourceLedger` của chính kho (`ResourceKind::AppMesh`). Cùng hợp đồng với kho texture (`textures`), trừ các điểm sau:
       - Lưới bất biến: không có cập nhật, không có hàng báo cáo; chỉ huỷ mới sinh damage. Trạng thái chỉ để đọc.
       - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên kho chưa bao giờ đặt `MeshStatus::Pending` trên native. Web không đọc được scope đồng bộ nên lưới ở đó là `Pending` mãi (mới biên dịch, chưa chạy).
@@ -456,8 +456,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `LayerShapeBox` (`src/gpu/layer_decide.rs:100`): `class` L102, `pixel_box` L111
   - `LayerFacts` (`src/gpu/layer_decide.rs:152`): `geometry` L154, `effective_ink` L176
   - `GpuMesh` (`src/gpu/meshes.rs:44`): `vertices` L72, `indices` L77, `index_count` L81
-  - `MeshStore` (`src/gpu/meshes.rs:104`): `new` L106, `bytes` L118, `create` L127, `poll_progress` L161, `helped_by_gpu_room` L170, `status` L223, `drawable` L232, `destroy` L245, `note_submit` L260, `pending_release` L272, `submit_release` L278, `drain_progress` L288, `gpu_idle` L297
-  - `Gpu` (`src/gpu/meshes.rs:321`): `create_mesh` L324, `reclaim_from` L349, `destroy_mesh` L376, `drain_meshes` L388, `mesh_status` L393
+  - `MeshStore` (`src/gpu/meshes.rs:106`): `new` L108, `bytes` L124, `create` L133, `poll_progress` L167, `helped_by_gpu_room` L176, `status` L230, `drawable` L239, `destroy` L252, `note_submit` L267, `pending_release` L279, `submit_release` L285, `drain_progress` L295, `gpu_idle` L304
+  - `Gpu` (`src/gpu/meshes.rs:328`): `create_mesh` L331, `reclaim_from` L356, `destroy_mesh` L383, `drain_meshes` L395, `mesh_status` L400
   - `PaintFallback` (`src/gpu/paint.rs:81`): `index` L83
   - `EncodedPaint` (`src/gpu/paint.rs:110`): `stop_count` L112, `bytes` L117, `flags` L122
   - `PaintLayer` (`src/gpu/paint.rs:281`): `find` L283, `push` L291, `len` L309, `push_record` L315

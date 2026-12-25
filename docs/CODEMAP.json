@@ -2479,7 +2479,7 @@
             "src/gpu/scene3d/tests/fit.rs",
             "src/gpu/scene3d/tests/timing_tests.rs"
           ],
-          "title": "Cảnh 3D (chỉ biên dịch trong test tới khi mở API)"
+          "title": "Cảnh 3D"
         },
         {
           "files": [
@@ -5018,83 +5018,83 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 104,
+          "line": 106,
           "methods": [
             {
               "class": "production",
-              "line": 106,
+              "line": 108,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 124,
               "name": "bytes",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 127,
+              "line": 133,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 161,
+              "line": 167,
               "name": "poll_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 170,
+              "line": 176,
               "name": "helped_by_gpu_room",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 223,
+              "line": 230,
               "name": "status",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 232,
+              "line": 239,
               "name": "drawable",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 245,
+              "line": 252,
               "name": "destroy",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 260,
+              "line": 267,
               "name": "note_submit",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 272,
+              "line": 279,
               "name": "pending_release",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 278,
+              "line": 285,
               "name": "submit_release",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 295,
               "name": "drain_progress",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 297,
+              "line": 304,
               "name": "gpu_idle",
               "vis": "pub(super)"
             }
@@ -5106,35 +5106,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 321,
+          "line": 328,
           "methods": [
             {
               "class": "production",
-              "line": 324,
+              "line": 331,
               "name": "create_mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 349,
+              "line": 356,
               "name": "reclaim_from",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 376,
+              "line": 383,
               "name": "destroy_mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 388,
+              "line": 395,
               "name": "drain_meshes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 400,
               "name": "mesh_status",
               "vis": "pub(crate)"
             }
