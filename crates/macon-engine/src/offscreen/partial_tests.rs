@@ -1,11 +1,13 @@
 //! Đường P (chỉ vẽ lại vùng hỏng) và C (chỉ chép `R`) trên adapter thật (E-D3b, ADR 0017 QĐ-9, QĐ-10): mỗi khung phải bằng
 //! TỪNG BYTE ảnh của bộ vẽ cờ tắt vẽ cả list. Cảnh ngẫu nhiên có mọi loại lệnh: hình, viền, bóng ngoài/trong, gradient, path,
-//! ảnh, chữ, chữ màu, clip chữ nhật và bo góc, viewport (có path trong đó), segment lồng.
+//! ảnh, chữ, chữ màu, clip chữ nhật và bo góc, viewport (có path trong đó), segment lồng, ô 3D (ở lớp chính và
+//! trong viewport).
 //!
 //! Đột biến ([`PartialMutation`], và đột biến damage) chứng minh oracle bắt được vùng hỏng thiếu. Mỗi test bật `test_watchdog` ở
 //! dòng đầu.
 
 use super::path_tests::polygon;
+use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
 use crate::damage::model::{Rng, Scene};
 use crate::display_list::{
@@ -18,15 +20,18 @@ use crate::gpu::{PARTIAL_MUTATION, PartialMutation};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
 use crate::graphics::path::FillRule;
+use crate::graphics::scene3d::MeshHandle;
+use crate::graphics::scene3d::tests::cube;
 use crate::graphics::texture::TextureHandle;
-use crate::profile::RenderPath;
+use crate::profile::{DirectReason, RenderPath};
+use crate::resource::ResourceBudget;
 use crate::text::TextStyle;
 
 /// Font chỉ có emoji màu (CBDT): glyph đi atlas màu.
 const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
 const AREA: Size = Size::new(260.0, 200.0);
 /// Số loại phần tử của [`Extra`].
-const KINDS: usize = 10;
+const KINDS: usize = 12;
 
 fn renderer(retained: bool, msaa: Msaa) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
@@ -81,7 +86,7 @@ impl Extra {
         );
     }
 
-    fn list(&self, texture: TextureHandle, word: &str) -> DisplayList {
+    fn list(&self, texture: TextureHandle, mesh: MeshHandle, word: &str) -> DisplayList {
         let mut list = DisplayList::new();
         if !self.shown {
             return list;
@@ -134,6 +139,22 @@ impl Extra {
                 ImagePrimitive::new(texture, rect(x, y, 22.7, 17.2)).with_opacity(color.a),
             ),
             8 => list.push_text(text(x, y)),
+            // Đổi màu là xoay camera.
+            10 => {
+                let cell = rect(x, y, 30.0, 22.0);
+                list.push(scene3d(small_scene(mesh, cell, color.r * 6.0)));
+            }
+            11 => {
+                let mut content = DisplayList::new();
+                content.push_rect(RectPrimitive::new(rect(2.0, 2.0, 9.0, 9.0), color));
+                let cell = rect(6.0, 3.0, 26.0, 18.0);
+                content.push(scene3d(small_scene(mesh, cell, color.g * 6.0)));
+                list.push_viewport(ViewportPrimitive::new(
+                    rect(x, y, 36.0, 24.0),
+                    Color::rgb(0.2, 0.1, 0.3),
+                    content,
+                ));
+            }
             _ => {
                 let mut content = DisplayList::new();
                 content.push_rect(RectPrimitive::new(rect(x, y, 40.0, 0.4), color));
@@ -146,11 +167,12 @@ impl Extra {
     }
 }
 
-/// Bộ vẽ được thử (có `R`, P và C bật) và bộ vẽ cờ tắt; mỗi bên có texture và `TextSystem` riêng.
+/// Bộ vẽ được thử (có `R`, P và C bật) và bộ vẽ cờ tắt; mỗi bên có texture, lưới và `TextSystem` riêng.
 struct Twin {
     r: OffscreenRenderer,
     text: TextSystem,
     texture: TextureHandle,
+    mesh: MeshHandle,
 }
 
 fn texels(shade: u8) -> DecodedImage {
@@ -163,7 +185,13 @@ impl Twin {
         let mut r = renderer(retained, msaa)?;
         let texture = r.create_texture(&texels(40)).expect("texture");
         let text = TextSystem::with_font_data(font.to_vec()).expect("font");
-        Some(Self { r, text, texture })
+        let mesh = r.create_mesh(&cube(1.0)).expect("mesh");
+        Some(Self {
+            r,
+            text,
+            texture,
+            mesh,
+        })
     }
 
     fn render(&mut self, list: &DisplayList, scale: f32, clear: Color) -> Result<Image, String> {
@@ -180,6 +208,24 @@ struct Paths {
     copied: u32,
     full: u32,
     direct: u32,
+    /// Khung mà `R` không có chỗ.
+    no_room: u32,
+    /// Khung mà bộ vẽ thẳng trả lỗi ngân sách.
+    refused: u32,
+    /// Trong đó, khung mà bộ vẽ có `R` vẫn vẽ được.
+    only_direct_refused: u32,
+}
+
+impl Paths {
+    fn add(&mut self, other: Self) {
+        self.partial += other.partial;
+        self.copied += other.copied;
+        self.full += other.full;
+        self.direct += other.direct;
+        self.no_room += other.no_room;
+        self.refused += other.refused;
+        self.only_direct_refused += other.only_direct_refused;
+    }
 }
 
 /// Pixel khác nhau đầu tiên của hai ảnh cùng cỡ.
@@ -190,8 +236,9 @@ fn first_difference(a: &Image, b: &Image) -> Option<(u32, u32)> {
     Some((at % a.width, at / a.width))
 }
 
-/// Chạy chuỗi `steps` khung của hạt `seed` trên hai bộ vẽ mới. `Err`: khung đầu tiên khác ảnh vẽ thẳng.
-fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
+/// Chạy chuỗi `steps` khung của hạt `seed` trên hai bộ vẽ mới. `Err`: khung đầu tiên khác ảnh vẽ thẳng. `tight`: thỉnh thoảng
+/// đổi ngân sách chung của hai bộ vẽ sang một mức quanh phần đang giữ, từ thiếu cho cả khung vẽ thẳng tới đủ cho `R`.
+fn run(seed: u64, steps: usize, tight: bool) -> Result<Option<Paths>, String> {
     let emoji = seed % 4 == 3;
     let font = if emoji { EMOJI } else { FONT };
     // `Auto`: pass của viewport có path vẽ 4 mẫu, lớp chính về 4 mẫu khi path nằm ở đó.
@@ -209,7 +256,17 @@ fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
         .map(|i| Extra::random(&mut rng, i % KINDS))
         .collect();
     let mut paths = Paths::default();
+    let image_bytes = (AREA.width * scale) as u64 * (AREA.height * scale) as u64 * 4;
     for step in 0..steps {
+        if tight && step > 0 && rng.chance(1, 4) {
+            // Phần giữ của bộ vẽ thẳng, ảnh đích và buffer đọc về; `R` cần thêm một `image_bytes`.
+            let base = twins[1].r.resource_stats().gpu_bytes_held + 2 * image_bytes;
+            let room = rng.below(5 * image_bytes as usize / 2) as u64;
+            let budget = ResourceBudget::new(base - image_bytes / 8 + room, 1 << 30);
+            for t in &mut twins {
+                t.r.set_budget(budget);
+            }
+        }
         let op = rng.below(14);
         let at = rng.below(extras.len());
         let name = match op {
@@ -254,7 +311,7 @@ fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
                         std::sync::Arc::clone(&middle),
                     ));
                 }
-                let content = extra.list(t.texture, word);
+                let content = extra.list(t.texture, t.mesh, word);
                 list.push_segment(SegmentPrimitive::new(
                     SegmentKey(10_000 + i as u64),
                     content,
@@ -268,10 +325,22 @@ fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
             stats.render_path,
             twins[0].r.last_damage().rects
         );
-        let (now, want) = (
-            now.map_err(|e| format!("{at}: {e}"))?,
-            want.map_err(|e| format!("{at}: {e}"))?,
-        );
+        if tight && want.is_err() {
+            // Không có ảnh để so. Bộ vẽ có `R` được phép vẽ được nhiều hơn (nó thả `R` ngay lúc xin ảnh đích), không được ít hơn.
+            paths.refused += 1;
+            paths.only_direct_refused += u32::from(now.is_ok());
+            continue;
+        }
+        let (now, want) = match (now, want) {
+            (Ok(now), Ok(want)) => (now, want),
+            (now, want) => {
+                let held = twins.each_ref().map(|t| t.r.resource_stats());
+                let [now, want] = [now, want].map(|image| image.map(|_| "ảnh"));
+                return Err(format!(
+                    "{at}: có `R`: {now:?}, vẽ thẳng: {want:?}; giữ {held:?}"
+                ));
+            }
+        };
         if let Some(pixel) = first_difference(&now, &want) {
             return Err(format!("{at}: khác ảnh vẽ thẳng ở {pixel:?}"));
         }
@@ -281,42 +350,54 @@ fn run(seed: u64, steps: usize) -> Result<Option<Paths>, String> {
             Some(RenderPath::RetainedFull) => paths.full += 1,
             _ => paths.direct += 1,
         }
+        paths.no_room += u32::from(stats.direct_reason == Some(DirectReason::NoBudget));
     }
     Ok(Some(paths))
 }
 
-/// Oracle P/C == D (QĐ-10): 30 chuỗi 40 khung, mỗi khung bằng từng byte ảnh vẽ thẳng. Mọi đường phải thật sự được đi.
+/// 30 chuỗi 40 khung, mỗi khung bằng từng byte ảnh vẽ thẳng. `Err`: khung khác đầu tiên; `None`: không có adapter.
+fn run_all(tight: bool) -> Result<Option<Paths>, String> {
+    let mut total = Paths::default();
+    for seed in 0..30 {
+        let Some(paths) = run(seed, 40, tight)? else {
+            return Ok(None);
+        };
+        total.add(paths);
+    }
+    eprintln!("khung theo đường, ngân sách chật {tight}: {total:?}");
+    Ok(Some(total))
+}
+
+/// Oracle P/C == D (QĐ-10). Mọi đường phải thật sự được đi.
 #[test]
 fn partial_and_copied_frames_equal_direct_frames() {
     let _watchdog = crate::gpu::test_watchdog();
-    let mut total = Paths::default();
-    for seed in 0..30 {
-        match run(seed, 40) {
-            Ok(None) => return,
-            Ok(Some(paths)) => {
-                total.partial += paths.partial;
-                total.copied += paths.copied;
-                total.full += paths.full;
-                total.direct += paths.direct;
-            }
-            Err(e) => panic!("{e}"),
-        }
-    }
-    eprintln!("khung theo đường: {total:?}");
+    let Some(total) = run_all(false).unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
     assert!(
         total.partial > 400 && total.copied > 100 && total.full > 30,
         "{total:?}"
     );
 }
 
-/// Hạt đầu tiên mà oracle đỏ, và thông báo của nó; `Ok(true)`: không hạt nào đỏ; `Ok(false)`: không có adapter.
+/// Như trên khi ngân sách đổi giữa chuỗi: `R` bị thả rồi cấp lại, hình bị bỏ, khung bị từ chối, và P, C vẫn được đi khi vừa chỗ.
+/// Hai bộ vẽ có cùng ngân sách, nên `R` không được làm mất nội dung nào mà bộ vẽ thẳng còn vẽ được.
+#[test]
+fn partial_and_copied_frames_equal_direct_frames_on_a_tight_budget() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(total) = run_all(true).unwrap_or_else(|e| panic!("{e}")) else {
+        return;
+    };
+    assert!(
+        total.partial > 100 && total.copied > 30 && total.no_room > 50 && total.refused > 0,
+        "{total:?}"
+    );
+}
+
+/// `Err`: oracle đỏ; `Ok(true)`: không hạt nào đỏ; `Ok(false)`: không có adapter.
 fn first_failure() -> Result<bool, String> {
-    for seed in 0..30 {
-        if run(seed, 40)?.is_none() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(run_all(false)?.is_some())
 }
 
 /// Oracle đỏ với mỗi đột biến của đường P, và với mỗi đột biến làm damage thiếu vùng.
