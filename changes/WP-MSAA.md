@@ -443,7 +443,8 @@ Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test 
 - **I-6** Cùng ngân sách: khung mà `Off` vẽ đủ thì `X4` vẽ đủ; khung mà `Off` bỏ bớt thì `X4` không bỏ primitive, glyph hay
   viewport nào đứng trước primitive đầu tiên mà `Off` bỏ (PM chốt phương án (a), 2026-12-17, mục 10: khi thiếu chỗ cho một
   hình, `X4` thả texture viewport rảnh còn `Off` bỏ hình, nên `X4` có thể bỏ một glyph cuối mà `Off` vẽ được; đã đo 1 ca
-  trong 516 ca trần ngân sách; sản phẩm chưa chạm tới vì số mẫu luôn 1 tới b6).
+  trong 516 ca trần ngân sách; sản phẩm chưa chạm tới vì số mẫu luôn 1 tới b6). **Ngoại lệ này đã hết (2026-12-25):** `Off` nay
+  cũng thả texture viewport rảnh trước khi bỏ nội dung, nên `X4` bỏ đúng những gì `Off` bỏ.
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
   vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
@@ -1607,6 +1608,7 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
   3. **"Ô rảnh khác → `R` trước khi bỏ primitive" (3.5) chỉ áp cho bộ vẽ xin 4 mẫu**, ở đường dựng hình và glyph. `Off` hôm
      nay bỏ hình trong khi còn texture viewport rảnh (có từ trước; MS-73 giữ hành vi đó). Đổi nó là đổi `Off`, trái I-1. Hệ
      quả: cùng ngân sách, `X4` có lúc bỏ **ít** hơn `Off` (12/400 khung ngẫu nhiên). Đề xuất một việc riêng cho `Off`.
+     **Đã làm 2026-12-25:** thang áp cho mọi mức MSAA, `X4` bỏ đúng những gì `Off` bỏ; MS-73 nay là đột biến khác.
   4. **Đường cấp texture của ứng dụng và đích offscreen cũng thả attachment rảnh**, vì chúng đi qua cùng `Admit`. Một phần
      việc "thả trước khi tạo texture ứng dụng" của b5 vậy đã có; b5 vẫn phải có test riêng cho nó.
   5. **Khung có viewport hoặc `R` vẽ 1 mẫu nhưng không tính là hạ mẫu**: chúng chưa xin (b5). Vì thế nhánh N3 và "N4 giữ `R`"
@@ -2146,7 +2148,8 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
   3. `PostMultiplied` (3.6): khung resolve vào đích trung gian (màu nhân trước), pass chia alpha vẫn 1 mẫu; mã vẽ không đổi, chỉ số mẫu của bộ
      vẽ. `staging_bytes` không còn `unwrap_or(4)` (nợ b1): byte mỗi pixel lấy MỘT lần ở `PostMultipliedOutput::new` qua `output_format`, cùng hàm
      với mọi target; định dạng không có số byte ⇒ `Error::Surface` nêu tên, `Renderer::new` trả lỗi đó. `staging()` không vừa trần cứng mà pool có
-     attachment nhiều mẫu rảnh ⇒ thả chúng (`release_idle_attachments`) rồi kiểm lại; texture viewport rảnh và các ô khác giữ nguyên, như `Off`.
+     attachment nhiều mẫu rảnh ⇒ thả chúng (`release_idle_attachments`) rồi kiểm lại; texture viewport rảnh và các ô khác giữ nguyên, như `Off`
+     (từ 2026-12-25: ở mọi mức MSAA, còn thiếu thì texture viewport rảnh cũng nhường trước khi từ chối).
      Ở `Off` pool không có ô nhiều mẫu nên lời gọi trả 0 ngay (b4 fix1 mục 4): hành vi `Off` không đổi.
   4. `held_over_budget` của cửa sổ (`surface.rs`, 3.7 liệt kê) **không đổi**, đọc mã: sau khung, attachment chỉ còn nếu khung đã được cấp nó ở nhánh
      N1–N3, tức phần giữ cộng attachment đã ≤ trần lúc cấp và trần không đổi giữa khung; nhánh N4 đã thả attachment rảnh trước khi vẽ. Nên
@@ -2205,7 +2208,8 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
      của `unpremultiply::tests` mở `pub(in crate::gpu)` để dùng lại, không chép; `mod tests` vẫn riêng, các hàm đó xuất lại bằng
      `#[cfg(test)] pub(super) use tests::{..}` (`299578a`, xem "Gate").
   2. `MsaaAttachment` rảnh cũng làm từ chối đích trung gian ở đường lùi của cửa sổ: thả **chỉ** attachment (không thả texture viewport rảnh) để `Off`
-     y như cũ; MS-138 ghim điều đó.
+     y như cũ; MS-138 ghim điều đó. **Đã đổi 2026-12-25:** ở mọi mức MSAA, thả attachment mà còn thiếu thì texture viewport rảnh cũng được thả trước
+     khi từ chối; MS-138 nay ghim thứ tự đó (thả attachment là đủ thì texture viewport ở lại).
   3. `PostMultipliedOutput::new` đổi thành `Result` (định dạng không có số byte), thay cho việc loại ở kiểu: định dạng tới đó đã qua `output_format`
      ở `Gpu::with_health`, nên nhánh lỗi chỉ là lưới an toàn, kiểm bằng hàm thuần.
 

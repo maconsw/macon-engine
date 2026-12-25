@@ -4774,3 +4774,52 @@ Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng mộ
   ```
 
 Dòng kết luận của lượt `msaab8f1-kit1`: `KIT_STATUS=0`.
+
+## 2026-12-25: thang thả ô rảnh chung cho mọi mức MSAA
+
+`Off` và `Auto` nay cũng thả texture viewport rảnh trước khi bỏ nội dung (`WP-MSAA.md`, I-6), nên `Gpu::samples` không còn và điểm vá của
+nhiều đột biến đổi. Bảng các mục trước giữ nguyên: đó là kết quả của kit lúc ấy.
+
+- **MS-73, MS-74 đổi nội dung.** MS-73 cũ chính là hành vi mới; nay nó là "thang dừng sau attachment rảnh" (`0 => 0`). MS-74 nay là "thả mọi ô rảnh
+  ngay, không thử attachment trước". Log trước ngày này có hai đột biến cũ dưới hai mã đó.
+- **MS-87** bỏ oracle thứ hai: nó đo việc `Off` không duyệt ô nào khi bỏ hình, điều không còn là hợp đồng.
+- **MS-20, MS-138, MS-139** vá vòng thả mới của `staging`; **MS-11, MS-147** vá lời gọi mới; **MS-26** theo chữ ký mới của `choose_path`;
+  **MS-51, MS-88, MS-89, MS-141** đọc `msaa.samples()`.
+- **MS-51 đổi oracle.** Oracle cũ (`x4_resolves_and_stays_valid_on_a_transparent_target`) để nó sống: mọi pass của test đó nay vẽ đúng số mẫu
+  đã xin. Oracle mới là hai test có khung hạ mẫu.
+- **Oracle mới**, ở `offscreen/idle_budget_tests.rs`: `idle_viewports_yield_before_anything_is_dropped` và
+  `idle_viewports_yield_before_the_scene_target_and_a_waiting_cell` (`R` bật, ô 3D đang giữ chỗ cho depth).
+
+| Lượt (home1, llvmpipe LLVM 20.1.2) | Cây | Kết quả |
+|---|---|---|
+| `eng-idle2-kit` | `db0a833b` | 16 `KILLED`, 3 `SURVIVED` (MS-51 với oracle cũ; MS-73 và MS-147 với ca 3D: các hình chưa hề thiếu chỗ); `KIT_STATUS=1` |
+| `eng-idle2-kit2` | `d78288b0` (sửa ca 3D và oracle của MS-51) | nền đỏ: ca 3D sai biên một byte; `KIT_STATUS=1` |
+| `eng-idle2-kit3` | `ef758e3a` | MS-51, MS-73, MS-147: 8/8 `KILLED`, `KIT_STATUS=0`; ca 3D đỏ ở khẳng định chống ca rỗng, chưa phải ở hành vi |
+| `eng-idle2-kit4` | `0393129c` (đổi thứ tự khẳng định) | MS-73, MS-147: 6/6 `KILLED`; ca 3D vẫn đỏ ở khẳng định đó: `R` bị thả rồi tạo lại trong khung, byte cuối khung không cho thấy |
+| `eng-idle2-kit5` | `fc922bb2` (thêm khẳng định "không có bước thả `R`") | MS-73, MS-147: **6/6 `KILLED`**, nền 5/5 `PASS`, `KIT_STATUS=0`; ca 3D đỏ ở "R bị thả" |
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-51 | Pipeline theo số mẫu bộ vẽ xin, không theo đích của pass trong kế hoạch (I-8) | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:76`) |
+| MS-51 | Pipeline theo số mẫu bộ vẽ xin, không theo đích của pass trong kế hoạch (I-8) | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_budget_tests.rs:76`) |
+| MS-11 | Attachment rảnh không được thả khi dựng hình | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:76`) |
+| MS-11 | Attachment rảnh không được thả khi dựng hình | `random_cases_match_off_within_one_texel_code` | `KILLED` (`offscreen/msaa_random_tests.rs:753`) |
+| MS-73 | Thang dừng sau attachment rảnh: bỏ nội dung thay vì thả texture viewport rảnh | `idle_viewports_yield_to_a_rect` | `KILLED` (`offscreen/msaa_budget_tests.rs:405`) |
+| MS-73 | Thang dừng sau attachment rảnh: bỏ nội dung thay vì thả texture viewport rảnh | `idle_viewports_yield_before_anything_is_dropped` | `KILLED` (`offscreen/idle_budget_tests.rs:127`) |
+| MS-73 | Thang dừng sau attachment rảnh: bỏ nội dung thay vì thả texture viewport rảnh | `idle_viewports_yield_before_the_scene_target_and_a_waiting_cell` | `KILLED` (`offscreen/idle_budget_tests.rs:351`) |
+| MS-73 | Thang dừng sau attachment rảnh: bỏ nội dung thay vì thả texture viewport rảnh | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`gpu/window_msaa_tests.rs:576`) |
+| MS-74 | Thang thả mọi ô rảnh ngay, không thử attachment trước texture viewport | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`gpu/window_msaa_tests.rs:576`) |
+| MS-87 | `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off` | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:1166`) |
+| MS-88 | Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó | `x4_drops_the_primitives_that_off_drops` | `KILLED` (`offscreen/msaa_budget_tests.rs:719`) |
+| MS-88 | Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:518`) |
+| MS-89 | Bộ vẽ 4 mẫu đếm glyph bị bỏ vì ngân sách vào cả bộ đếm hình (tổng không đổi) | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:518`) |
+| MS-26 | Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:491`) |
+| MS-20 | Đích trung gian `PostMultiplied` từ chối trước khi thả ô rảnh | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`gpu/window_msaa_tests.rs:571`) |
+| MS-138 | Đích trung gian thả mọi ô rảnh (cả texture viewport) dù thả attachment là đủ | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`gpu/window_msaa_tests.rs:576`) |
+| MS-139 | Đích trung gian thả ô rảnh rồi vẫn từ chối | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`gpu/window_msaa_tests.rs:570`) |
+| MS-141 | Bề mặt `PostMultiplied` ở `X4` vẽ thẳng lên bề mặt, bỏ qua đích trung gian | `post_multiplied_x4_matches_off` | `KILLED` (`gpu/window_msaa_tests.rs:500`) |
+| MS-147 | Phép nhận chỗ khi `R` sống không thả ô rảnh nào | `random_cases_match_off_within_one_texel_code` | `KILLED` (`offscreen/msaa_random_tests.rs:753`) |
+| MS-147 | Phép nhận chỗ khi `R` sống không thả ô rảnh nào | `idle_viewports_yield_before_the_scene_target_and_a_waiting_cell` | `KILLED` (`offscreen/idle_budget_tests.rs:351`) |
+
+**Chưa làm:** 24 đột biến khác của kit không còn khớp điểm vá, có từ trên `origin/main` trước nhánh này (mã đổi mà kit không đổi theo), nên self-test
+`test_every_patch_site_matches_exactly_once` vẫn đỏ: MS-18, MS-40, MS-52, MS-55, MS-56, MS-57, MS-9, MS-10, MS-13, MS-15, MS-58, MS-65, MS-66, MS-78, MS-14, MS-17, MS-99, MS-109, MS-116, MS-117, MS-124, MS-136, MS-144, MS-148.

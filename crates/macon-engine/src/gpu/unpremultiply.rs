@@ -178,8 +178,8 @@ impl PostMultipliedOutput {
 
     /// View của đích trung gian cỡ `size` để vẽ khung vào. Cùng cỡ thì dùng lại; khác cỡ thì thả cái cũ
     /// TRƯỚC, rồi kiểm trần cứng `ResourceBudget` (phần giữ cố định cộng byte mới), rồi mới tạo. Không vừa mà pool
-    /// có attachment nhiều mẫu rảnh (khung trước, `Msaa::X4`): thả chúng rồi kiểm lại (WP-MSAA 3.6, 3.7); ô rảnh khác
-    /// của pool giữ nguyên, như `Msaa::Off`. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
+    /// có ô rảnh của khung trước: thả từng bậc rồi kiểm lại (attachment nhiều mẫu, rồi texture viewport,
+    /// `TargetPool::release_next_idle`), vì từ chối ở đây là bỏ cả khung. Vẫn không vừa thì hẹn trả byte của texture đã huỷ
     /// (`TextureStore::submit_release`) và kiểm lần cuối: byte hẹn từ lần thử trước có thể vừa về (issue #281). `None` nếu
     /// vẫn không vừa trần: không cấp phát gì; lần thử sau có thể vừa.
     pub(super) fn staging(&mut self, gpu: &mut Gpu, size: (u32, u32)) -> Option<wgpu::TextureView> {
@@ -194,12 +194,10 @@ impl PostMultipliedOutput {
             gpu.acct
                 .gpu_over_budget(gpu.gpu_bytes_held().saturating_add(bytes))
         };
-        // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi attachment rảnh đều thả được.
+        // Ngoài khung (trước `draw`): không ô nào bị pin, nên mọi ô rảnh đều thả được.
+        while over(gpu) && gpu.release_next_idle() > 0 {}
         // `R` nhường chỗ sau chúng (ADR 0015 QĐ-4): nó là tối ưu, không được làm khung bị từ chối.
-        if over(gpu)
-            && (gpu.release_idle_attachments() == 0 || over(gpu))
-            && (!gpu.yield_scene() || over(gpu))
-        {
+        if over(gpu) && (!gpu.yield_scene() || over(gpu)) {
             gpu.textures.submit_release(&gpu.core.queue);
             #[cfg(test)]
             gpu.meshes.submit_release(&gpu.core.queue);

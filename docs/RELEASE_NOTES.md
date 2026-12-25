@@ -68,6 +68,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
+- **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
 - **Experimental:** `headless::InputScript::with_gpu_loss(at)`: giả lập GPU mất rồi có lại trong lượt chạy headless, để kiểm việc nạp lại texture khi nhận `PlatformEvent::GpuRestored` (issue #299). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - **Experimental:** `headless::InputScript::with_texture_failure(at, failure)`: làm hỏng thao tác tạo hay cập nhật texture kế tiếp trong lượt chạy headless, để kiểm việc xử lý `TextureStatus::Failed` (macon-ui issue #110). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - Tự phục hồi GPU ở cửa sổ: wgpu panic lúc thả GPU cũ không còn làm sập ứng dụng mà thành `GpuUnavailable`, và driver treo lúc đó không còn làm đứng cửa sổ (Vulkan và DirectX 12 trên desktop), chưa kiểm với driver thật (issue #311); bề mặt `Lost` sau nhiều lần bị che hay hết giờ không còn làm thay cả bộ vẽ ngay (issue #312); trên di động, GPU mất vì chuyển ứng dụng không còn dùng hết số lần phục hồi (issue #316).
@@ -90,6 +91,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - **Chủ dự án chấp nhận 2026-12-23.** Chỉ trên `wasm32`: `Context` không còn `Send` và `Sync`, vì nay giữ tham chiếu tới bộ vẽ mà tài nguyên wgpu ở đó gắn với một luồng. Mã `wasm32` đòi một trong hai trait trên `Context` thành lỗi biên dịch. Không có cách giữ hành vi cũ. Native giữ nguyên `Send`, `Sync`, `Unpin`. Trạng thái web: mục "Thêm mới".
 
 **Thay đổi hành vi (không đổi chữ ký)**
+- Ngân sách GPU chật: texture viewport của khung trước mà khung này không dùng nay được thả trước khi bỏ bất kỳ nội dung nào, ở offscreen lẫn cửa sổ. Trước đây, ở `Msaa::Off` (mặc định) và `Msaa::Auto`, ẩn một viewport lớn rồi vẽ nhiều hình hay chữ có thể làm mất hình và trả `Error::Budget` dù thả texture đó là đủ; bề mặt `PostMultiplied` có thể bỏ cả khung.
 - iOS (chưa chạy trên máy iOS): `TextSystem::new()` nạp font trong `/System/Library/Fonts` và chọn Helvetica Neue, Times New Roman, Menlo cho ba họ generic (issue #296).
 - Android: `TextSystem::new()` nạp font trong `/system/fonts` và chọn Roboto, Noto Serif, Droid Sans Mono cho ba họ generic (thiếu thì chọn font chữ có trên máy), nên ứng dụng không còn dừng lúc khởi động với `no system fonts found`. Nền tảng khác không đổi. Đã chạy đúng trên một điện thoại Android 13 (issue #410). Hướng dẫn: `docs/SDK.md`, mục "Android" và phần chữ.
 - Windows: chạm và bút nay tới ứng dụng dưới dạng sự kiện con trỏ (`PointerMoved`, `PointerButton` `Primary`, `PointerLeft`), cùng luật với web và di động; trước đây bị bỏ. Chỉ ngón đầu tiên; chưa thử trên máy có màn cảm ứng (issue #242; `docs/SDK.md`, "Cảm ứng và bút").
