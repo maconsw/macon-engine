@@ -3,7 +3,7 @@
 Trạng thái: **chưa đạt** tiêu chí "bộ nhớ không tăng dần". Đo ngày 2026-12-23. Không sửa mã engine, không đổi ngưỡng 32 MiB.
 
 Cập nhật 2026-12-25 (issue #283): phép đo của mục 5 đã chạy; mục 7 là kết quả của nó, phần rà mã engine, test đếm mới và phép
-kiểm còn lại. Mục 1-6 giữ nguyên như lúc viết.
+kiểm còn lại. Mục 1-6 giữ nguyên như lúc viết. Mục 8 đếm số lần submit ở từng đường và xét cách giảm.
 
 ## 1. Kết luận
 
@@ -166,7 +166,14 @@ hãng khác)**, rồi chạy một lệnh. Biên dịch khoảng 9 phút (2 job)
 bash <workspace>/pm/tools/gpu-run.sh <workspace>/pm/tmp/soak-rss-kit/b rss-new-driver "export RUSTFLAGS=--cap-lints=warn; cargo build --release --locked -p macon-engine --example tmp_soak_alloc && target-gpu/release/examples/tmp_soak_alloc.exe --mode raw-s --backend vulkan --seconds 900 --frames 900000 --every 5000" 2400
 ```
 
-Lấy `private` ở n=900000 trừ `private` ở n=5000 trong `gpu-rss-new-driver.log`, và đọc `driver_info` để chắc là driver mới:
+Lệnh sau in phiên bản driver, số submit cuối và hiệu `private` so với n=5000. Đã thử trên `gpu-rss-timeline-probe-long.log`: ra
+621.47, 900.000 submit, 15,8 MiB, khớp số đã ghi ở issue #283.
+
+```sh
+awk -F'private=' '/PROBE mode=/{a=0; match($0,/driver_info: "[^"]*"/); print substr($0,RSTART,RLENGTH)} /PROBE n=/{split($0,w," "); if(!a)a=$2; b=$2; n=w[2]} END{printf "%s %.1f MiB\n",n,(b-a)/1048576}' <workspace>/pm/macon-engine/results/gpu-rss-new-driver.log
+```
+
+Phiên bản phải khác 621.47, nếu không lượt đo không cho thông tin mới. Đọc hiệu theo bảng:
 
 | Hiệu | Kết luận |
 |---|---|
@@ -179,3 +186,80 @@ Lấy `private` ở n=900000 trừ `private` ở n=5000 trong `gpu-rss-new-drive
 - Không lượt nào của mục này chạy trên Windows hay driver NVIDIA; phần Windows chỉ đọc lại log cũ.
 - Đường cửa sổ chưa đo với swapchain thật (issue #284). Test thay nó bằng một texture mới mỗi khung.
 - Test đếm không thấy bộ nhớ của driver, và vài nghìn khung không loại được sự kiện hiếm.
+
+## 8. Số lần submit, và có giảm được không (2026-12-25)
+
+**Kết luận: engine đã gửi ít nhất có thể, một lần cho mỗi khung có vẽ. Không có submit thừa để gộp, nên mã engine không đổi.**
+Chỗ duy nhất còn giảm được là bỏ hẳn present của khung không đổi, nhưng chủ dự án đã chọn vẫn present (ADR 0017, Q2 (a)).
+
+### 8.1 Đếm
+
+Mã engine (không tính test) chỉ gọi `queue.submit` ở bốn hàm; test quét nguồn
+`queue_submit_lives_only_in_submit_frame_and_wait_idle` giữ điều này:
+
+| Chỗ | Khi nào | Có command buffer không |
+|---|---|---|
+| `Gpu::submit_frame` (`gpu/context.rs:467`) | mỗi khung có vẽ, đúng một lần | có |
+| `wait_idle` (`gpu/textures.rs:1069`) | upload chờ vượt 64 MiB, hoặc thiếu ngân sách mà còn byte chờ trả | chỉ khi còn lệnh `write_*` chưa gửi |
+| `TextureStore::submit_release` (`gpu/textures.rs:438`) | khung bị từ chối vì ngân sách | như trên |
+| `MeshStore::submit_release` (`gpu/meshes.rs:271`) | như trên; hiện chỉ biên dịch trong test | như trên |
+
+`FrameWork::submits` không thấy submit nội bộ của wgpu. Vì vậy hai test mới đọc chỉ số submit của chính wgpu:
+`gpu/submit_index_tests.rs` (cửa sổ) và `an_offscreen_frame_reaches_the_queue_once` (`offscreen/submit_tests.rs`). wgpu cấp chỉ số cả cho
+`on_submitted_work_done` và `map_async` dù hai lời gọi đó không gửi gì, nên cột "chỉ số" là chặn trên. Đo trên home1 (llvmpipe):
+
+| Đường | Ca | Chỉ số | Gửi thật | Phần chỉ số không gửi |
+|---|---|---|---|---|
+| cửa sổ | khung đầu; glyph mới vào atlas; khung không đổi | 1 | 1 | |
+| cửa sổ | tạo và ghi ảnh rồi vẽ | 2 | 1 | callback của upload |
+| cửa sổ | upload vượt 64 MiB rồi vẽ | 3 | 2 | callback của upload |
+| offscreen | vẽ đủ; vẽ lại một phần; khung không đổi. Đều gồm đọc ngược | 2 | 1 | `map_async` của buffer đọc về |
+| offscreen | có ảnh mới | 3 | 1 | `map_async` và callback |
+| cả hai | app không gọi `draw` trong `RedrawRequested` | không vẽ | 0 | đọc mã: `settle` (`runtime/loop_state.rs:461`) |
+
+### 8.2 wgpu 31.0.1 có tự submit thêm không
+
+Đọc nguồn `wgpu-core` 31.0.1 (`src/device/queue.rs`) và `wgpu-hal` 31.0.1:
+
+- **`write_texture`, `write_buffer`: không.** Lệnh chép vào một encoder chờ, và đi cùng lần submit kế tiếp (`pre_submit`, dòng 617).
+  Chúng thêm command buffer, không thêm submit: mọi command buffer vào một `vkQueueSubmit` (`wgpu-hal`, `src/vulkan/mod.rs:1718`).
+- **`present`: không, khi khung đã vẽ vào ảnh bề mặt.** `submit` đã chuyển ảnh sang trạng thái `PRESENT`, nên
+  `prepare_surface_texture_for_present` (dòng 127) trả về sớm. Nó chỉ gửi thêm nếu present một ảnh chưa vẽ; engine không làm vậy.
+  Phần này chỉ đọc mã, chưa đếm trên swapchain thật.
+- **`on_submitted_work_done`: có, nếu còn lệnh ghi chưa gửi** (`flush_pending_writes`, dòng 1613). Engine đăng ký ngay sau submit, lúc
+  không còn lệnh nào chờ. Dời chỗ đăng ký ra sau một `write_*` là thêm một submit mỗi khung.
+- **`map_async`: có, nếu chính buffer đó còn lệnh ghi chưa gửi** (`flush_writes_for_buffer`, dòng 1596). Buffer đọc về của engine
+  không bao giờ được `write_buffer`.
+
+Gộp pass cũng không giúp: mỗi render pass là hai command buffer trong cùng một submit, mà cảnh nhiều pass của `soak` (16 byte mỗi khung)
+không tăng nhanh hơn submit một encoder rỗng (18-20 byte).
+
+### 8.3 Ước lượng mỗi giờ
+
+**Phép tính, không phải số đo:** 20 byte × số submit mỗi giờ. 20 byte là trung bình ở 3 triệu submit; mức tăng đi theo bậc nên một giờ
+bất kỳ có thể lệch nhiều.
+
+| Trường hợp | Submit mỗi giờ | Hiện nay | Nếu bỏ present khung không đổi |
+|---|---|---|---|
+| đứng yên, `OnDemand` | 0 | 0 | 0 |
+| con trỏ nhấp nháy, 2 khung/s | 7.200 | 0,14 MiB | 0,14 MiB (khung có đổi) |
+| `Continuous`, 60 khung/s, nội dung đổi | 216.000 | 4,1 MiB | 4,1 MiB |
+| `Continuous`, 60 khung/s, nội dung không đổi | 216.000 | 4,1 MiB | 0 |
+| `Continuous`, 144 khung/s, nội dung không đổi | 518.400 | 9,9 MiB | 0 |
+
+Nhánh này không đổi số nào ở cột "Hiện nay".
+
+### 8.4 Cách giảm còn lại
+
+**Phía ứng dụng, dùng được ngay:** dùng `OnDemand`, và không gọi `draw` trong `RedrawRequested` khi không có gì đổi. Engine khi đó giữ khung
+trước, không submit và không present.
+
+**Phía engine, cần chủ dự án đổi Q2 sang (b):** bỏ vẽ và present khi khung giống hệt khung trước. `FrameAttemptOutcome::SkippedNoDamage` đã
+có sẵn. Không làm ở đây vì đó là quyết định đã chốt, và có ba chỗ phải giải trước:
+
+1. **Nhịp khung.** `Continuous` được `Fifo` giữ nhịp qua lần lấy ảnh. Bỏ present thì vòng lặp chạy hết tốc lực CPU, nên phải có hẹn giờ thay thế.
+2. **Biết chắc là không đổi.** Đường cửa sổ chưa có `R` (luôn `RenderPath::Direct`), nên chưa có damage. Phải so danh sách, màu nền, cỡ, scale,
+   và coi là có đổi khi: texture có thao tác mới, atlas bị xoá, path bị hoãn, khung trước lỗi hay thiếu glyph.
+3. **Hệ thống xin vẽ lại.** Sau khi cửa sổ hiện lại, đổi cỡ hay dựng lại bề mặt thì phải present dù nội dung không đổi.
+
+Phần damage nằm ở `gpu/draw.rs` (đang có việc khác sửa), nên nếu Q2 đổi thì làm sau khi đường cửa sổ có `R` (E-D4).
