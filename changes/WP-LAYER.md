@@ -4663,37 +4663,47 @@ Xung đột văn bản ở `gpu/draw.rs`, `gpu/context.rs`, `gpu/mod.rs`, CODEMA
 Test mới (`caf22985`): oracle của `partial_tests` thêm ba loại lớp; lớp ngoài vùng hỏng không bị vẽ lại; lớp lùi vì ngân sách ở ngoài vùng hỏng
 làm khung thành toàn khung; kế hoạch P mất một lớp thì khung sau là toàn khung; target của lớp có trong sổ.
 
-### Bộ đếm chi phí của test (`1a2df43f`, trên main là `07ae06e3`)
+### Gộp `origin/main` `f4a10942` (`56def817`, `3fb36b56`)
+
+Xung đột văn bản chỉ ở CODEMAP. `56def817` một mình KHÔNG biên dịch, `3fb36b56` sửa:
+
+- **#449 (ô rảnh nhường ở mọi mức MSAA):** `Gpu::samples` không còn, nên bỏ khỏi danh sách trường của `ReplayMark`. Target của lớp xin chỗ qua
+  `Gpu::target_room` như viewport, và khi rảnh thì là ô `Idle` thường, nên nó nhường và được nhường theo thang mới mà không sửa mã. Bộ test
+  nhường ô rảnh nay có thêm lớp (`a3e2e05b`).
+- **#450 (canh lề):** test biên của chữ canh lề gọi `content_bounds` theo chữ ký có `room` và `nesting`. Biên lấy vị trí glyph đã dàn, không sửa mã.
+
+### Bộ đếm chi phí của test (`1a2df43f`, trên main là `07ae06e3`, gộp main mới là `e373394c`)
 
 - #448 cho bản `cfg(test)` tính `partial::Cost` ở mọi khung. Phần này không có trong bản phát hành, nhưng N-1 đo cả bản test. Trước khi sửa,
   `encode` bản test của nhánh hơn `4d8ff350` 3,1 % (`s0`) và 5,2 % (`direct`), dù vẫn ít hơn main hiện tại 2,2 % và 3,2 %.
-- Bản sửa chỉ đếm khi một test yêu cầu. Nó là việc chung, không thuộc lớp: commit tách riêng ở nhánh `perf/opt-in-draw-cost` (gốc `53c3fd77`)
+- Bản sửa chỉ đếm khi một test yêu cầu. Nó là việc chung, không thuộc lớp: commit tách riêng ở nhánh `perf/opt-in-draw-cost` (gốc `53c3fd77`, đã gộp `f4a10942`)
   để vào main trước. Cây đối chứng main hiện tại có cùng bản sửa, nên nó không che chi phí của lớp.
 
 ### Số lệnh
 
-Cách đếm của nhật ký trước (bỏ `[vdso]`; `render` là trung bình hai lượt, luồng gọi). Đây là số lệnh, không phải thời gian.
+Cách đếm của nhật ký trước (bỏ `[vdso]`; `render` là trung bình hai lượt, luồng gọi). Đây là số lệnh, không phải thời gian. Bảng này thay bảng
+của `1a2df43f` so `07ae06e3` (`5302d2d3`).
 
-| nhị phân, cảnh | main cũ `4d8ff350` | main mới `07ae06e3` | nhánh `1a2df43f` | nhánh, tắt `BuildSpare` | nhánh so main cũ | nhánh so main mới | tắt `BuildSpare` so main mới |
+| nhị phân, cảnh | main cũ `4d8ff350` | main mới `e373394c` | nhánh `3fb36b56` | nhánh, tắt `BuildSpare` | nhánh so main cũ | nhánh so main mới | tắt `BuildSpare` so main mới |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `encode` test `s0` | 545.786 | 501.872 | 489.340 | 496.016 | −10,3 % | −2,5 % | −1,2 % |
-| `encode` test `direct` | 780.911 | 718.905 | 690.931 | 708.781 | −11,5 % | −3,9 % | −1,4 % |
-| `encode` exe `s0` | 544.235 | 475.278 | 458.680 | 465.101 | −15,7 % | −3,5 % | −2,1 % |
-| `encode` exe `direct` | 747.296 | 656.379 | 624.302 | 643.544 | −16,5 % | −4,9 % | −2,0 % |
-| `render` test `s0` | 1.039.072 | 996.626 | 982.816 | 990.848 | −5,4 % | −1,4 % | −0,6 % |
-| `render` test `direct` | 1.996.926 | 1.934.996 | 1.904.792 | 1.925.762 | −4,6 % | −1,6 % | −0,5 % |
-| `render` exe `s0` | 1.034.430 | 965.304 | 950.345 | 956.093 | −8,1 % | −1,5 % | −1,0 % |
-| `render` exe `direct` | 1.958.220 | 1.864.808 | 1.834.210 | 1.854.052 | −6,3 % | −1,6 % | −0,6 % |
+| `encode` test `s0` | 545.005 | 500.639 | 487.807 | 492.765 | −10,5 % | −2,6 % | −1,6 % |
+| `encode` test `direct` | 780.194 | 714.183 | 685.921 | 705.588 | −12,1 % | −4,0 % | −1,2 % |
+| `encode` exe `s0` | 543.541 | 475.225 | 460.278 | 466.649 | −15,3 % | −3,1 % | −1,8 % |
+| `encode` exe `direct` | 748.468 | 656.879 | 627.118 | 646.859 | −16,2 % | −4,5 % | −1,5 % |
+| `render` test `s0` | 1.037.958 | 994.589 | 979.902 | 987.860 | −5,6 % | −1,5 % | −0,7 % |
+| `render` test `direct` | 1.996.061 | 1.929.595 | 1.901.366 | 1.919.004 | −4,7 % | −1,5 % | −0,5 % |
+| `render` exe `s0` | 1.034.054 | 966.293 | 951.982 | 958.021 | −7,9 % | −1,5 % | −0,9 % |
+| `render` exe `direct` | 1.957.190 | 1.865.680 | 1.838.005 | 1.855.702 | −6,1 % | −1,5 % | −0,5 % |
 
 - `encode` không vượt ngưỡng +1 % so main mới ở dòng nào, kể cả khi tắt `BuildSpare`. Vì vậy không thêm tối ưu.
-- `BuildSpare` chiếm 40 tới 64 % phần giảm của `encode` so main mới. Phần giảm còn lại chưa tách theo nguyên nhân.
+- `BuildSpare` chiếm 39 tới 70 % phần giảm của `encode` so main mới. Phần giảm còn lại chưa tách theo nguyên nhân.
 
 ### Lệnh đo cho PM (chưa chạy)
 
 `bash /d/maconsw/pm/tmp/b4r4-measure.sh` (năm lượt, khoảng 10 giờ, độc quyền home1, tự dừng khi máy bận). Ba cây dựng bằng:
 
 ```sh
-python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1old" 1a2df43f 4d8ff350
-python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1" 1a2df43f 07ae06e3
-python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r4-n2" 1a2df43f
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1old" 3fb36b56 4d8ff350
+python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1" 3fb36b56 e373394c
+python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r4-n2" 3fb36b56
 ```
