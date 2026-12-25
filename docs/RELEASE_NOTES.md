@@ -66,6 +66,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Emoji chỉ có dữ liệu COLR v1 hoặc SVG thì để trống (issue #396).
 - Chữ Thái chưa ngắt dòng theo từ. Không có chữ dọc. Chưa kiểm Hangul và phông CJK đầy đủ.
 - Phông CFF (thường là tệp `.otf`) cố ý làm hỏng còn có thể làm việc vẽ chữ rất chậm; mới thấy khi đọc mã, chưa tái hiện (issue #466). Phông TrueType có glyph lồng nhau nhiều tầng thì đã chặn (issue #460). Chỉ nạp phông từ nguồn tin cậy.
+- Hai `TextSystem` nạp phông khác nhau mà cùng vẽ luân phiên qua một `OffscreenRenderer` thì có thể hiện nhầm hoặc thiếu chữ. Cách tránh: mỗi `TextSystem` dùng một `OffscreenRenderer` riêng. Ứng dụng chỉ có một `TextSystem` không bị.
 
 ### Hiệu năng
 
