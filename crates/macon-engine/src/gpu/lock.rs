@@ -266,6 +266,15 @@ pub(crate) struct Guarded<L> {
 #[cfg(test)]
 pub(crate) type TestGpu = Guarded<GpuLock>;
 
+/// Báo test treo rồi `abort()`. Ghi thẳng vào stderr của tiến trình, không qua `eprintln!`: luồng watchdog thừa kế bộ giữ
+/// đầu ra của libtest, và `abort()` làm mất thứ đang giữ, nên không có `--nocapture` thì test chết mà không rõ lý do.
+#[cfg(test)]
+fn abort_hung(message: &str) -> ! {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr().lock(), "{message}");
+    std::process::abort();
+}
+
 /// Giữ khoá GPU và bật watchdog cho test hiện tại (xem [`TestGpu`]). Watchdog bắt đầu trước khi chờ
 /// khoá.
 #[cfg(test)]
@@ -276,15 +285,14 @@ pub(crate) fn test_gpu() -> TestGpu {
         std::time::Duration::from_secs(LOCK_WAIT_SECS),
         std::time::Duration::from_secs(TEST_DEADLINE_SECS),
         move |hang| {
-            match hang {
+            abort_hung(&match hang {
                 Hang::Lock => {
-                    eprintln!("HANG: test GPU `{name}` chờ khoá quá {LOCK_WAIT_SECS} s, abort")
+                    format!("HANG: test GPU `{name}` chờ khoá quá {LOCK_WAIT_SECS} s, abort")
                 }
                 Hang::Test => {
-                    eprintln!("HANG: test GPU `{name}` quá {TEST_DEADLINE_SECS} s, abort")
+                    format!("HANG: test GPU `{name}` quá {TEST_DEADLINE_SECS} s, abort")
                 }
-            }
-            std::process::abort();
+            })
         },
     )
 }
@@ -335,15 +343,14 @@ pub(crate) fn test_watchdog() -> Watchdog {
         std::time::Duration::from_secs(LOCK_WAIT_SECS),
         std::time::Duration::from_secs(RENDER_DEADLINE_SECS),
         move |hang| {
-            match hang {
-                Hang::Lock => eprintln!(
+            abort_hung(&match hang {
+                Hang::Lock => format!(
                     "HANG: test GPU `{name}` chờ khoá GPU quá {LOCK_WAIT_SECS} s (một lần chờ), abort"
                 ),
-                Hang::Test => eprintln!(
+                Hang::Test => format!(
                     "HANG: test GPU `{name}` chạy quá {RENDER_DEADLINE_SECS} s, không tính lúc chờ khoá (render hoặc đọc ảnh treo), abort"
                 ),
-            }
-            std::process::abort();
+            })
         },
     )
 }
@@ -567,5 +574,32 @@ mod tests {
             seen.recv_timeout(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    /// Có đặt thì [`child_hangs`] là tiến trình con và tự abort.
+    const HANG_ENV: &str = "MACON_TEST_HANG_CHILD";
+
+    /// Tiến trình con của [`a_hang_names_the_test_without_nocapture`]: hết hạn ngay. Không đặt [`HANG_ENV`] thì không làm gì.
+    #[test]
+    fn child_hangs() {
+        if std::env::var_os(HANG_ENV).is_none() {
+            return;
+        }
+        let _watchdog = watched(LONG, SHORT, |_| abort_hung("HANG: child_hangs"));
+        std::thread::sleep(GIVE_UP);
+    }
+
+    /// Watchdog abort khi libtest đang giữ đầu ra (không `--nocapture`): lý do vẫn phải có trong stderr. Không GPU.
+    #[test]
+    fn a_hang_names_the_test_without_nocapture() {
+        let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+            .args(["--exact", "gpu::lock::tests::child_hangs"])
+            .env(HANG_ENV, "1")
+            .env_remove("RUST_TEST_NOCAPTURE")
+            .output()
+            .expect("chạy tiến trình con");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "tiến trình con phải abort");
+        assert!(text.contains("HANG: child_hangs"), "stderr: {text}");
     }
 }

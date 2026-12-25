@@ -14,7 +14,7 @@ const LINE_HEIGHT_FACTOR: f32 = 1.25;
 /// `#[non_exhaustive]`: ngoài crate dựng bằng [`TextStyle::new`] và `with_*`, không dùng struct literal.
 ///
 /// ```compile_fail,E0639
-/// use macon_engine::text::{FontFamily, FontStyle, FontWeight, TextStyle};
+/// use macon_engine::text::{FontFamily, FontStyle, FontWeight, TextAlign, TextStyle};
 ///
 /// let _ = TextStyle {
 ///     size: 16.0,
@@ -22,6 +22,7 @@ const LINE_HEIGHT_FACTOR: f32 = 1.25;
 ///     max_width: None,
 ///     weight: FontWeight::BOLD,
 ///     style: FontStyle::Normal,
+///     align: TextAlign::Start,
 /// };
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +42,9 @@ pub struct TextStyle {
     pub weight: FontWeight,
     /// Experimental: kiểu nghiêng; mặc định [`FontStyle::Normal`]. Cách chọn face: xem [`FontStyle`].
     pub style: FontStyle,
+    /// Experimental: horizontal alignment of every line; defaults to [`TextAlign::Start`]. See
+    /// [`TextAlign`].
+    pub align: TextAlign,
 }
 
 impl TextStyle {
@@ -52,6 +56,7 @@ impl TextStyle {
             max_width: None,
             weight: FontWeight::NORMAL,
             style: FontStyle::Normal,
+            align: TextAlign::Start,
         }
     }
 
@@ -80,6 +85,13 @@ impl TextStyle {
     #[must_use]
     pub const fn with_style(mut self, style: FontStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Experimental: sets the horizontal alignment of the whole text (see [`TextAlign`]).
+    #[must_use]
+    pub const fn with_align(mut self, align: TextAlign) -> Self {
+        self.align = align;
         self
     }
 
@@ -176,6 +188,60 @@ pub enum FontStyle {
     Italic,
     /// Nghiêng cơ học (xiên) của face thẳng.
     Oblique,
+}
+
+/// Experimental: horizontal alignment of text, set with [`TextStyle::with_align`]. It applies to the
+/// whole text, not to a span.
+///
+/// The direction of a line is the direction of the hard line it belongs to: the first character with
+/// a strong direction decides it, and every soft-wrapped part keeps it.
+///
+/// | Value | Left-to-right line | Right-to-left line |
+/// |---|---|---|
+/// | `Start` (default) | left | right |
+/// | `Left` | left | left |
+/// | `Center` | center | center |
+/// | `Right` | right | right |
+/// | `End` | right | left |
+///
+/// - **Alignment box:** [`TextStyle::max_width`] when it is set and valid, otherwise the longest line
+///   of the whole text.
+/// - **Measuring does not change:** [`TextLayout::size`](super::TextLayout::size), `measure`, the line
+///   breaks and the height are the same for every value. With `max_width`, aligned text can therefore
+///   lie outside `0..size().width`: reserve `max_width`.
+/// - **A line wider than the box** is not moved: a left-to-right line keeps to the left edge and a
+///   right-to-left line keeps to the right edge, for every value.
+/// - **Trailing spaces** before a hard break or the end of the text count as part of the line, as they
+///   do in `measure`, so `Right` puts the last space at the edge, not the last letter. The space at
+///   which a line wraps does not count; further spaces there count as far as they fit.
+/// - **An empty line** has no direction and is treated as left-to-right. Its caret is at the left edge
+///   for `Start` and `Left`, in the middle for `Center`, at the right edge for `Right` and `End`.
+///
+/// `#[non_exhaustive]`: outside this crate, `match` needs a `_` arm.
+///
+/// ```
+/// use macon_engine::text::{TextAlign, TextStyle};
+///
+/// let style = TextStyle::new(16.0)
+///     .with_max_width(200.0)
+///     .with_align(TextAlign::Center);
+/// assert_eq!(style.align, TextAlign::Center);
+/// assert_eq!(TextStyle::new(16.0).align, TextAlign::Start);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum TextAlign {
+    /// The edge where reading starts: left for left-to-right lines, right for right-to-left lines.
+    #[default]
+    Start,
+    /// The left edge, whatever the direction.
+    Left,
+    /// The middle.
+    Center,
+    /// The right edge, whatever the direction.
+    Right,
+    /// The edge where reading ends: right for left-to-right lines, left for right-to-left lines.
+    End,
 }
 
 /// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)
