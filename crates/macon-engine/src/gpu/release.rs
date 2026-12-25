@@ -160,6 +160,10 @@ impl Retired {
             // Bề mặt trước, device sau.
             drop(surface);
             drop(post);
+            // Trên web `Drop` của mọi đối tượng wgpu là hàm rỗng: chỉ `destroy` mới trả bộ nhớ GPU, còn lại phải đợi trình duyệt dọn rác.
+            if cfg!(target_arch = "wasm32") {
+                gpu.core.device.destroy();
+            }
             drop(adapter);
             drop(gpu);
         } else {

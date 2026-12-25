@@ -35,7 +35,7 @@ giống nhau.
 | Bảng VARC (bản nháp của chuẩn) | Có | Không đọc được thành phần qua API đang có, nên từ chối mọi glyph của bảng, trên cả nền `glyf` lẫn CFF; font CFF có bảng này thì tắt hinting |
 | Đo chữ (harfrust, bề rộng theo `gvar`) | Không: chỉ theo một thành phần mỗi tầng | Không cần |
 | `get_outline_commands` (path từ chữ) | Có | Engine không gọi |
-| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | **Chưa chặn** (issue #466), xem mục 5 |
+| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | Chặn sau, ở issue #466 (`changes/ISSUE-466.md`) |
 
 ## 3. Giới hạn
 
@@ -71,6 +71,7 @@ trong hạn, 6 trên 6.
 PR #437 lấy nét glyph ở `Recorder::push_clip_glyph` bằng `skrifa`, không qua swash. Nay hàm đó gọi `nesting::PaintWork::spend` trước khi lấy nét;
 quá trần thì cả emoji để trống và được đếm.
 
+- Nét CFF của emoji có trần riêng, xem `changes/ISSUE-466.md` mục 2.
 - Từng nét theo trần ở mục 3 (4096 bước, 65535 điểm). Không tính chương trình hinting, vì nét của emoji lấy không hinting.
 - Cả emoji có trần riêng: 65536 bước và 2^19 điểm. Trần của chữ thường không dùng được cho cả emoji: một emoji của Noto COLRv1 có 75904 điểm.
   Số bước lớn nhất đo được là 3282.
@@ -78,6 +79,8 @@ quá trần thì cả emoji để trống và được đếm.
   `the_clip_glyphs_of_one_emoji_share_a_larger_limit`.
 
 ## 5. Còn hở
+
+Đã xử lý ở `changes/ISSUE-466.md`. Phần dưới là hiện trạng lúc viết.
 
 Nét CFF (`.otf`): chương trình con gọi nhau được 10 tầng và `read-fonts` 0.41 không có trần số lệnh, nên về lý thuyết một font CFF nhỏ cũng
 làm treo được. Mới đọc mã, chưa dựng font. Issue này chỉ nói về `glyf`; phần CFF theo dõi ở issue #466.

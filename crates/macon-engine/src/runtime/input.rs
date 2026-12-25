@@ -45,6 +45,18 @@ pub enum ScrollDelta {
     },
 }
 
+/// **Experimental.** Stage of a pinch, see [`PlatformEvent::Pinch`](crate::platform::PlatformEvent::Pinch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PinchPhase {
+    /// Two fingers are down. The scale is 1.
+    Started,
+    /// The center or the scale changed.
+    Moved,
+    /// A finger lifted, or the system took the gesture away. Nothing moves.
+    Ended,
+}
+
 /// Phím bổ trợ đang giữ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {

@@ -365,8 +365,8 @@ impl Context<'_> {
     /// [`mesh_status`](Self::mesh_status).
     ///
     /// The call writes the data on the calling thread, so build large meshes on another thread and send the
-    /// [`MeshData`] back. When the budget is short but the bytes of destroyed meshes and textures would cover it, the call
-    /// waits for the GPU, up to 10 seconds.
+    /// [`MeshData`] back. When the budget is short but the bytes of destroyed meshes, textures and quad groups would cover
+    /// it, the call waits for the GPU, up to 10 seconds.
     ///
     /// Errors, none of which creates a mesh:
     ///

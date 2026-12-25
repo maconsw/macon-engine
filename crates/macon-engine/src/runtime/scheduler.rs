@@ -227,6 +227,9 @@ const BIT_GPU_DONE: u8 = 8;
 struct ProxyShared {
     /// Yêu cầu chưa được vòng lặp xử lý. Chỉ gửi đánh thức khi chuyển từ 0 sang khác 0.
     pending: AtomicU8,
+    /// Trang đã xin dừng (chỉ web). Không phải một bit của `pending`: lúc chờ GPU `pending` không được lấy ra, nên bit mới sẽ
+    /// không đánh thức ai.
+    stop: AtomicBool,
     closed: AtomicBool,
     waker: Box<dyn Waker>,
 }
@@ -258,6 +261,7 @@ impl Proxy {
         Self {
             shared: Arc::new(ProxyShared {
                 pending: AtomicU8::new(0),
+                stop: AtomicBool::new(false),
                 closed: AtomicBool::new(false),
                 waker: Box::new(waker),
             }),
@@ -351,6 +355,27 @@ impl Proxy {
     /// lặp xử lý gộp thành một. Vòng lặp đã đóng thì bỏ qua.
     pub(crate) fn gpu_done(&self) {
         let _ = self.post(BIT_GPU_DONE);
+    }
+
+    /// Xin dừng ứng dụng và luôn đánh thức vòng lặp, kể cả khi còn yêu cầu khác đang chờ. Gọi lại vô hại. Cùng quy tắc lỗi
+    /// với [`Proxy::wake`].
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn stop(&self) -> Result<(), Error> {
+        let closed = || Error::EventLoop("closed".into());
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(closed());
+        }
+        self.shared.stop.store(true, Ordering::Release);
+        if !self.shared.waker.wake() {
+            self.shared.closed.store(true, Ordering::Release);
+            return Err(closed());
+        }
+        Ok(())
+    }
+
+    /// Đã có lời xin dừng; không bao giờ bị xoá.
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.shared.stop.load(Ordering::Acquire)
     }
 
     /// Lấy và xoá các yêu cầu đang chờ (chỉ vòng lặp gọi).
@@ -694,6 +719,39 @@ mod tests {
         proxy.close();
         proxy.device_lost();
         assert_eq!(waker.sent.load(Ordering::SeqCst), 1);
+    }
+
+    /// Lúc chờ GPU `pending` không được lấy ra: lời xin dừng vẫn phải tới được vòng lặp.
+    #[test]
+    fn stop_wakes_the_loop_even_with_a_request_pending() {
+        let waker = CountingWaker::open();
+        let proxy = Proxy::new(waker.clone());
+        proxy.wake().unwrap();
+        assert!(!proxy.stop_requested());
+        proxy.stop().unwrap();
+        assert_eq!(waker.sent.load(Ordering::SeqCst), 2);
+        assert!(proxy.stop_requested());
+    }
+
+    #[test]
+    fn stop_keeps_the_other_requests() {
+        let proxy = Proxy::new(CountingWaker::open());
+        proxy.wake().unwrap();
+        proxy.stop().unwrap();
+        assert!(proxy.take().woken);
+        assert!(proxy.stop_requested(), "`take` không xoá lời xin dừng");
+    }
+
+    #[test]
+    fn stopping_a_closed_loop_is_an_error() {
+        let waker = CountingWaker::open();
+        let proxy = Proxy::new(waker.clone());
+        proxy.close();
+        assert_eq!(proxy.stop(), Err(Error::EventLoop("closed".into())));
+        assert_eq!(waker.sent.load(Ordering::SeqCst), 0);
+        let proxy = Proxy::new(CountingWaker::default()); // open = false
+        assert_eq!(proxy.stop(), Err(Error::EventLoop("closed".into())));
+        assert_eq!(proxy.wake(), Err(Error::EventLoop("closed".into())));
     }
 
     #[test]

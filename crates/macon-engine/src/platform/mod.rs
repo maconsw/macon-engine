@@ -25,9 +25,11 @@ mod menu;
 mod opening;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
+mod pinch;
 mod release;
 mod safe_area;
 mod suspend;
+mod teardown;
 mod theme;
 mod touch;
 #[cfg(target_arch = "wasm32")]
@@ -39,13 +41,14 @@ mod window_loss_tests;
 mod window_options;
 
 use self::alarm::Alarm;
-use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
+use self::gpu_slot::{GpuHost, GpuSlot, connected, serve_gpu};
 use self::menu::MenuQueue;
 use self::opening::{ANSWER_LIMIT, Opening};
 use self::safe_area::SafeArea;
 use self::suspend::SuspendHost;
+use self::teardown::{Opened, StopHost, opened, serve_stop, serve_turn};
 #[cfg(target_arch = "wasm32")]
-pub use self::web::run_on_canvas;
+pub use self::web::{run_on_canvas, stop_on_canvas};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::{CreateError, Renderer, abandon_release};
@@ -97,7 +100,8 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 /// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
 ///
 /// `None`: app đã gọi `exit` ở một sự kiện trước nên KHÔNG được gọi nữa (winit phát nốt hàng đợi sau `exit()`).
-/// Đây là chỗ duy nhất của đường cửa sổ gọi `App::event`, nên kiểm ở đây chặn mọi callback.
+/// Đây là chỗ duy nhất của đường cửa sổ gọi `App::event`, nên kiểm ở đây chặn mọi callback. Vòng lặp đang bị trang cho dừng
+/// (`LoopState::leave`) thì lần gọi này là lần cuối, như thể app gọi `exit` trong đó.
 fn deliver_to_app(
     app: &mut impl App,
     event: PlatformEvent,
@@ -112,6 +116,7 @@ fn deliver_to_app(
     let origin = EventOrigin::of(&event);
     app.event(event, &mut ctx);
     let mut commands = ctx.commands;
+    commands.exit |= loop_state.is_leaving();
     let reply = apply_clipboard(
         clipboard,
         commands.clipboard_write.take(),
@@ -489,6 +494,12 @@ struct Runner<A: App> {
     /// Chỗ con trỏ mà sự kiện cuộn của trình duyệt mang theo (winit không chuyển nó).
     #[cfg(target_arch = "wasm32")]
     wheel: Option<web::WheelPosition>,
+    /// Canvas có thể đã bị gỡ khỏi trang mà trang không báo.
+    #[cfg(target_arch = "wasm32")]
+    detach: page::DetachWatch,
+    /// CUỐI CÙNG: báo trang ứng dụng đã dừng khi mọi trường trên, kể cả `app` và GPU, đã bị thả xong.
+    #[cfg(target_arch = "wasm32")]
+    _ended: Option<web::Ended>,
 }
 
 impl<A: App> Runner<A> {
@@ -508,7 +519,7 @@ impl<A: App> Runner<A> {
         Ok(Self {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame, config.resizable),
-            touch: TouchPointer::default(),
+            touch: TouchPointer::new(config.pinch),
             safe_area: SafeArea::default(),
             system_theme: None,
             config,
@@ -539,6 +550,10 @@ impl<A: App> Runner<A> {
             canvas: None,
             #[cfg(target_arch = "wasm32")]
             wheel: None,
+            #[cfg(target_arch = "wasm32")]
+            detach: page::DetachWatch::default(),
+            #[cfg(target_arch = "wasm32")]
+            _ended: None,
         })
     }
 
@@ -619,8 +634,14 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Nối bộ vẽ vừa tạo vào sổ bộ nhớ và vòng lặp.
-    fn attach(&self, mut renderer: Renderer) -> Result<Renderer, CreateError> {
+    /// Nối bộ vẽ vừa tạo vào sổ bộ nhớ và vòng lặp; hỏng thì bỏ nó (`connected`).
+    fn attach(&self, renderer: Renderer) -> Result<Renderer, CreateError> {
+        connected(renderer, cfg!(target_arch = "wasm32"), |renderer| {
+            self.connect(renderer)
+        })
+    }
+
+    fn connect(&self, renderer: &mut Renderer) -> Result<(), CreateError> {
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;
@@ -637,7 +658,7 @@ impl<A: App> Runner<A> {
             let proxy = self.proxy.clone();
             renderer.on_gpu_done(move || proxy.gpu_done());
         }
-        Ok(renderer)
+        Ok(())
     }
 
     /// Bộ vẽ của cửa sổ; `None` khi chưa có cửa sổ hoặc GPU đang mất.
@@ -684,22 +705,29 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Đẩy việc tạo bộ vẽ đầu tiên đi tiếp; xong thì chạy `App`.
+    /// Đẩy việc tạo bộ vẽ đầu tiên đi tiếp; xong thì chạy `App`, trừ khi trang đã xin dừng trong lúc đợi.
     fn finish_opening(&mut self, event_loop: &ActiveEventLoop, window: Arc<Window>) {
         let Poll::Ready(renderer) = self.poll_renderer(&window, true) else {
             return;
         };
-        let renderer = renderer.map_err(|e| e.error);
-        #[cfg(target_arch = "wasm32")]
-        match &renderer {
-            Ok(_) => web::opened(&window),
-            Err(e) => web::failed(window.canvas().as_ref(), e),
+        let answer = renderer.map(GpuSlot::new).map_err(|e| e.error);
+        match opened(self.proxy.stop_requested(), answer) {
+            Opened::Run(gpu) => {
+                #[cfg(target_arch = "wasm32")]
+                web::opened(&window);
+                self.start(event_loop, Ok(Gfx { window, gpu }));
+            }
+            Opened::Failed(error) => {
+                #[cfg(target_arch = "wasm32")]
+                web::failed(window.canvas().as_ref(), &error);
+                self.start(event_loop, Err(error));
+            }
+            Opened::Stopped(gpu) => {
+                // `Gfx::drop` đóng bộ vẽ.
+                drop(gpu.map(|gpu| Gfx { window, gpu }));
+                event_loop.exit();
+            }
         }
-        let created = renderer.map(|renderer| Gfx {
-            window,
-            gpu: GpuSlot::new(renderer),
-        });
-        self.start(event_loop, created);
     }
 
     /// Có cửa sổ và bộ vẽ: phát chuỗi sự kiện đầu tiên cho `App`. Không có: ghi lỗi và dừng vòng lặp.
@@ -712,6 +740,9 @@ impl<A: App> Runner<A> {
                 let scale_factor = scale as f32;
                 self.system_theme = theme::read(&gfx.window);
                 self.state = Some(gfx);
+                // Sự kiện trước lúc này bị bỏ: canvas mất trong lúc chờ GPU chỉ thấy được ở đây.
+                #[cfg(target_arch = "wasm32")]
+                self.detach.resized(has_area(physical), SystemClock.now());
                 self.read_safe_area(scale);
                 // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
                 dispatch_start(
@@ -1051,6 +1082,16 @@ impl<A: App> Runner<A> {
         }
     }
 
+    /// Canvas đã rời trang mà trang không gọi `stop_on_canvas` thì tự xin dừng.
+    #[cfg(target_arch = "wasm32")]
+    fn watch_canvas(&mut self) {
+        let in_page = || self.canvas.as_ref().is_some_and(|c| c.is_connected());
+        if self.detach.check(SystemClock.now(), in_page) {
+            // Vòng lặp đang chạy nên `Proxy` chưa đóng.
+            let _ = self.proxy.stop();
+        }
+    }
+
     /// Thay bộ vẽ nếu GPU đã mất (`serve_gpu`). Gọi giữa hai sự kiện.
     fn serve_gpu(&mut self, event_loop: &ActiveEventLoop) {
         serve_gpu(&mut self.host(event_loop));
@@ -1127,6 +1168,34 @@ impl<A: App> GpuHost for WindowHost<'_, A> {
     }
 }
 
+impl<A: App> StopHost for WindowHost<'_, A> {
+    fn stop_requested(&self) -> bool {
+        self.runner.proxy.stop_requested()
+    }
+
+    fn opening(&self) -> bool {
+        self.runner.opening.is_some()
+    }
+
+    fn running(&self) -> bool {
+        self.runner.state.is_some()
+    }
+
+    fn ended(&self) -> bool {
+        self.event_loop.exiting()
+    }
+
+    fn tell_app(&mut self) {
+        self.runner.loop_state.leave();
+        self.runner
+            .dispatch(self.event_loop, PlatformEvent::CloseRequested);
+    }
+
+    fn leave(&mut self) {
+        self.event_loop.exit();
+    }
+}
+
 impl<A: App> SuspendHost for WindowHost<'_, A> {
     fn mark_suspended(&mut self, suspended: bool, now: Instant) -> bool {
         self.runner.state.is_some() && self.runner.loop_state.set_suspended(suspended, now)
@@ -1173,7 +1242,9 @@ impl<A: App> MessageHost for WindowHost<'_, A> {
 
     fn take_requests(&mut self) {
         self.runner.poll_opening(self.event_loop);
-        self.runner.drain_proxy(self.event_loop);
+        if !serve_stop(self) {
+            self.runner.drain_proxy(self.event_loop);
+        }
     }
 
     fn leaving(&self) -> bool {
@@ -1243,8 +1314,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Bộ vẽ đầu tiên (web) quá hạn chờ thì không có `user_event` nào: hỏi lại ở lượt thức này.
         self.poll_opening(event_loop);
+        #[cfg(target_arch = "wasm32")]
+        self.watch_canvas();
         // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
-        self.serve_gpu(event_loop);
+        serve_turn(&mut self.host(event_loop));
         // Trước mốc ngủ bên dưới: ứng dụng có thể hẹn giờ khi nhận `SafeAreaChanged`.
         self.announce_safe_area(event_loop);
         // Mốc "ẩn lâu" có thể đã qua GIỮA `new_events` và lúc này (app xử lý lâu): áp `Hidden` ngay
@@ -1262,6 +1335,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let next = earliest(self.timers.next_deadline(), hidden);
         let next = earliest(next, self.next_gpu_attempt());
         let next = earliest(next, self.opening_deadline());
+        #[cfg(target_arch = "wasm32")]
+        let next = earliest(next, self.detach.deadline());
         let next = earliest(next, self.loop_state.held_until());
         let next = earliest(next, self.maintenance_deadline(event_loop.exiting()));
         event_loop.set_control_flow(control_flow(if again {
@@ -1273,14 +1348,19 @@ impl<A: App> ApplicationHandler for Runner<A> {
         self.alarm.set(None);
     }
 
+    /// Web: `run_on_canvas` đã trả về từ lâu, nên `Proxy` được đóng ở đây, trước khi winit thả `self`: huỷ device làm callback
+    /// "mất device" chạy, và `App::drop` có thể gọi vào trang. Native đóng nó ở `run_on`.
+    #[cfg(target_arch = "wasm32")]
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.proxy.close();
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         // Trước mọi lối bỏ sự kiện: lần cuộn bị bỏ (vd. GPU chưa sẵn sàng) cũng phải lấy lượt của nó.
         #[cfg(target_arch = "wasm32")]
-        let wheel_at = match event {
-            WindowEvent::MouseWheel { .. } => {
-                self.wheel.as_ref().and_then(web::WheelPosition::next)
-            }
-            _ => None,
+        let wheel = match (&event, &self.wheel) {
+            (WindowEvent::MouseWheel { .. }, Some(wheel)) => wheel.next(),
+            _ => page::Wheel::default(),
         };
         let Some(gfx) = self.state.as_mut() else {
             return;
@@ -1297,6 +1377,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     reported,
                     now,
                 );
+                #[cfg(target_arch = "wasm32")]
+                self.detach.resized(has_area(physical), now);
                 if let Some(renderer) = gfx.gpu.renderer_mut() {
                     renderer.resize(physical.width, physical.height);
                 }
@@ -1384,20 +1466,29 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 }
             }
             WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
-                let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                let scale = gfx.window.scale_factor();
                 // Không đụng `self.pointer`: đó là chỗ của con trỏ chuột. Trên Windows chuột không nhúc nhích khi chạm, và
                 // winit không báo lại vị trí của nó, nên bấm chuột ngay sau khi chạm sẽ rơi vào chỗ vừa chạm.
-                let events = self.touch.event(touch.phase, touch.id, position);
+                let events = self
+                    .touch
+                    .touched(touch.phase, touch.id, touch.location, scale);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
+                let delta = input::map_scroll(delta, gfx.window.scale_factor());
                 #[cfg(target_arch = "wasm32")]
                 {
-                    self.pointer = page::wheel_position(self.pointer, wheel_at);
+                    self.pointer = page::wheel_position(self.pointer, wheel.at);
+                    if wheel.ctrl
+                        && let Some(events) = self.touch.ctrl_wheel(delta, self.pointer)
+                    {
+                        dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+                        return;
+                    }
                 }
                 let event = PlatformEvent::Scroll {
-                    delta: input::map_scroll(delta, gfx.window.scale_factor()),
+                    delta,
                     position: self.pointer,
                 };
                 self.dispatch(event_loop, event);
@@ -1813,6 +1904,8 @@ mod tests {
     struct ClipApp {
         requests: &'static [&'static str],
         exit_on: &'static [&'static str],
+        /// Trang gọi `stop_on_canvas` từ trong hàm mà app gọi ra ở các sự kiện này.
+        stop_on: &'static [&'static str],
         /// Lệnh cửa sổ gửi ở sự kiện có tên tương ứng.
         window_commands: Vec<(&'static str, WindowCommand)>,
         seen: Vec<PlatformEvent>,
@@ -1825,6 +1918,7 @@ mod tests {
             Self {
                 requests,
                 exit_on,
+                stop_on: &[],
                 window_commands: Vec::new(),
                 seen: Vec::new(),
                 insets: Vec::new(),
@@ -1851,6 +1945,7 @@ mod tests {
             PlatformEvent::SafeAreaChanged { .. } => "SafeArea",
             PlatformEvent::Woken => "Woken",
             PlatformEvent::Timer(_) => "Timer",
+            PlatformEvent::CloseRequested => "Close",
             _ => "Other",
         }
     }
@@ -1863,6 +1958,9 @@ mod tests {
             }
             if self.exit_on.contains(&name) {
                 ctx.exit();
+            }
+            if self.stop_on.contains(&name) {
+                ctx.proxy().stop().expect("vòng lặp đang chạy");
             }
             for &(on, command) in &self.window_commands {
                 if on == name {
@@ -1903,6 +2001,39 @@ mod tests {
         reveals: Vec<(Reveal, usize)>,
         /// Như `Runner::safe_area`.
         safe_area: SafeArea,
+        /// Như `Runner::opening` và `Runner::state` có hay không.
+        opening: bool,
+        running: bool,
+        /// Vòng lặp đã được cho thoát.
+        ended: bool,
+    }
+
+    impl StopHost for ClipboardSim {
+        fn stop_requested(&self) -> bool {
+            self.proxy.stop_requested()
+        }
+
+        fn opening(&self) -> bool {
+            self.opening
+        }
+
+        fn running(&self) -> bool {
+            self.running
+        }
+
+        fn ended(&self) -> bool {
+            self.ended || self.loop_state.has_exited()
+        }
+
+        /// Như `WindowHost::tell_app`.
+        fn tell_app(&mut self) {
+            self.loop_state.leave();
+            self.dispatch(PlatformEvent::CloseRequested);
+        }
+
+        fn leave(&mut self) {
+            self.ended = true;
+        }
     }
 
     struct Post(Arc<AtomicU32>);
@@ -1942,6 +2073,9 @@ mod tests {
                 shown: false,
                 reveals: Vec::new(),
                 safe_area: SafeArea::default(),
+                opening: false,
+                running: false,
+                ended: false,
             }
         }
 
@@ -2056,6 +2190,7 @@ mod tests {
         /// Như `Runner::resumed` (sau khi có cửa sổ), bằng cùng `dispatch_start`: `Resized`, `wake` đang chờ, rồi
         /// khung đầu. Trả `true` nếu app đã thoát.
         fn resume(&mut self) -> bool {
+            self.running = true;
             let resized = PlatformEvent::Resized {
                 size: Size::new(100.0, 100.0),
                 scale_factor: 1.0,
@@ -2362,6 +2497,90 @@ mod tests {
         sim.shown = true;
         sim.focus(true);
         assert_eq!(sim.window.take(), ["leave modal"]);
+    }
+
+    /// Issue #459: `CloseRequested` là sự kiện cuối. Kể cả phản hồi clipboard mà app xin ngay trong đó cũng không tới.
+    #[test]
+    fn a_stop_reaches_the_app_as_its_last_event() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&["Close"], &["Close"]), "x");
+        sim.resume();
+        assert!(!serve_stop(&mut sim), "chưa ai xin dừng");
+        sim.proxy.stop().expect("vòng lặp đang chạy");
+        assert!(serve_stop(&mut sim));
+        assert!(sim.ended);
+        assert!(
+            sim.dispatch(PlatformEvent::Woken),
+            "winit phát nốt hàng đợi"
+        );
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Close"]);
+    }
+
+    #[test]
+    fn an_app_cannot_refuse_a_stop() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&["Close"], &[]), "x");
+        sim.resume();
+        sim.proxy.stop().expect("vòng lặp đang chạy");
+        assert!(serve_stop(&mut sim), "app không gọi `exit`");
+        assert!(sim.ended && sim.loop_state.has_exited());
+        assert!(sim.dispatch(PlatformEvent::Woken));
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Close"]);
+    }
+
+    #[test]
+    fn stopping_twice_is_harmless() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.resume();
+        for _ in 0..2 {
+            sim.proxy.stop().expect("vòng lặp đang chạy");
+        }
+        assert!(serve_stop(&mut sim));
+        sim.proxy.stop().expect("đang dừng");
+        assert!(!serve_stop(&mut sim));
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Close"]);
+    }
+
+    /// Ca (a): app chưa nhận gì thì cũng không nhận `CloseRequested`, và vòng lặp đợi GPU trả lời rồi mới thoát.
+    #[test]
+    fn a_stop_while_the_gpu_opens_never_reaches_the_app() {
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.opening = true;
+        sim.proxy.wake().expect("vòng lặp đang chạy");
+        sim.proxy.stop().expect("vòng lặp đang chạy");
+        assert!(!serve_stop(&mut sim));
+        assert!(!sim.ended, "còn đợi GPU");
+        assert_eq!(
+            opened(sim.proxy.stop_requested(), Ok::<_, Error>("GPU")),
+            Opened::Stopped(Some("GPU"))
+        );
+        sim.opening = false;
+        assert!(serve_stop(&mut sim));
+        assert!(sim.ended);
+        assert_eq!(sim.kinds(), [""; 0]);
+    }
+
+    /// Trang gọi `stop_on_canvas` từ trong hàm mà app đang gọi: callback đó chạy xong rồi `CloseRequested` mới tới.
+    #[test]
+    fn a_stop_from_inside_a_callback_waits_for_it() {
+        let mut app = ClipApp::new(&[], &[]);
+        app.stop_on = &["Key"];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.resume();
+        assert!(!sim.dispatch(key_press()), "callback chạy trọn");
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Key"]);
+        assert!(serve_stop(&mut sim));
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Key", "Close"]);
+    }
+
+    /// App tự thoát trong chính callback mà trang xin dừng: không có `CloseRequested` nào sau `exit`.
+    #[test]
+    fn an_app_that_exits_in_the_stopping_callback_hears_nothing_more() {
+        let mut app = ClipApp::new(&[], &["Key"]);
+        app.stop_on = &["Key"];
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.resume();
+        assert!(sim.dispatch(key_press()));
+        assert!(!serve_stop(&mut sim));
+        assert_eq!(sim.kinds(), ["Resized", "Redraw", "Key"]);
     }
 
     /// Ứng dụng xin menu khi nhận `Woken`, `Timer` và khi đổi focus; `exit_on` như ở `ClipApp`.

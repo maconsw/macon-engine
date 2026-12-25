@@ -3,14 +3,14 @@
 - **Trạng thái: Chấp nhận hướng thiết kế — 2026-12-23. Chữ ký API: chủ dự án duyệt 2026-12-25** (nguyên văn `changes/WP-3D.md` mục 9, nhãn Experimental). Chủ dự án duyệt hướng: xem mô hình trước, dùng `glam` trong engine và `gltf` ngoài
   engine, phần vẽ nằm trong engine. Q1–Q7 và thời điểm merge do Opus quyết theo ủy quyền của chủ dự án; đây không phải lời của chủ dự án. Điều kiện "chủ dự án
   duyệt chữ ký cuối trước khi mở API (bước 8)" đã đạt ngày 2026-12-25.
-- **Vào `main`:** PR #458, sau `v0.1.0-beta.1`. Tag đó đã gắn (`e64c296a`) và Beta có nhánh phát hành riêng, nên điều kiện ở "Thời điểm merge" đã đạt; bản beta.1 không có mã 3D và không phụ thuộc `glam`.
+- **Vào `main`:** PR #458, sau `v0.1.0-beta.1`. Tag đó đã gắn (`e64c296a`) và Beta có nhánh phát hành riêng, nên điều kiện ở "Thời điểm merge" đã đạt; bản beta.1 không biên dịch mã 3D ngoài test, và `glam` ở đó chỉ là `dev-dependency`.
 - **Ngày:** 2026-12-23
 - **Phạm vi:**
   - Vẽ lưới tam giác đặc, có depth, trong một ô chữ nhật của khung 2D; một đèn hướng và ánh sáng nền.
   - Lưới bền trên GPU do ứng dụng tạo và huỷ.
   - **Ngoài phạm vi:** đọc tệp mô hình (để ngoài engine), texture trên lưới, trong suốt, PBR, nhiều đèn, bóng đổ, hoạt hình xương, instancing, shader của ứng dụng, cho ứng dụng chạm `wgpu`.
 - **Đã được chủ dự án duyệt 2026-12-23 (không hỏi lại):** 3D trước hết để xem mô hình, chưa làm game; dùng `glam` trong engine và `gltf` ngoài engine; phần vẽ 3D nằm trong `macon-engine`; viết trên nhánh.
-- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án; đổi 2026-12-24):** Không chờ tag Beta. Kho lưới và pass GPU (bước 6, 7) merge ngay khi golden và kế hoạch khung 2D không đổi byte, và chỉ khi còn sau `cfg(test)` như phần CPU. Mở API (bước 8) merge khi chủ dự án duyệt chữ ký **và** Beta đã có tag hoặc có nhánh phát hành riêng, nên bản Beta không có mã 3D và không phụ thuộc `glam`.
+- **Thời điểm merge (Opus quyết theo ủy quyền, không phải lời của chủ dự án; đổi 2026-12-24):** Không chờ tag Beta. Kho lưới và pass GPU (bước 6, 7) merge ngay khi golden và kế hoạch khung 2D không đổi byte, và chỉ khi còn sau `cfg(test)` như phần CPU. Mở API (bước 8) merge khi chủ dự án duyệt chữ ký **và** Beta đã có tag hoặc có nhánh phát hành riêng, nên bản Beta không biên dịch mã 3D ngoài test, và `glam` ở đó chỉ là `dev-dependency`.
 - **Liên quan:** ADR 0013 (texture: mẫu cho tay cầm, lỗi, trạng thái), ADR 0015 (sổ ngân sách, vòng đời, kế hoạch khung), ADR 0018 (web), ADR 0019 (phương án lùi, bộ đếm hiệu ứng).
 - **Mốc mã đã đọc:** `main` `4e0bd392`. Người viết chưa chạy pass 3D nào trên GPU: mọi điều về GPU ở đây là thiết kế, không phải số đo.
 
