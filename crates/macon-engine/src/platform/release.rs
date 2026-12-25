@@ -1,11 +1,14 @@
 //! Việc thả một bộ vẽ đã mất GPU, chạy ở luồng riêng nếu được: driver treo trong lúc thả thì vòng lặp cửa sổ vẫn chạy
-//! (issue #311).
+//! (issue #311). Lúc đóng ứng dụng thì vòng lặp đã dừng: chờ, có hạn.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::task::Poll;
+use std::time::Duration;
 
 use crate::gpu::{Released, panic_text};
+
+const ENDED_EARLY: &str = "the release thread ended early";
 
 /// Một lần thả: đã xong, hoặc đang chạy ở luồng khác.
 pub(super) enum Release {
@@ -58,9 +61,19 @@ impl Release {
             Self::Running(result) => match result.try_recv() {
                 Ok(released) => Poll::Ready(released),
                 Err(TryRecvError::Empty) => Poll::Pending,
-                Err(TryRecvError::Disconnected) => {
-                    Poll::Ready(Err("the release thread ended early".into()))
-                }
+                Err(TryRecvError::Disconnected) => Poll::Ready(Err(ENDED_EARLY.into())),
+            },
+        }
+    }
+
+    /// Chờ kết quả, tối đa `limit`; quá hạn là `Pending`, và luồng thả bị bỏ mặc.
+    pub(super) fn wait(self, limit: Duration) -> Poll<Released> {
+        match self {
+            Self::Done(released) => Poll::Ready(released),
+            Self::Running(result) => match result.recv_timeout(limit) {
+                Ok(released) => Poll::Ready(released),
+                Err(RecvTimeoutError::Timeout) => Poll::Pending,
+                Err(RecvTimeoutError::Disconnected) => Poll::Ready(Err(ENDED_EARLY.into())),
             },
         }
     }

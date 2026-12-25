@@ -173,7 +173,11 @@ pub(crate) use plan::{FramePlan, PassWork, TargetRef};
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use release::REFUSE_DROP;
-pub(crate) use release::{Released, panic_text, safe_to_drop};
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(crate) use release::STUCK_DRIVER;
+pub(crate) use release::{
+    Released, abandon_release, lock_gpu_unless_stuck, panic_text, safe_to_drop,
+};
 #[cfg(test)]
 pub(crate) use retained::policy::{
     MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,
