@@ -18,7 +18,7 @@ Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu n
 
 ### 0.1 Đối chiếu điều kiện Beta (2026-12-25)
 
-Mã: `main` = `fe7ee82e`. Sau đó `main` chỉ thêm #449 (`f4a10942`): đổi `src/gpu` và `src/offscreen`, đã có ở mục "Thay đổi hành vi" của ghi chú phát hành, không đổi kết luận nào trong bảng. CI của `f4a10942` chưa chạy xong lúc viết. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là đủ "Done when" của issue theo dõi, hoặc có bằng chứng trong mã hay CI. Kiểm tay ngày 2026-12-23 (bản build từ `main`) và 2026-12-24 (`4d8ff350`, một phần `0ff74dc1`) không phải trên commit phát hành. Từ `0ff74dc1` tới `f4a10942`, `src/platform` và `src/gpu` đổi 95 tệp (tính cả test), nên phải kiểm lại thật.
+Mã: `main` = `fe7ee82e`. Sau đó `main` thêm #449, #453 đến #457, #461 và #463 (tới `1efae06b`), không đổi kết luận nào trong bảng; phần người dùng thấy đã có trong ghi chú phát hành. CI của commit đóng băng xem ở bước 5, mục 4. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là đủ "Done when" của issue theo dõi, hoặc có bằng chứng trong mã hay CI. Kiểm tay ngày 2026-12-23 (bản build từ `main`) và 2026-12-24 (`4d8ff350`, một phần `0ff74dc1`) không phải trên commit phát hành. Từ `0ff74dc1` tới `1efae06b`, `src/platform` và `src/gpu` đổi 104 tệp (tính cả test), nên phải kiểm lại thật.
 
 | Điều kiện | Kết quả | Bằng chứng |
 |---|---|---|
@@ -107,8 +107,8 @@ Nội dung của commit được tag không cần sửa vào phút chót: `READM
 | # | Việc | Ai làm |
 |---|---|---|
 | 1 | Xem thời gian bước WARP ở lượt CI gần nhất, hạn 30 phút (mục 0.2) | PM |
-| 2 | Chốt PR nào vào Beta, rồi ngừng merge. Xem danh sách đang mở: `gh pr list --repo maconsw/macon-engine --state open` | PM |
-| 3 | Có gì merge sau `f4a10942` thì rà lại "Giới hạn đã biết" trong `docs/RELEASE_NOTES.md` | PM |
+| 2 | Chốt PR nào vào Beta, rồi ngừng merge vào `main`; hoặc, khi chủ dự án cho, cắt nhánh `release/0.1.0-beta.1` để `main` merge tiếp. Xem danh sách đang mở: `gh pr list --repo maconsw/macon-engine --state open` | PM |
+| 3 | Có gì merge sau `1efae06b` thì rà lại "Giới hạn đã biết" trong `docs/RELEASE_NOTES.md` | PM |
 | 4 | Duyệt `README.md` (phần Status và Platforms) và `docs/RELEASE_NOTES.md` | Chủ dự án |
 
 ### Trên commit đóng băng
@@ -159,7 +159,7 @@ Nội dung của commit được tag không cần sửa vào phút chót: `READM
    cargo run --release -p macon-engine --example soak_window -- --seconds 28800 --report 60 --max-fps 75 > soak-8h.log 2>&1; echo "exit $?" >> soak-8h.log
    ```
 
-Bước 5-9 tìm ra lỗi thì sửa, chốt commit mới và làm lại từ bước 5.
+Bước 5-9 tìm ra lỗi thì sửa, chốt commit mới và làm lại từ bước 5. Có nhánh phát hành thì ở bước 5 dùng `origin/release/0.1.0-beta.1` thay `origin/main`; sửa trên `main` trước, rồi cherry-pick sang nhánh.
 
 ### Gắn tag
 
