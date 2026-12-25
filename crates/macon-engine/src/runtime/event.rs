@@ -226,10 +226,11 @@ impl WindowConfig {
     /// **Experimental.** Turns two-finger pinches into [`PlatformEvent::Pinch`].
     ///
     /// Off by default: a second finger is ignored and the first one keeps acting as the mouse. When on, a second finger cancels
-    /// that mouse press (`PointerLeft`, then the release, as for any cancelled touch) and starts a pinch. In a browser,
-    /// a touchpad pinch, which browsers report as `Ctrl` + wheel, then also arrives as a pinch instead of `Scroll`.
+    /// that mouse press (`PointerLeft`, then the release, as for any cancelled touch) and starts a pinch.
     ///
-    /// Works where touch does: Windows, Android, iOS and the web.
+    /// Works where touch does: Windows, Android, iOS and the web. On the web, `Ctrl` + wheel then also arrives as one whole
+    /// pinch instead of `Scroll`, because that is how Chrome, Edge and Firefox report a touchpad pinch; it is dropped while
+    /// two fingers are pinching. Safari has not been checked. Touchpad pinches are not supported outside the browser.
     ///
     /// ```
     /// use macon_engine::geometry::Size;
@@ -467,7 +468,7 @@ pub enum PlatformEvent {
     Pinch {
         /// Stage of the gesture.
         phase: PinchPhase,
-        /// Point halfway between the two fingers (dp), or the pointer position for a touchpad.
+        /// Point halfway between the two fingers (dp), or the pointer position for `Ctrl` + wheel.
         center: Point,
         /// Distance between the fingers divided by their distance at `Started`. Always finite and above zero.
         scale: f32,

@@ -14357,13 +14357,13 @@
             },
             {
               "class": "production",
-              "line": 243,
+              "line": 244,
               "name": "with_pinch",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 249,
+              "line": 250,
               "name": "check",
               "vis": "pub(crate)"
             }
@@ -14375,29 +14375,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 727,
+          "line": 728,
           "methods": [
             {
               "class": "production",
-              "line": 771,
+              "line": 772,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 805,
+              "line": 806,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 836,
+              "line": 837,
               "name": "pinch",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 867,
+              "line": 868,
               "name": "with_text",
               "vis": "pub"
             }

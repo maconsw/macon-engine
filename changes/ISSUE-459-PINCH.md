@@ -27,6 +27,8 @@ ngón thứ hai bị bỏ qua, nên huỷ cho mọi ứng dụng sẽ làm đứ
 đường nối chúng thì ngón thứ nhất làm khoảng cách tăng, ngón thứ hai trả nó về. Nếu bản đồ đang ở mức phóng lớn nhất, bước tăng bị chặn
 còn bước giảm thì không, nên chỉ kéo thôi mà bản đồ nhỏ dần.
 
+Biến thể `Pinch` là `#[non_exhaustive]`, dựng bằng `PlatformEvent::pinch(..)`: thêm trường sau này (vd. góc xoay) không làm hỏng mã dùng.
+
 ## 2. Luật (khi đã bật)
 
 | Tình huống | Ứng dụng nhận |
@@ -47,11 +49,12 @@ Mã: `platform/pinch.rs` (cặp ngón, hàm thuần), `platform/touch.rs` (nối
 ## 3. Giới hạn
 
 - Không có góc xoay, quán tính, và không kéo tiếp được bằng ngón còn lại.
-- Touchpad chỉ có trên web. Trình duyệt báo cú chụm là con lăn kèm `ctrlKey`, không phân biệt được với `Ctrl` + con lăn thật. Mỗi sự
-  kiện phóng nhiều nhất 1,28 lần. macOS có `PinchGesture` của winit nhưng chưa nối. Windows và Linux vẫn nhận `Scroll`.
+- Chụm touchpad chỉ có trên web. Chrome, Edge và Firefox báo cú chụm là con lăn kèm `ctrlKey`, không phân biệt được với `Ctrl` + con lăn
+  thật; Safari chưa kiểm. Mỗi sự kiện phóng nhiều nhất 1,28 lần. Trên native, winit 0.30.13 chỉ phát `PinchGesture` ở macOS (và iOS nếu
+  bật); engine chưa nối, nên trên macOS cú chụm bị bỏ qua. Windows và Linux: chưa kiểm hệ thống gửi gì khi chụm touchpad.
 - Trang tự khai `touch-action` khác `none` trong `style` của canvas thì trình duyệt có thể lấy mất cử chỉ.
 - Linux và macOS chưa hỗ trợ màn cảm ứng (như cũ).
 - Windows lấy mất một ngón mà không báo và cửa sổ không mất focus: engine tưởng ngón đó còn chạm, lần chạm sau thành chụm. Cùng loại giới
   hạn đã ghi ở `ISSUE-242.md`.
-- **Chưa thử trên màn cảm ứng hay touchpad thật.** Mới kiểm bằng test và đọc mã winit 0.30.13. Bước kiểm tay: `web_map/README.md`, C1 tới
-  C8. `map_quads` dùng cùng sự kiện.
+- **Chưa thử trên màn cảm ứng hay touchpad thật.** Mới kiểm bằng test và đọc mã winit 0.30.13. Bước kiểm tay: `web_map/README.md`, dòng 15,
+  15b và C1 tới C8. `map_quads` dùng cùng sự kiện.

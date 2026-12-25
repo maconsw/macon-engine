@@ -35,7 +35,7 @@ const DELTA_PAGE: u32 = 2;
 pub(super) struct Wheel {
     /// `offsetX`, `offsetY`; `None` nếu không đọc được.
     pub(super) at: Option<(f64, f64)>,
-    /// `ctrlKey`. Trình duyệt báo cú chụm trên touchpad bằng cờ này dù không ai giữ Ctrl.
+    /// `ctrlKey`. Chrome, Edge và Firefox báo cú chụm trên touchpad bằng cờ này dù không ai giữ Ctrl.
     pub(super) ctrl: bool,
 }
 
