@@ -99,6 +99,8 @@ pub(super) struct MeshStore {
     marks: SubmitMarks,
     /// `max_buffer_size` của device.
     max_buffer: u64,
+    /// Đã có lần tạo lưới tới sổ. Chưa thì sổ chắc chắn rỗng, và [`bytes`](Self::bytes) không khoá nó.
+    used: bool,
 }
 
 impl MeshStore {
@@ -111,12 +113,16 @@ impl MeshStore {
             lost_noted: false,
             marks: SubmitMarks::default(),
             max_buffer: device.limits().max_buffer_size,
+            used: false,
         }
     }
 
     /// Byte GPU: lưới còn sống và lưới đã huỷ mà GPU có thể chưa xong.
+    ///
+    /// Mỗi hình của khung 2D xin chỗ một lần và đọc số này, nên ứng dụng không dùng 3D chỉ được tốn một phép so ở đây.
+    #[inline]
     pub(super) fn bytes(&self) -> u64 {
-        self.ledger.used()
+        if self.used { self.ledger.used() } else { 0 }
     }
 
     /// Tạo lưới. `budget`: phần ngân sách của bộ vẽ chưa dùng bởi tài nguyên khác. Lỗi CPU (ngân sách, giới hạn buffer,
@@ -183,6 +189,7 @@ impl MeshStore {
         queue: &wgpu::Queue,
         mesh: &MeshData,
     ) -> Result<MeshHandle, Error> {
+        self.used = true;
         let bytes = mesh.gpu_bytes();
         // Mọi bước có thể lỗi đứng trước khi có buffer: ô trong bảng, byte trong sổ, chỗ cho upload.
         let slot = self
