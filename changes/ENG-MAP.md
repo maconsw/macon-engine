@@ -97,3 +97,54 @@ Hiện mỗi lệnh vẽ gửi cả nhóm: 100.000 hình là 600.000 đỉnh, k�
 
 - Tốc độ trên card thật; cửa sổ thật; trình duyệt (mới `cargo check` cho `wasm32`).
 - Android, iOS, DirectX 12, Metal.
+
+## 7. Khe giữa các hình chung cạnh (đề nghị, ADR 0023 mục 6)
+
+Mô hình CPU (cần numpy, khoảng 15 giây), màu tuyến tính 0–1, đục đen trên nền trắng:
+
+```sh
+python changes/ENG-MAP-seam/model.py --check
+```
+
+| Cách | Khe | Mép ngoài (px) | Lô rời 0,3 px | Lưới 0,3 px kín | Nhiều màu, kín (lệch / đổi khi dịch) | Nhiều màu, hở (lệch / đổi khi dịch) | Alpha 0,5 | Đè sai |
+|---|---|---|---|---|---|---|---|---|
+| nay | 0,316 | 0,00 | 1,0–1,0 × | 0,355 | 0,233 / 0,034 | 0,105 / 0,028 | 0,062 | 0,000 |
+| a: trần, 4 mẫu | 0,000 | 0,01 | 0,0–5,6 × | 0,000 | 0,121 / 0,178 | 0,148 / 0,214 | 0,062 | 0,000 |
+| a: trần, 1 mẫu | 0,000 | 0,00 | 0,0–11,1 × | 0,000 | 0,259 / 0,387 | 0,376 / 0,593 | 0,250 | 0,000 |
+| b: cộng, float16 | 0,000 | 0,00 | 1,0–1,0 × | 0,000 | 0,000 / 0,047 | 0,000 / 0,038 | 0,000 | 0,350 |
+| b: bão hoà, 8 bit | 0,004 | 0,00 | 1,0–1,0 × | 0,008 | 0,005 / 0,047 | 0,013 / 0,036 | 0,002 | 0,000 |
+| c: nới 0,5 px | 0,002 | 0,50 | 18,8–18,8 × | 0,000 | 0,097 / 0,072 | 0,257 / 0,070 | 0,243 | 0,000 |
+| c': tâm thì 1 | 0,000 | 0,16 | 1,0–11,1 × | 0,000 | 0,172 / 0,244 | 0,304 / 0,280 | 0,250 | 0,000 |
+| c'': tâm thì 1, dốc đôi | 0,000 | 0,25 | 2,0–11,1 × | 0,000 | 0,122 / 0,165 | 0,277 / 0,206 | 0,250 | 0,000 |
+| c*: dải 0,5 px | 0,000 | 0,31 | 7,6–11,1 × | 0,000 | 0,114 / 0,119 | 0,262 / 0,128 | 0,062 | 0,000 |
+| c*: dải 1 px | 0,000 | 0,56 | 22,3–22,7 × | 0,000 | 0,102 / 0,075 | 0,256 / 0,074 | 0,062 | 0,000 |
+| c*: dải theo cỡ | 0,000 | 0,31 | 22,3–22,7 × | 0,000 | 0,102 / 0,075 | 0,256 / 0,074 | 0,062 | 0,000 |
+| d: lót bản nới | 0,000 | 0,52 | 18,8–19,4 × | 0,000 | 0,038 / 0,037 | 0,243 / 0,037 | 0,355 | 0,000 |
+
+- **Khe:** nền lộ nhiều nhất trong lòng 6 lô chung cạnh và lưới 4 × 4 lô có góc chung, 4 góc xoay × 3 vị trí. **Lưới kín:** cùng phép đo
+  ở lưới lô 0,3 px.
+- **Mép ngoài:** mỗi cạnh của hình 12 px to thêm bao nhiêu. **Lô rời:** tổng độ phủ chia cho diện tích thật, nhỏ nhất và lớn nhất khi
+  dịch; hai số khác nhau là nhấp nháy.
+- **Nhiều màu:** lưới bước 0,3 px, xoay 0,13 rad, lô 0,3 px (kín) hay 0,24 px (hở). "Lệch": RMS so với trung bình màu theo diện tích;
+  "đổi": RMS giữa hai ảnh khi dịch 0,21 px mỗi trục. Ảnh lý tưởng tự đổi 0,047 (kín) và 0,038 (hở).
+- **Alpha 0,5:** lệch lớn nhất khỏi 0,5 ở 6 lô chung cạnh. **Đè sai:** màu hình dưới lọt qua hình trên.
+- `c*: dải theo cỡ` là cách đã làm thử (`QuadGroupPrimitive::seamless`).
+
+Nền lộ nhiều nhất, đo trên llvmpipe qua `OffscreenRenderer` (test `survey_of_seamless_ways`; nền trắng, 12 cảnh mỗi cột). Cách (a) vẽ bằng
+path ở `Msaa::X4`; (c), (d) vẽ bằng hình đã nới sẵn; (b) chỉ có số của mô hình vì cần pipeline riêng.
+
+| Cách | 6 lô | Có góc chung | Lưới 0,3 px |
+|---|---|---|---|
+| nay, 1 hay 4 mẫu | 0,250 | 0,314 | 0,360 |
+| a: trần, 4 mẫu | 0,000 | 0,000 | chưa đo |
+| c: nới 0,5 px | 0,003 | 0,003 | 0,000 |
+| d: lót bản nới | 0,001 | 0,001 | 0,000 |
+| **`seamless`** | **0,000** | **0,000** | **0,000** |
+
+Chi phí của `seamless`:
+
+- Pass, lượt vẽ, buffer: không thêm. Byte mỗi khung: vẫn 256. Bộ nhớ GPU: không thêm.
+- Fragment của cảnh 100.000 hình ở mục 1 (1 mẫu, test `the_single_sample_margin_draws_fewer_fragments`): không xoay 1.577.304 thành
+  1.671.611 (thêm 6 %), xoay 0,3 rad 1.779.609 thành 1.675.096 (bớt 6 %). Mỗi fragment ở mép tính ít hơn vì không cắt đa giác.
+- (b), để so, ở canvas 1.148 × 566: đích riêng 2,6 MB (8 bit) hay 5,2 MB (`float16`), thêm một pass và 649.768 fragment ghép.
+- Chưa đo thời gian. Chưa xem trên card thật và trình duyệt.

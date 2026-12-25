@@ -58,7 +58,8 @@ chỉ chịu trần cứng).
   để phủ trọn mọi pixel nó chạm, nên ảnh ở 4 mẫu giống ở 1 mẫu. Ở 1 mẫu chỉ cần phủ tâm các pixel đó, nên phần nới hẹp hơn
   (`margin_reaches`): cùng ảnh từng byte, ít fragment hơn.
 - Hai tứ giác chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel, tới 25 % (hai hình cùng phủ nửa pixel), như hình chữ nhật hiện
-  nay. Ứng dụng cho hai hình chồng nhau khoảng 1 px nếu cần kín.
+  nay; ở góc chung của bốn hình tới khoảng 31 %, ở lưới kín các hình 0,3 px tới khoảng 1/e. Ứng dụng cho hai hình chồng nhau khoảng
+  1 px nếu cần kín, hoặc bật tuỳ chọn ở mục 6.
 - Một lệnh vẽ là một draw instanced, không bỏ phần ngoài khung nhìn trên CPU.
 - Pipeline tạo lười ở lệnh vẽ đầu tiên. Khung không có nhóm không tạo pipeline, buffer hay bind group nào thêm, ảnh golden cũ giữ
   nguyên từng byte.
@@ -138,9 +139,63 @@ pub quad_groups_skipped: u64
 - **Chưa kiểm:** tốc độ trên card thật và trong trình duyệt. Số đo trên home1 (card phần mềm) chỉ để so trước và sau; xem
   `changes/ENG-MAP.md`.
 
+## 6. ĐỀ NGHỊ: vẽ không khe cho hình đục chung cạnh
+
+- **Trạng thái: Đề nghị — 2026-12-25.** Đã làm thử sau một tuỳ chọn, mặc định tắt. Chưa ai duyệt; tên và công thức còn đổi được.
+- **Vấn đề:** hai hình chung cạnh mỗi hình phủ một phần pixel, trộn "over" nên còn `(1 − a)(1 − b)` nền (QĐ-4). Ứng dụng thấy vạch sáng
+  giữa hai lô cùng màu xoay 0,13 rad.
+
+### API cộng thêm
+
+```rust
+// graphics::quads::QuadGroupPrimitive (đã #[non_exhaustive])
+pub seamless: bool, // mặc định false
+pub const fn with_seamless(self, seamless: bool) -> Self;
+```
+
+Tuỳ chọn nằm ở lệnh vẽ, không ở nhóm: ứng dụng bật tắt theo mức phóng mà không tải lại gì.
+
+### Cách vẽ đề nghị
+
+Hình đục phủ **1** ở mọi pixel có tâm nằm trong hình, rồi giảm thẳng về 0 trên một dải hẹp ngoài mỗi cạnh. Trong vùng lát kín, tâm pixel
+nào cũng thuộc một hình, nên có ít nhất một hình che hết nền, ở mọi góc xoay, cỡ hình và số mẫu. Dải rộng 0,5 px cho cạnh từ 2 px và
+1 px cho cạnh tới 1 px, đổi liên tục ở giữa; tâm lệch ra ngoài tới 1/16 px vẫn tính là ở trong, để bù làm tròn. Hình bán trong suốt và
+hình cỡ 0 giữ cách vẽ của QĐ-4.
+
+### So các cách
+
+Số của mô hình CPU `changes/ENG-MAP-seam/model.py`, màu tuyến tính 0–1; nghĩa từng cột và số đo trên llvmpipe ở `changes/ENG-MAP.md` mục 7.
+
+| Cách | Khe | Mép ngoài to thêm | Nhiều màu, lưới 0,3 px kín: lệch / đổi khi dịch 0,3 px | Thứ tự đè | Pass và bộ nhớ thêm |
+|---|---|---|---|---|---|
+| Hiện nay | 0,32 | 0 | 0,23 / 0,03 | đúng | không |
+| (a) hình học trần, 4 mẫu | 0 | 0 | 0,12 / 0,18 | đúng | không pass; đích 4 mẫu 16 byte/px cho cả pass. Ở 1 mẫu mép răng cưa |
+| (b) cộng độ phủ vào đích `float16` | 0 | 0 | 0 / 0,05 | **sai** (hai hình đè nhau thành màu trung bình) | 1 pass, 1 lượt ghép, 8 byte/px |
+| (b') bão hoà `SrcAlphaSaturated`, trước ra sau, đích 8 bit | 0,004 | 0 | 0,005 / 0,05 | đúng | 1 pass, 1 lượt ghép, 4 byte/px, thêm một bản nhóm xếp ngược |
+| (c) nới 0,5 px | 0,002 | 0,50 px | 0,10 / 0,07 | đúng | không |
+| **(c\*) đề nghị** | **0** | **0,31 px** | 0,10 / 0,08 | đúng | **không** |
+| (d) lót một bản nới 0,5 px | 0 | 0,52 px | 0,04 / 0,04 | đúng | không pass; gấp đôi số hình |
+
+- **Vì sao không chọn (b'):** ảnh đẹp nhất, là cách duy nhất vừa kín vừa đúng trung bình diện tích ở hình dưới 1 px. Nhưng nó cần một loại
+  lớp mới trong kế hoạch khung (ngân sách, kho target, viewport lồng không được vẽ), và một bản dữ liệu thứ hai xếp ngược vì bộ vẽ
+  offscreen xin 0 storage buffer nên shader không tự đọc ngược được. Chỉ nên làm khi ứng dụng cần toàn cảnh hình dưới 1 px mà không thay
+  bằng khối phố.
+- **Vì sao không chọn (a):** 4 mẫu là lựa chọn lúc tạo bộ vẽ, tốn cho mọi thứ trong pass, và hình dưới 1 px nhấp nháy mạnh hơn hẳn.
+- **Damage, vẽ một phần, clip, viewport, web:** không đổi gì, vì cùng pass, cùng pipeline, cùng 256 byte bản ghi camera (dùng ô trống có
+  sẵn). WGSL chỉ dùng phép tính thường; chưa chạy trên trình duyệt.
+
+### Cái giá
+
+- Mỗi cạnh ngoài to thêm khoảng 0,3 px, và hình vẽ sau lấn hình trước chừng ấy.
+- Hình nhỏ đứng rời to lên nhiều: hình 0,3 px sáng gấp khoảng 22 lần diện tích thật, và đường hẹp giữa các lô nhỏ bị lấp. Tuỳ chọn dành cho
+  hình **chung cạnh**; lô có khoảng hở mà nhỏ hơn khoảng 2 px trên màn hình thì nên tắt.
+- Không chữa vân moiré ở toàn cảnh. Lưới 0,3 px nhiều màu đổi khi dịch nhiều hơn hiện nay (0,08 so với 0,03). Khối phố khi thu nhỏ vẫn cần.
+
 ## Lịch sử
 
 - 2026-12-25: Chấp nhận cùng bản cài đặt đầu.
 - 2026-12-25: Độ phủ theo hai trục của tứ giác đổi thành diện tích chính xác (review: hình nhỏ xoay nhấp nháy khi dịch, mép sai ở 4 mẫu);
   ghi đúng mức lộ nền ở cạnh chung và giới hạn độ rộng của nhóm. Chữ ký không đổi.
 - 2026-12-25: Phần nới hẹp hơn ở 1 mẫu; kho texture và kho nhóm lấy lại byte chờ của nhau. Chữ ký không đổi.
+- 2026-12-25: Thêm mục 6 (đề nghị, chưa duyệt): `QuadGroupPrimitive::seamless`, mặc định tắt; ghi thêm mức lộ nền ở góc chung và hình
+  dưới 1 px.
