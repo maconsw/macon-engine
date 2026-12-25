@@ -1231,7 +1231,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/lifecycle.rs",
@@ -1411,7 +1411,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/image_decode.rs",
@@ -1702,7 +1702,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/lifecycle.rs",
@@ -9787,7 +9787,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/image_decode.rs",
@@ -10291,7 +10291,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/texture_context.rs",
@@ -11259,7 +11259,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/lifecycle.rs",
@@ -12150,7 +12150,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/texture_context.rs",
@@ -13450,7 +13450,7 @@
           {
             "file": "tests/image.rs",
             "match": "import",
-            "tests": 6
+            "tests": 7
           },
           {
             "file": "tests/lifecycle.rs",
