@@ -573,6 +573,11 @@ impl AdapterErrors {
             blend: self.blend,
         }
     }
+
+    /// Ba số đo có nằm trong trần này không.
+    pub(crate) fn cover(self, store: f64, load: f64, blend: f64) -> bool {
+        store <= self.store && load <= self.load && blend <= self.blend
+    }
 }
 
 /// Cận dưới và trên của mọi kênh (thuật toán: `lo == hi`).
