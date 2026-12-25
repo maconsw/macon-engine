@@ -428,9 +428,11 @@ fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
         let mesh = path.fill_mesh(rule, 1.0, 0.05).expect("tô");
         let area: f64 = mesh
             .indices
-            .chunks_exact(3)
-            .map(|t| {
-                let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize]);
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&t| {
+                let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
                 let side = |p: [f32; 2], axis: usize| f64::from(p[axis] - a[axis]);
                 (side(b, 0) * side(c, 1) - side(b, 1) * side(c, 0)).abs() / 2.0
             })
