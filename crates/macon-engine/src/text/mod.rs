@@ -166,6 +166,12 @@ impl TextSystem {
         self.generation
     }
 
+    /// Mã của hệ thống này, không hệ nào khác trong tiến trình có: id font (`fontdb::ID`) chỉ có nghĩa kèm
+    /// mã này. Trong một hệ, id font không được dùng lại, nên không cần thế hệ chữ.
+    pub(crate) fn owner(&self) -> u64 {
+        self.owner
+    }
+
     /// `(mã hệ thống, thế hệ chữ)`: cùng cặp thì cùng `TextPrimitive` dàn và vẽ ra cùng kết quả. Damage
     /// (ADR 0017 QĐ-8) coi cặp khác khung trước là đổi toàn khung; mã hệ thống phân biệt hai `TextSystem`
     /// khác nhau có cùng thế hệ.

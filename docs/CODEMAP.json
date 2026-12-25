@@ -1221,7 +1221,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "import",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/text_layout.rs",
@@ -1401,7 +1401,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "import",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/texture_context.rs",
@@ -1707,7 +1707,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "import",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/text_layout.rs",
@@ -7346,95 +7346,95 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 175,
+          "line": 190,
           "methods": [
             {
               "class": "production",
-              "line": 176,
+              "line": 191,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 232,
+              "line": 250,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 263,
+              "line": 281,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 271,
+              "line": 289,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 275,
+              "line": 293,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 297,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 283,
+              "line": 301,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 306,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 292,
+              "line": 310,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 317,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 303,
+              "line": 340,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 366,
               "name": "distrust",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 333,
+              "line": 373,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 340,
+              "line": 380,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 352,
+              "line": 392,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -10896,7 +10896,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "import",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/text_spans_render.rs",
@@ -13098,7 +13098,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "import",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/texture_context.rs",
@@ -15329,7 +15329,7 @@
           {
             "file": "tests/text_color.rs",
             "match": "name",
-            "tests": 18
+            "tests": 20
           },
           {
             "file": "tests/text_layout.rs",
@@ -16339,7 +16339,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 244,
+          "line": 262,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -16385,7 +16385,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 255,
+          "line": 273,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
