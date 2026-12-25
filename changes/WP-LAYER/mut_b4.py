@@ -360,6 +360,9 @@ MUTATIONS = [
     ("M73", "Viewport lồng nằm ngoài clip vẫn đếm ô 3D", SCENE,
      "            || clip.intersect(placed).is_some()\n",
      "            || placed != clip\n            || placed == clip\n"),
+    ("M74", "Phát lại glyph màu bị từ chối: không lấy ảnh COLR v1 đã giữ, vẽ lại", TEXT,
+     "            None => match self.images.take(key, fonts) {",
+     "            None => match self.images.take(key, fonts).filter(|_| self.keep_images) {"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp

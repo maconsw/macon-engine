@@ -1,4 +1,5 @@
-//! Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ chữ khi có lớp.
+//! Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt, glyph COLR v1) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ
+//! chữ khi có lớp.
 
 use super::super::scene3d_tests::{last_samples, scene3d, small_scene};
 use super::*;
@@ -687,5 +688,101 @@ fn cells_lost_with_nested_content_are_counted() {
             lost,
             &format!("viewport chứa lớp opacity {opacity}"),
         );
+    }
+}
+
+/// Atlas màu đầy giữa khung, lớp có glyph COLR v1 phải dựng lại (L9) hay lùi sau dựng lại (L10): ảnh, số lần gọi
+/// `colr::render` và số glyph bị bỏ như đường không lớp có cùng lịch sử. Lần phát lại không vẽ lại glyph nào bằng CPU, kể cả
+/// glyph mà lần dựng bị bỏ không có chỗ.
+#[test]
+fn colr_v1_glyphs_of_a_rebuilt_layer_survive_a_full_atlas() {
+    const COLR_V1: &[u8] = include_bytes!("../../../tests/fonts/MaconTestColrV1Paint.ttf");
+    const SIDE: (f32, f32) = (256.0, 256.0);
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    // Mỗi cỡ là một khoá glyph, một atlas màu chứa khoảng 20 tới 25 glyph cỡ này. `half`: alpha tự nhân 0,5.
+    let words = |sizes: std::ops::Range<u16>, half: bool| {
+        let k = if half { 0.5 } else { 1.0 };
+        let mut list = list_of(&[solid(rect(8.0, 8.0, 20.0, 240.0), faded(color(lr::RED), k))]);
+        // Clip giữ biên ước lượng của chữ ở bên phải hình, nên thu biên (`shrink`) chắc chắn làm mực của hình tràn.
+        let mut glyphs = DisplayList::new();
+        for i in sizes {
+            glyphs.push_text(TextPrimitive::new(
+                Point::new(28.0, 12.0),
+                "\u{E000}",
+                faded(Color::BLACK, k),
+                TextStyle::new(200.0 + f32::from(i) / 64.0),
+            ));
+        }
+        list.push_clip(clipped(rect(24.0, 8.0, 248.0, 248.0), glyphs));
+        list
+    };
+    let colr_rig = || {
+        let mut rig = Rig::new()?;
+        rig.text = TextSystem::with_font_data(COLR_V1.to_vec()).expect("font thử");
+        Some(rig)
+    };
+    // (kết quả, số glyph vẽ bằng CPU, số glyph bị bỏ) của một khung.
+    let frame = |rig: &mut Rig, list: &DisplayList, clear: Color| {
+        let rendered = rig.text.colr_rendered;
+        let dropped = rig.r.resource_stats().diagnostics.glyphs_dropped;
+        let (result, _) = rig.try_draw(list, SIDE, 1.0, clear);
+        let dropped = rig.r.resource_stats().diagnostics.glyphs_dropped - dropped;
+        (result, rig.text.colr_rendered - rendered, dropped)
+    };
+    for (row, denied) in [
+        (LayerRow::L9, None),
+        (LayerRow::L10, Some(LayerCheck::Rebuilt)),
+    ] {
+        let (Some(mut layers), Some(mut plain)) = (colr_rig(), colr_rig()) else {
+            return;
+        };
+        let fallback = denied.is_some();
+        let clear = if fallback { Color::WHITE } else { TRANSPARENT };
+        layer_hooks::set_shrink(shrink(4));
+        layer_hooks::set_deny(denied.and_then(|at| deny(at, LayerDenial::Demand)));
+        // Hai bộ glyph thay nhau: mỗi bộ vừa atlas, cả hai thì không, nên từ khung thứ hai atlas đầy giữa khung và khung
+        // được vẽ lại sau khi xoá atlas.
+        for turn in 0..5_u16 {
+            let what = format!("{row:?}, lượt {turn}");
+            let from = (turn % 2) * 100;
+            let sizes = from..from + 14;
+            let (want, want_rendered, want_dropped) =
+                frame(&mut plain, &words(sizes.clone(), fallback), clear);
+            let list = layered(words(sizes, false), 0.5);
+            let (got, rendered, dropped) = frame(&mut layers, &list, Color::WHITE);
+            let (want, got) = (want.expect("ảnh thẳng"), got.expect("ảnh lớp"));
+            let record = only_record(&what);
+            assert_eq!(record.row, row, "{what}");
+            if turn > 0 {
+                assert!(want_rendered > 14, "{what}: tiền đề, atlas đầy giữa khung");
+            }
+            assert_eq!((rendered, dropped), (want_rendered, want_dropped), "{what}");
+            if fallback {
+                close(&got, &want, 1, &what);
+            } else {
+                let t = record.target.expect("T_L");
+                check_text(&got, &want, t, &what, |_, _| true, |_, _| Vec::new());
+            }
+            assert_eq!(layers.r.gpu.stale_glyphs(), 0, "{what}");
+        }
+        // Một khung không bao giờ vừa atlas: offscreen báo lỗi, và từ khung thứ ba không glyph nào phải vẽ lại bằng CPU.
+        for turn in 0..4 {
+            let what = format!("{row:?}, quá atlas, khung {turn}");
+            let (want, want_rendered, want_dropped) =
+                frame(&mut plain, &words(200..240, fallback), clear);
+            let list = layered(words(200..240, false), 0.5);
+            let (got, rendered, dropped) = frame(&mut layers, &list, Color::WHITE);
+            for result in [&want, &got] {
+                assert!(
+                    matches!(result, Err(Error::Device(e)) if e.contains("glyph atlas too small")),
+                    "{what}"
+                );
+            }
+            assert_eq!(only_record(&what).row, row, "{what}");
+            assert!(want_dropped > 0, "{what}: tiền đề, atlas đầy");
+            assert_eq!((rendered, dropped), (want_rendered, want_dropped), "{what}");
+            assert!(turn < 2 || rendered == 0, "{what}: vẽ {rendered} glyph");
+        }
     }
 }

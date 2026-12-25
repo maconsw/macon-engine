@@ -11935,7 +11935,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ chữ khi có lớp.",
+          "doc": "Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt, glyph COLR v1) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ chữ khi có lớp.",
           "doc_items": [],
           "path": "src/offscreen/layer_tests/leaf_kinds.rs"
         },
@@ -12507,7 +12507,7 @@
             "tests": 4
           }
         ],
-        "unit": 450
+        "unit": 451
       },
       "used_by": [
         "headless"
@@ -18500,7 +18500,7 @@
       ]
     }
   ],
-  "src_tests": 2503,
+  "src_tests": 2504,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
