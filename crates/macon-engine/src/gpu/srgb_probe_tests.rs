@@ -96,7 +96,7 @@ pub(in crate::gpu) fn half_errors(info: &wgpu::AdapterInfo) -> HalfErrors {
 }
 
 /// Giá trị của một `f16` hữu hạn không âm.
-fn half_value(bits: u16) -> f64 {
+pub(in crate::gpu) fn half_value(bits: u16) -> f64 {
     let (exponent, fraction) = (i32::from(bits >> 10), f64::from(bits & 1023));
     assert!(exponent < 31, "âm hoặc không hữu hạn: {bits:#06x}");
     if exponent == 0 {
@@ -579,8 +579,8 @@ fn half_store_errors_of_the_software_adapter() {
     let (lo, hi) = range(errors);
     let info = device.adapter_info();
     println!(
-        "MEASURED store Rgba16Float trên \"{}\": lệch [{lo:+.5}, {hi:+.5}] × 2^-10",
-        info.name
+        "MEASURED store Rgba16Float trên \"{}\", driver \"{} {}\": lệch [{lo:+.5}, {hi:+.5}] × 2^-10",
+        info.name, info.driver, info.driver_info
     );
     let limit = half_errors(&info);
     assert!(

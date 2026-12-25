@@ -22,11 +22,12 @@ CODEC_EPS = 0.03  # sai số `pow` khi shader tự mã hoá sRGB (mã), giả đ
 
 # Dạng lưu của một target. f16: (cận tương đối dưới, trên) của một lần ghi.
 S, V, D = "srgb8", "view8", "dither8"
-# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe đo được là cắt về 0; WARP đo trong CI
-# cũng cắt về 0, nhưng dùng ±1 ulp cho rộng vì mới một bản đo, chưa siết theo số đo.
-F_ULP, F_NEAR, F_CUT = ((a / 1024, b / 1024) for a, b in (m.HALF_WARP, (0.52, 0.52), m.HALF_LLVMPIPE))
+# Cộng 0,02 ulp mỗi phía cho tổng `f32` của shader, như `HalfErrors` (Rust). llvmpipe và WARP đo được
+# đều cắt về 0; ±1 ulp là giả định cho adapter chưa đo.
+F_ULP, F_NEAR, F_CUT = ((a / 1024, b / 1024) for a, b in ((1.02, 1.02), (0.52, 0.52), m.HALF_LLVMPIPE))
 HALF_WIDTHS = {a: (f, [row[col] for row in m.PINNED["interval_half_rows"]])  # ghim ở `backdrop_ref` và `model.py`
-               for a, f, col in (("llvmpipe", F_CUT, 1), ("WARP", F_ULP, 5))}
+               for a, f, col in (("llvmpipe", F_CUT, 1), ("WARP", F_CUT, 5))}
+assert m.HALF_WARP == m.HALF_LLVMPIPE
 F = F_ULP
 VARIANTS = (  # (tên, nền đọc chính xác?, dạng lưu của `Down`, `H`, `V`)
     ("8 bit mọi target `*Srgb` (đã bỏ)", False, (S, S, S)),
