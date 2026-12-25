@@ -973,6 +973,7 @@ fn window_uploads_without_a_destroy_never_wait() {
     // Khung không rút tiến độ (GPU xong, chưa có lần thử mới) thì chính lần ghi rút: vẫn không chờ.
     // Qua `write_texture`: lần nạp qua vòng (`uploads.rs`) tự submit, nên GPU có thể báo xong ngay trong vòng lặp này.
     gpu.textures.uploads.off = true;
+    gpu.textures.uploads.clear();
     let fill = super::textures::MAX_PENDING_UPLOAD_BYTES / one;
     for _ in 1..fill {
         gpu.update_texture(texture, (0, 0), &img).expect("accepted");
