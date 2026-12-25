@@ -133,7 +133,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Option<Self> {
-        let r = match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+        Self::with_config(OffscreenConfig::new())
+    }
+
+    /// Bộ vẽ phần mềm với phần còn lại của cấu hình là `config`.
+    fn with_config(config: OffscreenConfig) -> Option<Self> {
+        let r = match OffscreenRenderer::new(config.with_prefer_software(true)) {
             Ok(r) => r,
             Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
                 eprintln!("SKIPPED: {e}");

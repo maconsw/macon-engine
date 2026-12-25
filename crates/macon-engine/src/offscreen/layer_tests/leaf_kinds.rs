@@ -1,10 +1,11 @@
 //! Các lá thêm sau b4 (nhóm tứ giác, ô 3D, nét đứt) trong nội dung lớp, ở mọi đường của bảng D-L, và đổi hệ chữ khi có lớp.
 
-use super::super::scene3d_tests::{scene3d, small_scene};
+use super::super::scene3d_tests::{last_samples, scene3d, small_scene};
 use super::*;
 use crate::display_list::Primitive;
 use crate::gpu::SceneCounters;
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
+use crate::graphics::msaa::Msaa;
 use crate::graphics::path::{Dash, StrokeStyle};
 use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::scene3d::MeshHandle;
@@ -484,6 +485,82 @@ fn switching_text_systems_keeps_glyphs_when_a_layer_is_rebuilt() {
     }
     // Hệ thứ nhất: A g b c d h k m; hệ thứ hai: x y z A g u v.
     assert_eq!(entries, 15);
+}
+
+/// MSAA 4 mẫu: lớp có một ô 3D và một path, ở làm phẳng, trong target, dựng lại và lùi, giữ đủ 4 mẫu của ô và cho ảnh như
+/// nội dung đặt thẳng ở cùng cấu hình.
+#[test]
+fn a_cell_in_a_layer_keeps_four_samples() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    // Hình, ô 3D và path rời nhau, nên lùi (nhân alpha từng lá) cho cùng ảnh với nhóm.
+    let content = |kit: &Kit| {
+        let mut list = kit.content(Kind::Scene3d, false);
+        let mut path = PathBuilder::new();
+        path.move_to(Point::new(4.0, 34.0))
+            .line_to(Point::new(16.0, 40.0))
+            .line_to(Point::new(6.0, 58.0));
+        list.push_path(PathPrimitive::stroke(
+            path.finish().expect("path"),
+            StrokeStyle::new(3.0).expect("nét"),
+            color(lr::BLUE),
+        ));
+        list
+    };
+    let mut aliased = None;
+    for (msaa, samples) in [(Msaa::Off, 1), (Msaa::Auto, 4), (Msaa::X4, 4)] {
+        let Some(mut rig) = Rig::with_config(OffscreenConfig::new().with_msaa(msaa)) else {
+            return;
+        };
+        let kit = Kit::new(&mut rig.r);
+        let (direct, _) = rig.draw(&content(&kit), SIZE, SCALE, Color::WHITE);
+        let root = rig.r.gpu.last_plan.as_ref().expect("kế hoạch");
+        assert_eq!(root.root_samples(), samples, "{msaa:?}: phần 2D");
+        let (td, _) = rig.draw(&content(&kit), SIZE, SCALE, TRANSPARENT);
+        let mut grouped = None;
+        for (row, opacity, px, check) in [
+            (LayerRow::L4, 1.0, None, None),
+            (LayerRow::L7, 0.5, None, None),
+            (LayerRow::L9, 0.5, Some(4), None),
+            (LayerRow::L5, 0.5, None, Some(LayerCheck::Pre)),
+            (LayerRow::L8, 0.5, None, Some(LayerCheck::Final)),
+            (LayerRow::L10, 0.5, Some(4), Some(LayerCheck::Rebuilt)),
+        ] {
+            let what = format!("{msaa:?} {row:?}");
+            layer_hooks::set_shrink(px.and_then(shrink));
+            layer_hooks::set_deny(check.and_then(|check| deny(check, LayerDenial::Demand)));
+            let list = layered(content(&kit), opacity);
+            let (image, _) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
+            let record = only_record(&what);
+            assert_eq!(record.row, row, "{what}");
+            assert_eq!(last_samples(&rig.r), [samples], "{what}: số mẫu của ô");
+            assert_settled(&rig, Kind::Scene3d, &what);
+            match (row, &grouped) {
+                (LayerRow::L4, _) => same(&image, &direct, &what),
+                (LayerRow::L7 | LayerRow::L9, _) => {
+                    let t = record.target.expect("T_L");
+                    check_text(&image, &td, t, &what, |_, _| true, |_, _| Vec::new());
+                    grouped = Some(image);
+                }
+                (_, Some(grouped)) => close(&image, grouped, 2, &what),
+                (_, None) => panic!("{what}: chưa có ảnh nhóm"),
+            }
+        }
+        layer_hooks::reset();
+        // Tiền đề: 4 mẫu thật sự đổi mép của vật trong lớp.
+        let grouped = grouped.expect("ảnh nhóm");
+        match &aliased {
+            None => aliased = Some(grouped),
+            Some(aliased) => {
+                let cell = |x: u32, y: u32| (28..102).contains(&x) && (8..65).contains(&y);
+                let changed = (0..grouped.height)
+                    .flat_map(|y| (0..grouped.width).map(move |x| (x, y)))
+                    .filter(|&(x, y)| cell(x, y) && grouped.pixel(x, y) != aliased.pixel(x, y))
+                    .count();
+                assert!(changed > 20, "{msaa:?}: {changed} pixel khác 1 mẫu");
+            }
+        }
+    }
 }
 
 /// Viewport và lớp lồng bị bỏ (b4): ô 3D nhìn thấy được trong đó đếm vào `scenes_skipped` công khai đúng một lần mỗi khung,
