@@ -1322,14 +1322,15 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   - **Đã quyết** (Opus độc lập theo ủy quyền của chủ dự án): mỗi adapter **đã đo** có một cặp riêng, WARP dùng `δ = 0,001`,
     `ε_q = 0,35`. Lý do: hai adapter sai ở hai chỗ khác nhau (llvmpipe lúc đọc, WARP lúc ghi); một cặp chung phải lấy
     0,35 cho cả hai, tức nới cổng của cả hai quá sai số thật. Ngưỡng 24 mã, Q4 = 3 và dung sai của các test không đổi.
-  - Nhận diện bằng backend, loại `Cpu` và tên (`srgb_errors` trong `gpu/srgb_probe_tests.rs`): Vulkan và tên bắt đầu bằng
+  - Nhận diện bằng backend, loại `Cpu` và tên (`adapter_errors` trong `gpu/srgb_probe_tests.rs`): Vulkan và tên bắt đầu bằng
     `llvmpipe`; D3D12 và đúng tên `Microsoft Basic Render Driver`. Adapter khác: panic "chưa đo", kể cả khi không đặt
     `MACON_REQUIRE_GPU`. Phép dò so số đo với cặp của chính adapter đang chạy.
   - Cảnh (c) trên WARP rộng 29 mã (một pixel-kênh vượt), vẫn > 24: `bk6` kiểm từng pass trên cả hai adapter.
   - lavapipe của CI (Mesa 26.2.4, LLVM 22.1.2): `δ` 0,3424, `ε_q` 0,1587, nằm trong cặp của llvmpipe.
 - **Ghi có trộn, đo cho `bl5` (#325):** `blended_store_errors_of_the_software_adapter` trộn src-over premultiplied lên target
-  phẳng mã 0, 30, 96, 188 và in `MEASURED blend`; **chưa so trần nào**. Số màu gộp cả sai số giải mã target. llvmpipe Mesa
-  25.2.8: 0,1577 khi target là 0, lớn nhất 0,3795 (target mã 96); alpha dưới 0,0001. WARP: chưa có số, chờ CI Windows.
+  phẳng mã 0, 30, 96, 188 và chỉ in `MEASURED blend`. Trần đã quyết cho nền mã 0 và 255 (WP-BLUR 11.7), có test riêng canh. Số màu gộp cả sai số giải mã target. llvmpipe Mesa
+  25.2.8: 0,1577 khi target là 0, lớn nhất 0,3795 (target mã 96); alpha dưới 0,0001. CI của PR #430: WARP 0,34326
+  (nền 0); lavapipe 0,39209 (nền 96, không dùng ở `bl5`).
 - **Kết quả trên llvmpipe: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
 - **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay

@@ -12,9 +12,10 @@ use std::cell::Cell;
 use super::clip::pipelines::record_layout;
 use super::context::Gpu;
 use super::pipeline::{
-    PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
-    create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines,
-    image_sampler_layout, image_texture_layout, paint_buffer_layout, texture_sampler_layout,
+    LAYER_WGSL, PerSamples, create_image_pipeline, create_paint_rect_pipeline,
+    create_path_pipeline, create_rect_pipeline, create_shadow_pipeline,
+    create_textured_quad_pipeline, created_pipelines, image_sampler_layout, image_texture_layout,
+    paint_buffer_layout, texture_sampler_layout,
 };
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
@@ -293,6 +294,15 @@ fn pipelines_in_pass(
                 samples,
                 clip,
             ),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "layer mask",
+                LAYER_WGSL,
+                samples,
+                clip,
+            ),
             create_image_pipeline(device, FORMAT, images.each_ref(), samples, clip),
         ];
         let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -337,7 +347,7 @@ fn pipelines_in_pass(
 }
 
 /// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, path, bóng, chữ, chữ màu,
-/// ghép, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
+/// ghép, ghép lớp có hình, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
 /// lỗi validation, nên phép kiểm thấy được số mẫu sai.
 #[test]
 fn each_pipeline_builds_for_one_and_four_samples() {
