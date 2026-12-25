@@ -14999,121 +14999,121 @@
             },
             {
               "class": "production",
-              "line": 739,
+              "line": 746,
               "name": "request_clipboard_files",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 744,
+              "line": 751,
               "name": "measure_text",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 758,
+              "line": 765,
               "name": "load_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 765,
+              "line": 772,
               "name": "font_by_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 800,
+              "line": 807,
               "name": "system_font",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 806,
+              "line": 813,
               "name": "is_monospace",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 812,
+              "line": 819,
               "name": "set_generic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 818,
+              "line": 825,
               "name": "set_font_config",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 847,
+              "line": 854,
               "name": "text_generation",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 946,
+              "line": 953,
               "name": "register_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 952,
+              "line": 959,
               "name": "unregister_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 958,
+              "line": 965,
               "name": "set_cache_weight",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 963,
+              "line": 970,
               "name": "try_reserve",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 968,
+              "line": 975,
               "name": "release",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 973,
+              "line": 980,
               "name": "report_cache",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 978,
+              "line": 985,
               "name": "cache_quota",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 983,
+              "line": 990,
               "name": "memory_profile",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 991,
+              "line": 998,
               "name": "set_memory_profile",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 996,
+              "line": 1003,
               "name": "memory_pressure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1001,
+              "line": 1008,
               "name": "memory_stats",
               "vis": "pub"
             }
@@ -15201,41 +15201,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 856,
+          "line": 862,
           "methods": [
             {
               "class": "production",
-              "line": 900,
+              "line": 906,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 934,
+              "line": 940,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 965,
+              "line": 971,
               "name": "pinch",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 982,
+              "line": 988,
               "name": "files_hovered",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 995,
+              "line": 1001,
               "name": "files_dropped",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1022,
+              "line": 1028,
               "name": "with_text",
               "vis": "pub"
             }

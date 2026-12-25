@@ -130,7 +130,7 @@ Riêng Windows, engine tự huỷ lần chạm khi cửa sổ mất focus (trư�
 **Kéo thả tệp (Experimental).** Kéo tệp từ trình quản lý tệp vào cửa sổ thì ứng dụng nhận, không cần bật gì:
 
 - `FilesHovered { paths, .. }`: tệp vừa rê vào cửa sổ. Một sự kiện cho cả lần kéo, dù có nhiều tệp;
-- rồi `FilesDropped { paths, .. }` khi thả, hoặc `FilesHoverCancelled` khi rê ra hay huỷ. Không sự kiện nào tự xin khung.
+- rồi `FilesDropped { paths, .. }` khi thả, hoặc `FilesHoverCancelled` khi rê ra hay huỷ. Không sự kiện nào tự xin khung. Riêng X11 có thể thiếu sự kiện kết thúc này, nên vùng tô sáng cần thêm cách tắt khác (vd. ở `PointerMoved` kế tiếp).
 
 Không có vị trí thả: winit 0.30 không báo, và không có `PointerMoved` trong lúc kéo. Nên coi cả cửa sổ là một vùng nhận. Đường dẫn có thể là thư mục, và tệp có thể không mở được. Có trên Windows, X11 và macOS; Wayland, web và di động thì không. Trong test, dựng bằng `PlatformEvent::files_hovered(..)` và `files_dropped(..)`; pattern phải có `..`. Mã mẫu ở rustdoc của `PlatformEvent::FilesHovered`. Chưa thử kéo thật: `changes/ISSUE-467-DESKTOP.md`.
 
@@ -351,6 +351,7 @@ match event {
 - `Ok(paths)` không rỗng, đường dẫn tuyệt đối, có thể là thư mục; `Err(NoFiles)` khi clipboard không có tệp. Không giới hạn số tệp.
 - Muốn nhận cả chữ lẫn tệp khi dán: xin cả hai trong cùng sự kiện, `ClipboardText` tới trước. Xin trong chính phản hồi thì bị bỏ qua.
 - Không biết người dùng đã chép hay cắt: đừng xoá tệp gốc. Chưa ghi được danh sách tệp.
+- Lời đọc chặn vòng lặp: trên X11 tối đa khoảng 4 giây khi ứng dụng giữ clipboard không trả lời, lâu hơn nếu xin cả chữ. Linux có thể thiếu tệp mà không báo (tên không phải UTF-8, `file://máy/...`). `Debug` in đường dẫn, đừng log.
 - Windows, macOS, X11 (Wayland qua XWayland). Web và di động: `Err(Unavailable)`; headless: `Err(NoFiles)`. Chưa thử với trình quản lý tệp thật.
 
 ### Android (Experimental)

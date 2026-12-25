@@ -716,6 +716,13 @@ impl Context<'_> {
     /// XWayland. The web, Android and iOS give `Err(Unavailable)`, headless `Err(NoFiles)`. Not yet checked with a real file
     /// manager. Images on the clipboard are not supported.
     ///
+    /// The read blocks the event loop. On X11 (and XWayland) it waits up to about 4 seconds when the application that owns the
+    /// clipboard does not answer. Asking for the text in the same event adds the wait for the text, which can be longer because
+    /// several text formats are tried in turn.
+    ///
+    /// On Linux some files can be missing from the list without an error: those whose name is not valid UTF-8, and those given
+    /// with a host name (`file://host/...`). If no file is left, the answer is `Err(NoFiles)`.
+    ///
     /// ```
     /// use macon_engine::input::{ButtonState, Key};
     /// use macon_engine::platform::{App, Context, PlatformEvent};

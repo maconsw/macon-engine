@@ -18,6 +18,9 @@ FilesHoverCancelled
   cần `unsafe`, mà crate cấm. Biến thể `#[non_exhaustive]` nên thêm trường vị trí sau này không phá mã dùng.
 - **X11 lặp danh sách.** Con trỏ nhúc nhích trước khi ứng dụng nguồn trả danh sách thì winit phát danh sách hai lần: bỏ đường dẫn trùng và
   không báo lại danh sách đang rê.
+- **X11 trả danh sách muộn.** Nguồn trả danh sách sau khi tệp đã rê ra hoặc đã thả thì winit phát `HoveredFile` muộn, không có kết thúc
+  (`selection_notify` không kiểm lần kéo còn hay không). winit giữ danh sách đó, nên lần kéo sau có thể không có `FilesHovered` và khi thả
+  thì đưa đường dẫn cũ. Engine chưa chặn được từ sự kiện của winit; rustdoc của `FilesHovered` đã cảnh báo.
 - **Huỷ thừa.** X11 và macOS báo huỷ cả khi thứ rê qua không phải tệp: chỉ báo ứng dụng khi đã có `FilesHovered`.
 - Headless: ba sự kiện đưa được vào `InputScript`, phát nguyên văn.
 
@@ -43,15 +46,20 @@ Quy tắc theo tên tệp `.desktop`: các phần cách nhau bằng dấu chấm
 
 `Context::request_clipboard_files()`, trả lời bằng `PlatformEvent::ClipboardFiles(Result<Vec<PathBuf>, ClipboardError>)`; lỗi mới
 `ClipboardError::NoFiles`. Cùng cổng cử chỉ và focus với văn bản. Xin cả hai trong một sự kiện thì văn bản tới trước. Đường dẫn tương đối
-bị bỏ: trên Linux `arboard` đổi `file://máy/tệp` thành `máy/tệp`. Danh sách không có trần số tệp. Không phân biệt chép với cắt.
+bị bỏ: trên Linux `arboard` đổi `file://máy/tệp` thành `máy/tệp`. `arboard` cũng bỏ tên không phải UTF-8. Cả hai đều không báo; không còn tệp
+nào thì là `NoFiles`. Danh sách không có trần số tệp. Không phân biệt chép với cắt.
 
-### Ảnh từ clipboard: chưa làm, cần quyết định
+Đọc đồng bộ trên luồng vòng lặp. Trên X11, `arboard` chờ tối đa khoảng 4 giây cho mỗi định dạng khi ứng dụng giữ clipboard không trả lời: danh
+sách tệp có một định dạng, văn bản thử lần lượt sáu.
 
-Hàm đọc ảnh của `arboard` (`Get::image`) nằm sau feature `image-data`, đang tắt có chủ đích trong `Cargo.toml`. Muốn có:
+### Ảnh từ clipboard: hoãn (2026-12-26)
 
-- bật `features = ["image-data"]`: kéo crate `image` (và vài phần của `windows-sys`, `objc2` trên macOS); `Cargo.lock` đổi, phải chạy lại `cargo deny`;
-- trần cỡ ảnh khi đó chỉ áp được SAU khi `arboard` đã giải mã cả ảnh, vì nó không cho xem cỡ trước. Ảnh nén rất nhỏ có thể nở rất lớn
-  trong bộ nhớ, nên cần chấp nhận rủi ro này hoặc chờ `arboard` có giới hạn.
+Hàm đọc ảnh của `arboard` (`Get::image`) nằm sau feature `image-data`, đang tắt có chủ đích trong `Cargo.toml`. Lý do hoãn:
+
+- bật feature này kéo thêm crate `image` (và vài phần của `windows-sys`, `objc2` trên macOS); `Cargo.lock` đổi, phải chạy lại `cargo deny`;
+- `arboard` giải mã trọn ảnh trên luồng vòng lặp trước khi engine kiểm được cỡ. Ảnh nén rất nhỏ có thể nở rất lớn trong bộ nhớ.
+
+Làm lại khi có ứng dụng thật sự cần, và có cách giới hạn cỡ trước khi giải mã.
 
 ## 4. Hộp thoại chọn tệp: chưa làm, ba phương án
 
@@ -73,7 +81,11 @@ Chưa kiểm mục nào. Chạy `cargo run -p macon-engine --example clipboard_p
 6. Kéo vào rồi nhấn Esc khi còn giữ chuột: một dòng `rê ra`; ứng dụng không thoát.
 7. Sau khi thả, bấm chuột giữa và gõ `V`: vẫn chạy như trước.
 
-**Kéo thả, Linux X11 (GNOME Files hoặc Dolphin):** bước 1 đến 6, rê con trỏ liên tục ở bước 1; vẫn chỉ một dòng `rê vào`.
+**Kéo thả, Linux X11 (GNOME Files hoặc Dolphin):** bước 1 đến 6, rê con trỏ liên tục ở bước 1; vẫn chỉ một dòng `rê vào`. Thêm:
+
+- X11-a. Rê ba tệp lướt nhanh qua cửa sổ rồi ra ngoài, làm vài lần; sau đó kéo một tệp KHÁC vào và thả. Ghi lại: có dòng `rê vào` nào không
+  có `rê ra` theo sau không; lần kéo sau có dòng `rê vào` không; dòng `thả` có đúng tệp mới không.
+
 **macOS (Finder):** bước 1 đến 6. **Wayland:** không có dòng nào là đúng.
 
 **Mã ứng dụng, Linux:**
@@ -90,5 +102,7 @@ Chưa kiểm mục nào. Chạy `cargo run -p macon-engine --example clipboard_p
 11. Chép (Ctrl+C) hai tệp trong trình quản lý tệp, về cửa sổ nhấn `F`: `clipboard: 2 tệp`, đường dẫn đúng.
 12. Chép một đoạn chữ, nhấn `F`: `NoFiles`. Chép hai tệp, nhấn `V`: không treo, không sập.
 13. Chụp màn hình bằng Win+Shift+S, nhấn `F`: `NoFiles`.
+14. Chỉ X11: tạo tệp có tên không phải UTF-8 (`touch "$(printf 'x\377.txt')"`), chép nó cùng một tệp tên thường, nhấn `F`: chỉ thấy tệp tên
+    thường, không báo lỗi. Chép riêng nó: `NoFiles`.
 
 Ghi kết quả kèm ngày, hệ điều hành và commit vào issue #467.

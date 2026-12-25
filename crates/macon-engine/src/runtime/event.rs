@@ -528,8 +528,13 @@ pub enum PlatformEvent {
     },
     /// **Experimental.** Files dragged from another application are now over the window.
     ///
-    /// Sent once per drag, with every file. It is followed by [`FilesDropped`](Self::FilesDropped) or
-    /// [`FilesHoverCancelled`](Self::FilesHoverCancelled). Dragging something that is not a file sends nothing.
+    /// Sent once per drag, with every file. Normally [`FilesDropped`](Self::FilesDropped) or
+    /// [`FilesHoverCancelled`](Self::FilesHoverCancelled) follows. Dragging something that is not a file sends nothing.
+    ///
+    /// X11 only: do not rely on that ending. When the other application sends its list after the files have already left the
+    /// window or been dropped, winit 0.30 reports the hover late and nothing follows it. The next drag can then come without a
+    /// `FilesHovered`, and its drop can deliver the older paths. So let a highlight also end in another way, for example at the
+    /// next `PointerMoved`.
     ///
     /// There is no position: winit 0.30 does not report one, and no `PointerMoved` arrives during the drag. Highlight the
     /// whole window rather than one part of it. A drag never asks for a frame by itself, so call
@@ -767,7 +772,8 @@ pub enum PlatformEvent {
     /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
     ClipboardText(Result<String, ClipboardError>),
     /// **Experimental.** Answer to [`Context::request_clipboard_files`]: absolute paths of files and folders, never empty, or why
-    /// there are none. A path may no longer exist. Sent by the engine only, so headless scripts cannot contain it.
+    /// there are none. A path may no longer exist, and on Linux the list can be incomplete without an error (see the request).
+    /// Sent by the engine only, so headless scripts cannot contain it. `Debug` prints the paths: do not log the event.
     ClipboardFiles(Result<Vec<PathBuf>, ClipboardError>),
     /// Cửa sổ vừa được phóng to (`true`) hoặc thôi phóng to (`false`). **Experimental**: có thể đổi ở bản sau.
     ///
