@@ -1,27 +1,29 @@
 //! Khử răng cưa nhiều mẫu (MSAA) của bộ vẽ: lựa chọn công khai [`Msaa`]. Chỉ là dữ liệu; cấp attachment và vẽ ở `gpu/`.
 
-/// Số mẫu mỗi pixel khi vẽ hình học. Mặc định [`Msaa::Off`]; engine không tự bật ở đâu cả.
+/// Samples per pixel when geometry is drawn. The default is [`Msaa::Off`]; the engine never turns it on by itself.
 ///
-/// Hình chữ nhật, bo góc, viền, chữ và bóng của engine tự khử răng cưa bằng shader, nên chúng trông NHƯ NHAU ở `Off` và
-/// `X4` (lệch tối đa một mã màu 8 bit trên nền đục): `X4` tốn thêm bộ nhớ và băng thông mà giao diện thường không được gì. Nó dành cho
-/// hình học có cạnh là cạnh tam giác.
+/// The shaders already antialias rectangles, rounded corners, borders, text and shadows, so these look **the same** at `Off`
+/// and at `X4` (at most one 8-bit code apart on an opaque background): there `X4` costs memory and bandwidth and an ordinary
+/// interface gains nothing. It is meant for geometry whose edges are triangle edges.
 ///
-/// Path ([`crate::display_list::PathPrimitive`]) có cạnh là cạnh tam giác: ở `Off` cạnh path có răng cưa. [`Msaa::Auto`]
-/// chỉ vẽ 4 mẫu ở pass có path (lớp chính hay viewport). Khung không path ở `Auto` cho ảnh giống `Off` từng byte, không cấp
-/// attachment và không tạo pipeline 4 mẫu nào; việc thêm so với `Off` là một lượt duyệt các lớp của khung để biết lớp nào có
-/// path (thời gian của nó chưa đo).
+/// Paths ([`crate::display_list::PathPrimitive`]) have such edges: at `Off` they are jagged. [`Msaa::Auto`] draws 4 samples
+/// only in passes that contain a path (the main layer or a viewport). A frame with neither a path nor a 3D cell looks the same
+/// at `Auto` as at `Off`, byte for byte, allocates no attachment and creates no 4-sample pipeline; the extra work compared
+/// with `Off` is one walk over the layers of the frame to find out which of them have a path (its time has not been measured).
 ///
 /// **Experimental.** Every 3D cell ([`crate::display_list::Primitive::Scene3d`]) asks for 4 samples at `X4` and `Auto`. When
 /// there is no room for them, that cell alone falls back to 1 sample; the 2D part and the other cells keep theirs. At `Off` a
 /// 3D cell is drawn with 1 sample.
 ///
-/// `X4` và `Auto` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả
-/// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ khác nhau của các pass XIN 4 mẫu trong khung (`X4`: mọi
-/// pass, tức đích và mỗi cỡ viewport; `Auto`: chỉ pass có path, cỡ chỉ có ở pass không path không tính) cần một attachment
-/// `rộng × cao × byte mỗi pixel × 4` byte, tính vào [`crate::ResourceBudget`]. Khung không đủ chỗ cho chúng được vẽ ở 1
-/// mẫu, giống `Off` từng byte, và đếm ở [`crate::Diagnostics::effects_degraded`]; không primitive nào bị bỏ vì MSAA.
+/// `X4` and `Auto` need an adapter that supports 4 samples and resolving in the target format; without that, creating the
+/// renderer returns [`crate::Error::Unsupported`] and never falls back to `Off` silently. Each distinct size among the 2D passes
+/// that **ask** for 4 samples in a frame (`X4`: every pass, that is the target and each viewport size; `Auto`: only passes with
+/// a path, so a size used only by passes without one does not count) needs an attachment of
+/// `width × height × bytes per pixel × 4` bytes, counted in [`crate::ResourceBudget`]. When a frame has no room for them, its 2D
+/// part is drawn with 1 sample, the same as `Off` byte for byte, and counted in [`crate::Diagnostics::effects_degraded`]; no
+/// primitive is left out because of MSAA.
 ///
-/// `#[non_exhaustive]`: có thể thêm mức, nên bên ngoài crate `match` phải có nhánh `_`.
+/// `#[non_exhaustive]`: levels may be added, so a `match` outside the crate needs a `_` arm.
 ///
 /// ```
 /// use macon_engine::graphics::msaa::Msaa;
@@ -34,16 +36,16 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Msaa {
-    /// Một mẫu mỗi pixel (không MSAA).
+    /// One sample per pixel (no MSAA).
     #[default]
     Off,
-    /// Bốn mẫu mỗi pixel, resolve về đích một mẫu trong cùng render pass.
+    /// Four samples per pixel, resolved to the single-sample target in the same render pass.
     X4,
-    /// Bốn mẫu chỉ cho pass vẽ có path ([`crate::display_list::PathPrimitive`]): pass của lớp chính hay của một viewport
-    /// có ít nhất một path được vẽ thì vẽ như `X4`, mọi pass khác vẽ 1 mẫu như `Off`. Khung không có path giống `Off` từng
-    /// byte và không cấp attachment nào; attachment chỉ cấp cho các cỡ pass có path. Thiếu chỗ cho chúng thì các pass đó vẽ
-    /// 1 mẫu (path răng cưa, ảnh giống `Off` từng byte) và khung đếm một lần ở
-    /// [`crate::Diagnostics::effects_degraded`]. Cần adapter hỗ trợ 4 mẫu như `X4`. Chưa phải mặc định.
+    /// Four samples only for passes that draw a path ([`crate::display_list::PathPrimitive`]) and for 3D cells: the pass of
+    /// the main layer or of a viewport with at least one drawn path is drawn as at `X4`, every other 2D pass with 1 sample as
+    /// at `Off`. Attachments are allocated only for the sizes of passes with a path. Without room for them those passes are
+    /// drawn with 1 sample (jagged paths, the same 2D image as `Off` byte for byte) and the frame counts once in
+    /// [`crate::Diagnostics::effects_degraded`]. Needs an adapter with 4 samples, like `X4`. Not the default yet.
     Auto,
 }
 

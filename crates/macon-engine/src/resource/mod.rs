@@ -141,11 +141,12 @@ pub struct Diagnostics {
     /// có gì bị bỏ, nên KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Hình không đủ
     /// chỗ cho chính nó thì bị bỏ như hình tô đặc (`rects_dropped`), không đếm ở đây.
     pub effects_skipped: u64,
-    /// Lần vẽ xin nhiều mẫu (`Msaa::X4`, hay `Msaa::Auto` ở khung có path) mà phải vẽ CẢ khung ở 1 mẫu, mỗi lần vẽ đếm
-    /// một: attachment nhiều mẫu không vừa `ResourceBudget`, GPU vừa từ chối cấp chúng (bộ vẽ chờ một số khung rồi thử
-    /// lại), hoặc khung cần nhiều target hơn kế hoạch khung chứa được. Ảnh của khung đó giống `Msaa::Off` từng byte và không primitive nào bị bỏ, nên
-    /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
-    /// `Msaa::Off` và ở khung không path của `Msaa::Auto`, trừ phần của ô 3D dưới đây.
+    /// Draws that asked for several samples (`Msaa::X4`, or `Msaa::Auto` in a frame with a path) but had to draw the **whole**
+    /// 2D part with 1 sample, one per draw: the multisampled attachments do not fit `ResourceBudget`, the GPU has just refused
+    /// to allocate them (the renderer waits some frames and tries again), or the frame needs more targets than a frame plan can
+    /// hold. The 2D image of that frame is the same as at `Msaa::Off`, byte for byte, and no primitive is left out, so this is
+    /// **not** added to `over_budget` and offscreen rendering returns no error because of it. Counted at every profiler level.
+    /// Always 0 at `Msaa::Off`, and in frames without a path at `Msaa::Auto` except for the 3D cells below.
     ///
     /// **Experimental.** Each 3D cell (`Primitive::Scene3d`) has its own sample count, apart from the 2D part: a cell that asks
     /// for several samples (`Msaa::X4` or `Msaa::Auto`) but is drawn with 1 adds one here at every draw. Cells left out are
