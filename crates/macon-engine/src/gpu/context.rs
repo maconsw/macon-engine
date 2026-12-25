@@ -53,6 +53,8 @@ pub(crate) struct GpuCore {
     pub(crate) queue: wgpu::Queue,
     /// Pipeline hình màu đặc theo số mẫu (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng bộ vẽ.
     pub(super) rect_pipelines: PerSamples<wgpu::RenderPipeline>,
+    /// Như `rect_pipelines`, có thêm nhánh hình mỏng (`BatchKind::ThinRect`): tạo lười, ở lớp đầu tiên có lượt đó.
+    pub(super) thin_rect_pipelines: PerSamples<wgpu::RenderPipeline>,
 }
 
 /// Một bộ vẽ: `GpuCore` cộng trạng thái RIÊNG của nó (atlas chữ, pool viewport, kế toán ngân sách).
@@ -204,7 +206,7 @@ impl Gpu {
         let output = output_format(format)?;
         let mut rect_pipelines = PerSamples::default();
         rect_pipelines.ensure(1, |samples| {
-            create_rect_pipeline(&device, format, samples, None)
+            create_rect_pipeline(&device, format, samples, false, None)
         });
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output, Arc::clone(&health));
@@ -221,6 +223,7 @@ impl Gpu {
                 device,
                 queue,
                 rect_pipelines,
+                thin_rect_pipelines: PerSamples::default(),
             },
             text,
             targets,
@@ -1003,11 +1006,19 @@ impl Gpu {
     pub(super) fn ensure_scene_pipelines(&mut self, samples: u32) {
         let format = self.targets.format();
         let device = &self.core.device;
-        self.core
-            .rect_pipelines
-            .ensure(samples, |n| create_rect_pipeline(device, format, n, None));
+        self.core.rect_pipelines.ensure(samples, |n| {
+            create_rect_pipeline(device, format, n, false, None)
+        });
         self.text.ensure_pipelines(device, format, samples);
         self.targets.ensure_pipeline(device, samples);
+    }
+
+    /// Tạo biến thể `samples` mẫu của pipeline hình mỏng nếu chưa có.
+    pub(super) fn ensure_thin_rect_pipeline(&mut self, samples: u32) {
+        let (format, device) = (self.targets.format(), &self.core.device);
+        self.core.thin_rect_pipelines.ensure(samples, |n| {
+            create_rect_pipeline(device, format, n, true, None)
+        });
     }
 
     /// Coi như adapter báo `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test, WP-MSAA 3.3).

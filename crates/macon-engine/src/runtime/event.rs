@@ -2,6 +2,7 @@
 
 use crate::error::Error;
 use crate::geometry::{EdgeInsets, Point, Size};
+use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
@@ -10,7 +11,7 @@ use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
-use crate::runtime::window::WindowFrame;
+use crate::runtime::window::{SystemTheme, WindowFrame};
 
 /// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
 /// ở ranh giới ký tự): điều kiện hợp đồng của [`PlatformEvent::ImePreedit`].
@@ -31,6 +32,10 @@ pub(crate) fn sanitize_preedit_cursor(
 ) -> Option<(usize, usize)> {
     cursor.filter(|_| preedit_cursor_is_valid(text, cursor))
 }
+
+/// Cạnh (pixel) của biểu tượng cửa sổ: từ cỡ nhỏ nhất Windows dùng tới cỡ lớn nhất nó nhận. Ảnh rộng 1 pixel còn làm Windows
+/// đọc quá mặt nạ mà winit dựng (mỗi hàng của mặt nạ tròn lên 16 bit).
+const ICON_EDGE: std::ops::RangeInclusive<u32> = 16..=256;
 
 /// Cấu hình cửa sổ.
 ///
@@ -55,6 +60,12 @@ pub struct WindowConfig {
     pub msaa: Msaa,
     /// Ai vẽ khung cửa sổ. Mặc định `WindowFrame::System`. Xem [`WindowConfig::with_frame`].
     pub frame: WindowFrame,
+    /// Cỡ vùng client nhỏ nhất (dp) mà người dùng kéo tới được. Mặc định `None`. Xem [`WindowConfig::with_min_size`].
+    pub min_size: Option<Size>,
+    /// Người dùng đổi cỡ được cửa sổ. Mặc định `true`. Xem [`WindowConfig::with_resizable`].
+    pub resizable: bool,
+    /// Biểu tượng cửa sổ. Mặc định `None`: hệ điều hành tự chọn. Xem [`WindowConfig::with_icon`].
+    pub icon: Option<DecodedImage>,
 }
 
 impl WindowConfig {
@@ -76,6 +87,9 @@ impl WindowConfig {
             size,
             msaa: Msaa::Off,
             frame: WindowFrame::System,
+            min_size: None,
+            resizable: true,
+            icon: None,
         }
     }
 
@@ -127,6 +141,104 @@ impl WindowConfig {
     pub const fn with_frame(mut self, frame: WindowFrame) -> Self {
         self.frame = frame;
         self
+    }
+
+    /// Đặt cỡ vùng client nhỏ nhất (dp) mà người dùng kéo tới được. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Cạnh 0 là không giới hạn chiều đó. Lớn hơn [`size`](Self::size) thì cửa sổ mở ở cỡ nhỏ nhất (xét từng chiều). Cạnh âm
+    /// hoặc không hữu hạn thì `platform::run` trả [`Error::InvalidSize`] trước khi mở cửa sổ.
+    ///
+    /// Áp cho cả hai kiểu [`WindowFrame`]. Đây là giới hạn cho người dùng, không phải lời hứa: `Resized` vẫn có thể nhỏ hơn (cửa
+    /// sổ thu nhỏ, trình xếp ô của Linux). Chỉ có tác dụng trên desktop: Android và iOS phủ màn hình, trên web trang quyết
+    /// định cỡ canvas.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0));
+    /// assert_eq!(config.min_size, None);
+    /// let config = config.with_min_size(Size::new(320.0, 240.0));
+    /// assert_eq!(config.min_size, Some(Size::new(320.0, 240.0)));
+    /// ```
+    #[must_use]
+    pub const fn with_min_size(mut self, min_size: Size) -> Self {
+        self.min_size = Some(min_size);
+        self
+    }
+
+    /// Cho hoặc không cho người dùng đổi cỡ cửa sổ. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// `false` thì cũng không phóng to được: nút phóng to bị tắt, `WindowCommand::Maximize` bị bỏ qua và `ToggleMaximize` chỉ
+    /// còn bỏ phóng to. Với [`WindowFrame::Custom`], engine bỏ dải đổi cỡ ở mép, nên chuột ở mép thuộc về ứng dụng. Cỡ vẫn có
+    /// thể đổi khi cửa sổ sang màn hình khác tỷ lệ.
+    ///
+    /// Chỉ có tác dụng trên desktop. Linux: trình quản lý cửa sổ Xfwm4 vẫn cho đổi cỡ cửa sổ có khung hệ thống.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(400.0, 300.0));
+    /// assert!(config.resizable);
+    /// assert!(!config.with_resizable(false).resizable);
+    /// ```
+    #[must_use]
+    pub const fn with_resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Đặt biểu tượng cửa sổ từ một ảnh đã giải mã. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Ảnh phải vuông, cạnh từ 16 đến 256 pixel; sai thì `platform::run` trả [`Error::InvalidSize`] trước khi mở cửa sổ. Hệ
+    /// thống tự thu phóng một ảnh này cho mọi chỗ, nên ảnh lớn (vd. 256) nét hơn ở màn hình tỷ lệ cao.
+    ///
+    /// Có tác dụng trên Windows (thanh tiêu đề, thanh tác vụ, Alt+Tab) và Linux X11 (tuỳ trình quản lý cửa sổ). macOS lấy biểu
+    /// tượng từ gói ứng dụng, Wayland từ tệp `.desktop`, web từ favicon của trang: ở đó, và trên di động, ảnh bị bỏ qua.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// # fn main() -> Result<(), macon_engine::Error> {
+    /// let icon = DecodedImage::from_rgba8(32, 32, [0x2f, 0x6f, 0xed, 0xff].repeat(32 * 32))?;
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0)).with_icon(icon);
+    /// assert_eq!(config.icon.map(|icon| icon.width()), Some(32));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_icon(mut self, icon: DecodedImage) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Lỗi nếu cấu hình có giá trị mà cửa sổ không dùng được. Gọi trước khi tạo vòng lặp sự kiện, trên mọi nền tảng.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if let Some(min) = self.min_size
+            && ![min.width, min.height]
+                .iter()
+                .all(|edge| edge.is_finite() && *edge >= 0.0)
+        {
+            return Err(Error::InvalidSize(format!(
+                "minimum window size must be finite and not negative (got {}x{})",
+                min.width, min.height
+            )));
+        }
+        if let Some(icon) = &self.icon
+            && (icon.width() != icon.height() || !ICON_EDGE.contains(&icon.width()))
+        {
+            return Err(Error::InvalidSize(format!(
+                "window icon must be square, {} to {} pixels on each side (got {}x{})",
+                ICON_EDGE.start(),
+                ICON_EDGE.end(),
+                icon.width(),
+                icon.height()
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -210,6 +322,32 @@ pub enum PlatformEvent {
     SafeAreaChanged {
         /// Lề mới (dp).
         insets: EdgeInsets,
+    },
+    /// **Experimental.** Người dùng đổi chế độ sáng/tối của hệ điều hành. Cùng giá trị với [`Context::system_theme`], xem nền tảng
+    /// nào hỗ trợ ở đó.
+    ///
+    /// Chỉ phát khi giá trị khác giá trị đang có; giá trị lúc mở cửa sổ đọc từ `Context`, không có sự kiện riêng. Engine không tự
+    /// đổi màu và không tự gây khung mới: đổi bảng màu rồi gọi [`Context::request_redraw`]. Headless phát theo kịch bản.
+    ///
+    /// ```
+    /// use macon_engine::platform::{App, Context, PlatformEvent, SystemTheme};
+    ///
+    /// struct Page {
+    ///     dark: bool,
+    /// }
+    /// impl App for Page {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::Resized { .. } | PlatformEvent::SystemThemeChanged { .. } = event {
+    ///             // `None`: hệ thống không cho biết, ứng dụng này chọn nền sáng.
+    ///             self.dark = ctx.system_theme() == Some(SystemTheme::Dark);
+    ///             ctx.request_redraw();
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    SystemThemeChanged {
+        /// Chế độ mới.
+        theme: SystemTheme,
     },
     /// Cần vẽ khung mới.
     RedrawRequested,

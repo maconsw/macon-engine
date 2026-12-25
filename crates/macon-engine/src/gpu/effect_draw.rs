@@ -18,6 +18,8 @@ use super::plan::{
 };
 
 #[cfg(test)]
+mod backdrop_tests;
+#[cfg(test)]
 mod tests;
 
 /// Nguồn của các pass hiệu ứng: hàm bộ lọc dùng chung (`filter.wgsl`) rồi `effect.wgsl`.

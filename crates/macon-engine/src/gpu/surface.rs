@@ -385,6 +385,21 @@ impl Renderer {
         self.health.on_lost(notify);
     }
 
+    /// Móc test: huỷ device ngay, hoặc khi khung kế tiếp tới `stage`. Trả tình trạng device, để biết lúc nó bị thả hết.
+    #[cfg(test)]
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn lose(
+        &self,
+        stage: Option<super::frame_fault::Stage>,
+    ) -> std::sync::Weak<GpuHealth> {
+        use super::frame_fault::{FrameFault, arm, lose};
+        match stage {
+            Some(stage) => arm(stage, FrameFault::Lost, Arc::clone(&self.health)),
+            None => lose(&self.gpu.core.device, &self.health),
+        }
+        Arc::downgrade(&self.health)
+    }
+
     /// Kết quả mất device mà chưa khung nào báo; chỉ trả `Some` một lần.
     pub(crate) fn take_loss_report(&mut self) -> Option<FrameOutcome> {
         self.loss.take(self.health.lost_message().as_deref())
