@@ -141,7 +141,9 @@ pub(crate) mod weights {
     /// Mỗi đoạn khi hàn đỉnh ([`super::Path::weld`]): tra và ghi bảng băm. Ước lượng, CHƯA đo. Mỗi đỉnh gốc phải xét tính thêm
     /// [`TEST`].
     pub(crate) const WELD: u64 = 100;
-    /// Mỗi đỉnh chữ T chèn vào một cạnh ([`super::tees`]): ghi, sắp xếp, thêm một tam giác. Ước lượng, CHƯA đo.
+    /// Mỗi đỉnh chữ T chèn vào một cạnh ([`super::tees`]): ghi, sắp xếp, thêm một tam giác. Ước lượng: đo thô
+    /// (`measure_tees`, release, home2) ra khoảng 113 ns, tức 50 là thấp; nhưng [`CONTOUR`] của cùng tường đo được khoảng 250 ns,
+    /// nên tổng công của tường vẫn tính dư. Chốt lại cả hai khi đo trên home1.
     pub(crate) const TEE: u64 = 50;
     /// Mỗi bước làm phẳng khi đo độ dài cung để cắt nét đứt (ước lượng, chưa đo).
     pub(crate) const DASH_STEP: u64 = 60;

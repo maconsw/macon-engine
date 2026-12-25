@@ -1361,3 +1361,72 @@ fn measure_merged_quads() {
         }
     }
 }
+
+/// Đo thô [`weights::TEE`] (bản release): giá mỗi đỉnh chữ T so với giá mỗi đường con ([`weights::CONTOUR`]) trên cùng máy, thời gian
+/// nhỏ nhất của 40 lần, ba vòng. Tỷ lệ ít phụ thuộc tải máy hơn số ns.
+/// `cargo test --release -p macon-engine --lib --locked measure_tees -- --ignored --nocapture --test-threads=1`
+#[test]
+#[ignore = "phép đo, chạy tay"]
+fn measure_tees() {
+    let path = merged(&Wall::staggered(0.4, 50, 100).bricks());
+    let mut meter = WorkMeter::unlimited();
+    let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
+    let found = prepared.rings(0.05);
+    let shape = |c: usize| tees::Convex {
+        contour: c,
+        edges: &prepared.pieces[found.contours[c].pieces.clone()],
+        turn: found.contours[c].turn,
+    };
+    let count = found.contours.len();
+    let find = || {
+        let mut welds = Vec::new();
+        for i in 0..count {
+            for j in i + 1..count {
+                let (a, b) = (found.contours[i].bbox, found.contours[j].bbox);
+                let slack = tees::SLACK_NODES;
+                if (0..2).all(|k| a[k] <= b[k + 2] + slack && b[k] <= a[k + 2] + slack) {
+                    assert!(tees::join(shape(i), shape(j), &mut welds, &mut 0));
+                }
+            }
+        }
+        welds
+    };
+    let tee_count = find().len();
+    for round in 0..3 {
+        let mut least = [f64::MAX; 3];
+        for _ in 0..40 {
+            let mut welds = find();
+            let started = std::time::Instant::now();
+            tees::sort(&mut welds);
+            let mut mesh = Mesh::default();
+            for c in 0..count {
+                let own = welds.partition_point(|tee| tee.contour < c)
+                    ..welds.partition_point(|tee| tee.contour <= c);
+                assert!(mesh.fan_with_tees(shape(c), &welds[own]));
+            }
+            std::hint::black_box(mesh);
+            let with_tees = started.elapsed();
+            let started = std::time::Instant::now();
+            let mut mesh = Mesh::default();
+            for c in 0..count {
+                mesh.fan(shape(c).edges, shape(c).turn);
+            }
+            std::hint::black_box(mesh);
+            let without = started.elapsed();
+            let started = std::time::Instant::now();
+            std::hint::black_box(prepared.rings(0.05));
+            let rings = started.elapsed();
+            for (least, time) in least.iter_mut().zip([with_tees, without, rings]) {
+                *least = least.min(time.as_nanos() as f64);
+            }
+        }
+        let [with_tees, without, rings] = least;
+        let tee = (with_tees - without) / tee_count as f64;
+        let contour = (without + rings) / count as f64;
+        eprintln!(
+            "measure {round}: {tee_count} đỉnh chữ T, {tee:.1} ns mỗi đỉnh; {count} đường con, {contour:.1} ns mỗi đường con; \
+             TEE tương đương {:.0}",
+            tee / contour * weights::CONTOUR as f64
+        );
+    }
+}

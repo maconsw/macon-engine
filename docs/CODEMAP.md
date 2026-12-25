@@ -617,9 +617,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
-  - `PathBuilder` (`src/graphics/path.rs:188`): `new` L190, `move_to` L236, `line_to` L262, `quad_to` L270, `cubic_to` L281, `close` L292, `finish` L302
-  - `Path` (`src/graphics/path.rs:443`): `segment_count` L445
-  - `StrokeStyle` (`src/graphics/path.rs:1505`): `new` L1509, `with_dash` L1526, `with_join` L1533, `with_cap` L1540, `with_miter_limit` L1546
+  - `PathBuilder` (`src/graphics/path.rs:190`): `new` L192, `move_to` L238, `line_to` L264, `quad_to` L272, `cubic_to` L283, `close` L294, `finish` L304
+  - `Path` (`src/graphics/path.rs:445`): `segment_count` L447
+  - `StrokeStyle` (`src/graphics/path.rs:1507`): `new` L1511, `with_dash` L1528, `with_join` L1535, `with_cap` L1542, `with_miter_limit` L1548
   - `Dash` (`src/graphics/path/dash.rs:51`): `new` L56, `with_offset` L78
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
@@ -640,12 +640,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
-  - `PartialEq for Path` (`src/graphics/path.rs:408`): `eq`
-  - `Default for Bounds` (`src/graphics/path.rs:810`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1640`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1653`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1662`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:2197`): `from`
+  - `PartialEq for Path` (`src/graphics/path.rs:410`): `eq`
+  - `Default for Bounds` (`src/graphics/path.rs:812`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1642`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1655`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1664`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:2199`): `from`
   - `From<MeshError> for Error` (`src/graphics/scene3d.rs:54`): `from`
   - `fmt::Display for MeshError` (`src/graphics/scene3d.rs:60`): `fmt`
   - `From<CameraError> for Error` (`src/graphics/scene3d.rs:325`): `from`
@@ -654,7 +654,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:755`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 416
+- Test đơn vị trong module (`#[test]`): 417
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
