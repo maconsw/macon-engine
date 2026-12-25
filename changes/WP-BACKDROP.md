@@ -982,7 +982,8 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   GPU chọn cặp theo adapter đang chạy, adapter chưa đo thì test đỏ. Hai cột đầu chỉ báo số: tham số trước khi đo, và
   khoảng khi thay `±δ` bằng độ lệch đo được của từng mã trên llvmpipe (đã bác làm cổng, xem 11.3).
   Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c) trên cả hai
-  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới; cách vẽ đạt ngưỡng, chờ duyệt, ở 11.4.
+  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới; cách vẽ đạt ngưỡng ở
+  opacity 0,75, chờ duyệt, ở 11.4. Ở opacity 1 `bk6` kiểm từng pass (11.5).
 
 <!-- model:table interval -->
 | Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (llvmpipe) | lọc (llvmpipe) | pixel-kênh rộng hơn 24 mã (llvmpipe) | cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã) | σ px (WARP) | lọc (WARP) | pixel-kênh rộng hơn 24 mã (WARP) |
@@ -1267,7 +1268,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
-| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cảnh (c) vẫn vượt ngưỡng 24, nên bước này phải kiểm từng pass (11.3) |
+| `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cảnh (c) vẫn vượt ngưỡng 24, nên bước này phải kiểm từng pass (11.3) ở opacity 1; khoảng cộng dồn chỉ ở opacity 0,75 (11.5) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
 
@@ -1364,7 +1365,8 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 
 - **Phát hiện:** bề rộng khoảng ở 11.4 tính với opacity 0,75. Tấm kính opacity 1, đúng ca của `bk6`, thì cảnh (c) **vẫn vượt** ngưỡng 24 trên cả hai cặp hằng đang
   dùng. Ngưỡng không đổi. Đây là độ rộng của khoảng kiểm; ảnh thật ở opacity 1 chưa đo.
-- **Khuyến nghị:** `bk6` vẫn kiểm từng pass (11.3) ở opacity 1, kể cả khi ADR nửa số thực được duyệt.
+- **Cổng của `bk6`:** kiểm **từng pass** (11.3) ở opacity 1 cho cả sáu cảnh, kể cả khi ADR nửa số thực được duyệt: khoảng của mỗi pass tính từ đầu vào đọc lại từ GPU, không quá
+  24 mã. Khoảng **cộng dồn** chỉ là cổng ở opacity 0,75.
 - Bảng số, phép đo còn thiếu và các bước triển khai: `changes/WP-BACKDROP-HALF-FLOAT-STEPS.md`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
