@@ -440,8 +440,8 @@ impl OffscreenRenderer {
     /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần. Cache lưới path (CPU) theo
     /// mức áp lực của sổ ở mỗi lần gọi, không cần khoá.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
-        // Cache lưới path chỉ ở CPU: theo mức áp lực của sổ mà không chờ khoá GPU.
-        self.gpu.fit_path_memory();
+        // Cache lưới path và ảnh glyph chỉ ở CPU: theo mức áp lực của sổ mà không chờ khoá GPU.
+        self.gpu.fit_cpu_memory();
         let deadline = self.gpu.idle_deadline();
         let mut clock = Some(now);
         let t = deadline.and_then(|_| clock.take()).map(|now| now());
@@ -1371,6 +1371,10 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(test)]
+mod glyph_budget_tests;
+#[cfg(test)]
+mod glyph_image_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod growth_tests;
 #[cfg(test)]

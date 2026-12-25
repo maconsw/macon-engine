@@ -6,8 +6,8 @@
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
 //! [`Primitive::Clip`] (nhóm clip hình chữ nhật hoặc chữ nhật bo góc, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
-//! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
-//! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
+//! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap (emoji CBDT, sbix) và COLR
+//! (v0, v1) được vẽ bằng atlas RGBA; glyph SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
@@ -422,7 +422,7 @@ impl PathPrimitive {
 /// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
-/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu COLR v1/SVG): ứng dụng PHẢI chủ động
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu không vẽ được, vd. SVG): ứng dụng PHẢI chủ động
 /// đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`) hay
 /// `Context::resource_stats` (cửa sổ và headless, ảnh chụp lúc bắt đầu sự kiện). Cỡ chữ không hợp lệ (NaN, vô cực,
 /// <= 0) không vẽ gì; lớn hơn

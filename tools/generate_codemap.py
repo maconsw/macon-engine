@@ -158,7 +158,7 @@ FILE_GROUPS = {
         ("Gradient và bóng", ("paint", "shadow")),
         ("Path", ("path",)),
         ("Cảnh 3D (chỉ biên dịch trong test tới khi mở API)", ("meshes", "scene3d")),
-        ("Chữ (atlas glyph)", ("text_render",)),
+        ("Chữ (atlas glyph)", ("text_render", "glyph_images")),
         ("Pool target và MSAA", (
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
             "tests/common/scissor_probe.rs",

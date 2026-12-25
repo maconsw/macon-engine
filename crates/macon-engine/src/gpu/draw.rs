@@ -729,6 +729,7 @@ impl Gpu {
             scene_live,
         );
         self.path.end_frame(scale, physical);
+        self.text.end_frame();
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(ChildLayer::used).sum();
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.

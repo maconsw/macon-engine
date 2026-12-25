@@ -82,6 +82,9 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 
 Không có trong `v0.1.0-beta.1`.
 
+**Tính năng mới**
+- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ trong giới hạn (ADR 0022) thay vì để trống (issue #396). Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
+
 **Sửa lỗi**
 - Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
 - Path tô gộp nhiều hình nằm sát nhau không còn bị bỏ cả hình (issue #462). Trước đây trần 4.096 cặp đếm cả những cạnh chỉ chồng hộp bao, nên một path gộp khoảng 1.000 tới 2.500 tứ giác xoay đã bị từ chối. Nay path vượt trần được tách thành các phần không chồng nhau, tô riêng. Trong mỗi phần, hai cạnh thẳng chỉ bị đếm khi cắt, chạm hoặc chồng nhau; cặp có đường cong vẫn bị đếm khi hộp bao chồng nhau. Lưới 5.000 tứ giác xoay vẽ được. Trần công mỗi path giữ nguyên, và path trước đây vẽ được cho ảnh như cũ. Path vẫn vượt trần thì bị bỏ như trước và đếm ở `Diagnostics::paths_dropped`. Chi tiết: `docs/SDK.md`, mục path, "Gộp nhiều hình".

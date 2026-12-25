@@ -121,9 +121,9 @@ pub struct Diagnostics {
     /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
     pub texts_skipped: u64,
     /// Glyphs left blank because they cannot be drawn, counted at every appearance: colour glyphs in an
-    /// unsupported format (COLR v1, SVG, unknown content), and glyphs whose nested components exceed the
-    /// fixed work limit (a broken or hostile font). Bitmap emoji (CBDT, sbix) and COLR v0 are drawn and
-    /// NOT counted here.
+    /// unsupported format (SVG, unknown content), COLR v1 glyphs that are broken, larger than 1024 pixels or
+    /// too complex, and glyphs whose nested components exceed the fixed work limit (a broken or hostile
+    /// font). Bitmap emoji (CBDT, sbix) and COLR (v0, v1) are drawn and NOT counted here.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
     pub viewports_skipped: u64,
