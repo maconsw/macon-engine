@@ -21,7 +21,8 @@ use crate::gpu::{FRAME_TESSELLATION_UNITS, MAX_CHAIN_RESTARTS, effective_toleran
 use crate::graphics::golden_cpu;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::path::{
-    FillRule, MAX_CROSSING_PAIRS, Mesh, Path, PathBuilder, PathStyle, StrokeStyle, offset_pixels,
+    Dash, FillRule, MAX_CROSSING_PAIRS, Mesh, Path, PathBuilder, PathStyle, StrokeStyle,
+    offset_pixels,
 };
 use crate::graphics::path_ref::{self, Comparison, Frame, Mode, Raster, Target};
 use crate::headless::{HeadlessConfig, TimeMode};
@@ -650,6 +651,68 @@ fn adjacent_quads_are_drawn_and_real_crossings_are_counted_as_dropped() {
     assert!(matches!(result, Err(Error::Budget(_))));
     let d = r.resource_stats().diagnostics;
     assert_eq!((d.paths_dropped, d.over_budget), (1, 1));
+}
+
+/// Nét đứt (WP-PATH 3.16) cho ảnh trùng từng byte với path ứng dụng tự cắt. Quá nhiều nét: `Err(Budget)`, đếm như path
+/// quá phức tạp; nét nhỏ hơn 1/8 px: đếm `paths_dropped`, khung vẫn `Ok`.
+#[test]
+fn dashes_draw_like_a_path_cut_by_hand_and_limits_are_counted() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let size = Size::new(64.0, 48.0);
+    let ink = Color::new(0.9, 0.4, 0.1, 0.6);
+    let solid = StrokeStyle::new(4.0)
+        .expect("style")
+        .with_cap(crate::graphics::path::LineCap::Round);
+    let dashed = |length: f32, gap: f32, offset: f32| {
+        let dash = Dash::new(length, gap).and_then(|d| d.with_offset(offset));
+        solid.with_dash(dash.expect("dash"))
+    };
+    let lines = |pieces: &[&[[f32; 2]]]| {
+        let mut b = PathBuilder::new();
+        for piece in pieces {
+            b.move_to(pt(piece[0][0], piece[0][1]));
+            for p in &piece[1..] {
+                b.line_to(pt(p[0], p[1]));
+            }
+        }
+        b.finish().expect("path")
+    };
+    // Viền 40 × 24, chu vi 128, chu kỳ 16, pha 5: nét cuối đi qua điểm đầu.
+    let border = rect_path(8.0, 8.0, 48.0, 32.0);
+    let by_hand = lines(&[
+        &[[19.0, 8.0], [29.0, 8.0]],
+        &[[35.0, 8.0], [45.0, 8.0]],
+        &[[48.0, 11.0], [48.0, 21.0]],
+        &[[48.0, 27.0], [48.0, 32.0], [43.0, 32.0]],
+        &[[37.0, 32.0], [27.0, 32.0]],
+        &[[21.0, 32.0], [11.0, 32.0]],
+        &[[8.0, 29.0], [8.0, 19.0]],
+        &[[8.0, 13.0], [8.0, 8.0], [13.0, 8.0]],
+    ]);
+    let mut render = |path: &Path, style: StrokeStyle, scale: f32| {
+        let mut list = DisplayList::new();
+        list.push_path(PathPrimitive::stroke(path.clone(), style, ink));
+        let image = r.render(&list, size, scale, BACKGROUND, None);
+        let d = r.resource_stats().diagnostics;
+        (image, (d.paths_dropped, d.over_budget))
+    };
+    for scale in [1.0, 1.25, 2.0] {
+        let (got, _) = render(&border, dashed(10.0, 6.0, 5.0), scale);
+        let (expected, counts) = render(&by_hand, solid, scale);
+        assert_eq!(counts, (0, 0));
+        assert!(
+            got.expect("render").rgba == expected.expect("render").rgba,
+            "scale {scale}"
+        );
+    }
+    let (tiny, counts) = render(&border, dashed(0.1, 6.0, 0.0), 1.0);
+    assert!(tiny.is_ok());
+    assert_eq!(counts, (1, 0));
+    let long = lines(&[&[[0.0, 20.0], [40_000.0, 20.0]]]);
+    let (many, counts) = render(&long, dashed(1.0, 1.0, 0.0), 1.0);
+    assert!(matches!(many, Err(Error::Budget(_))));
+    assert_eq!(counts, (2, 1));
 }
 
 /// Độ rộng nét NaN gán thẳng vào trường công khai: lỗi tất định theo list ⇒ bỏ path, `paths_dropped`, KHÔNG

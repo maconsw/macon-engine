@@ -478,12 +478,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PaintState` (`src/gpu/paint.rs:357`): `new` L358, `supported` L376, `storage` L383, `byte_cap` L388, `set_byte_cap` L398 (test-only), `begin_frame` L403, `record_fallback` L408, `fallbacks` L413, `ensure_pipeline` L419, `ensure_path_pipeline` L430, `pipeline` L441, `path_pipeline` L446, `layout` L451
   - `ClearState` (`src/gpu/partial.rs:204`): `new` L205, `distrust` L214, `begin` L225, `draw` L251
   - `Cost` (`src/gpu/partial.rs:344`) (test-only): `of` L345
-  - `PathKey` (`src/gpu/path.rs:86`): `new` L89
-  - `PathRequest` (`src/gpu/path.rs:138`): `new` L141 (test-only), `conservative_box` L175
-  - `CachedMesh` (`src/gpu/path.rs:222`): `mesh` L224, `bounds` L229
-  - `PathCache` (`src/gpu/path.rs:397`): `new` L399, `with_cap` L404, `begin_frame` L424, `screen` L442, `draw` L468 (test-only), `draw_screened` L481, `end_frame` L672, `set_pressure` L733, `bytes` L755, `entries` L760, `frame_keys` L766, `counters` L771
-  - `RedrawValve` (`src/gpu/path.rs:860`): `frame` L863, `wants` L896
-  - `PathState` (`src/gpu/path.rs:926`): `new` L928, `attach` L943, `detach` L949, `fit_memory` L956, `begin_frame` L981, `end_frame` L990, `submitted` L1002, `discarded` L1009
+  - `PathKey` (`src/gpu/path.rs:87`): `new` L90
+  - `PathRequest` (`src/gpu/path.rs:141`): `new` L144 (test-only), `conservative_box` L178
+  - `CachedMesh` (`src/gpu/path.rs:228`): `mesh` L230, `bounds` L235
+  - `PathCache` (`src/gpu/path.rs:403`): `new` L405, `with_cap` L410, `begin_frame` L430, `screen` L448, `draw` L474 (test-only), `draw_screened` L487, `end_frame` L678, `set_pressure` L739, `bytes` L761, `entries` L766, `frame_keys` L772, `counters` L777
+  - `RedrawValve` (`src/gpu/path.rs:866`): `frame` L869, `wants` L902
+  - `PathState` (`src/gpu/path.rs:932`): `new` L934, `attach` L949, `detach` L955, `fit_memory` L962, `begin_frame` L987, `end_frame` L996, `submitted` L1008, `discarded` L1015
   - `PerSamples` (`src/gpu/pipeline.rs:37`): `ensure` L50, `get` L62
   - `PassGroup` (`src/gpu/plan.rs:118`): `index` L123
   - `NodeKind` (`src/gpu/plan.rs:208`): `target` L210, `group` L220, `targets` L230, `is_2d` L240
@@ -551,7 +551,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1274`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 731
+- Test đơn vị trong module (`#[test]`): 733
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -579,6 +579,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
   - `src/graphics/msaa.rs`: Khử răng cưa nhiều mẫu (MSAA) của bộ vẽ: lựa chọn công khai [`Msaa`]. Chỉ là dữ liệu; cấp attachment và vẽ ở `gpu/`.
   - `src/graphics/path.rs`: Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).
+  - `src/graphics/path/dash.rs`: Nét đứt (WP-PATH 3.16): mẫu nét/khoảng của [`StrokeStyle`](super::StrokeStyle) và phép cắt path thành từng nét ở pixel vật lý, trước khi lyon dựng lưới.
+  - `src/graphics/path/dash_tests.rs` (test-only): Test nét đứt (WP-PATH 3.16). Đối chiếu: path tự cắt bằng tay từng nét rồi vẽ nét liền (so lưới bằng nhau từng số), và với đường cong là phép đi dọc đường bằng dây cung rất mịn, không dùng chung mã với phép cắt.
   - `src/graphics/path/split_tests.rs` (test-only): Test của issue #462: một path tô gộp nhiều hình nằm sát nhau. Ảnh đối chiếu là từng hình tô riêng trên tham chiếu CPU ([`Raster`]), so từng mẫu.
   - `src/graphics/path_ref.rs` (test-only): Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).
   - `src/graphics/quads.rs`: Retained groups of rotated quads and the 2D camera that draws them (**Experimental**, issue #459).
@@ -605,9 +607,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
-  - `PathBuilder` (`src/graphics/path.rs:161`): `new` L163, `move_to` L209, `line_to` L235, `quad_to` L243, `cubic_to` L254, `close` L265, `finish` L275
-  - `Path` (`src/graphics/path.rs:416`): `segment_count` L418
-  - `StrokeStyle` (`src/graphics/path.rs:1208`): `new` L1212, `with_join` L1228, `with_cap` L1235, `with_miter_limit` L1241
+  - `PathBuilder` (`src/graphics/path.rs:169`): `new` L171, `move_to` L217, `line_to` L243, `quad_to` L251, `cubic_to` L262, `close` L273, `finish` L283
+  - `Path` (`src/graphics/path.rs:424`): `segment_count` L426
+  - `StrokeStyle` (`src/graphics/path.rs:1218`): `new` L1222, `with_dash` L1239, `with_join` L1246, `with_cap` L1253, `with_miter_limit` L1259
+  - `Dash` (`src/graphics/path/dash.rs:53`): `new` L58, `with_offset` L80
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
   - `QuadGroupPrimitive` (`src/graphics/quads.rs:197`): `new` L199, `with_seamless` L229
@@ -622,17 +625,17 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
-  - `PartialEq for Path` (`src/graphics/path.rs:381`): `eq`
-  - `Default for Bounds` (`src/graphics/path.rs:670`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1335`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1348`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1357`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:1851`): `from`
+  - `PartialEq for Path` (`src/graphics/path.rs:389`): `eq`
+  - `Default for Bounds` (`src/graphics/path.rs:678`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1353`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1366`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1375`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1874`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:227`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:755`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 397
+- Test đơn vị trong module (`#[test]`): 411
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
@@ -761,7 +764,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:114`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 373
+- Test đơn vị trong module (`#[test]`): 374
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

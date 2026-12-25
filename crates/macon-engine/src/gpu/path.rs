@@ -78,7 +78,8 @@ pub(crate) fn frame_bytes(vertices: u64, indices: u64) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct PathKey {
     id: u64,
-    style: [u32; 5],
+    /// Loại (byte thấp: 0 tô, 1 nét) với luật tô hay nối và đầu nét, rồi độ rộng, miter limit và mẫu nét đứt (0 khi liền).
+    style: [u32; 6],
     scale: u32,
     tolerance: u32,
 }
@@ -93,7 +94,7 @@ impl PathKey {
                     FillRule::NonZero => 0,
                     FillRule::EvenOdd => 1,
                 };
-                [0, rule, 0, 0, 0]
+                [rule << 8, 0, 0, 0, 0, 0]
             }
             MeshStyle::Stroke(stroke) => {
                 let join = match stroke.join {
@@ -106,12 +107,14 @@ impl PathKey {
                     LineCap::Round => 1,
                     LineCap::Square => 2,
                 };
+                let [length, gap, offset] = stroke.dash.map_or([0; 3], |dash| dash.key_bits());
                 [
-                    1,
+                    1 | join << 8 | cap << 16,
                     stroke.width.to_bits(),
                     stroke.miter_limit.to_bits(),
-                    join,
-                    cap,
+                    length,
+                    gap,
+                    offset,
                 ]
             }
         };
@@ -182,6 +185,9 @@ impl<'a> PathRequest<'a> {
                 MeshStyle::Fill(_) => 0.0,
                 MeshStyle::Stroke(stroke) => {
                     let width = stroke_pixel_width(stroke, scale).ok()?;
+                    if let Some(dash) = &stroke.dash {
+                        dash.pixels(scale, self.tolerance()).ok()?;
+                    }
                     f64::from(width)
                         * f64::from(stroke.miter_limit).max(std::f64::consts::FRAC_1_SQRT_2)
                 }
@@ -1044,8 +1050,8 @@ pub(crate) fn write_mesh(
 mod tests {
     use super::*;
     use crate::graphics::path::{
-        FillRule, LineCap, LineJoin, MAX_TOLERANCE, PathBuilder, StrokeStyle, U_PATH, WorkSplit,
-        fill_front_units,
+        Dash, FillRule, LineCap, LineJoin, MAX_TOLERANCE, PathBuilder, StrokeStyle, U_PATH,
+        WorkSplit, fill_front_units,
     };
 
     fn pt(x: f32, y: f32) -> Point {
@@ -1254,6 +1260,80 @@ mod tests {
         }
         cache.end_frame();
         assert_eq!((cache.counters().misses, cache.counters().hits), (0, 8));
+    }
+
+    /// Mỗi số của mẫu nét đứt tách khoá; pha lặp lại sau một chu kỳ thì trúng cache. Khoá không lớn thêm.
+    #[test]
+    fn cache_key_separates_dash_patterns_and_repeated_offsets_hit() {
+        let mut cache = PathCache::new();
+        let p = square(1.0, 2.0, 40.0);
+        let solid = StrokeStyle::new(2.0).expect("style");
+        let request = |length: f32, gap: f32, offset: f32| {
+            let dash = Dash::new(length, gap).and_then(|d| d.with_offset(offset));
+            let style = solid.with_dash(dash.expect("dash"));
+            PathRequest::new(&p, MeshStyle::Stroke(style), 1.0)
+        };
+        let requests = [
+            PathRequest::new(&p, MeshStyle::Stroke(solid), 1.0),
+            request(6.0, 3.0, 0.0),
+            request(7.0, 3.0, 0.0),
+            request(6.0, 4.0, 0.0),
+            request(6.0, 3.0, 1.0),
+        ];
+        assert_eq!(frame(&mut cache, None, &requests), [Kind::Mesh; 5]);
+        assert_eq!((cache.counters().misses, cache.counters().hits), (5, 0));
+        let repeated = [request(6.0, 3.0, 9.0), request(6.0, 3.0, -8.0)];
+        assert_eq!(frame(&mut cache, None, &repeated), [Kind::Mesh; 2]);
+        assert_eq!((cache.counters().misses, cache.counters().hits), (0, 2));
+        assert_eq!(size_of::<PathKey>(), 40);
+    }
+
+    /// Công của nét đứt nằm trong ngân sách khung (hoãn, rồi vẽ được), và mẫu quá nhỏ là lỗi dù path nằm ngoài scissor.
+    #[test]
+    fn dashes_use_the_frame_budget_and_bad_patterns_are_not_culled() {
+        let line = |x: f32| {
+            let mut b = PathBuilder::new();
+            b.move_to(pt(x, 0.0)).line_to(pt(x, 1000.0));
+            b.finish().expect("path")
+        };
+        let p = line(10.0);
+        let dashed = |length: f32, gap: f32| {
+            let dash = Dash::new(length, gap).expect("dash");
+            MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style").with_dash(dash))
+        };
+        let request = PathRequest::new(&p, dashed(1.0, 1.0), 1.0);
+        let need = total(units_of(&request));
+        assert!(need > 500 * 300, "{need}");
+        // Path trượt đầu tiên của khung được miễn ngân sách, nên nét đứt đứng sau một path khác.
+        let first = square(0.0, 0.0, 10.0);
+        let requests = [fill(&first), request];
+        let both = total(units_of(&requests[0])) + need;
+        for (budget, expected) in [(both - 1, Kind::Deferred), (both, Kind::Mesh)] {
+            let mut cache = PathCache::new();
+            assert_eq!(
+                frame(&mut cache, Some(budget), &requests),
+                [Kind::Mesh, expected]
+            );
+        }
+        let mut cache = PathCache::new();
+
+        let far = line(900.0);
+        let outside = |style: MeshStyle| PathRequest {
+            scissor: [0.0, 0.0, 100.0, 100.0],
+            ..PathRequest::new(&far, style, 1.0)
+        };
+        assert_eq!(
+            frame(
+                &mut cache,
+                None,
+                &[
+                    outside(dashed(4.0, 4.0)),
+                    outside(dashed(0.1, 4.0)),
+                    outside(dashed(4.0, 0.1))
+                ]
+            ),
+            [Kind::Culled, Kind::Failed, Kind::Failed]
+        );
     }
 
     #[test]
