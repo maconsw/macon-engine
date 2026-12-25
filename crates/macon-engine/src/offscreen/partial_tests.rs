@@ -649,6 +649,41 @@ fn a_failed_partial_frame_is_followed_by_a_full_one() {
     assert_eq!(after, Some(RenderPath::RetainedFull));
 }
 
+/// Texture màu xoá hỏng lúc tạo ở khung P đầu tiên: chỉ khung đó lỗi, mọi khung P sau vẽ được và đúng ảnh.
+#[test]
+fn a_broken_clear_color_fails_only_its_own_frame() {
+    use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    let list = |frame: u8| views(&[20.0], (150.0, 100.0), f32::from(frame) / 8.0);
+    on.render(&list(0), 1.0, Color::BLACK).expect("render");
+    let health = on.r.gpu.textures.health();
+    arm(Stage::ClearColor, FrameFault::Validation, health);
+    let broken = on.render(&list(1), 1.0, Color::BLACK);
+    assert!(!disarm(), "lỗi tiêm không tới khung P");
+    assert!(broken.is_err());
+    let (mut paths, mut failed) = (Vec::new(), Vec::new());
+    for frame in 2..8 {
+        let now = on.render(&list(frame), 1.0, Color::BLACK);
+        let path = on.r.last_frame_stats().render_path.expect("path");
+        paths.push(path);
+        let direct = off.render(&list(frame), 1.0, Color::BLACK);
+        let direct = direct.expect("render");
+        match now {
+            Ok(now) => assert_eq!(first_difference(&now, &direct), None, "khung {frame}"),
+            Err(e) => failed.push((frame, path, e)),
+        }
+    }
+    assert!(failed.is_empty(), "đường {paths:?}, khung lỗi: {failed:#?}");
+    assert_eq!(paths[0], RenderPath::RetainedFull);
+    assert_eq!(paths[1..], [RenderPath::RetainedPartial; 5]);
+}
+
 /// Kế hoạch của khung P bị từ chối: khung lùi về D vẽ đủ mọi viewport, kể cả viewport ngoài vùng hỏng.
 #[test]
 fn a_refused_partial_plan_draws_every_viewport() {
