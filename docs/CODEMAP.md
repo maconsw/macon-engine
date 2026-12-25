@@ -619,7 +619,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
   - `PathBuilder` (`src/graphics/path.rs:188`): `new` L190, `move_to` L236, `line_to` L262, `quad_to` L270, `cubic_to` L281, `close` L292, `finish` L302
   - `Path` (`src/graphics/path.rs:443`): `segment_count` L445
-  - `StrokeStyle` (`src/graphics/path.rs:1473`): `new` L1477, `with_dash` L1494, `with_join` L1501, `with_cap` L1508, `with_miter_limit` L1514
+  - `StrokeStyle` (`src/graphics/path.rs:1505`): `new` L1509, `with_dash` L1526, `with_join` L1533, `with_cap` L1540, `with_miter_limit` L1546
   - `Dash` (`src/graphics/path/dash.rs:51`): `new` L56, `with_offset` L78
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
@@ -642,10 +642,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
   - `PartialEq for Path` (`src/graphics/path.rs:408`): `eq`
   - `Default for Bounds` (`src/graphics/path.rs:810`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1608`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1621`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1630`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:2164`): `from`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1640`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1653`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1662`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:2197`): `from`
   - `From<MeshError> for Error` (`src/graphics/scene3d.rs:54`): `from`
   - `fmt::Display for MeshError` (`src/graphics/scene3d.rs:60`): `fmt`
   - `From<CameraError> for Error` (`src/graphics/scene3d.rs:325`): `from`

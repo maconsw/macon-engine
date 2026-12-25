@@ -413,7 +413,7 @@ fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
     let mut meter = WorkMeter::uncapped();
     let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
     assert!(prepared.has_convex_contours());
-    let first = prepared.check_parts(0.05, limits, Tees::Refuse, &mut meter);
+    let first = prepared.check_parts(0.05, limits, Tees::Refuse, &mut None, &mut meter);
     assert!(matches!(first, Ok(None)), "không gặp đỉnh chữ T");
     let whole = prepared.check_fill(0.05, limits, &mut meter);
     assert!(
@@ -558,7 +558,7 @@ impl Wall {
 fn welded(path: &Path) -> Option<Mesh> {
     let mut meter = WorkMeter::unlimited();
     let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
-    let parts = prepared.check_parts(0.05, MeshLimits::DEFAULT, Tees::Weld, &mut meter);
+    let parts = prepared.check_parts(0.05, MeshLimits::DEFAULT, Tees::Weld, &mut None, &mut meter);
     let (parts, units) = parts.expect("vừa trần")?;
     assert_eq!((parts.rest.len(), units), (0, 0));
     Some(parts.convex)
@@ -668,10 +668,13 @@ fn a_wall_that_cannot_be_welded_is_still_split() {
         .expect("prepared");
     let limits = MeshLimits::DEFAULT;
     assert!(prepared.check_fill(0.05, limits, &mut without).is_err());
-    let kept = prepared.check_parts(0.05, limits, Tees::Keep, &mut without);
+    let kept = prepared.check_parts(0.05, limits, Tees::Keep, &mut None, &mut without);
     assert!(matches!(kept, Ok(Some(_))));
     assert_eq!(meter.path_units(), without.path_units());
-    assert!(meter.used() > without.used());
+    // Hai lần thử hỏng vẫn tính vào khung, nhưng các đường con chỉ dựng (và tính) một lần.
+    let extra = meter.used() - without.used();
+    let contours = weights::CONTOUR * rings.len() as u64;
+    assert!(0 < extra && extra < contours, "{extra} {contours}");
 }
 
 /// Thiếu công của khung ở bất kỳ bước nào của một tường được hàn: hoãn, không là lỗi hay lưới khác.
@@ -906,7 +909,7 @@ fn in_parts(path: &Path, rule: FillRule) -> (Parts, Mesh) {
     let mut meter = WorkMeter::uncapped();
     let prepared = path.prepare(1.0, 0.05).expect("prepared");
     let (parts, _) = prepared
-        .check_parts(0.05, limits, Tees::Keep, &mut meter)
+        .check_parts(0.05, limits, Tees::Keep, &mut None, &mut meter)
         .expect("parts")
         .expect("không xét đỉnh chữ T");
     let pieces: usize = parts.rest.iter().map(|p| p.pieces.len()).sum();

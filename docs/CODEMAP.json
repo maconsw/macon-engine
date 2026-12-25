@@ -9947,35 +9947,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 1473,
+          "line": 1505,
           "methods": [
             {
               "class": "production",
-              "line": 1477,
+              "line": 1509,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1494,
+              "line": 1526,
               "name": "with_dash",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1501,
+              "line": 1533,
               "name": "with_join",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1508,
+              "line": 1540,
               "name": "with_cap",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1514,
+              "line": 1546,
               "name": "with_miter_limit",
               "vis": "pub"
             }
@@ -10383,11 +10383,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1608,
+          "line": 1640,
           "methods": [
             {
               "class": "production",
-              "line": 1609,
+              "line": 1641,
               "name": "add_triangle",
               "vis": ""
             }
@@ -10399,11 +10399,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1621,
+          "line": 1653,
           "methods": [
             {
               "class": "production",
-              "line": 1622,
+              "line": 1654,
               "name": "add_fill_vertex",
               "vis": ""
             }
@@ -10415,11 +10415,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1630,
+          "line": 1662,
           "methods": [
             {
               "class": "production",
-              "line": 1631,
+              "line": 1663,
               "name": "add_stroke_vertex",
               "vis": ""
             }
@@ -10431,11 +10431,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 2164,
+          "line": 2197,
           "methods": [
             {
               "class": "production",
-              "line": 2165,
+              "line": 2198,
               "name": "from",
               "vis": ""
             }

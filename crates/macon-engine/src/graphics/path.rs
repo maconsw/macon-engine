@@ -877,6 +877,15 @@ enum Tees {
     Keep,
 }
 
+/// Những gì [`Prepared::split`] cần mà không phụ thuộc [`Tees`]: dựng một lần, dùng lại cho các lần tách sau của cùng path.
+struct Rings {
+    /// Điểm đầu đã snap của mỗi đoạn trong `Prepared::pieces`.
+    nodes: Vec<Node>,
+    /// Sự kiện lyon của path.
+    events: Vec<PathEvent>,
+    contours: Vec<Contour>,
+}
+
 /// Các phần của một path tô, vùng trong đôi một rời nhau ([`Prepared::split`]).
 #[derive(Default)]
 struct Parts {
@@ -1147,18 +1156,19 @@ impl Prepared {
     /// và công phần lyon của chúng, chưa tiêu. Chạy trước [`Self::check_fill`] khi [`Self::has_convex_contours`], và sau
     /// khi [`Self::check_fill`] từ chối một path khác vì trần (issue #462; công của lần kiểm đó vẫn tính).
     ///
-    /// `None` khi [`Self::split`] dừng vì đỉnh chữ T.
+    /// `None` khi [`Self::split`] dừng vì đỉnh chữ T. `rings` là của path này, trống ở lần tách đầu.
     fn check_parts(
         &self,
         tolerance: f32,
         limits: MeshLimits,
         tees: Tees,
+        rings: &mut Option<Rings>,
         meter: &mut WorkMeter,
     ) -> Result<Option<(Parts, u64)>, Stop> {
         // Công làm phẳng đường cong không giảm khi tách: không vừa thì khỏi tách.
         let curve_steps = self.steps.saturating_sub(self.pieces.len() as u64);
         meter.check_path(weights::STEP_FILL.saturating_mul(curve_steps))?;
-        let Some(parts) = self.split(tolerance, tees, meter)? else {
+        let Some(parts) = self.split(tolerance, tees, rings, meter)? else {
             return Ok(None);
         };
         let mut far = 0;
@@ -1185,16 +1195,27 @@ impl Prepared {
     /// đoạn thẳng và [`separated`]. Mọi cặp khác (chồng nhau, lồng nhau, đường cong có hộp bao chạm nhau) ở chung phần.
     ///
     /// `None` khi `tees` bảo dừng. Với [`Tees::Weld`], hai hình sát nhau phải cùng là đa giác lồi và không chồng nhau.
+    ///
+    /// `rings` đã có thì công dựng nó ([`weights::CONTOUR`]) chỉ tính vào path, không tính vào khung lần nữa.
     fn split(
         &self,
         tolerance: f32,
         tees: Tees,
+        rings: &mut Option<Rings>,
         meter: &mut WorkMeter,
     ) -> Result<Option<Parts>, Stop> {
-        let nodes = nodes_of(&self.pieces);
-        let events: Vec<PathEvent> = self.path.iter().collect();
-        let contours = self.contours(&events, &nodes, f64::from(tolerance));
-        meter.charge(weights::CONTOUR.saturating_mul(contours.len() as u64))?;
+        let known = rings.is_some();
+        let Rings {
+            nodes,
+            events,
+            contours,
+        } = &*rings.get_or_insert_with(|| self.rings(f64::from(tolerance)));
+        let units = weights::CONTOUR.saturating_mul(contours.len() as u64);
+        if known {
+            meter.charge_path(units)?;
+        } else {
+            meter.charge(units)?;
+        }
         let span = |axis: usize| {
             let lo = contours.iter().map(|c| c.bbox[axis]).min();
             let hi = contours.iter().map(|c| c.bbox[axis + 2]).max();
@@ -1296,10 +1317,21 @@ impl Prepared {
             } else {
                 meter.charge(weights::PART)?;
                 let part = part.iter().map(|&(_, c)| &contours[c]);
-                parts.rest.push(self.part(&events, part));
+                parts.rest.push(self.part(events, part));
             }
         }
         Ok(Some(parts))
+    }
+
+    fn rings(&self, tolerance: f64) -> Rings {
+        let nodes = nodes_of(&self.pieces);
+        let events: Vec<PathEvent> = self.path.iter().collect();
+        let contours = self.contours(&events, &nodes, tolerance);
+        Rings {
+            nodes,
+            events,
+            contours,
+        }
     }
 
     /// Các đường con có đoạn vẽ, theo thứ tự trong path. `events` là sự kiện của path, `nodes` là điểm đầu đã snap của
@@ -1815,9 +1847,10 @@ impl Path {
                 // vừa, nhưng path đó bị từ chối chứ không thử lại. Lần đầu dừng vì đỉnh chữ T mà tô chung vượt trần thì hàn các
                 // đỉnh đó rồi tách (issue #482), không hàn được mới tách mà giữ nguyên đỉnh.
                 let (mut splits, mut has_tees) = (true, false);
+                let mut rings = None;
                 if prepared.has_convex_contours() {
                     let spent = meter.path;
-                    match prepared.check_parts(tolerance, limits, Tees::Refuse, meter) {
+                    match prepared.check_parts(tolerance, limits, Tees::Refuse, &mut rings, meter) {
                         Ok(Some((parts, units))) => {
                             return Ok((Plan::FillParts { parts, options }, units));
                         }
@@ -1844,7 +1877,7 @@ impl Path {
                 };
                 if has_tees {
                     let spent = meter.path;
-                    match prepared.check_parts(tolerance, limits, Tees::Weld, meter) {
+                    match prepared.check_parts(tolerance, limits, Tees::Weld, &mut rings, meter) {
                         Ok(Some((parts, units))) => {
                             return Ok((Plan::FillParts { parts, options }, units));
                         }
@@ -1853,7 +1886,7 @@ impl Path {
                         Ok(None) | Err(Stop::Failed(_)) => meter.path = spent,
                     }
                 }
-                match prepared.check_parts(tolerance, limits, Tees::Keep, meter) {
+                match prepared.check_parts(tolerance, limits, Tees::Keep, &mut rings, meter) {
                     Ok(Some((parts, units))) => Ok((Plan::FillParts { parts, options }, units)),
                     Err(Stop::Deferred) => Err(Stop::Deferred),
                     // Vẫn vượt trần: báo lý do của cả path.
@@ -2281,6 +2314,13 @@ impl WorkMeter {
             return Err(Stop::Deferred);
         }
         self.used = self.used.saturating_add(units);
+        Ok(())
+    }
+
+    /// Như [`Self::charge`] nhưng chỉ tính vào công của path: kết quả đã có từ lần thử trước, khung không làm lại.
+    fn charge_path(&mut self, units: u64) -> Result<(), Stop> {
+        self.check_path(units)?;
+        self.path += units;
         Ok(())
     }
 }
