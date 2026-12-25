@@ -178,6 +178,12 @@ fn report(name: &str, samples: &[Memory], value: fn(&Memory) -> u64) {
         .skip(WARM_UP)
         .map(|(i, m)| (i as f64, value(m) as f64))
         .collect();
+    // Đủ dùng khi trần dừng phép đo sớm; bỏ lần đầu, vốn gồm cả phần khởi động.
+    if let [_, second, .., last] = samples {
+        let grown = value(last) as f64 - value(second) as f64;
+        let each = grown / (samples.len() - 2) as f64;
+        println!("MEAN {name}: {each:.0} byte/lần ({:.3} MiB)", each / MIB);
+    }
     if points.len() < 8 {
         return println!("FIT {name}: chỉ {} điểm, không tính", points.len());
     }
