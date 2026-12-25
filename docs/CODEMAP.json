@@ -2377,6 +2377,7 @@
             "src/gpu/effect_bounds.rs",
             "src/gpu/effect_bounds/tests.rs",
             "src/gpu/effect_draw.rs",
+            "src/gpu/effect_draw/backdrop_tests.rs",
             "src/gpu/effect_draw/tests.rs",
             "src/gpu/effect_passes.rs",
             "src/gpu/effect_passes/tests.rs",
@@ -2629,6 +2630,13 @@
           "doc": "Vẽ pass hiệu ứng của kế hoạch khung (WP-BLUR 3.7): tham số mỗi pass, bố trí ô uniform U-B, pipeline tạo lười, và encode một `PassWork::Effect`. Danh sách pass: `gpu/effect_passes.rs`; shader: `gpu/effect.wgsl`.",
           "doc_items": [],
           "path": "src/gpu/effect_draw.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Chuỗi nền mờ thật trên GPU với texture dựng sẵn (#384, WP-BACKDROP 11.4): `Down`, `H`, `V` của `effect.wgsl` rồi `fs_backdrop`, sáu cảnh của 6.1. Chưa nối vào bộ vẽ: gốc là texture cỡ vùng thu `A`, đã kẹp theo `read_P` ở CPU, vì cờ đọc gốc của shader thuộc bk6.",
+          "doc_items": [],
+          "path": "src/gpu/effect_draw/backdrop_tests.rs"
         },
         {
           "class": "test-only",
@@ -3034,7 +3042,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].",
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`]. Cách vẽ có target mờ `Rgba16Float` (11.4) thêm sai số ghi của định dạng đó ([`half_errors`]).",
           "doc_items": [],
           "path": "src/gpu/srgb_probe_tests.rs"
         },
@@ -4334,11 +4342,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 268,
+          "line": 270,
           "methods": [
             {
               "class": "production",
-              "line": 269,
+              "line": 271,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -4350,17 +4358,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 297,
+          "line": 299,
           "methods": [
             {
               "class": "production",
-              "line": 300,
+              "line": 302,
               "name": "effect_uniforms",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 346,
+              "line": 348,
               "name": "encode_effect",
               "vis": "pub(super)"
             }
@@ -7535,7 +7543,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 659
+        "unit": 662
       },
       "used_by": [
         "offscreen",
@@ -7609,6 +7617,13 @@
           "doc": "Tham chiếu CPU của `Backdrop` (WP-BACKDROP 6.2; chỉ test, không thuộc API, không gọi mã nào của `gpu/`). Viết từ **văn bản** kế hoạch (3.3–3.8) và ADR 0019. Phần mờ và target nội dung dùng lại `blur_ref`.",
           "doc_items": [],
           "path": "src/graphics/backdrop_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Sáu cảnh, bốn lọc màu và chấm nội dung của cổng G-K2 (WP-BACKDROP 6.1), dùng chung cho test của tham chiếu và test GPU.",
+          "doc_items": [],
+          "path": "src/graphics/backdrop_ref/scenes.rs"
         },
         {
           "class": "test-only",
@@ -8607,7 +8622,7 @@
             "tests": 5
           }
         ],
-        "unit": 373
+        "unit": 374
       },
       "used_by": [
         "damage",
@@ -14870,7 +14885,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 24,
+          "line": 26,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         }
@@ -14891,7 +14906,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 24,
+          "line": 26,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         }
@@ -15263,7 +15278,7 @@
       ]
     }
   ],
-  "src_tests": 2066,
+  "src_tests": 2070,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
