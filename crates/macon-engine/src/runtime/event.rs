@@ -428,7 +428,7 @@ pub enum PlatformEvent {
     ///
     /// impl Map {
     ///     fn event(&mut self, event: &PlatformEvent) {
-    ///         let PlatformEvent::Pinch { phase, center, scale } = *event else {
+    ///         let PlatformEvent::Pinch { phase, center, scale, .. } = *event else {
     ///             return;
     ///         };
     ///         match (phase, self.pinch) {
@@ -448,6 +448,22 @@ pub enum PlatformEvent {
     ///     }
     /// }
     /// ```
+    ///
+    /// The variant is `#[non_exhaustive]`: outside the crate, build it with [`PlatformEvent::pinch`] and end patterns with
+    /// `..`, so that a later field does not break your code.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::Pinch {
+    ///     phase: PinchPhase::Started,
+    ///     center: Point::new(0.0, 0.0),
+    ///     scale: 1.0,
+    /// };
+    /// ```
+    #[non_exhaustive]
     Pinch {
         /// Stage of the gesture.
         phase: PinchPhase,
@@ -800,6 +816,28 @@ impl PlatformEvent {
             repeat,
             modifiers,
             text: None,
+        }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::Pinch`] outside the crate, for tests and headless scripts.
+    ///
+    /// The values are taken as they are. The engine itself only sends a `scale` that is finite and above zero, and 1 at
+    /// `Started`.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::pinch(PinchPhase::Moved, Point::new(20.0, 10.0), 1.5);
+    /// assert!(matches!(event, PlatformEvent::Pinch { scale: 1.5, .. }));
+    /// ```
+    #[must_use]
+    pub const fn pinch(phase: PinchPhase, center: Point, scale: f32) -> Self {
+        Self::Pinch {
+            phase,
+            center,
+            scale,
         }
     }
 

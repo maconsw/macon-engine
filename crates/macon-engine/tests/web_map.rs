@@ -245,14 +245,6 @@ fn the_wheel_zooms_around_the_pointer() {
     assert_eq!(map.event(&scroll(sideways)), Outcome::Nothing);
 }
 
-fn pinch(phase: PinchPhase, center: Point, scale: f32) -> PlatformEvent {
-    PlatformEvent::Pinch {
-        phase,
-        center,
-        scale,
-    }
-}
-
 #[test]
 fn a_pinch_keeps_the_held_place_between_the_fingers() {
     let mut map = map();
@@ -263,10 +255,10 @@ fn a_pinch_keeps_the_held_place_between_the_fingers() {
     map.event(&PlatformEvent::PointerLeft);
     assert_eq!(map.event(&release(at(250.0, 200.0))), Outcome::Nothing);
 
-    let started = pinch(PinchPhase::Started, start, 1.0);
+    let started = PlatformEvent::pinch(PinchPhase::Started, start, 1.0);
     assert_eq!(map.event(&started), Outcome::Nothing);
     for (center, scale) in [(start, 2.0), (at(500.0, 90.0), 2.0), (at(40.0, 400.0), 0.5)] {
-        let moved = pinch(PinchPhase::Moved, center, scale);
+        let moved = PlatformEvent::pinch(PinchPhase::Moved, center, scale);
         assert_eq!(map.event(&moved), Outcome::Redraw);
         assert_eq!(view(&map).scale, 2.0 * f64::from(scale));
         same_place(view(&map).to_map(center), held);
@@ -274,10 +266,10 @@ fn a_pinch_keeps_the_held_place_between_the_fingers() {
     let before = view(&map);
     let end = at(40.0, 400.0);
     assert_eq!(
-        map.event(&pinch(PinchPhase::Ended, end, 0.5)),
+        map.event(&PlatformEvent::pinch(PinchPhase::Ended, end, 0.5)),
         Outcome::Nothing
     );
-    map.event(&pinch(PinchPhase::Moved, at(0.0, 0.0), 9.0));
+    map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(0.0, 0.0), 9.0));
     assert_eq!(view(&map), before, "đã kết thúc thì không nhảy");
 }
 
@@ -290,11 +282,19 @@ fn dragging_two_fingers_at_the_zoom_limit_does_not_shrink_the_map() {
         origin: (0.0, 0.0),
     });
     let held = view(&map).to_map(at(300.0, 200.0));
-    map.event(&pinch(PinchPhase::Started, at(300.0, 200.0), 1.0));
+    map.event(&PlatformEvent::pinch(
+        PinchPhase::Started,
+        at(300.0, 200.0),
+        1.0,
+    ));
     for step in 1..=50_u8 {
         let x = 300.0 + 4.0 * f32::from(step);
-        map.event(&pinch(PinchPhase::Moved, at(x - 2.0, 200.0), 1.05));
-        map.event(&pinch(PinchPhase::Moved, at(x, 200.0), 1.0));
+        map.event(&PlatformEvent::pinch(
+            PinchPhase::Moved,
+            at(x - 2.0, 200.0),
+            1.05,
+        ));
+        map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(x, 200.0), 1.0));
     }
     assert_eq!(view(&map).scale, 200.0);
     same_place(view(&map).to_map(at(500.0, 200.0)), held);

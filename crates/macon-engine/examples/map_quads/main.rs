@@ -174,6 +174,7 @@ impl App for Map {
                 phase,
                 center,
                 scale,
+                ..
             } => match (phase, self.pinch) {
                 (PinchPhase::Started, _) => {
                     let held = self.camera.to_map(self.view(), center);

@@ -14375,23 +14375,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 711,
+          "line": 727,
           "methods": [
             {
               "class": "production",
-              "line": 755,
+              "line": 771,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 789,
+              "line": 805,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 829,
+              "line": 836,
+              "name": "pinch",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 867,
               "name": "with_text",
               "vis": "pub"
             }

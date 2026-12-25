@@ -272,6 +272,7 @@ impl Map {
                 phase,
                 center,
                 scale,
+                ..
             } => self.pinch(phase, center, f64::from(scale)),
             _ => Outcome::Nothing,
         }
