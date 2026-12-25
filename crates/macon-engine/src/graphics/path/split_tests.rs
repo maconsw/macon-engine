@@ -404,8 +404,7 @@ fn staggered_bricks_are_no_worse_than_filling_the_whole() {
 }
 
 /// Tường gạch so le vượt trần khi tô chung: lần tách đầu bỏ vì đỉnh chữ T, tô chung bị từ chối, rồi vẫn tô theo phần
-/// chứ không mất cả tường. Dự phòng này có giới hạn: sau snap các viên kề nhau lẹm nhau một nút, mỗi chỗ lẹm là cặp thật, nên
-/// ở góc này tường 2.000 viên (4.618 cặp) vẫn vượt trần và bị từ chối.
+/// chứ không mất cả tường.
 #[test]
 fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
     let (columns, rows) = (25, 40);
@@ -414,7 +413,7 @@ fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
     let mut meter = WorkMeter::uncapped();
     let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
     assert!(prepared.has_convex_contours());
-    let first = prepared.check_parts(0.05, limits, true, &mut meter);
+    let first = prepared.check_parts(0.05, limits, Tees::Refuse, &mut meter);
     assert!(matches!(first, Ok(None)), "không gặp đỉnh chữ T");
     let whole = prepared.check_fill(0.05, limits, &mut meter);
     assert!(
@@ -441,6 +440,339 @@ fn staggered_bricks_above_the_pair_cap_are_filled_in_parts() {
         let expected = (columns * rows * 16 * 8) as f64;
         assert!((area / expected - 1.0).abs() < 1e-3, "{rule:?}: {area}");
     }
+}
+
+/// Tường nhiều hàng cao 8 px, xoay `angle`: hàng `j` có các mạch đứng ở `cuts[j]`, từ mép trái tới mép phải.
+struct Wall {
+    angle: f32,
+    left: f32,
+    cuts: Vec<Vec<f32>>,
+}
+
+impl Wall {
+    fn new(angle: f32, cuts: Vec<Vec<f32>>) -> Self {
+        let left = cuts.len() as f32 * 8.0 * angle.sin() + 2.0;
+        Self { angle, left, cuts }
+    }
+
+    /// Gạch so le như [`bricks`].
+    fn staggered(angle: f32, columns: usize, rows: usize) -> Self {
+        let row = |j: usize| {
+            let shift = if j % 2 == 1 { 8.0 } else { 0.0 };
+            (0..=columns).map(|i| 16.0 * i as f32 + shift).collect()
+        };
+        Self::new(angle, (0..rows).map(row).collect())
+    }
+
+    /// Viên dài ngẫu nhiên 1 tới 40 px: một cạnh có thể mang nhiều đỉnh chữ T, hay chung đỉnh với hàng kế.
+    fn random(angle: f32, rows: usize, state: &mut u64) -> Self {
+        let cuts = (0..rows).map(|_| {
+            let mut row = vec![0.0];
+            while row[row.len() - 1] < 150.0 {
+                let length = 1.0 + (random(state) * 40.0).floor();
+                row.push(row[row.len() - 1] + length);
+            }
+            row
+        });
+        Self::new(angle, cuts.collect())
+    }
+
+    fn bricks(&self) -> Vec<[[f32; 2]; 4]> {
+        let (sin, cos) = self.angle.sin_cos();
+        let mut bricks = Vec::new();
+        for (j, row) in self.cuts.iter().enumerate() {
+            let (top, bottom) = (8.0 * j as f32, 8.0 * (j + 1) as f32);
+            for ends in row.windows(2) {
+                let corners = [
+                    (ends[0], top),
+                    (ends[1], top),
+                    (ends[1], bottom),
+                    (ends[0], bottom),
+                ];
+                bricks.push(
+                    corners.map(|(x, y)| [self.left + x * cos - y * sin, 2.0 + x * sin + y * cos]),
+                );
+            }
+        }
+        bricks
+    }
+
+    fn target(&self) -> Target {
+        let points = self.bricks();
+        let most = points
+            .iter()
+            .flatten()
+            .flatten()
+            .fold(0.0, |m: f32, &v| m.max(v));
+        Target::new(most as u32 + 4, most as u32 + 4)
+    }
+
+    /// Điểm ở hệ toạ độ của tường có nằm trong tường không, và khoảng cách tới mạch gần nhất trong hàng của nó.
+    fn locate(&self, u: f64, v: f64) -> (bool, f64) {
+        let j = (v / 8.0).floor();
+        if j < 0.0 || j >= self.cuts.len() as f64 {
+            return (false, (v / 8.0 - (v / 8.0).round()).abs() * 8.0);
+        }
+        let row = &self.cuts[j as usize];
+        let joint = row.iter().map(|&c| (u - f64::from(c)).abs());
+        let nearest = joint.fold((v - 8.0 * j).min(8.0 * (j + 1.0) - v), f64::min);
+        let inside = u > f64::from(row[0]) && u < f64::from(row[row.len() - 1]);
+        (inside, nearest)
+    }
+
+    /// Số mẫu sai của `mesh`: khác với tô riêng từng viên ở ngoài một dải 1/64 px quanh các mạch; trong dải đó, khác 1 ở mạch
+    /// giữa hai viên (tô riêng từng viên thì chính nó hở ở đỉnh chữ T), hay phủ hai lần ở mép ngoài.
+    fn faults(&self, mesh: &Mesh, mode: Mode) -> usize {
+        const BAND: f64 = 1.0 / 64.0;
+        let target = self.target();
+        let got = Raster::from_mesh(mesh, target).multiplicity(mode);
+        let want = separately(&self.bricks(), target, mode);
+        let (sin, cos) = f64::from(self.angle).sin_cos();
+        let (mut wrong, mut covered) = (0, 0);
+        for (k, (&got, &want)) in got.iter().zip(&want).enumerate() {
+            let (pixel, sample) = (k / mode.count(), mode.offsets()[k % mode.count()]);
+            let width = target.width as usize;
+            let x = (pixel % width) as f64 + sample[0] as f64 / 256.0 - f64::from(self.left);
+            let y = (pixel / width) as f64 + sample[1] as f64 / 256.0 - 2.0;
+            let (u, v) = (x * cos + y * sin, y * cos - x * sin);
+            let (inside, joint) = self.locate(u, v);
+            let right = if joint > BAND {
+                assert_eq!(want, u16::from(inside), "mốc sai ở ({u}, {v})");
+                got == want
+            } else {
+                let around = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+                let enclosed = around
+                    .iter()
+                    .all(|&(du, dv)| self.locate(u + du * 2.0 * BAND, v + dv * 2.0 * BAND).0);
+                if enclosed { got == 1 } else { got <= 1 }
+            };
+            wrong += usize::from(!right);
+            covered += usize::from(got > 0);
+        }
+        assert!(covered > 1_000 * mode.count(), "{covered}");
+        wrong
+    }
+}
+
+/// Lưới của `path` khi buộc hàn đỉnh chữ T, dù path dưới mọi trần. `None` khi không hàn được.
+fn welded(path: &Path) -> Option<Mesh> {
+    let mut meter = WorkMeter::unlimited();
+    let prepared = path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
+    let parts = prepared.check_parts(0.05, MeshLimits::DEFAULT, Tees::Weld, &mut meter);
+    let (parts, units) = parts.expect("vừa trần")?;
+    assert_eq!((parts.rest.len(), units), (0, 0));
+    Some(parts.convex)
+}
+
+/// Issue #482: tường đã hàn kín, không mẫu nào phủ hai lần, và khớp với tô riêng từng viên ở ngoài các mạch.
+#[test]
+fn welded_walls_have_no_holes_at_any_angle() {
+    let mut state = 0x0482_5eed_cafe_u64;
+    let mut failures = Vec::new();
+    for step in 0..=30 {
+        let angle = step as f32 * 0.05;
+        for wall in [
+            Wall::staggered(angle, 7, 12),
+            Wall::random(angle, 18, &mut state),
+        ] {
+            let mut bricks = wall.bricks();
+            for reversed in [false, true] {
+                if reversed {
+                    // Chiều vẽ xen kẽ: đa giác quay hai hướng.
+                    bricks.iter_mut().step_by(2).for_each(|b| b.reverse());
+                }
+                let mesh = welded(&merged(&bricks)).expect("hàn được");
+                for mode in Mode::ALL {
+                    let wrong = wall.faults(&mesh, mode);
+                    if wrong > 0 {
+                        failures.push(format!("{angle} {reversed} {mode:?}: {wrong}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Tường `columns` × `rows` viên ở các góc `angles` tô được trong trần công, và đúng từng mẫu. Hai luật cho cùng một lưới (chỉ
+/// gồm đa giác lồi rời nhau) nên chỉ dựng ảnh một lần.
+fn check_large_walls(columns: usize, rows: usize, angles: &[f32]) {
+    for &angle in angles {
+        let wall = Wall::staggered(angle, columns, rows);
+        let path = merged(&wall.bricks());
+        let [mesh, same] = [FillRule::NonZero, FillRule::EvenOdd].map(|rule| {
+            let mut meter = WorkMeter::unlimited();
+            meter.begin_path(false);
+            let mesh = path.tessellate(&MeshStyle::Fill(rule), 1.0, 0.05, &mut meter);
+            eprintln!(
+                "wall {} {angle} {rule:?}: path {} đơn vị, khung {}",
+                columns * rows,
+                meter.path_units(),
+                meter.used()
+            );
+            mesh.unwrap_or_else(|error| panic!("{angle} {rule:?}: {error:?}"))
+        });
+        assert!(mesh == same, "{angle}: hai luật cho hai lưới");
+        for mode in Mode::ALL {
+            assert_eq!(wall.faults(&mesh, mode), 0, "{angle} {mode:?}");
+        }
+    }
+}
+
+/// Issue #482: tường từ khoảng 2.000 viên trước đây bị từ chối vì trần cặp. Chia thành nhiều test để chạy song song.
+#[test]
+fn staggered_walls_of_2000_bricks_are_filled() {
+    check_large_walls(40, 50, &[0.0, 0.05, 0.4, 0.8, 1.2, 1.5]);
+}
+
+#[test]
+fn staggered_walls_of_5000_bricks_are_filled_at_small_angles() {
+    check_large_walls(50, 100, &[0.0, 0.1]);
+}
+
+#[test]
+fn staggered_walls_of_5000_bricks_are_filled_at_middle_angles() {
+    check_large_walls(50, 100, &[0.4, 0.75]);
+}
+
+#[test]
+fn staggered_walls_of_5000_bricks_are_filled_at_steep_angles() {
+    check_large_walls(50, 100, &[1.0, 1.5]);
+}
+
+/// Tường vượt trần có một hình lõm chạm vào thì không hàn được: vẫn tách như trước, không mất hình.
+#[test]
+fn a_wall_that_cannot_be_welded_is_still_split() {
+    let wall = Wall::staggered(0.4, 25, 40);
+    let mut rings = wall.bricks();
+    let [a, b, ..] = rings[0];
+    let inward = [(a[0] + b[0]) / 2.0 + 1.0, (a[1] + b[1]) / 2.0 - 3.0];
+    let beyond = [(a[0] + b[0]) / 2.0 + 2.0, (a[1] + b[1]) / 2.0 - 9.0];
+    rings.push([a, beyond, b, inward]);
+    let path = merged(&rings);
+    assert!(welded(&path).is_none());
+    let mut meter = WorkMeter::unlimited();
+    meter.begin_path(false);
+    let style = MeshStyle::Fill(FillRule::NonZero);
+    let plan = path.plan(&style, 1.0, 0.05, MeshLimits::DEFAULT, &mut meter);
+    let Ok((Plan::FillParts { parts, .. }, _)) = plan else {
+        panic!("mất cả tường");
+    };
+    assert!(!parts.rest.is_empty());
+    // Lần hàn hỏng không tính vào trần của path: công của path đúng bằng tô chung bị từ chối rồi tách.
+    let mut without = WorkMeter::unlimited();
+    let front = fill_front_units(path.segment_count() as u64);
+    without.charge(front).expect("front");
+    let prepared = path
+        .prepare_fill(1.0, 0.05, &mut without)
+        .expect("prepared");
+    let limits = MeshLimits::DEFAULT;
+    assert!(prepared.check_fill(0.05, limits, &mut without).is_err());
+    let kept = prepared.check_parts(0.05, limits, Tees::Keep, &mut without);
+    assert!(matches!(kept, Ok(Some(_))));
+    assert_eq!(meter.path_units(), without.path_units());
+    assert!(meter.used() > without.used());
+}
+
+/// Thiếu công của khung ở bất kỳ bước nào của một tường được hàn: hoãn, không là lỗi hay lưới khác.
+#[test]
+fn a_welded_wall_is_deferred_when_the_frame_budget_runs_out() {
+    let path = merged(&Wall::staggered(0.4, 40, 50).bricks());
+    let run = |mut meter: WorkMeter| {
+        meter.begin_path(false);
+        let mesh = path.tessellate(&MeshStyle::Fill(FillRule::NonZero), 1.0, 0.05, &mut meter);
+        (mesh, meter.used())
+    };
+    let (mesh, units) = run(WorkMeter::unlimited());
+    assert!(mesh.is_ok());
+    assert_eq!(run(WorkMeter::frame(units)), (mesh, units));
+    for budget in [
+        units - 1,
+        units * 9 / 10,
+        units * 3 / 4,
+        units / 2,
+        units / 4,
+    ] {
+        let (deferred, used) = run(WorkMeter::frame(budget));
+        assert_eq!(deferred, Err(Stop::Deferred), "{budget}");
+        assert!(used <= budget);
+    }
+}
+
+/// Tường dưới mọi trần vẫn tô chung, đúng lưới và đúng công của path như khi chưa có phép hàn đỉnh chữ T.
+#[test]
+fn walls_under_every_limit_are_still_filled_as_a_whole() {
+    let path = merged(&bricks(0.4, 7, 12));
+    for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+        let mut meter = WorkMeter::unlimited();
+        meter.begin_path(false);
+        let plan = path.plan(
+            &MeshStyle::Fill(rule),
+            1.0,
+            0.05,
+            MeshLimits::DEFAULT,
+            &mut meter,
+        );
+        assert!(matches!(plan, Ok((Plan::Fill { .. }, _))), "{rule:?}");
+        let prepared = path.prepare_fill(1.0, 0.05, &mut WorkMeter::unlimited());
+        let mut whole = WorkMeter::unlimited();
+        let checked = prepared
+            .expect("prepared")
+            .check_fill(0.05, MeshLimits::DEFAULT, &mut whole);
+        assert!(checked.is_ok());
+        let front = fill_front_units(path.segment_count() as u64);
+        assert_eq!(meter.path_units(), front + whole.path_units());
+    }
+}
+
+/// Chỉ chỗ chạm thật mới hàn: hở hay lẹm quá 1/512 px, đỉnh sát đỉnh, hình chồng nhau hay hình không lồi thì không.
+#[test]
+fn only_touching_convex_shapes_are_welded() {
+    let at = |x: f32, y: f32| [[x, y], [x + 16.0, y], [x + 16.0, y + 8.0], [x, y + 8.0]];
+    let node = 1.0 / 256.0;
+    let with = |x: f32, y: f32| welded(&merged(&[at(8.0, 8.0), at(x, y)]));
+    // Mỗi viên nhận một đỉnh: quạt 5 tam giác từ tâm.
+    for gap in [-0.5 * node, 0.0, 0.5 * node] {
+        let mesh = with(16.0, 16.0 + gap).expect("chạm");
+        assert_eq!(
+            (mesh.positions.len(), mesh.indices.len()),
+            (12, 30),
+            "{gap}"
+        );
+    }
+    for gap in [-3.0, -1.0, -0.75, 0.75, 1.0, 3.0] {
+        assert!(with(16.0, 16.0 + gap * node).is_none(), "{gap}");
+    }
+    // Quạt từ tâm cùng hướng với lưới của lyon, dù đa giác vẽ theo chiều nào.
+    let turns = |mesh: &Mesh| -> Vec<i128> {
+        let triangles = mesh.indices.as_chunks::<3>().0.iter();
+        let nodes = triangles.map(|t| t.map(|i| mesh.positions[i as usize].map(snap_node)));
+        nodes.map(|[a, b, c]| cross(a, b, c).signum()).collect()
+    };
+    let lyon = turns(&in_one(&merged(&[at(8.0, 8.0)]), FillRule::NonZero))[0];
+    let mut reversed = at(16.0, 16.0);
+    reversed.reverse();
+    let mesh = welded(&merged(&[at(8.0, 8.0), reversed])).expect("chạm");
+    assert_eq!(turns(&mesh), [lyon; 10]);
+    // Rời hẳn, chung cạnh, chung đỉnh: không chèn gì.
+    for (x, y) in [(16.0, 17.0), (24.0, 8.0), (24.0, 16.0)] {
+        let mesh = with(x, y).expect("rời");
+        assert_eq!(
+            (mesh.positions.len(), mesh.indices.len()),
+            (8, 12),
+            "{x} {y}"
+        );
+    }
+    // Đỉnh cách đỉnh một nút, chồng nhau, lồng nhau.
+    assert!(with(24.0 + node, 16.0).is_none());
+    assert!(with(8.0 + node, 16.0).is_none());
+    // Gối nhau một phần tư nút ở góc.
+    assert!(with(24.0 - 0.25 * node, 16.0).is_none());
+    assert!(with(12.0, 12.0).is_none());
+    assert!(welded(&merged(&[at(8.0, 8.0), at(8.0, 8.0)])).is_none());
+    // Hình lõm sát tường.
+    let notched = [[16.0, 16.0], [32.0, 16.0], [24.0, 18.0], [32.0, 24.0]];
+    assert!(welded(&merged(&[at(8.0, 8.0), notched])).is_none());
 }
 
 #[test]
@@ -524,7 +856,7 @@ fn in_parts(path: &Path, rule: FillRule) -> (Parts, Mesh) {
     let mut meter = WorkMeter::uncapped();
     let prepared = path.prepare(1.0, 0.05).expect("prepared");
     let (parts, _) = prepared
-        .check_parts(0.05, limits, false, &mut meter)
+        .check_parts(0.05, limits, Tees::Keep, &mut meter)
         .expect("parts")
         .expect("không xét đỉnh chữ T");
     let pieces: usize = parts.rest.iter().map(|p| p.pieces.len()).sum();

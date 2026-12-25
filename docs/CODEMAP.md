@@ -592,6 +592,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/path/dash.rs`: Nét đứt (WP-PATH 3.16): mẫu nét/khoảng của [`StrokeStyle`](super::StrokeStyle) và phép cắt path thành từng nét ở pixel vật lý, trước khi lyon dựng lưới.
   - `src/graphics/path/dash_tests.rs` (test-only): Test nét đứt (WP-PATH 3.16). Đối chiếu: path tự cắt bằng tay từng nét rồi vẽ nét liền (so lưới bằng nhau từng số), và với đường cong là phép đi dọc đường bằng dây cung rất mịn, không dùng chung mã với phép cắt.
   - `src/graphics/path/split_tests.rs` (test-only): Test của issue #462: một path tô gộp nhiều hình nằm sát nhau. Ảnh đối chiếu là từng hình tô riêng trên tham chiếu CPU ([`Raster`]), so từng mẫu.
+  - `src/graphics/path/tees.rs`: Hàn đỉnh chữ T của path tô vượt trần (issue #482): đỉnh của đa giác này nằm giữa cạnh của đa giác kia, như tường gạch so le. Snap về nút 1/256 px dời cạnh dài khác với hai cạnh ngắn ở phía bên kia, nên hai đa giác hở hay lẹm nhau tới một nút. Chèn đỉnh đó vào cạnh dài thì hai phía có đúng cùng các cạnh, và mỗi đa giác tô riêng được mà không hở, không phủ hai lần.
   - `src/graphics/path_ref.rs` (test-only): Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).
   - `src/graphics/quads.rs`: Retained groups of rotated quads and the 2D camera that draws them (**Experimental**, issue #459).
   - `src/graphics/scene3d.rs`: Dữ liệu 3D ở CPU (ADR 0020): các kiểu công khai của ô 3D, lưới có kiểm hợp lệ, camera, đèn, vật. **Experimental**.
@@ -616,9 +617,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
-  - `PathBuilder` (`src/graphics/path.rs:184`): `new` L186, `move_to` L232, `line_to` L258, `quad_to` L266, `cubic_to` L277, `close` L288, `finish` L298
-  - `Path` (`src/graphics/path.rs:439`): `segment_count` L441
-  - `StrokeStyle` (`src/graphics/path.rs:1422`): `new` L1426, `with_dash` L1443, `with_join` L1450, `with_cap` L1457, `with_miter_limit` L1463
+  - `PathBuilder` (`src/graphics/path.rs:188`): `new` L190, `move_to` L236, `line_to` L262, `quad_to` L270, `cubic_to` L281, `close` L292, `finish` L302
+  - `Path` (`src/graphics/path.rs:443`): `segment_count` L445
+  - `StrokeStyle` (`src/graphics/path.rs:1473`): `new` L1477, `with_dash` L1494, `with_join` L1501, `with_cap` L1508, `with_miter_limit` L1514
   - `Dash` (`src/graphics/path/dash.rs:51`): `new` L56, `with_offset` L78
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
@@ -639,12 +640,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
-  - `PartialEq for Path` (`src/graphics/path.rs:404`): `eq`
-  - `Default for Bounds` (`src/graphics/path.rs:806`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1557`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1570`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1579`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:2099`): `from`
+  - `PartialEq for Path` (`src/graphics/path.rs:408`): `eq`
+  - `Default for Bounds` (`src/graphics/path.rs:810`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1608`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1621`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1630`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:2164`): `from`
   - `From<MeshError> for Error` (`src/graphics/scene3d.rs:54`): `from`
   - `fmt::Display for MeshError` (`src/graphics/scene3d.rs:60`): `fmt`
   - `From<CameraError> for Error` (`src/graphics/scene3d.rs:325`): `from`
@@ -653,7 +654,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:755`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 405
+- Test đơn vị trong module (`#[test]`): 414
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)

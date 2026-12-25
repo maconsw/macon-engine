@@ -9443,6 +9443,13 @@
           "path": "src/graphics/path/split_tests.rs"
         },
         {
+          "class": "production",
+          "declared": true,
+          "doc": "Hàn đỉnh chữ T của path tô vượt trần (issue #482): đỉnh của đa giác này nằm giữa cạnh của đa giác kia, như tường gạch so le. Snap về nút 1/256 px dời cạnh dài khác với hai cạnh ngắn ở phía bên kia, nên hai đa giác hở hay lẹm nhau tới một nút. Chèn đỉnh đó vào cạnh dài thì hai phía có đúng cùng các cạnh, và mỗi đa giác tô riêng được mà không hở, không phủ hai lần.",
+          "doc_items": [],
+          "path": "src/graphics/path/tees.rs"
+        },
+        {
           "class": "test-only",
           "declared": true,
           "doc": "Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).",
@@ -9872,47 +9879,47 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 184,
+          "line": 188,
           "methods": [
             {
               "class": "production",
-              "line": 186,
+              "line": 190,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 232,
+              "line": 236,
               "name": "move_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 258,
+              "line": 262,
               "name": "line_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 266,
+              "line": 270,
               "name": "quad_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 277,
+              "line": 281,
               "name": "cubic_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 292,
               "name": "close",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 302,
               "name": "finish",
               "vis": "pub"
             }
@@ -9924,11 +9931,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 439,
+          "line": 443,
           "methods": [
             {
               "class": "production",
-              "line": 441,
+              "line": 445,
               "name": "segment_count",
               "vis": "pub"
             }
@@ -9940,35 +9947,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 1422,
+          "line": 1473,
           "methods": [
             {
               "class": "production",
-              "line": 1426,
+              "line": 1477,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1443,
+              "line": 1494,
               "name": "with_dash",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1450,
+              "line": 1501,
               "name": "with_join",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1457,
+              "line": 1508,
               "name": "with_cap",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1463,
+              "line": 1514,
               "name": "with_miter_limit",
               "vis": "pub"
             }
@@ -10344,11 +10351,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 404,
+          "line": 408,
           "methods": [
             {
               "class": "production",
-              "line": 407,
+              "line": 411,
               "name": "eq",
               "vis": ""
             }
@@ -10360,11 +10367,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 806,
+          "line": 810,
           "methods": [
             {
               "class": "production",
-              "line": 807,
+              "line": 811,
               "name": "default",
               "vis": ""
             }
@@ -10376,11 +10383,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1557,
+          "line": 1608,
           "methods": [
             {
               "class": "production",
-              "line": 1558,
+              "line": 1609,
               "name": "add_triangle",
               "vis": ""
             }
@@ -10392,11 +10399,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1570,
+          "line": 1621,
           "methods": [
             {
               "class": "production",
-              "line": 1571,
+              "line": 1622,
               "name": "add_fill_vertex",
               "vis": ""
             }
@@ -10408,11 +10415,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1579,
+          "line": 1630,
           "methods": [
             {
               "class": "production",
-              "line": 1580,
+              "line": 1631,
               "name": "add_stroke_vertex",
               "vis": ""
             }
@@ -10424,11 +10431,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 2099,
+          "line": 2164,
           "methods": [
             {
               "class": "production",
-              "line": 2100,
+              "line": 2165,
               "name": "from",
               "vis": ""
             }
@@ -10585,7 +10592,7 @@
             "tests": 5
           }
         ],
-        "unit": 405
+        "unit": 414
       },
       "used_by": [
         "damage",
@@ -18196,7 +18203,7 @@
       ]
     }
   ],
-  "src_tests": 2458,
+  "src_tests": 2467,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
