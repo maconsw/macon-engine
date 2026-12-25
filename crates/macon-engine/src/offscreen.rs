@@ -15,8 +15,8 @@ pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault, drop_kept_queues}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
-    Gpu, Released, check_card, checked_target_size, lock_gpu, release_gpu, require_msaa,
-    wgpu_instance,
+    Gpu, Released, check_card, checked_target_size, lock_gpu, lock_gpu_unless_stuck, release_gpu,
+    require_msaa, wgpu_instance,
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -112,8 +112,12 @@ impl std::ops::DerefMut for Serialized {
 
 impl Drop for Serialized {
     fn drop(&mut self) {
-        let _guard = lock_gpu();
-        drop(self.0.take());
+        let gpu = self.0.take();
+        match lock_gpu_unless_stuck() {
+            Some(_guard) => drop(gpu),
+            // Để rò: chờ khoá có thể là chờ mãi, thả ngoài khoá có thể crash.
+            None => std::mem::forget(gpu),
+        }
     }
 }
 
@@ -313,7 +317,8 @@ impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
     /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng). `Error::Unsupported` nếu cấu hình là
     /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
-    /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo.
+    /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo. `Error::Device` nếu cửa sổ của tiến trình này đã đóng mà
+    /// driver còn treo trong lúc thả GPU của nó.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         Self::open(config, true).map_err(|e| e.error)
     }
@@ -328,7 +333,10 @@ impl OffscreenRenderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
-        let _creating = lock_gpu();
+        let Some(_creating) = lock_gpu_unless_stuck() else {
+            let why = "the driver is still releasing the GPU of a closed window";
+            return Err(Error::Device(why.into()).into());
+        };
         let instance = wgpu_instance()?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,

@@ -165,11 +165,13 @@ pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, wri
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
-#[cfg(all(test, any(windows, target_os = "linux")))]
-pub(crate) use release::kept_queues;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use release::{REFUSE_DROP, drop_kept_queues};
-pub(crate) use release::{Released, panic_text, release_gpu};
+pub(crate) use release::{
+    Released, abandon_release, lock_gpu_unless_stuck, panic_text, release_gpu,
+};
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(crate) use release::{STUCK_DRIVER, kept_queues};
 #[cfg(test)]
 pub(crate) use retained::policy::{
     MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,

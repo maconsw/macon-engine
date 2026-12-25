@@ -18,7 +18,7 @@ use super::frame::{
 };
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
-use super::release::Retired;
+use super::release::{Retired, may_leave_thread};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -133,6 +133,11 @@ impl Renderer {
         // Một `OffscreenRenderer` ở luồng khác có thể đang tạo hay huỷ device (`gpu/lock.rs`).
         let _creating = lock_gpu();
         pollster::block_on(Self::open(window, size, msaa, accept_software))
+    }
+
+    /// `Retired` của bộ vẽ này thả được ở luồng khác không.
+    pub(crate) fn may_leave_thread(&self) -> bool {
+        may_leave_thread(&self.adapter)
     }
 
     /// Bỏ bộ vẽ: phần còn lại giữ bề mặt và device, người gọi thả nó bằng [`Retired::release`].
@@ -377,6 +382,13 @@ impl Renderer {
             Some(stage) => arm(stage, FrameFault::Lost, Arc::clone(&self.health)),
             None => lose(&self.gpu.core.device, &self.health),
         }
+        self.watch()
+    }
+
+    /// Móc test: tình trạng device, để biết lúc nó bị thả hết.
+    #[cfg(test)]
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn watch(&self) -> std::sync::Weak<GpuHealth> {
         Arc::downgrade(&self.health)
     }
 

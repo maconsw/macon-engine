@@ -1,7 +1,10 @@
 //! Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 
+use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
+use std::time::Duration;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -44,7 +47,7 @@ use self::suspend::SuspendHost;
 pub use self::web::run_on_canvas;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
-use crate::gpu::{CreateError, Renderer};
+use crate::gpu::{CreateError, Renderer, abandon_release};
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
@@ -387,10 +390,50 @@ impl std::task::Wake for WinitWaker {
 /// Bộ vẽ đang được tạo bất đồng bộ.
 type OpeningRenderer = Opening<Result<Renderer, CreateError>>;
 
+/// Đóng ứng dụng chờ luồng thả GPU tối đa chừng này (issue #311). Số tạm, chưa đo trên driver thật.
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+thread_local! {
+    /// Móc test: thay `CLOSE_LIMIT` trên luồng này.
+    static TEST_CLOSE_LIMIT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn close_limit() -> Duration {
+    #[cfg(test)]
+    if let Some(limit) = TEST_CLOSE_LIMIT.get() {
+        return limit;
+    }
+    CLOSE_LIMIT
+}
+
 struct Gfx {
     window: Arc<Window>,
     /// Bộ vẽ; tạm vắng từ lúc GPU mất tới lúc tạo lại được.
     gpu: GpuSlot<Renderer>,
+}
+
+/// Đóng ứng dụng mà không để driver treo giữ cửa sổ (issue #311). Nằm ở `Drop` để mọi lối ra khỏi `run_on` đi qua đây, kể cả
+/// panic của ứng dụng, và để giữ thứ tự huỷ của [`Runner`]: ứng dụng trước, GPU sau, cửa sổ cuối cùng.
+impl Drop for Gfx {
+    fn drop(&mut self) {
+        let window = &self.window;
+        // winit panic nếu đã mất kết nối tới máy chủ X; panic ở đây sẽ thay kết quả của `run`, hoặc abort nếu đang có panic khác.
+        let hide = || drop(catch_unwind(AssertUnwindSafe(|| window.set_visible(false))));
+        let closed = self.gpu.close(SystemClock.now(), close_limit(), hide);
+        // Lần thả đã quá hạn từ trước (`RELEASE_LIMIT`) cũng còn có thể đang giữ khoá GPU.
+        abandon_release();
+        let why = match closed {
+            Poll::Ready(Ok(())) => return,
+            Poll::Ready(Err(why)) => why,
+            Poll::Pending => "the driver is not responding".into(),
+        };
+        // Không `eprintln!`: nó panic khi stderr đã đóng.
+        let _ = writeln!(
+            std::io::stderr(),
+            "macon-engine: closing without releasing the GPU: {why}"
+        );
+    }
 }
 
 struct Runner<A: App> {
