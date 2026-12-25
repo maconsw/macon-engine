@@ -1325,6 +1325,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod growth_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
