@@ -588,9 +588,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
   - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
   - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
-  - `PathBuilder` (`src/graphics/path.rs:173`): `new` L175, `move_to` L221, `line_to` L247, `quad_to` L255, `cubic_to` L266, `close` L277, `finish` L287
-  - `Path` (`src/graphics/path.rs:428`): `segment_count` L430
-  - `StrokeStyle` (`src/graphics/path.rs:1348`): `new` L1352, `with_join` L1368, `with_cap` L1375, `with_miter_limit` L1381
+  - `PathBuilder` (`src/graphics/path.rs:176`): `new` L178, `move_to` L224, `line_to` L250, `quad_to` L258, `cubic_to` L269, `close` L280, `finish` L290
+  - `Path` (`src/graphics/path.rs:431`): `segment_count` L433
+  - `StrokeStyle` (`src/graphics/path.rs:1412`): `new` L1416, `with_join` L1432, `with_cap` L1439, `with_miter_limit` L1445
 - `impl Trait for Type`:
   - `From<Blur> for Effect` (`src/graphics/effect.rs:217`): `from`
   - `From<DropShadow> for Effect` (`src/graphics/effect.rs:223`): `from`
@@ -602,17 +602,17 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:375`): `from`
   - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:381`): `from`
   - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
-  - `PartialEq for Path` (`src/graphics/path.rs:393`): `eq`
-  - `Default for Bounds` (`src/graphics/path.rs:795`): `default`
-  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1475`): `add_triangle`
-  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1488`): `add_fill_vertex`
-  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1497`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:2005`): `from`
+  - `PartialEq for Path` (`src/graphics/path.rs:396`): `eq`
+  - `Default for Bounds` (`src/graphics/path.rs:798`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:1539`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1552`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1561`): `add_stroke_vertex`
+  - `From<Error> for Stop` (`src/graphics/path.rs:2074`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:220`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 401
+- Test đơn vị trong module (`#[test]`): 403
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)

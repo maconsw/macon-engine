@@ -329,6 +329,105 @@ fn welding_visits_a_bounded_number_of_corners() {
     assert_eq!((meter.used(), meter.path_units()), (units, 0));
 }
 
+/// Tường gạch so le (đỉnh chữ T): `columns` × `rows` viên 16 × 8 px, hàng lẻ lùi nửa viên, xoay `angle` quanh gốc.
+fn bricks(angle: f32, columns: usize, rows: usize) -> Vec<[[f32; 2]; 4]> {
+    let left = rows as f32 * 8.0 * angle.sin() + 2.0;
+    (0..columns * rows)
+        .map(|k| {
+            let (i, j) = ((k % columns) as f32, (k / columns) as f32);
+            let x = 16.0 * i + if (k / columns) % 2 == 1 { 8.0 } else { 0.0 };
+            [(0.0, 0.0), (16.0, 0.0), (16.0, 8.0), (0.0, 8.0)].map(|(u, v)| {
+                let (x, y) = (x + u, 8.0 * j + v);
+                [
+                    left + x * angle.cos() - y * angle.sin(),
+                    2.0 + x * angle.sin() + y * angle.cos(),
+                ]
+            })
+        })
+        .collect()
+}
+
+/// Số mẫu hở và số mẫu phủ nhiều lần của `mesh` ở lòng tường [`bricks`] (cách mép ngoài hơn 1/16 px).
+fn brick_faults(
+    mesh: &Mesh,
+    angle: f32,
+    columns: usize,
+    rows: usize,
+    mode: Mode,
+) -> (usize, usize) {
+    let (sin, cos) = f64::from(angle).sin_cos();
+    let left = f64::from(rows as f32 * 8.0 * angle.sin() + 2.0);
+    let target = Target::new(200, 200);
+    let covers = Raster::from_mesh(mesh, target).multiplicity(mode);
+    let (mut inside, mut holes, mut doubled) = (0, 0, 0);
+    for (k, &m) in covers.iter().enumerate() {
+        let (pixel, sample) = (k / mode.count(), mode.offsets()[k % mode.count()]);
+        let x = (pixel % 200) as f64 + sample[0] as f64 / 256.0 - left;
+        let y = (pixel / 200) as f64 + sample[1] as f64 / 256.0 - 2.0;
+        let (u, v) = (x * cos + y * sin, y * cos - x * sin);
+        let edge = 1.0 / 16.0;
+        let (right, bottom) = (16.0 * columns as f64, 8.0 * rows as f64);
+        if u > 8.0 + edge && u < right - edge && v > edge && v < bottom - edge {
+            inside += 1;
+            holes += usize::from(m == 0);
+        }
+        doubled += usize::from(m > 1);
+    }
+    assert!(inside > 1_000 * mode.count(), "{inside}");
+    (holes, doubled)
+}
+
+/// Đỉnh chữ T: đỉnh của viên này nằm giữa cạnh viên kia nên sau snap cạnh chung có thể hở một nút. So với cách tô trước
+/// khi có phép hàn và tách phần (một lượt lyon, đỉnh thô). Tô theo phần để hở 104 mẫu ở cảnh này.
+#[test]
+fn staggered_bricks_are_no_worse_than_filling_the_whole() {
+    let (columns, rows) = (7, 12);
+    let (mut before, mut now) = ((0, 0), (0, 0));
+    for step in 0..=30 {
+        let angle = step as f32 * 0.05;
+        let path = merged(&bricks(angle, columns, rows));
+        for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+            let whole = in_one(&path, rule);
+            let mesh = path.fill_mesh(rule, 1.0, 0.05).expect("tô");
+            for mode in Mode::ALL {
+                let faults = |mesh: &Mesh| brick_faults(mesh, angle, columns, rows, mode);
+                let (a, b) = (faults(&whole), faults(&mesh));
+                before = (before.0 + a.0, before.1 + a.1);
+                now = (now.0 + b.0, now.1 + b.1);
+            }
+        }
+    }
+    eprintln!("bricks tổng (hở, phủ nhiều lần): trước {before:?}, nay {now:?}");
+    assert!(now.0 <= before.0 && now.1 <= before.1, "{before:?} {now:?}");
+}
+
+#[test]
+fn only_a_corner_inside_an_edge_is_a_tee() {
+    let tee = |a: &[Node], b: &[Node]| {
+        let bounds = |ring: &[Node]| {
+            let of = |axis: usize| ring.iter().map(move |v| v[axis]);
+            [of(0).min(), of(1).min(), of(0).max(), of(1).max()].map(|v| v.expect("đỉnh"))
+        };
+        let (a, b) = ((a, bounds(a)), (b, bounds(b)));
+        let found = meets_in_a_tee(a, b, &mut 0);
+        assert_eq!(found, meets_in_a_tee(b, a, &mut 0));
+        found
+    };
+    let at = |x: i64, y: i64| [[x, y], [x + 100, y], [x + 100, y + 50], [x, y + 50]];
+    let wall = at(0, 0);
+    // Chung cả cạnh, chung một đỉnh, rời hẳn.
+    assert!(!tee(&wall, &at(100, 0)));
+    assert!(!tee(&wall, &at(100, 50)));
+    assert!(!tee(&wall, &at(50, 60)));
+    // Lùi nửa viên: chạm đúng, hở hay lẹm tới hai nút; ba nút thì là khe thật.
+    for gap in -2..=2 {
+        assert!(tee(&wall, &at(50, 50 + gap)), "{gap}");
+    }
+    assert!(!tee(&wall, &at(50, 53)));
+    // Đỉnh ngoài hai đầu cạnh, dù nằm trên đường thẳng của cạnh.
+    assert!(!tee(&wall, &[[101, 50], [200, 50], [200, 99]]));
+}
+
 /// Dải răng cưa xoay 45°, `teeth` răng: một đường con không tự cắt, mà hộp bao của gần như mọi cặp cạnh dài chồng nhau.
 fn comb(teeth: usize) -> Vec<[f32; 2]> {
     let mut ring = Vec::new();
@@ -383,8 +482,9 @@ fn in_parts(path: &Path, rule: FillRule) -> (Parts, Mesh) {
     let mut meter = WorkMeter::uncapped();
     let prepared = path.prepare(1.0, 0.05).expect("prepared");
     let (parts, _) = prepared
-        .check_parts(0.05, limits, &mut meter)
-        .expect("parts");
+        .check_parts(0.05, limits, false, &mut meter)
+        .expect("parts")
+        .expect("không xét đỉnh chữ T");
     let pieces: usize = parts.rest.iter().map(|p| p.pieces.len()).sum();
     assert_eq!(pieces + parts.convex.positions.len(), prepared.pieces.len());
     let steps: u64 = parts.rest.iter().map(|p| p.steps).sum();
