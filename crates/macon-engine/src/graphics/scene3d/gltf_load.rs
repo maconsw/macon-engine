@@ -251,7 +251,7 @@ impl Reader<'_> {
             .checked_sub(vertices)
             .ok_or(LoadError::TooLarge)?;
         self.triangles_left -= index_count / 3;
-        MeshData::new(positions, normals, indices).map_err(LoadError::Mesh)
+        MeshData::checked(positions, normals, indices).map_err(LoadError::Mesh)
     }
 
     /// Các phần tử `size` byte của một accessor, sau khi kiểm cả dải nằm trong view, view nằm trong khối BIN.

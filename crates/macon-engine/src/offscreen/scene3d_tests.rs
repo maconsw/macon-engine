@@ -2,8 +2,6 @@
 //! ngân sách, damage, bộ đếm, và khung không có 3D không đụng gì tới 3D. Dung sai ảnh là luật ở `//!` của
 //! `graphics/scene3d_ref.rs`, không nới thêm cho khung.
 
-use std::sync::Arc;
-
 use crate::Error;
 use crate::damage::PixelBox;
 use crate::display_list::{
@@ -123,7 +121,7 @@ fn small_scene(mesh: MeshHandle, rect: Rect, turn: f32) -> Scene3dPrimitive {
 }
 
 fn scene3d(scene: Scene3dPrimitive) -> Primitive {
-    Primitive::Scene3d(Arc::new(scene))
+    Primitive::Scene3d(scene)
 }
 
 /// Nền 2D, ô 3D (nếu có), rồi một hình 2D đè lên góc của ô.
@@ -407,11 +405,46 @@ fn the_budget_ladder_degrades_then_skips_only_the_cell() {
             "chỗ {room}"
         );
         let stats = r.resource_stats();
+        let d = stats.diagnostics;
+        assert_eq!(d.over_budget, 0, "S1: không cộng over_budget");
         assert_eq!(
-            stats.diagnostics.over_budget, 0,
-            "S1: không cộng over_budget"
+            (d.scenes_skipped, d.effects_degraded, d.mesh_draws_skipped),
+            (u64::from(skipped), u64::from(degraded), 0),
+            "chỗ {room}"
         );
         assert_eq!(image.rgba == plain.rgba, drawn == 0, "chỗ {room}");
+    }
+}
+
+/// ADR 0020 QĐ-7: bộ đếm công khai cộng dồn theo từng lần vẽ, đúng một lần mỗi lần, và lần thử lỗi trước khi vẽ không cộng
+/// lại bộ đếm của khung trước.
+#[test]
+fn skipped_cells_and_objects_add_up_in_the_public_diagnostics() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(auto()) else {
+        return;
+    };
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
+    let dead = r.create_mesh(&cube(1.0)).unwrap();
+    r.destroy_mesh(dead).unwrap();
+    let mut scene = small_scene(mesh, cell_rect(), 0.3);
+    let live = scene.objects[0];
+    let broken = live.with_transform([[f32::NAN; 4]; 4]);
+    scene.objects = [Object3d::new(dead, BACK), live, broken].into();
+    let empty = small_scene(mesh, rect(0.0, 0.0, 0.0, 10.0), 0.3);
+    let mut list = DisplayList::new();
+    list.push(scene3d(scene));
+    list.push(scene3d(empty));
+    let counted = |r: &OffscreenRenderer| {
+        let d = r.resource_stats().diagnostics;
+        (d.mesh_draws_skipped, d.scenes_skipped, d.over_budget)
+    };
+    for frame in 1..=3 {
+        render(&mut r, &list);
+        assert_eq!(counted(&r), (2 * frame, frame, 0), "khung {frame}");
+        let refused = r.render(&list, Size::new(0.0, 0.0), 1.0, Color::BLACK, None);
+        assert!(matches!(refused, Err(Error::InvalidSize(_))), "{refused:?}");
+        assert_eq!(counted(&r), (2 * frame, frame, 0), "lần thử lỗi");
     }
 }
 

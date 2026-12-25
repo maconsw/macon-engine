@@ -71,22 +71,25 @@ fn mesh_normals_become_unit_length_even_at_extreme_magnitudes() {
 #[test]
 fn mesh_without_vertices_or_triangles_is_empty() {
     let (p, n, _) = triangle();
-    assert_eq!(MeshData::new(p, n, vec![]), Err(MeshError::Empty));
-    assert_eq!(MeshData::new(vec![], vec![], vec![]), Err(MeshError::Empty));
+    assert_eq!(MeshData::checked(p, n, vec![]), Err(MeshError::Empty));
+    assert_eq!(
+        MeshData::checked(vec![], vec![], vec![]),
+        Err(MeshError::Empty)
+    );
 }
 
 #[test]
 fn mesh_rejects_mismatched_counts() {
     let (p, n, i) = triangle();
     assert_eq!(
-        MeshData::new(p.clone(), n[..2].to_vec(), i),
+        MeshData::checked(p.clone(), n[..2].to_vec(), i),
         Err(MeshError::NormalCount {
             positions: 3,
             normals: 2
         })
     );
     assert_eq!(
-        MeshData::new(p, n, vec![0, 1, 2, 0]),
+        MeshData::checked(p, n, vec![0, 1, 2, 0]),
         Err(MeshError::PartialTriangle { indices: 4 })
     );
 }
@@ -96,7 +99,7 @@ fn mesh_rejects_an_index_past_the_last_vertex() {
     let (p, n, _) = triangle();
     for index in [3, u32::MAX] {
         assert_eq!(
-            MeshData::new(p.clone(), n.clone(), vec![0, 1, 2, 0, index, 1]),
+            MeshData::checked(p.clone(), n.clone(), vec![0, 1, 2, 0, index, 1]),
             Err(MeshError::IndexOutOfRange { at: 4, index })
         );
     }
@@ -108,7 +111,7 @@ fn mesh_rejects_unusable_numbers() {
         let (mut p, n, i) = triangle();
         p[1][2] = bad;
         assert_eq!(
-            MeshData::new(p, n, i),
+            MeshData::checked(p, n, i),
             Err(MeshError::BadPosition { vertex: 1 })
         );
     }
@@ -116,7 +119,7 @@ fn mesh_rejects_unusable_numbers() {
         let (p, mut n, i) = triangle();
         n[2] = bad;
         assert_eq!(
-            MeshData::new(p, n, i),
+            MeshData::checked(p, n, i),
             Err(MeshError::BadNormal { vertex: 2 })
         );
     }
@@ -330,7 +333,7 @@ fn pick_survives_degenerate_input() {
     );
 }
 
-// ---- kiểu đề xuất cho API (WP-3D mục 9) ----
+// ---- kiểu công khai (WP-3D mục 9) ----
 
 fn camera3d(
     eye: [f32; 3],
@@ -339,7 +342,20 @@ fn camera3d(
     near: f32,
     far: f32,
 ) -> Result<Camera3d, CameraError> {
-    Camera3d::new(eye, [0.0; 3], up, fov, near, far)
+    aimed(eye, [0.0; 3], up, fov, near, far)
+}
+
+/// Như `Camera3d::new`, với lý do từ chối còn ở dạng kiểu.
+fn aimed(
+    eye: [f32; 3],
+    target: [f32; 3],
+    up: [f32; 3],
+    fov: f32,
+    near: f32,
+    far: f32,
+) -> Result<Camera3d, CameraError> {
+    let camera = Camera::look_at(eye.into(), target.into(), up.into(), fov, near, far);
+    camera.map(Camera3d::from_camera)
 }
 
 const EYE: [f32; 3] = [0.0, 0.0, 5.0];
@@ -347,7 +363,7 @@ const UP: [f32; 3] = [0.0, 1.0, 0.0];
 
 #[test]
 fn camera3d_projects_like_the_camera_it_wraps() {
-    let c = camera3d(EYE, UP, 0.8, 0.1, 100.0).unwrap();
+    let c = Camera3d::new(EYE, [0.0; 3], UP, 0.8, 0.1, 100.0).unwrap();
     let want = Camera::look_at(Vec3::Z * 5.0, Vec3::ZERO, Vec3::Y, 0.8, 0.1, 100.0).unwrap();
     assert_eq!(*c.camera(), want);
 }
@@ -358,7 +374,7 @@ fn camera3d_names_the_parameter_it_refuses() {
     for bad in [nan, inf, -inf, MAX_COORD * 1.01] {
         let refused = Err(CameraError::BadPosition);
         assert_eq!(camera3d([0.0, bad, 5.0], UP, 1.0, 0.1, 10.0), refused);
-        let target = Camera3d::new(EYE, [bad, 0.0, 0.0], UP, 1.0, 0.1, 10.0);
+        let target = aimed(EYE, [bad, 0.0, 0.0], UP, 1.0, 0.1, 10.0);
         assert_eq!(target, refused);
     }
     assert_eq!(
@@ -396,7 +412,7 @@ fn camera3d_names_the_parameter_it_refuses() {
     }
 }
 
-/// Chuỗi này sẽ đi vào `Error::InvalidScene`, nơi lỗi lưới và lỗi camera dùng chung một biến thể (ADR 0020 QĐ-7).
+/// Chuỗi này đi vào `Error::InvalidScene`, nơi lỗi lưới và lỗi camera dùng chung một biến thể (ADR 0020 QĐ-7).
 #[test]
 fn camera_errors_say_that_the_camera_is_wrong_and_differ() {
     let all = [
@@ -445,7 +461,8 @@ fn light3d_without_a_finite_direction_has_none() {
     }
 }
 
-fn handle(index: u32) -> MeshHandle {
+/// Tay cầm giả, không thuộc kho nào.
+pub(crate) fn handle(index: u32) -> MeshHandle {
     MeshHandle::from_raw(RawHandle {
         context: 1,
         index,

@@ -2,12 +2,11 @@
 //! chính kho (`ResourceKind::AppMesh`). Cùng hợp đồng với kho texture (`textures`), trừ các điểm sau:
 //!
 //! - Lưới bất biến: không có cập nhật, không có hàng báo cáo; chỉ huỷ mới sinh damage. Trạng thái chỉ để đọc.
-//! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên kho chưa bao giờ tự đặt
-//!   `MeshStatus::Pending`. Web không đọc được scope đồng bộ: khi 3D chạy ở đó, kho phải đặt trạng thái này.
+//! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên kho chưa bao giờ đặt
+//!   `MeshStatus::Pending` trên native. Web không đọc được scope đồng bộ nên lưới ở đó là `Pending` mãi (mới biên dịch, chưa chạy).
 //! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
 //!
-//! Một kho nằm trong `Gpu` (`Gpu::create_mesh`), dùng chung ngân sách với texture và khung. Mọi thứ chỉ biên dịch trong
-//! test tới khi mở API (WP-3D bước 8), kể cả các chỗ `Gpu` gọi kho.
+//! Một kho nằm trong `Gpu` (`Gpu::create_mesh`), dùng chung ngân sách với texture và khung.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -208,6 +207,8 @@ impl MeshStore {
             MeshStatus::Failed(MeshFailure::OutOfMemory)
         } else if errors.validation.is_some() {
             MeshStatus::Failed(MeshFailure::Validation)
+        } else if cfg!(target_arch = "wasm32") {
+            MeshStatus::Pending
         } else {
             MeshStatus::Ready
         };

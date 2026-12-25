@@ -87,8 +87,7 @@ pub(crate) struct Gpu {
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
-    /// Kho lưới 3D (chỉ test tới khi mở API, WP-3D bước 8): byte vào `fixed_bytes`.
-    #[cfg(test)]
+    /// Kho lưới 3D của ứng dụng: byte vào `fixed_bytes`.
     pub(super) meshes: super::meshes::MeshStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
@@ -180,10 +179,8 @@ pub(crate) struct Gpu {
     #[cfg(test)]
     pub(crate) last_plan: Option<super::plan::FramePlan>,
     /// Pass 3D (ADR 0020); pipeline tạo ở ô 3D đầu tiên.
-    #[cfg(test)]
     pub(super) scene3d: super::scene3d::ScenePass,
     /// Bộ đếm ô 3D của lần vẽ gần nhất.
-    #[cfg(test)]
     pub(crate) scene_counts: super::draw::SceneCounters,
     /// Trần buffer bản ghi của ô 3D thay cho `max_buffer_size` của device, để test nhánh quá nhiều vật.
     #[cfg(test)]
@@ -223,7 +220,6 @@ impl Gpu {
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output, Arc::clone(&health));
         let paint = PaintState::new(&device, format);
-        #[cfg(test)]
         let meshes = super::meshes::MeshStore::new(&device, Arc::clone(&health));
         let textures = TextureStore::new(
             &device,
@@ -249,7 +245,6 @@ impl Gpu {
             clip: ClipPipelines::new(format),
             path: PathState::new(Some(FRAME_TESSELLATION_UNITS)),
             textures,
-            #[cfg(test)]
             meshes,
             timer: None,
             acct: Accounting::default(),
@@ -296,9 +291,7 @@ impl Gpu {
             layers_not_drawn: 0,
             #[cfg(test)]
             last_plan: None,
-            #[cfg(test)]
             scene3d: super::scene3d::ScenePass::new(format),
-            #[cfg(test)]
             scene_counts: super::draw::SceneCounters::default(),
             #[cfg(test)]
             scene_record_limit: None,
@@ -316,6 +309,8 @@ impl Gpu {
     pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
         self.attempt_level = level;
         self.work = FrameWork::default();
+        // Lần thử trả sớm, chưa vẽ gì, không được cộng lại bộ đếm của lần vẽ trước.
+        self.scene_counts = super::draw::SceneCounters::default();
         self.attachment_retry.begin_attempt();
         #[cfg(test)]
         self.attempt_draws.clear();
@@ -463,7 +458,6 @@ impl Gpu {
         self.work.submits = self.work.submits.saturating_add(1);
         self.core.queue.submit([encoder.finish()]);
         self.textures.note_submit(&self.core.queue);
-        #[cfg(test)]
         self.meshes.note_submit(&self.core.queue);
         self.targets.note_submit(&self.frame_pins);
         self.advance(PlanStep::Submit);
@@ -590,6 +584,13 @@ impl Gpu {
         diagnostics.effects_degraded = diagnostics
             .effects_degraded
             .saturating_add(work.effects_degraded);
+        let scenes = self.scene_counts;
+        diagnostics.scenes_skipped = diagnostics
+            .scenes_skipped
+            .saturating_add(u64::from(scenes.skipped));
+        diagnostics.mesh_draws_skipped = diagnostics
+            .mesh_draws_skipped
+            .saturating_add(scenes.objects_skipped);
         work.bytes_uploaded = work
             .instance_bytes
             .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));
@@ -839,16 +840,14 @@ impl Gpu {
         self.fixed_bytes().saturating_add(self.textures.bytes())
     }
 
-    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging; trong test
-    /// gồm cả kho lưới 3D.
+    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging, và kho
+    /// lưới 3D.
     fn fixed_bytes(&self) -> u64 {
-        let fixed = super::text_render::ATLAS_BYTES
+        super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
             .saturating_add(self.acct.surface_bytes)
-            .saturating_add(self.acct.staging_bytes);
-        #[cfg(test)]
-        let fixed = fixed.saturating_add(self.meshes.bytes());
-        fixed
+            .saturating_add(self.acct.staging_bytes)
+            .saturating_add(self.meshes.bytes())
     }
 
     /// Ngân sách cho sổ của kho texture: phần ngân sách tổng chưa dùng bởi tài nguyên khác của bộ vẽ
@@ -880,7 +879,6 @@ impl Gpu {
 
     /// Trước khi tạo texture từ `image`: thiếu chỗ thì `R` đi trước, rồi tới byte chờ GPU của lưới đã huỷ (xem
     /// `Gpu::reclaim_from`). Không lưới nào chờ thì không làm gì.
-    #[cfg(test)]
     fn reclaim_meshes_for(&mut self, image: &DecodedImage) -> Result<(), Error> {
         let max_cpu = self.acct.budget.max_cpu_bytes;
         if self.meshes.pending_release() == 0 || !self.textures.helped_by_gpu_room(image, max_cpu) {
@@ -893,7 +891,6 @@ impl Gpu {
 
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        #[cfg(test)]
         self.reclaim_meshes_for(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
@@ -919,7 +916,6 @@ impl Gpu {
         &mut self,
         image: &DecodedImage,
     ) -> Result<TextureHandle, Error> {
-        #[cfg(test)]
         self.reclaim_meshes_for(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create_blocking(&core.device, &core.queue, budget, image)
@@ -947,7 +943,6 @@ impl Gpu {
     /// Trả byte của texture và lưới đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
     /// `TextureStore::reclaim`). Người gọi giữ khoá GPU.
     pub(crate) fn reclaim_textures(&mut self) -> Result<bool, Error> {
-        #[cfg(test)]
         if self.meshes.pending_release() > 0 {
             self.textures
                 .wait_gpu(&self.core.device, &self.core.queue)?;
@@ -969,7 +964,6 @@ impl Gpu {
     /// Báo cáo trạng thái ở lại trong hàng ([`Gpu::next_texture_report`]). Người gọi giữ khoá GPU (offscreen).
     pub(crate) fn open_texture_attempt(&mut self) -> Vec<ResourceDamage> {
         self.textures.drain_progress();
-        #[cfg(test)]
         self.meshes.drain_progress();
         self.targets.drain_progress();
         self.take_texture_damage()

@@ -93,9 +93,7 @@ use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
-#[cfg(test)]
 mod scene3d;
-#[cfg(test)]
 pub(crate) use scene3d::SceneCounters;
 
 #[cfg(test)]
@@ -437,14 +435,12 @@ struct ChildLayer {
     kind: NodeKind,
     children: u32,
     /// Cảnh của ô 3D (`NodeKind::Scene3d`; `built` của nó rỗng).
-    #[cfg(test)]
     scene: Option<scene3d::CellNode>,
 }
 
 impl ChildLayer {
     /// Byte instance của nút sống tới khi khung submit (3.5): nội dung đã dựng, hoặc bản ghi vật của ô 3D.
     fn used(&self) -> u64 {
-        #[cfg(test)]
         if let Some(node) = &self.scene {
             return scene3d::record_bytes(&node.scene);
         }
@@ -655,10 +651,7 @@ impl Gpu {
         // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
         self.work.shadows = 0;
         self.work.effects_degraded = 0;
-        #[cfg(test)]
-        {
-            self.scene_counts = SceneCounters::default();
-        }
+        self.scene_counts = SceneCounters::default();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -683,7 +676,6 @@ impl Gpu {
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
         let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         // Ô 3D xin nhiều mẫu sau phần 2D, và trước khi tính damage (số mẫu của ô nằm trong bản ghi).
-        #[cfg(test)]
         let children = self.settle_scene3d(children, built.used());
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
@@ -722,7 +714,6 @@ impl Gpu {
         if copied {
             skipped.fill(true);
         } else {
-            #[cfg(test)]
             self.count_scene3d(&children, &skipped);
         }
         if lost {
@@ -892,10 +883,7 @@ impl Gpu {
             SampleChoice::Single => {
                 // Ô 3D đã nhận chỗ còn xin nhiều mẫu sau phần 2D: attachment rảnh có thể là của nó, thả ở đây thì mỗi khung lại
                 // tạo lại. Thiếu chỗ thì `settle_scene3d` tự thả.
-                #[cfg(test)]
                 let wanted = self.targets.holds_depth();
-                #[cfg(not(test))]
-                let wanted = false;
                 if !wanted {
                     self.release_idle_attachments();
                 }
@@ -1006,7 +994,6 @@ impl Gpu {
             PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
                 Some(layer as usize)
             }
-            #[cfg(test)]
             PassWork::Scene3d(LayerIndex(layer)) => Some(layer as usize),
             _ => None,
         });
@@ -1065,7 +1052,6 @@ impl Gpu {
             NodeKind::Viewport => self.acct.diagnostics.viewports_skipped += 1,
             NodeKind::Layer => {}
             // Đếm một lần theo kế hoạch cuối (`Gpu::count_scene3d`), gồm cả ô mất theo viewport.
-            #[cfg(test)]
             NodeKind::Scene3d(_) => {}
         }
     }
@@ -1260,7 +1246,6 @@ impl Gpu {
         for ((child, &skip), parent) in children.iter().zip(skipped).zip(&parents) {
             blits[parent.unwrap_or(root)].push((!skip).then_some(child.slot));
         }
-        #[cfg(test)]
         let scenes: Vec<_> = children.iter().map(|child| child.scene.clone()).collect();
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
@@ -1322,7 +1307,6 @@ impl Gpu {
                         self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
-                #[cfg(test)]
                 PassWork::Scene3d(LayerIndex(layer)) => {
                     if let Some(Some(node)) = scenes.get(layer as usize) {
                         self.encode_scene3d(&mut encoder, plan, pass, &node.scene);
@@ -1807,7 +1791,6 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         continue;
                     }
@@ -1817,7 +1800,6 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.record_leaf(build, || None);
                         continue;
@@ -1870,7 +1852,6 @@ impl Gpu {
                     };
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -1885,7 +1866,6 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        #[cfg(test)]
                         self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -1926,7 +1906,6 @@ impl Gpu {
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
                         children: inner,
-                        #[cfg(test)]
                         scene: None,
                     });
                     #[cfg(not(test))]
@@ -2000,7 +1979,6 @@ impl Gpu {
                     }
                     self.record_leaf(build, || None);
                 }
-                #[cfg(test)]
                 Primitive::Scene3d(scene) => self.add_scene3d(build, scene, clip),
             }
         }

@@ -2,6 +2,8 @@
 //! nó; đổi thì hỏng đúng hộp của ô (cũ ∪ mới). Đường P chưa có bộ vẽ thật (E-D3b), nên phần P của "P == F == D" được kiểm
 //! bằng định nghĩa của nó: ảnh khung trước, thay các pixel trong damage đã gộp bằng ảnh mới, phải là ảnh vẽ toàn bộ.
 
+use std::sync::Arc;
+
 use glam::{Mat4, Vec3};
 
 use super::*;
