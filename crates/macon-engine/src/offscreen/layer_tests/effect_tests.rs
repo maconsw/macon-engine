@@ -592,7 +592,7 @@ fn rejected_effect_pass_drops_its_layer_only() {
 }
 
 /// Trần của [`adapter_limits`] đúng trên chính adapter chạy cổng G-B2: ghi 1.024 giá trị giữa mỗi cặp mã vào target `*Srgb`
-/// và đọc cả 256 mã, đối chiếu công thức sRGB `f64`. Đỏ thì mô hình không phủ
+/// (không trộn, và có trộn trên nền mã 0, 255) và đọc cả 256 mã, đối chiếu công thức sRGB `f64`. Đỏ thì mô hình không phủ
 /// adapter đó: báo, không tăng hằng.
 #[test]
 fn adapter_srgb_error_within_model() {
@@ -610,22 +610,23 @@ fn adapter_srgb_error_within_model() {
     ]
     .map(|format| {
         let [load, load_alpha, store, store_alpha] = crate::gpu::measure_errors(gpu, format);
+        let (blend, blend_alpha) = crate::gpu::measure_exact_blend(gpu, format);
         println!(
             "MEASURED sRGB \"{}\" {:?} {format:?}: đọc {load:.4} (alpha {load_alpha:.6}), ghi {store:.4} (alpha \
-             {store_alpha:.6})",
+             {store_alpha:.6}), ghi có trộn {blend:.4} (alpha {blend_alpha:.6})",
             info.name, info.backend
         );
-        (format, (store, load), [load_alpha, store_alpha])
+        (format, (store, load, blend), [load_alpha, store_alpha, blend_alpha])
     });
     let limits = adapter_limits(&rig);
-    for (format, (store, load), alpha) in measured {
+    for (format, (store, load, blend), alpha) in measured {
         assert!(
-            limits.cover(store, load, 0.0),
-            "{format:?}: ghi {store}, đọc {load} mã (trần {limits:?})"
+            limits.cover(store, load, blend),
+            "{format:?}: ghi {store}, đọc {load}, ghi có trộn {blend} mã (trần {limits:?})"
         );
         assert!(
-            alpha[0] < 1e-3 && alpha[1] <= limits.store,
-            "{format:?}: alpha đọc, ghi lệch {alpha:?} (trần {limits:?})"
+            alpha[0] < 1e-3 && alpha[1] <= limits.store && alpha[2] <= limits.blend,
+            "{format:?}: alpha đọc, ghi, ghi có trộn lệch {alpha:?} (trần {limits:?})"
         );
     }
 }

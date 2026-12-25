@@ -588,7 +588,8 @@ fn measure_blend(
     (color.0, alpha)
 }
 
-/// `ε_q` khi ghi có trộn (ghép blit của WP-BLUR `bl5`, #325). Chỉ in số, chưa so trần nào.
+/// `ε_q` khi ghi có trộn trên nền bất kỳ (#325). Chỉ in số: cổng G-B2 không ghép lên nền ngoài mã 0 và 255, hai mã đó do
+/// [`blended_store_errors_on_exact_backgrounds_of_the_software_adapter`] canh.
 #[test]
 fn blended_store_errors_of_the_software_adapter() {
     let _gpu = lock_gpu();
@@ -607,6 +608,181 @@ fn blended_store_errors_of_the_software_adapter() {
         println!(
             "MEASURED blend {format:?} trên \"{}\" {:?}: ε_q màu lớn nhất {color:.5}, alpha {alpha:.6}",
             info.name, info.backend
+        );
+    }
+}
+
+/// Nguồn premultiplied của phép dò trên nền đọc chính xác: màu thẳng (mã) của từng kênh. Alpha quét để giá trị sau trộn của
+/// kênh trắng (nền 0) hoặc đen (nền 255) đi qua đúng `STEPS` điểm giữa mỗi hai mã; kênh khác dày hơn trong tầm của nó.
+fn exact_sources(under: u8) -> [[u8; 3]; 2] {
+    match under {
+        0 => [[255; 3], [220, 40, 40]],
+        255 => [[0; 3], [220, 40, 40]],
+        _ => panic!("nền mã {under} không đọc chính xác"),
+    }
+}
+
+/// Texel nguồn của [`measure_exact_blend`]: `a = decode(p)` trên nền 0, `a = 1 − decode(p)` trên nền 255, màu `decode(c)·a`.
+fn exact_texels(under: u8, straight: [u8; 3]) -> Vec<[f32; 4]> {
+    let color = straight.map(|c| layer_ref::decode(f64::from(c) / 255.0));
+    (0..255 * STEPS)
+        .map(|i| {
+            let p = layer_ref::decode((f64::from(i) + 0.5) / f64::from(STEPS) / 255.0);
+            let a = if under == 0 { p } else { 1.0 - p };
+            let [r, g, b] = color.map(|c| (c * a) as f32);
+            [r, g, b, a as f32]
+        })
+        .collect()
+}
+
+/// Kết quả so `stored` với phép trộn tính bằng `f64`.
+#[derive(Debug)]
+struct BlendError {
+    /// `ε_q` màu lớn nhất.
+    color: f64,
+    /// Giá trị trước làm tròn (mã) và mã GPU ở chỗ đó.
+    at: (f64, u8),
+    /// `ε_q` alpha lớn nhất.
+    alpha: f64,
+    /// Số điểm ít nhất giữa hai mã kề, trên mọi cặp mã trong tầm của mỗi kênh.
+    fewest: u32,
+}
+
+/// So mã đã lưu với `v + (1 − a)·B` của từng texel, nền `under` (0 hoặc 255, đọc chính xác).
+fn blend_error(under: u8, straight: [u8; 3], texels: &[[f32; 4]], stored: &[u8]) -> BlendError {
+    let back = f64::from(under / 255);
+    let mut out = BlendError {
+        color: 0.0,
+        at: (0.0, 0),
+        alpha: 0.0,
+        fewest: u32::MAX,
+    };
+    let mut hits = [[0_u32; 256]; 3];
+    let stored = stored.as_chunks::<4>().0;
+    assert_eq!(texels.len(), stored.len());
+    for (texel, got) in texels.iter().zip(stored) {
+        let texel = texel.map(f64::from);
+        let sum = |c: usize| texel[c] + (1.0 - texel[3]) * back;
+        out.alpha = out.alpha.max(store_eps(255.0 * sum(3), got[3]));
+        for c in 0..3 {
+            let want = 255.0 * layer_ref::encode(sum(c));
+            hits[c][want as usize] += 1;
+            let eps = store_eps(want, got[c]);
+            if eps > out.color {
+                (out.color, out.at) = (eps, (want, got[c]));
+            }
+        }
+    }
+    for (hits, c) in hits.iter().zip(straight) {
+        // Nền 0: `[0, c]`; nền 255: `[c, 255]`.
+        let codes = usize::from(c.min(under))..usize::from(c.max(under));
+        out.fewest = out.fewest.min(*hits[codes].iter().min().expect("có mã"));
+    }
+    out
+}
+
+/// `ε_q` màu và alpha lớn nhất khi ghi có trộn src-over lên nền mã 0 và 255, `STEPS` điểm giữa mỗi hai mã. Đây là lần ghép
+/// cuối của cổng G-B2 (đỏ, đen trên trắng; trắng trên đen). Trả `(màu, alpha)`.
+pub(crate) fn measure_exact_blend(
+    gpu: (&wgpu::Device, &wgpu::Queue),
+    format: wgpu::TextureFormat,
+) -> (f64, f64) {
+    let (mut color, mut alpha) = (0.0_f64, 0.0_f64);
+    for under in [0, 255] {
+        for straight in exact_sources(under) {
+            let texels = exact_texels(under, straight);
+            let bytes: Vec<u8> = texels
+                .iter()
+                .flatten()
+                .flat_map(|v| v.to_le_bytes())
+                .collect();
+            let mut stored = copy(
+                gpu,
+                (STEPS, 255),
+                (wgpu::TextureFormat::Rgba32Float, &bytes),
+                format,
+                Some(&vec![under; bytes.len() / 4]),
+            );
+            if format == wgpu::TextureFormat::Bgra8UnormSrgb {
+                stored
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p.swap(0, 2));
+            }
+            let e = blend_error(under, straight, &texels, &stored);
+            println!(
+                "MEASURED blend {format:?}, {straight:?} trên mã {under}: ε_q màu {:.5} (giá trị {:.4}, GPU {}), ε_q alpha \
+                 {:.6}, ít nhất {} điểm mỗi cặp mã",
+                e.color, e.at.0, e.at.1, e.alpha, e.fewest
+            );
+            assert!(e.fewest >= STEPS, "{straight:?} trên mã {under}: {e:?}");
+            (color, alpha) = (color.max(e.color), alpha.max(e.alpha));
+        }
+    }
+    (color, alpha)
+}
+
+/// Phép so của [`measure_exact_blend`] trên ảnh giả: làm tròn đúng cho 0; ngưỡng dời 0,25 mã vượt trần có trộn của llvmpipe
+/// nhưng không vượt của WARP; dời 0,4 mã vượt cả hai.
+#[test]
+fn blend_error_detects_a_store_above_the_limit() {
+    let blend = |limits: AdapterLimits, e: f64| limits.blur.cover(0.0, 0.0, e);
+    for under in [0, 255] {
+        for straight in exact_sources(under) {
+            let texels = exact_texels(under, straight);
+            let back = f64::from(under / 255);
+            let stored = |shift: f64| -> Vec<u8> {
+                texels
+                    .iter()
+                    .flat_map(|t| {
+                        let t = t.map(f64::from);
+                        let sum = |c: usize| t[c] + (1.0 - t[3]) * back;
+                        let [r, g, b] = [0, 1, 2]
+                            .map(|c| (255.0 * layer_ref::encode(sum(c)) + shift).round() as u8);
+                        [r, g, b, (255.0 * sum(3)).round() as u8]
+                    })
+                    .collect()
+            };
+            let error = |shift| blend_error(under, straight, &texels, &stored(shift));
+            let exact = error(0.0);
+            assert!(exact.color < 1e-9 && exact.alpha < 1e-9, "{exact:?}");
+            assert!(
+                exact.fewest >= STEPS,
+                "{straight:?} trên {under}: {exact:?}"
+            );
+            for (shift, on_llvmpipe, on_warp) in [
+                (0.15, true, true),
+                (0.25, false, true),
+                (-0.25, false, true),
+                (0.4, false, false),
+            ] {
+                let e = error(shift);
+                assert!((e.color - f64::abs(shift)).abs() < 2e-3, "{shift}: {e:?}");
+                assert_eq!(
+                    blend(AdapterLimits::LLVMPIPE, e.color),
+                    on_llvmpipe,
+                    "{e:?}"
+                );
+                assert_eq!(blend(AdapterLimits::WARP, e.color), on_warp, "{e:?}");
+            }
+        }
+    }
+}
+
+/// `ε_q` có trộn trên nền mã 0 và 255 không vượt trần của chính adapter (#325). Đỏ thì báo mã và giá trị, không tăng hằng.
+#[test]
+fn blended_store_errors_on_exact_backgrounds_of_the_software_adapter() {
+    let _gpu = lock_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let measured = FORMATS.map(|format| measure_exact_blend((&device, &queue), format));
+    let limit = adapter_errors(&device.adapter_info()).blur;
+    for (format, (color, alpha)) in FORMATS.iter().zip(measured) {
+        assert!(
+            limit.cover(0.0, 0.0, color) && alpha <= limit.blend,
+            "{format:?}: ε_q có trộn, màu {color:.5}, alpha {alpha:.6} (trần {limit:?})"
         );
     }
 }

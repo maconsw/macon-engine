@@ -187,7 +187,7 @@ pub(crate) use retained::{
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
 #[cfg(test)]
-pub(crate) use srgb_probe_tests::{adapter_errors, measure_errors};
+pub(crate) use srgb_probe_tests::{adapter_errors, measure_errors, measure_exact_blend};
 pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]

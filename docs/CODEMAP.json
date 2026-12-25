@@ -2088,6 +2088,14 @@
           "vis": "pub(crate)"
         },
         {
+          "class": "test-only",
+          "kind": "use",
+          "line": 190,
+          "name": "measure_exact_blend",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
           "class": "production",
           "kind": "use",
           "line": 153,
@@ -7889,7 +7897,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 665
+        "unit": 667
       },
       "used_by": [
         "offscreen",
@@ -15661,7 +15669,7 @@
       ]
     }
   ],
-  "src_tests": 2142,
+  "src_tests": 2144,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
