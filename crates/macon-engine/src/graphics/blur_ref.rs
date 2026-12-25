@@ -526,6 +526,58 @@ pub(crate) enum Store {
         /// `ε_q`.
         eps: f64,
     },
+    /// Như [`Store::Quantize`], thêm sai số khi pass sau ĐỌC mã sRGB về tuyến tính: kênh màu lệch tối đa `load` mã
+    /// (`[0, 0,5]`); alpha và hai mã 0, 255 đọc chính xác. Mô hình của cổng G-B2 (quyết 2026-12-24, issue #325).
+    Adapter {
+        /// `ε_q` của riêng phép ghi.
+        eps: f64,
+        /// Sai số đọc (mã).
+        load: f64,
+        /// `ε_q` của lần ghép có trộn ([`composite`]) lên nền mã 0 hoặc 255.
+        blend: f64,
+    },
+}
+
+/// Trần sai số `*Srgb` (mã) của một adapter **đã đo**, đầu vào của cổng G-B2 (quyết 2026-12-25, issue #325). Mỗi adapter
+/// một bộ, chọn ở `gpu::srgb_probe_tests::adapter_errors`. Số đo vượt trần thì báo, không tăng hằng.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AdapterErrors {
+    /// Ghi không trộn.
+    pub(crate) store: f64,
+    /// Đọc.
+    pub(crate) load: f64,
+    /// Ghi có trộn lên nền mã 0 hoặc 255.
+    pub(crate) blend: f64,
+}
+
+impl AdapterErrors {
+    /// llvmpipe và lavapipe. Đo: ghi 0,1587; đọc 0,3424 (giải mã sRGB bằng đa thức, lệch nhất ở mã 30).
+    pub(crate) const LLVMPIPE: Self = Self {
+        store: 0.2,
+        load: 0.35,
+        blend: 0.2,
+    };
+
+    /// WARP. Đo trong CI: ghi 0,34326; đọc 0,00004; ghi có trộn trên nền 0 0,34326.
+    pub(crate) const WARP: Self = Self {
+        store: 0.35,
+        load: 0.001,
+        blend: 0.35,
+    };
+
+    /// Mô hình 8 bit của cổng G-B2 trên adapter này.
+    pub(crate) const fn model(self) -> Store {
+        Store::Adapter {
+            eps: self.store,
+            load: self.load,
+            blend: self.blend,
+        }
+    }
+
+    /// Ba số đo có nằm trong trần này không.
+    pub(crate) fn cover(self, store: f64, load: f64, blend: f64) -> bool {
+        store <= self.store && load <= self.load && blend <= self.blend
+    }
 }
 
 /// Cận dưới và trên của mọi kênh (thuật toán: `lo == hi`).
@@ -573,12 +625,25 @@ fn code_value(c: u8, alpha: bool) -> f64 {
     }
 }
 
+/// Cận của giá trị tuyến tính mà shader đọc được từ mã `c`, khi phép đọc lệch tối đa `load` mã.
+fn read_value(c: u8, alpha: bool, upper: bool, load: f64) -> f64 {
+    if alpha || c == 0 || c == 255 {
+        return code_value(c, alpha);
+    }
+    let shift = if upper { load } else { -load };
+    layer_ref::decode((f64::from(c) + shift) / 255.0)
+}
+
 fn store_plane(p: &Plane, alpha: bool, upper: bool, store: Store) -> Plane {
     match store {
         Store::Exact => p.clone(),
         Store::Quantize { eps } => p.map(|v| {
             let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
             code_value(if upper { hi } else { lo }, alpha)
+        }),
+        Store::Adapter { eps, load, .. } => p.map(|v| {
+            let (lo, hi) = layer_ref::round_options(pre_code(v, alpha), eps);
+            read_value(if upper { hi } else { lo }, alpha, upper, load)
         }),
     }
 }
@@ -833,6 +898,9 @@ fn check(input: &Input<'_>) -> Result<(usize, usize), RefError> {
     let store_ok = match input.store {
         Store::Exact => true,
         Store::Quantize { eps } => (0.0..=0.5).contains(&eps),
+        Store::Adapter { eps, load, blend } => {
+            [eps, load, blend].iter().all(|e| (0.0..=0.5).contains(e))
+        }
     };
     let content_ok = || {
         [input.lo, input.hi]
@@ -964,7 +1032,8 @@ pub(crate) struct CodeImage {
 /// Ghép ảnh của lớp lên nền `bg` (mã đã lưu) bằng blit `(1, 1, 1, o)`: `out = o·C + (1 − o·a_C)·B`, rồi ghi mã.
 /// [`Store::Exact`] làm tròn đúng một lần (`lo == hi`); [`Store::Quantize`] cho hai mã kề quanh điểm hoà. Đầu vào qua
 /// [`check`] (hai cận cùng cỡ, giá trị trong miền của [`domain`], `lo ≤ hi`; bộ nhớ; `ε_q`, opacity trong miền) ⇒
-/// [`RefError::InvalidInput`].
+/// [`RefError::InvalidInput`]. [`Store::Adapter`]: phép trộn còn đọc nền, mà sai số đọc đó không có trong mô hình, nên chỉ
+/// nhận nền có mọi mã màu là 0 hoặc 255 (đọc chính xác); nền khác ⇒ [`RefError::InvalidInput`].
 pub(crate) fn composite(
     bg: Code,
     layer: &Bounds,
@@ -982,13 +1051,16 @@ pub(crate) fn composite(
         opacity,
     };
     let (w, h) = check(&input)?;
+    if matches!(store, Store::Adapter { .. }) && bg[..3].iter().any(|c| !matches!(c, 0 | 255)) {
+        return Err(RefError::InvalidInput);
+    }
     let b = layer_ref::load(bg);
     let code = |c: &Rgba, a: &Rgba, i: usize, ch: usize, upper: bool| {
         let v = opacity * c[ch].v[i] + (1.0 - opacity * a[3].v[i]) * b[ch];
         let pre = pre_code(v, ch == 3);
         match store {
             Store::Exact => layer_ref::round_exact(pre),
-            Store::Quantize { eps } => {
+            Store::Quantize { eps } | Store::Adapter { blend: eps, .. } => {
                 let (lo, hi) = layer_ref::round_options(pre, eps);
                 if upper { hi } else { lo }
             }

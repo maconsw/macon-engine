@@ -137,10 +137,12 @@ pub(super) fn pipeline_layout(
     })
 }
 
+/// Pipeline hình màu đặc. `thin`: có nhánh cho hình có cạnh dưới 1 px (`thin_rects` của `rect.wgsl`, `BatchKind::ThinRect`).
 pub(super) fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     samples: u32,
+    thin: bool,
     clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
     let (source, entry) = fragment_source(include_str!("rect.wgsl"), "fs_main", clip.is_some());
@@ -149,6 +151,7 @@ pub(super) fn create_rect_pipeline(
         source: wgpu::ShaderSource::Wgsl(source),
     });
     let layout = pipeline_layout(device, "rect", &[], clip);
+    let constants = [("thin_rects", f64::from(u8::from(thin)))];
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -171,7 +174,10 @@ pub(super) fn create_rect_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(BLEND),
@@ -405,6 +411,12 @@ pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
         ],
     })
 }
+
+/// Nguồn của lượt ghép lớp có hình: `layer.wgsl` dùng hàm mặt nạ `shape_mask` của `filter.wgsl`, cùng định nghĩa với pass
+/// ghép và pass hiệu ứng (`gpu/compose.rs`, `gpu/effect_draw.rs`). Chỉ test dùng tới khi có bộ vẽ lớp (WP-LAYER b5).
+#[cfg(test)]
+pub(super) const LAYER_WGSL: &str =
+    concat!(include_str!("filter.wgsl"), include_str!("layer.wgsl"));
 
 /// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn premultiplied (`BLEND`).
 pub(super) fn create_textured_quad_pipeline(

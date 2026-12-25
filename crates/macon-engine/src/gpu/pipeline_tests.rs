@@ -12,9 +12,10 @@ use std::cell::Cell;
 use super::clip::pipelines::record_layout;
 use super::context::Gpu;
 use super::pipeline::{
-    PerSamples, create_image_pipeline, create_paint_rect_pipeline, create_path_pipeline,
-    create_rect_pipeline, create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines,
-    image_sampler_layout, image_texture_layout, paint_buffer_layout, texture_sampler_layout,
+    LAYER_WGSL, PerSamples, create_image_pipeline, create_paint_rect_pipeline,
+    create_path_pipeline, create_rect_pipeline, create_shadow_pipeline,
+    create_textured_quad_pipeline, created_pipelines, image_sampler_layout, image_texture_layout,
+    paint_buffer_layout, texture_sampler_layout,
 };
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
@@ -261,7 +262,8 @@ fn pipelines_in_pass(
         let clip = clipped.then(|| record_layout(device));
         let clip = clip.as_ref();
         let pipelines = [
-            create_rect_pipeline(device, FORMAT, samples, clip),
+            create_rect_pipeline(device, FORMAT, samples, false, clip),
+            create_rect_pipeline(device, FORMAT, samples, true, clip),
             create_paint_rect_pipeline(device, FORMAT, samples, &paint_layout, clip),
             create_path_pipeline(device, FORMAT, samples, &paint_layout, clip),
             create_shadow_pipeline(device, FORMAT, samples, clip),
@@ -289,6 +291,15 @@ fn pipelines_in_pass(
                 &layout,
                 "viewport blit",
                 include_str!("blit.wgsl"),
+                samples,
+                clip,
+            ),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "layer mask",
+                LAYER_WGSL,
                 samples,
                 clip,
             ),
@@ -336,7 +347,7 @@ fn pipelines_in_pass(
 }
 
 /// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, path, bóng, chữ, chữ màu,
-/// ghép, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
+/// ghép, ghép lớp có hình, ảnh), và biến thể có clip bo góc của chúng (WP-CLIP), đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
 /// lỗi validation, nên phép kiểm thấy được số mẫu sai.
 #[test]
 fn each_pipeline_builds_for_one_and_four_samples() {
@@ -421,5 +432,44 @@ fn lists_without_images_create_no_image_pipeline() {
                 "{name}: sampler"
             );
         }
+    }
+}
+
+/// #241: danh sách chỉ có hình thường không bao giờ tạo hay dùng pipeline hình mỏng; khung đầu có hình mỏng tạo đúng một, khung
+/// sau không tạo thêm. Hình mỏng cũng không chặt lượt vẽ.
+#[test]
+fn only_thin_rects_create_the_thin_rect_pipeline() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let mut gpu = Gpu::new(device.clone(), queue, FORMAT).expect("bộ vẽ");
+    let target = crate::gpu::unpremultiply::surface_stand_in(&device, SURFACE);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut plain = DisplayList::new();
+    plain.push_rect(RectPrimitive::new(rect(2.0, 2.0, 9.0, 1.0), Color::WHITE));
+    let mut thin = plain.clone();
+    thin.push_rect(RectPrimitive::new(rect(2.0, 5.0, 9.0, 0.5), Color::WHITE));
+    thin.push_rect(RectPrimitive::new(rect(2.0, 8.0, 9.0, 9.0), Color::WHITE));
+    for (name, list, ready, pipelines) in [
+        ("hình thường", &plain, false, 0),
+        ("có hình mỏng", &thin, true, 1),
+        ("có hình mỏng, khung hai", &thin, true, 0),
+        ("lại hình thường", &plain, true, 0),
+    ] {
+        let before = created_pipelines();
+        let ((), errors) = with_frame_scopes(&device, || {
+            gpu.draw(&view, Color::BLACK, list, None, 1.0, SURFACE);
+            gpu.submit_frame(&crate::time::Instant::now);
+        });
+        assert_eq!(errors, Default::default(), "{name}");
+        let now = created_pipelines();
+        assert_eq!(
+            (now.0 - before.0, now.1 - before.1),
+            (pipelines, 0),
+            "{name}"
+        );
+        let made = gpu.core.thin_rect_pipelines.get(1).is_some();
+        assert_eq!(made, ready, "{name}: pipeline hình mỏng");
     }
 }

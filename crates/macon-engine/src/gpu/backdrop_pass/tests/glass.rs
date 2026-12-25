@@ -2,7 +2,7 @@
 //! `glass_ref` (`f64`) và khoảng 8 bit của `backdrop_ref`.
 
 use super::*;
-use crate::gpu::srgb_probe_tests::srgb_errors;
+use crate::gpu::srgb_probe_tests::adapter_errors;
 use crate::graphics::backdrop_ref::{self, INTERVAL_LIMIT, Pane, Root};
 use crate::graphics::blur_ref::{Bounds, IRect, Plane};
 use crate::graphics::glass_ref::{Glass, LayerPx};
@@ -417,7 +417,7 @@ fn glass_gpu_in_interval() {
     let Some((device, queue)) = software_device() else {
         return;
     };
-    let errors = srgb_errors(&device.adapter_info());
+    let errors = adapter_errors(&device.adapter_info()).backdrop;
     let delta = errors.delta;
     let pipelines = BackdropPipelines::new(&device, FORMAT, 1);
     let inputs = Inputs::noisy();

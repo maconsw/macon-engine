@@ -105,13 +105,28 @@ pub(in crate::gpu) struct Draw<'a> {
 }
 
 impl Draw<'_> {
-    /// Vẽ phủ cả đích đang chứa `root` (rộng 64 px: hàng 256 byte, không cần đệm khi đọc ngược), đọc ngược mã.
+    /// Vẽ phủ cả đích đang chứa `root` (rộng bội của 64 px: hàng là bội của 256 byte, không cần đệm khi đọc ngược), đọc ngược mã.
     pub(in crate::gpu) fn over(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         root: &Image,
     ) -> Vec<Code> {
-        let target = root.upload(device, queue, self.target);
+        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+        let views: Vec<_> = self
+            .images
+            .iter()
+            .map(|(binding, image)| (*binding, view(&image.upload(device, queue, self.input))))
+            .collect();
+        self.over_views((device, queue), root, &views)
+    }
+
+    /// Như [`Self::over`] với ảnh vào là texture có sẵn (bỏ qua `images`, `input`).
+    pub(in crate::gpu) fn over_views(
+        &self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        root: &Image,
+        views: &[(u32, wgpu::TextureView)],
+    ) -> Vec<Code> {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("compose test params"),
             size: self.params.len() as u64,
@@ -119,12 +134,6 @@ impl Draw<'_> {
             mapped_at_creation: false,
         });
         queue.write_buffer(&uniform, 0, self.params);
-        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        let views: Vec<_> = self
-            .images
-            .iter()
-            .map(|(binding, image)| (*binding, view(&image.upload(device, queue, self.input))))
-            .collect();
         let params_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layouts[0],
@@ -145,57 +154,72 @@ impl Draw<'_> {
             layout: &self.layouts[1],
             entries: &entries,
         });
-        let (width, height) = root.size;
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compose test readback"),
-            size: u64::from(4 * width * height),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("compose test"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view(&target),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+        over((device, queue), root, self.target, |pass| {
             pass.set_pipeline(self.pipeline);
             pass.set_bind_group(0, &params_group, &[0]);
             pass.set_bind_group(1, &image_group, &[]);
             pass.draw(0..3, 0..1);
-        }
-        encoder.copy_texture_to_buffer(
-            target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * width),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        queue.submit([encoder.finish()]);
-        readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
-        let view = readback.slice(..).get_mapped_range().expect("mapped");
-        view.as_chunks::<4>().0.to_vec()
+        })
     }
+}
+
+/// Vẽ `draw` lên đích định dạng `format` đang chứa `root` (rộng bội của 64 px, không cần đệm khi đọc ngược), đọc
+/// ngược mã.
+pub(in crate::gpu) fn over(
+    (device, queue): (&wgpu::Device, &wgpu::Queue),
+    root: &Image,
+    format: wgpu::TextureFormat,
+    draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
+) -> Vec<Code> {
+    let target = root.upload(device, queue, format);
+    let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+    let (width, height) = root.size;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("compose test readback"),
+        size: u64::from(4 * width * height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("compose test"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view(&target),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        draw(&mut pass);
+    }
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * width),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    let view = readback.slice(..).get_mapped_range().expect("mapped");
+    view.as_chunks::<4>().0.to_vec()
 }

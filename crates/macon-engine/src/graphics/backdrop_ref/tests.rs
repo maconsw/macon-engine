@@ -1,6 +1,7 @@
 //! Test của tham chiếu backdrop (WP-BACKDROP bk1): ca tính tay X19 (a) và A.4, bất biến X19 (b), hàm đọc gốc, cổng
 //! G-K1 (thuật toán so lý tưởng), khoảng 8 bit chứa thuật toán, dấu của ảnh (G-K4) và số đo bề rộng khoảng.
 
+use super::scenes::{Scene, dot, root, scenes, tones};
 use super::*;
 
 /// SplitMix64.
@@ -243,103 +244,7 @@ fn glass_ref_interval_contains_points() {
     }
 }
 
-// ---------------------------------------------------------------- cảnh của cổng (6.1)
-
-struct Scene {
-    name: &'static str,
-    root: Root,
-    /// `Ŝ` và hình (px); bán kính 8.
-    shape: IRect,
-}
-
-impl Scene {
-    fn rounded(&self) -> RoundedBox {
-        let s = &self.shape;
-        RoundedBox {
-            x0: s.x0 as f64,
-            y0: s.y0 as f64,
-            x1: s.x1 as f64,
-            y1: s.y1 as f64,
-            radius: 8.0,
-        }
-    }
-}
-
-fn root(region: IRect, target: IRect, at: impl Fn(i64, i64) -> Code) -> Root {
-    let codes = (target.y0..target.y1)
-        .flat_map(|y| (target.x0..target.x1).map(move |x| (x, y)))
-        .map(|(x, y)| at(x, y))
-        .collect();
-    Root {
-        region,
-        target,
-        codes,
-    }
-}
-
-/// Sáu cảnh (a)–(f) của 6.1, đích 128 × 96.
-fn scenes() -> Vec<Scene> {
-    let dst = IRect::new(0, 0, 128, 96);
-    let checker = |x: i64, y: i64| {
-        if (x.div_euclid(16) + y.div_euclid(16)) % 2 == 0 {
-            [0, 0, 0, 255]
-        } else {
-            [255; 4]
-        }
-    };
-    let middle = IRect::new(40, 28, 88, 68);
-    vec![
-        Scene {
-            name: "a: bàn cờ",
-            root: root(dst, dst, checker),
-            shape: middle,
-        },
-        Scene {
-            name: "b: gradient tối",
-            root: root(dst, dst, |x, y| {
-                [(x / 6) as u8, (y / 6) as u8, ((x + y) / 9) as u8, 255]
-            }),
-            shape: middle,
-        },
-        Scene {
-            name: "c: sát mép đích",
-            root: root(dst, dst, |x, y| {
-                let [r, _, _, a] = checker(x, y);
-                [r, (2 * x) as u8, 96, a]
-            }),
-            shape: IRect::new(96, 60, 128, 96),
-        },
-        Scene {
-            name: "d: nền trong suốt một phần",
-            root: root(dst, dst, |x, _| {
-                if x < 60 {
-                    [0, 0, 0, 128]
-                } else if x < 80 {
-                    [0; 4]
-                } else {
-                    [200, 60, 20, 255]
-                }
-            }),
-            shape: middle,
-        },
-        Scene {
-            name: "e: gốc lớp có nội dung lệch",
-            root: root(
-                IRect::new(8, 4, 120, 92),
-                IRect::new(24, 20, 72, 60),
-                |x, _| [250, (3 * (x - 24)) as u8, 40, 255],
-            ),
-            shape: middle,
-        },
-        Scene {
-            name: "f: dải hẹp",
-            root: root(dst, dst, |x, y| {
-                [(160 + x / 8) as u8, (176 + y / 8) as u8, 192, 255]
-            }),
-            shape: middle,
-        },
-    ]
-}
+// ---------------------------------------------------------------- cổng (6.1); cảnh ở `scenes`
 
 const SIGMAS: [f64; 5] = [4.0, 12.0, 24.0, 48.0, 128.0];
 
@@ -449,33 +354,6 @@ fn backdrop_ref_pixel_independent_of_panel() {
     }
 }
 
-/// Bốn lọc màu của 6.1.
-fn tones() -> [Tone; 4] {
-    let make = |saturation, brightness, tint| Tone {
-        saturation,
-        brightness,
-        tint,
-    };
-    [
-        Tone::IDENTITY,
-        make(1.8, 1.0, NONE),
-        make(1.0, 0.6, [0.12; 4]),
-        make(1.8, 0.6, [0.12; 4]),
-    ]
-}
-
-/// Chấm nội dung nửa trong suốt ở một góc hộp ghép.
-fn dot(shape: IRect) -> impl Fn([i64; 2]) -> (Lin, Lin) {
-    move |[x, y]| {
-        let c = if x < shape.x0 + 12 && y < shape.y0 + 20 {
-            [0.3, 0.05, 0.0, 0.5]
-        } else {
-            NONE
-        };
-        (c, c)
-    }
-}
-
 /// Với `ε = 0,5` mọi lần ghi kẹp giá trị thật, nên khoảng phải chứa mã của thuật toán `f64`.
 #[test]
 fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
@@ -575,7 +453,7 @@ fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width 
 #[test]
 fn backdrop_ref_interval_widths_match_the_python_model() {
     assert_widths(
-        SrgbErrors::LLVMPIPE,
+        SrgbErrors::LLVMPIPE.precision(),
         [
             ("a", (10, 24.0, 1, 0)),
             ("b", (12, 12.0, 1, 0)),
@@ -591,7 +469,7 @@ fn backdrop_ref_interval_widths_match_the_python_model() {
 #[test]
 fn backdrop_ref_interval_widths_on_warp_match_the_python_model() {
     assert_widths(
-        SrgbErrors::WARP,
+        SrgbErrors::WARP.precision(),
         [
             ("a", (6, 4.0, 1, 0)),
             ("b", (5, 48.0, 1, 0)),
@@ -603,10 +481,39 @@ fn backdrop_ref_interval_widths_on_warp_match_the_python_model() {
     );
 }
 
+/// Target mờ `Rgba16Float` (11.4): mọi cảnh trong ngưỡng 24 mã trên cả hai adapter, không pixel-kênh nào vượt. Số bằng
+/// của `changes/WP-BACKDROP-model/survey.py`, viết riêng.
+#[test]
+fn backdrop_ref_half_float_widths_fit_the_interval_limit() {
+    let llvmpipe = [
+        ("a", (3, 12.0, 1, 0)),
+        ("b", (2, 0.0, 0, 0)),
+        ("c", (24, 12.0, 1, 0)),
+        ("d", (2, 0.0, 0, 0)),
+        ("e", (6, 4.0, 1, 0)),
+        ("f", (3, 4.0, 1, 0)),
+    ];
+    let warp = [
+        ("a", (4, 12.0, 1, 0)),
+        ("b", (1, 0.0, 0, 0)),
+        ("c", (24, 12.0, 1, 0)),
+        ("d", (3, 12.0, 1, 0)),
+        ("e", (5, 12.0, 1, 0)),
+        ("f", (3, 4.0, 1, 0)),
+    ];
+    for (errors, half, want) in [
+        (SrgbErrors::LLVMPIPE, HalfErrors::LLVMPIPE, llvmpipe),
+        (SrgbErrors::WARP, HalfErrors::WARP, warp),
+    ] {
+        assert!(want.iter().all(|(_, row)| row.0 <= INTERVAL_LIMIT));
+        assert_widths(errors.wide(half), want);
+    }
+}
+
 /// Một hàng của bảng 6.1: chữ đầu tên cảnh, rồi rộng nhất, σ và lọc của ca đó, số pixel-kênh vượt ngưỡng.
 type WidthRow = (&'static str, (u8, f64, usize, usize));
 
-fn assert_widths(errors: SrgbErrors, want: [WidthRow; 6]) {
+fn assert_widths(precision: Precision, want: [WidthRow; 6]) {
     let scenes = scenes();
     // Mỗi cảnh một luồng: bản test không tối ưu chạy lần lượt thì lâu.
     let got: Vec<_> = std::thread::scope(|scope| {
@@ -614,7 +521,7 @@ fn assert_widths(errors: SrgbErrors, want: [WidthRow; 6]) {
             .iter()
             .map(|scene| {
                 let sigmas = &[0.0, 4.0, 12.0, 24.0, 48.0, 128.0];
-                scope.spawn(move || interval_width(scene, sigmas, errors.precision()))
+                scope.spawn(move || interval_width(scene, sigmas, precision))
             })
             .collect();
         let widths = runs.into_iter().map(|run| run.join().expect("luồng"));
@@ -624,7 +531,7 @@ fn assert_widths(errors: SrgbErrors, want: [WidthRow; 6]) {
             .map(|(scene, w)| (&scene.name[..1], (w.most, w.sigma, w.tone, w.over)))
             .collect()
     });
-    println!("MEASURED bề rộng khoảng ở {errors:?}: {got:?}");
+    println!("MEASURED bề rộng khoảng ở {precision:?}: {got:?}");
     assert_eq!(got, want);
 }
 
@@ -639,9 +546,9 @@ fn backdrop_ref_scene_c_width_before_the_measurement() {
     assert_eq!([width(4.0), width(12.0)], [23, 30]);
 }
 
-/// Ngưỡng 24 mã **không đạt** ở cảnh (c) trên cả hai adapter đã đo (năm cảnh kia đạt: cột cuối của hai test bề rộng). Vì vậy bk6 không được dùng khoảng cộng
-/// dồn làm cổng cho cảnh (c): bước đó đọc lại target sau từng pass và so từng pass với đầu vào GPU thật, vẫn ngưỡng 24
-/// (11.3, #384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; lúc đó xem lại quyết định, đừng nới [`INTERVAL_LIMIT`].
+/// Khi mọi target mờ là 8 bit, ngưỡng 24 mã **không đạt** ở cảnh (c) trên cả hai adapter đã đo (năm cảnh kia đạt: cột cuối
+/// của hai test bề rộng). Target `Rgba16Float` thì đạt ([`backdrop_ref_half_float_widths_fit_the_interval_limit`]); đổi
+/// định dạng cần ADR (11.4, #384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; đừng nới [`INTERVAL_LIMIT`].
 #[test]
 fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
     assert_eq!(INTERVAL_LIMIT, 24);

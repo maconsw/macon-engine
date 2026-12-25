@@ -106,7 +106,8 @@ pub(crate) fn stored(name: &str) -> (u32, u32, Vec<u8>) {
     read_png(&golden_dir().join(name))
 }
 
-fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+/// Ghi ảnh RGBA8 ra `path`, tạo thư mục nếu thiếu.
+pub(crate) fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
     // Ảnh màu phẳng nhỏ hơn hẳn khi không lọc, ảnh gradient thì ngược lại: giữ bản nhỏ hơn. Pixel như nhau.
     let encode = |filter| {
         let mut out = Vec::new();

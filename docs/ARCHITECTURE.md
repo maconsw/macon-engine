@@ -131,7 +131,7 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 
 | Lượt vẽ | Shader (`gpu/`) | Nơi tạo pipeline |
 |---------|-----------------|------------------|
-| Hình chữ nhật màu đặc | `rect.wgsl` | `create_rect_pipeline` (`gpu/pipeline.rs`) |
+| Hình chữ nhật màu đặc | `rect.wgsl` | `create_rect_pipeline` (`gpu/pipeline.rs`); lượt có hình cạnh dưới 1 px dùng biến thể `thin_rects`, tạo lười trong `encode_pass` |
 | Hình gradient | `rect.wgsl` + `paint_rect.wgsl` | `PAINT_RECT_WGSL` (`gpu/pipeline.rs`), tạo lười trong `encode_pass` |
 | Path | `rect.wgsl` + `paint_rect.wgsl` + `path.wgsl` | `PATH_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Bóng | `rect.wgsl` + `shadow.wgsl` | `SHADOW_WGSL` (`gpu/pipeline.rs`), tạo lười |

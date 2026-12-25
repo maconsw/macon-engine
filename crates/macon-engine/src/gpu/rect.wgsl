@@ -42,10 +42,14 @@ fn rounded_box_distance(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
+// Pipeline có xử lý hình có cạnh dưới 1 px không. Pipeline của lượt chỉ gồm hình thường đặt `false`: trình biên dịch shader bỏ
+// hẳn nhánh hình mỏng, vốn được tính ở MỌI pixel dù kết quả bị bỏ (issue #241). Lượt có hình mỏng dùng `true` cho mọi hình.
+override thin_rects: bool = true;
+
 // Hình có cạnh dưới 1 px. Khoảng cách có dấu chỉ biết mép gần nhất nên không thấy mép đối diện cũng nằm trong pixel: hình
 // rộng 0,01 px có độ phủ khoảng 0,5 (issue #263). Hình như vậy dùng `thin_cover`; mọi hình khác giữ công thức cũ.
 fn is_thin(half_size: vec2<f32>) -> bool {
-    return min(half_size.x, half_size.y) < 0.5;
+    return thin_rects && min(half_size.x, half_size.y) < 0.5;
 }
 
 // Diện tích phần chung của hộp nửa cạnh `half_size` (âm: hộp rỗng) và pixel có tâm `p` so với tâm hộp: tích độ dài phần
