@@ -12,14 +12,15 @@ use crate::text::{Raster, TextStyle, TextSystem};
 /// Rộng hơn nhiều so với vài mili giây cần thật; mất bộ chặn thì các font dưới đây cần hàng giờ.
 const LIMIT: Duration = Duration::from_secs(20);
 
-fn within_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+/// `None` khi `work` không xong trong hạn.
+fn within_limit<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(work()));
-    receive.recv_timeout(LIMIT).expect("không xong trong hạn")
+    receive.recv_timeout(LIMIT).ok()
 }
 
-/// Đo và vẽ từng ký tự của `text` ở 32 dp.
-fn draw(font: &Font, text: &'static str) -> Vec<&'static str> {
+/// Đo và vẽ từng ký tự của `text` ở 32 dp; chỉ có "timeout" khi không xong trong hạn.
+pub(super) fn draw(font: &Font, text: &'static str) -> Vec<&'static str> {
     let font = font.build();
     within_limit(move || {
         let mut system = TextSystem::with_font_data(font).unwrap();
@@ -34,6 +35,7 @@ fn draw(font: &Font, text: &'static str) -> Vec<&'static str> {
             });
         kinds.collect()
     })
+    .unwrap_or_else(|| vec!["timeout"])
 }
 
 /// Số bước để lấy nét glyph `id`.

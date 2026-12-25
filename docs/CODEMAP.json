@@ -14756,9 +14756,30 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Chặn glyph ghép lồng nhau quá nhiều TRƯỚC khi giao cho swash (issue #460).",
+          "doc": "Chặn glyph bắt bộ vẽ làm quá nhiều việc TRƯỚC khi giao cho swash: glyph ghép lồng nhau (issue #460) và chương trình con CFF lồng nhau (issue #466).",
           "doc_items": [],
           "path": "src/text/nesting.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Đếm công của một charstring CFF hoặc CFF2 trước khi giao cho swash (issue #466).",
+          "doc_items": [],
+          "path": "src/text/nesting/cff.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của `nesting/cff.rs`: font CFF và CFF2 bắt bộ vẽ làm quá nhiều việc phải bị từ chối, font thường thì không.",
+          "doc_items": [],
+          "path": "src/text/nesting/cff_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Dựng bảng CFF và CFF2 nhỏ cho test, với charstring, chương trình con, Font DICT và vùng biến thiên tuỳ ý.",
+          "doc_items": [],
+          "path": "src/text/nesting/test_cff.rs"
         },
         {
           "class": "test-only",
@@ -15294,6 +15315,22 @@
           "path": "src/text/layout.rs",
           "trait": "std::error::Error",
           "type": "TextLayoutError"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 39,
+          "methods": [
+            {
+              "class": "production",
+              "line": 40,
+              "name": "from",
+              "vis": ""
+            }
+          ],
+          "path": "src/text/nesting/cff.rs",
+          "trait": "From<Refused>",
+          "type": "Stop"
         }
       ],
       "name": "text",
@@ -15432,7 +15469,7 @@
             "tests": 4
           }
         ],
-        "unit": 142
+        "unit": 156
       },
       "used_by": [
         "display_list",
@@ -16431,7 +16468,7 @@
       ]
     }
   ],
-  "src_tests": 2227,
+  "src_tests": 2241,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
