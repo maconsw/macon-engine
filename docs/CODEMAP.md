@@ -503,7 +503,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:518`): `pool`
   - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:524`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
-  - `Drop for Watchdog` (`src/gpu/lock.rs:301`) (test-only): `drop`
+  - `Drop for Watchdog` (`src/gpu/lock.rs:309`) (test-only): `drop`
   - `Default for PerSamples` (`src/gpu/pipeline.rs:28`): `default`
   - `SceneBudget for ScenePool` (`src/gpu/retained.rs:44`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `SceneStore for ScenePool` (`src/gpu/retained.rs:58`): `pool`
@@ -517,7 +517,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1146`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 684
+- Test đơn vị trong module (`#[test]`): 686
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

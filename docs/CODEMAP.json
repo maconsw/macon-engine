@@ -7604,11 +7604,11 @@
         {
           "class": "test-only",
           "impl": "trait",
-          "line": 301,
+          "line": 309,
           "methods": [
             {
               "class": "test-only",
-              "line": 302,
+              "line": 310,
               "name": "drop",
               "vis": ""
             }
@@ -7931,7 +7931,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 684
+        "unit": 686
       },
       "used_by": [
         "offscreen",
@@ -15826,7 +15826,7 @@
       ]
     }
   ],
-  "src_tests": 2123,
+  "src_tests": 2125,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
