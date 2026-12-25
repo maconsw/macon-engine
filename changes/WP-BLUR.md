@@ -1702,8 +1702,7 @@ lấy bản của main, rồi thêm `read_color`, `pub(crate)` cho `ideal_line` 
 | Nền 255, nguồn đen | 0,15770 | 1.024 |
 | Nền 255, nguồn đỏ (cảnh đỏ/trắng của cổng) | 0,15831 (giá trị 55,3417, GPU 56) | 1.046 |
 
-- **WARP: CHƯA KIỂM với các test của mục này.** WARP cần CI Windows của PR (của nhánh này, rồi của bl5 sau #379). Số ghi có trộn đã có của WARP là 0,34326 trên nền 0;
-  nền 255 chưa đo.
+- **WARP: đã đo trong CI Windows của main** (11.8): nhiều nhất 0,34387 trên nền 0, 0,34321 trên nền 255, dưới trần 0,35. Cảnh của `bl5` trên WARP chờ #379.
 - Bề rộng khoảng với hằng của WARP (tính bằng script A.4, chỉ thay `ε_q` và thêm sai số đọc; cảnh 64 × 64 ở bảy σ và 61 × 53 ở ba σ): đỏ/trắng 11,
   đen/trắng 22, trắng/đen 3 mã, đều dưới 24.
 
@@ -1737,7 +1736,7 @@ nhờ `effect_passes_match_reference` hoặc `effect_nodes_share_a_frame_without
 và một chuỗi bốn bước). Mọi giá trị trước làm tròn cách `x,5` ít nhất `1e-9` mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra
 `target/blur-golden/` khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`; **PM chưa duyệt ảnh**.
 
-**Câu hỏi mở cho PM: Q4 không đạt với bóng σ nhỏ có offset lẻ pixel.** Lệch do thuật toán của kế hoạch, không phải do GPU:
+**Q4 không đạt với bóng σ nhỏ có offset lẻ pixel** (khảo sát và khuyến nghị: 11.8). Lệch do thuật toán của kế hoạch, không phải do GPU:
 3.7 dịch ảnh bóng đã mờ bằng song tuyến, phép đó làm mờ thêm một chút, còn lý tưởng dịch chính nhân Gaussian. Tính bằng `f64`, không lượng
 tử trung gian (`changes/WP-BLUR-bl6/offset_q4.py`), lệch lớn nhất theo mã:
 
@@ -1753,6 +1752,83 @@ Trần Q4 ở `d = 1` là 3 mã, nên σ dưới khoảng 2,5 px trượt khi of
 **Cổng.** home1, llvmpipe (LLVM 20.1.2), 2026-12-25, sau khi gộp main `4cb99cf7`: fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và test
 Python đạt; `cargo test --workspace --locked` với `MACON_REQUIRE_GPU=1`: 2.549 qua, 0 hỏng, 46 bỏ qua (`ignored`), loại bằng `--skip`: `offscreen_`,
 `gpu_out_of_memory_is_an_error_not_a_panic`. Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
+
+### 11.8 Q4 cho bóng nhỏ có offset lẻ: khảo sát và khuyến nghị (#325, 2026-12-25)
+
+**Trạng thái:** đề nghị, chờ chủ dự án. Chưa đổi thuật toán, shader hay giới hạn Q4 (3 mã ở `d = 1`). Mô hình: `changes/WP-BLUR-bl6/phase_q4.py`
+(`f64`, không lượng tử; `--check` so số ghim). Test CPU `blur_ref_dropshadow_fractional_offset_exceeds_q4` ghim phần đang hở, đỏ khi thuật toán đổi.
+
+Cảnh: rect 40 × 40, vạch 1 px và 2 px, một pixel; bóng đen trên nền trắng và trắng trên đen; phần lẻ của offset trên lưới 1/8 px, mọi cặp hai
+trục. Mỗi cách là một họ trọng số một trục theo σ và phần lẻ `r`. Số đọc là số texel bóng mỗi pixel của `H`, `V` và `Merge` cộng lại
+(trần, `K = ⌈4σ⌉`).
+
+**Lệch lớn nhất (mã) so Gauss rời rạc**, mốc của Q4 hiện nay (6.2 (a)):
+
+| Cách | σ 0,25 | 0,3 | 0,4 | 0,5 | 0,75 | 1 | 1,5 | 2 | 2,5 | 3 | 4 | 8 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A. Hiện nay: nhân rời rạc rồi dịch song tuyến | 124 | 86 | 59 | 65 | 33 | 18 | 8 | 5 | 3 | 2 | 1 | 1 |
+| B. Nhân rời rạc lệch pha (cách sửa đã review) | 1 | 0 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+| C. Tích phân Gauss trên pixel nguồn (`erf`), lệch pha | 95 | 85 | 55 | 29 | 13 | 7 | 3 | 2 | 1 | 1 | 1 | 1 |
+| D. Tích phân trên cả pixel nguồn và đích, lệch pha | 158 | 141 | 83 | 52 | 23 | 12 | 6 | 3 | 2 | 2 | 1 | 1 |
+| **F. Trộn A sang B khi σ đi từ 0,25 tới 0,5 px** | 124 | 81 | 33 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 | 1 |
+
+**Bước nhảy, chi phí, và so với `Blur`:**
+
+| Cách | Nhảy ở ngưỡng 0,25 px | Bước lớn nhất khi σ tăng 1/32 px | Số đọc ở σ 0,5 / 1 / 2 / 8 | Offset nguyên: lệch so `Blur` cùng σ (0,5 / 1 / 2 px) |
+|---|---|---|---|---|
+| A | 4 | 25 | 14 / 22 / 38 / 134 | 0 / 0 / 0 |
+| B | **124** | 27 | 13 / 21 / 37 / 133 | 0 / 0 / 0 |
+| C | **84** | 22 | 13 / 21 / 37 / 133 | **27 / 6 / 2** |
+| D | **162** | 11 | 17 / 25 / 41 / 137 | **42 / 11 / 3** |
+| **F** | 4 | 25 | 13 / 21 / 37 / 133 | 0 / 0 / 0 |
+
+- **Không cách nào vừa liên tục ở 0,25 px vừa đạt 3 mã ngay từ 0,25 px.** Ngay dưới ngưỡng bóng là bản dịch song tuyến, và bản đó đã lệch Gauss rời
+  rạc 124 mã. Tổng "bước nhảy" và "lệch ở 0,25 px" của mọi cách vì vậy ít nhất là 124.
+- **`erf` (C, D) không giải quyết được.** Nó chỉ liên tục khi σ về 0, còn ngưỡng đồng nhất nằm ở 0,25 px. Nó còn làm bóng khác `Blur` cùng σ kể cả khi
+  offset nguyên. Muốn dùng thì phải đổi luôn trọng số của `Blur`, ngưỡng 0,25 px và mốc Q4.
+- **Đổi mốc sang Gauss liên tục không cứu cách hiện nay:** với mốc `erf` của C, A vẫn lệch 12 mã ở σ 1 px và 38 ở 0,5 px; với mốc của D là 11 và 42.
+  Con số "12 so với 5 mã" trong bình luận issue tái hiện được với mốc D và riêng offset (5,5; −3,25).
+- **Bước 25 mã mỗi 1/32 px không phải lỗi của F:** `Blur` hiện nay cũng đổi nhanh như vậy quanh σ 0,31 px. Chia nhỏ tới 1/128 px thì A, B và F đều 7 mã.
+- **Mốc kết thúc trộn:** 0,375 / 0,5 / 0,625 / 0,75 / 1 px đều cho bước 25, và đạt 3 mã từ σ 0,375 / 0,5 / 0,59 / 0,69 / 0,84 px. Chọn 0,5 cho dễ nhớ và
+  còn chỗ để trộn.
+- **Đã thử và bỏ:** D với σ² trừ 1/6 (bước 133 mã quanh σ 0,41 px); giữ A nhưng thu nhỏ σ để bù phần song tuyến làm mờ thêm (không cần đổi shader, nhưng còn
+  5 mã ở σ 1 px, 57 ở 0,5 px, bước 43).
+- **Bậc `d > 1`:** không cần đổi. Offset lẻ, σ 9 tới 48 px, lệch nhiều nhất 2 mã (trần 8).
+
+**Khuyến nghị: F.** Bóng `d = 1` dùng `W(σ, r) = (1 − t)·A + t·B`, `t = s²(3 − 2s)`, `s = clamp((σ − 0,25) / 0,25, 0, 1)`. Từ σ 0,5 px trở lên F đúng Q4
+(1 mã). Dưới 0,5 px F vẫn vượt 3 mã như hiện nay, nên cần một ngoại lệ **ghi rõ** cho khoảng `0,25 ≤ σ < 0,5` px; đó là phần cần chủ dự án quyết.
+
+**Cần chủ dự án quyết**
+
+> 1. Bóng đổ rất nhỏ (độ mờ dưới khoảng 2,5 pixel) đang nhoè hơn mức đã đăng ký khi vị trí của nó rơi vào giữa hai pixel.
+> 2. Có cách sửa cho mọi độ mờ từ nửa pixel trở lên: sai lệch còn 1 mức trên 255, tốc độ gần như không đổi.
+> 3. Bóng mờ dưới nửa pixel gần như là bóng sắc. Ở đó không thể vừa đúng giới hạn vừa chuyển mượt từ bóng sắc sang bóng mờ.
+> 4. Nếu ép đúng giới hạn cả ở đó, bóng sẽ giật một cái (tới 124 mức ở viền) khi độ mờ tăng dần từ 0.
+> 5. Khuyến nghị: chọn chuyển mượt, và ghi rõ giới hạn 3 mức chỉ áp dụng cho bóng lệch nửa chừng pixel khi độ mờ từ nửa pixel trở lên.
+>
+> **Câu hỏi:** Anh/chị có đồng ý bỏ giới hạn 3 mức cho bóng mờ dưới nửa pixel để bóng chuyển mượt không?
+
+**Khi duyệt, làm trong `bl6`** (nếu không duyệt ngoại lệ: dùng B, bỏ hàm trộn, nhận cú giật 124 mã):
+
+1. `graphics/blur_ref.rs`: hàm trọng số riêng cho bóng `d = 1`; `Merge` chỉ dịch phần nguyên. Đổi test ghim ở trên thành cổng: ≤ 3 mã từ σ 0,5 px, mọi `r`
+   trên lưới 1/8; thêm test bước ở ngưỡng ≤ 4 mã.
+2. `gpu/blur_plan.rs`: `shadow_weights(σ_px, r)`, dài nhất `2K + 2 = 66` (`K ≤ 32` ở `d = 1`), vừa 132 chỗ của U-B: `SIZE` 624 không đổi.
+3. `gpu/effect.wgsl`: entry mới cho nhân không đối xứng; **không** sửa `fs_blur`, để `Blur` giữ nguyên từng byte. `gpu/effect_draw.rs`: `H` nhận `r_x`, `V` nhận
+   `r_y`, `Merge` nhận phần nguyên của offset. Vết không rộng ra (`K + 1` như nhân cộng song tuyến), nên lề và `T` không đổi.
+4. Ghim lại G-B4 của các ảnh bóng có offset lẻ, PM xem ảnh. Chạy lại bề rộng khoảng A.4 với nhân mới (chưa tính).
+5. Đột biến: đổi dấu `r`; đổi chỗ `r_x`, `r_y`; bỏ trộn (`t = 1`); trộn tới 1 px; `Merge` còn dịch phần lẻ; dùng nhân lệch pha ở `d > 1`. Mỗi cái phải đỏ.
+
+**Việc còn lại của #325:**
+
+| Mục | Trạng thái (2026-12-25) |
+|---|---|
+| Sai số ghi có trộn của WARP trên nền 0 và 255 | **Xong.** CI Windows của main (`fe7ee82e`, lượt 51762640137): nhiều nhất 0,34387 (nền 0, nguồn đỏ); nền 255 là 0,34321. Trần 0,35 giữ, dư 0,006 |
+| Q4 của bóng offset lẻ | Chờ câu hỏi trên, rồi làm trong `bl6` |
+| Ba điều kiện G-B2 của `bl5`; chi phí `effect_anchor`; A/B cảnh lớp | Chờ PR #379: chưa có khung nào vẽ lớp |
+| `allow(dead_code)` còn lại của phần hiệu ứng | Chờ #379 (mã được gọi) và `bl9` (công khai) |
+| Hình ngoài miền số của mặt nạ (11.5) | Chờ `bl6`: cần lớp có hình |
+| Duyệt 34 ảnh G-B4 | Chờ PM xem ảnh |
+| Chữ X2 của ADR 0019 | Chờ `bl9` và chủ dự án (sửa ADR) |
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
 

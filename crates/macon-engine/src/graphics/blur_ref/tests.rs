@@ -670,6 +670,40 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
     );
 }
 
+/// Giới hạn đang hở (#325): bóng `d = 1` có offset lẻ vượt Q4 khi σ dưới 2,5 px, vì ảnh đã mờ được dịch bằng song tuyến.
+/// Số bằng của `changes/WP-BLUR-bl6/offset_q4.py`. Test đỏ khi thuật toán đổi: khi đó sửa WP-BLUR 11.8, đừng nới Q4.
+#[test]
+fn blur_ref_dropshadow_fractional_offset_exceeds_q4() {
+    let worst = |sigma: f64, offset: [f64; 2]| {
+        let (src, _) = scene_axes(sigma, 40, 40, 0);
+        let blurred = conv_line(&src, &kernel(sigma, CUT_SIGMAS));
+        let [alg_x, alg_y] = offset.map(|off| resample_line(&blurred, 1, src.len(), off));
+        let [ide_x, ide_y] = offset.map(|off| ideal_shift_line(&src, sigma, off));
+        [([0; 3], 1.0), ([255; 3], 0.0)]
+            .map(|(rgb, bg)| q4_stats(rgb, bg, (&alg_x, &alg_y), (&ide_x, &ide_y)).0)
+            .into_iter()
+            .max()
+            .unwrap()
+    };
+    for (sigma, want) in [(0.5, 52), (1.0, 17), (1.5, 7), (2.0, 4)] {
+        let max = worst(sigma, [5.5, -3.25]);
+        assert_eq!(max, want, "σ {sigma}, offset lẻ");
+        assert!(!q4_ok(1, max, 0.0));
+    }
+    for sigma in [2.5, 3.0, 4.0, 8.0] {
+        assert!(
+            q4_ok(1, worst(sigma, [5.5, -3.25]), 0.0),
+            "σ {sigma}, offset lẻ"
+        );
+    }
+    for sigma in [0.25, 0.5, 1.0, 1.5, 2.0] {
+        assert!(
+            q4_ok(1, worst(sigma, [5.0, -3.0]), 0.0),
+            "σ {sigma}, offset nguyên"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- (b) tầm, số pass
 
 /// Tầm của [`reach_at`] bằng vết thật của [`blur_line`]: đáp ứng xung tại mọi pha khác 0 đúng trong `±tầm` và chạm
