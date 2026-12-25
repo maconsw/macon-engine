@@ -22,7 +22,8 @@ pub enum WindowFrame {
     ///
     /// Trên Windows và Linux, engine lo việc đổi cỡ: dải 4 dp sát mép (trừ khi đang phóng to hoặc ứng dụng đang giữ một
     /// nút chuột) không giao chuột cho ứng dụng. Con trỏ vào dải thì ứng dụng nhận `PointerLeft`. Đừng đặt thứ cần bấm
-    /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp.
+    /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp. Cửa sổ không đổi cỡ được
+    /// ([`WindowConfig::with_resizable`](crate::platform::WindowConfig::with_resizable)) thì không có dải này.
     Custom,
 }
 
@@ -46,11 +47,12 @@ pub enum WindowCommand {
     Drag,
     /// Thu nhỏ cửa sổ.
     Minimize,
-    /// Phóng to cửa sổ.
+    /// Phóng to cửa sổ. Bị bỏ qua nếu cửa sổ không đổi cỡ được
+    /// ([`WindowConfig::with_resizable`](crate::platform::WindowConfig::with_resizable)).
     Maximize,
     /// Bỏ phóng to. Không mở lại cửa sổ đã thu nhỏ.
     Restore,
-    /// Phóng to nếu đang không phóng to, ngược lại bỏ phóng to.
+    /// Phóng to nếu đang không phóng to (bị bỏ qua như [`Maximize`](WindowCommand::Maximize)), ngược lại bỏ phóng to.
     ToggleMaximize,
     /// Mở menu hệ thống của cửa sổ (Windows, Wayland; nơi khác không làm gì). Dựng bằng
     /// [`WindowCommand::show_menu`]. Bị bỏ qua nếu toạ độ không hữu hạn.

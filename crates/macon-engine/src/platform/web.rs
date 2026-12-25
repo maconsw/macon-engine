@@ -22,7 +22,7 @@ const ERROR: &str = "data-macon-error";
 ///
 /// Hàm trả về ngay; vòng lặp chạy tiếp theo sự kiện của trình duyệt tới khi `App` gọi `exit`. GPU được xin bất đồng bộ:
 /// `App` nhận sự kiện đầu tiên (`Resized`) khi GPU đã sẵn sàng, sự kiện của trang trước lúc đó bị bỏ. `config.size` đặt cỡ
-/// CSS của canvas, `config.title` thành thuộc tính `alt`, `config.frame` không có tác dụng.
+/// CSS của canvas, `config.title` thành thuộc tính `alt`; `config.frame`, `config.min_size` và `config.resizable` không có tác dụng.
 ///
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
 /// `data-macon-error`). Lỗi cũng được ghi ra console của trình duyệt. Trình duyệt không trả lời yêu cầu GPU trong 30 giây
@@ -40,7 +40,7 @@ const ERROR: &str = "data-macon-error";
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
 /// # Errors
-/// `Error::Window` nếu trang không có canvas nào mang id đó; `Error::EventLoop` nếu trang đã có một vòng lặp. Lỗi khởi
+/// `Error::InvalidSize` nếu `config.min_size` có cạnh âm hoặc không hữu hạn; `Error::Window` nếu trang không có canvas nào mang id đó; `Error::EventLoop` nếu trang đã có một vòng lặp. Lỗi khởi
 /// tạo GPU (kể cả không được trả lời) tới sau khi hàm đã trả về nên chỉ có ở trang và console.
 pub fn run_on_canvas(
     canvas_id: &str,
@@ -59,6 +59,7 @@ pub fn run_on_canvas(
 }
 
 fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
+    config.check()?;
     let canvas = find_canvas(canvas_id)?;
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     // Sau `EventLoop::new`: lần gọi thứ hai dừng ở đó, không móc chồng.

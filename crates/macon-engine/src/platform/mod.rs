@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::PhysicalSize;
 use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{
     ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
@@ -28,6 +28,7 @@ mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window_frame;
+mod window_options;
 
 use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
@@ -57,7 +58,7 @@ pub use crate::runtime::window::{WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
 use touch::{TOUCH_IS_POINTER, TOUCH_LOST_SILENTLY, TouchPointer};
-use window_frame::{FrameState, FrameWindow, Reaction, frame_attributes, has_area};
+use window_frame::{FrameState, FrameWindow, Reaction, has_area};
 #[cfg(target_arch = "wasm32")]
 use winit::platform::web::WindowExtWebSys;
 
@@ -288,12 +289,6 @@ fn window_resized(
     (physical, maximized)
 }
 
-/// Cỡ xin hệ điều hành khi mở cửa sổ. `fills_screen` (di động): không xin, cửa sổ phủ màn hình; iOS sẽ mở cửa sổ đúng cỡ
-/// được xin, nhỏ hơn màn hình.
-fn initial_size(size: Size, fills_screen: bool) -> Option<LogicalSize<f64>> {
-    (!fills_screen).then(|| LogicalSize::new(f64::from(size.width), f64::from(size.height)))
-}
-
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -324,6 +319,8 @@ fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
 /// Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở định dạng của bề mặt cửa sổ
 /// (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ GPU, `Error::DeviceLost` nếu
 /// mất thiết bị, còn lại `Error::Device`.
+///
+/// Trả `Error::InvalidSize` ngay nếu `config.min_size` có cạnh âm hoặc không hữu hạn.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
     // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
@@ -339,6 +336,7 @@ fn run_on(
     config: WindowConfig,
     app: impl App,
 ) -> Result<(), Error> {
+    config.check()?;
     let menu = MenuQueue::default();
     // Menu hệ thống của Windows phải mở ngoài handler sự kiện, nếu không hẹn giờ đứng (issue #297).
     #[cfg(windows)]
@@ -455,7 +453,7 @@ impl<A: App> Runner<A> {
         let waker = || WinitWaker(Mutex::new(event_loop.create_proxy()));
         Ok(Self {
             last_title: Some(config.title.clone()),
-            frame: FrameState::new(config.frame),
+            frame: FrameState::new(config.frame, config.resizable),
             touch: TouchPointer::default(),
             safe_area: SafeArea::default(),
             config,
@@ -490,15 +488,12 @@ impl<A: App> Runner<A> {
     fn create_window(&self, event_loop: &ActiveEventLoop) -> Result<Arc<Window>, Error> {
         // Tạo ẩn: hiện ngay thì người dùng thấy khung trắng suốt lúc khởi tạo GPU (issue #252). Khởi tạo lỗi thì
         // cửa sổ bị huỷ và `run` trả lỗi, không có gì để hiện.
-        let mut attributes = self
+        let attributes = self
             .attributes
             .clone()
             .with_visible(false)
             .with_title(self.config.title.clone());
-        if let Some(size) = initial_size(self.config.size, MOBILE) {
-            attributes = attributes.with_inner_size(size);
-        }
-        let attributes = frame_attributes(attributes, self.config.frame);
+        let attributes = window_options::apply(attributes, &self.config);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -1416,16 +1411,6 @@ mod tests {
     use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::resources::tests::CpuTextures;
     use crate::runtime::scheduler::{TimerId, TimerKind};
-
-    #[test]
-    fn a_mobile_window_does_not_ask_for_a_size() {
-        let size = Size::new(800.0, 600.0);
-        assert_eq!(initial_size(size, true), None);
-        assert_eq!(
-            initial_size(size, false),
-            Some(LogicalSize::new(800.0, 600.0))
-        );
-    }
 
     /// `run` từ chối web (chưa hỗ trợ) và Android (vòng lặp cần `AndroidApp`, đi qua `platform::android::run`).
     #[test]

@@ -55,6 +55,10 @@ pub struct WindowConfig {
     pub msaa: Msaa,
     /// Ai vẽ khung cửa sổ. Mặc định `WindowFrame::System`. Xem [`WindowConfig::with_frame`].
     pub frame: WindowFrame,
+    /// Cỡ vùng client nhỏ nhất (dp) mà người dùng kéo tới được. Mặc định `None`. Xem [`WindowConfig::with_min_size`].
+    pub min_size: Option<Size>,
+    /// Người dùng đổi cỡ được cửa sổ. Mặc định `true`. Xem [`WindowConfig::with_resizable`].
+    pub resizable: bool,
 }
 
 impl WindowConfig {
@@ -76,6 +80,8 @@ impl WindowConfig {
             size,
             msaa: Msaa::Off,
             frame: WindowFrame::System,
+            min_size: None,
+            resizable: true,
         }
     }
 
@@ -127,6 +133,67 @@ impl WindowConfig {
     pub const fn with_frame(mut self, frame: WindowFrame) -> Self {
         self.frame = frame;
         self
+    }
+
+    /// Đặt cỡ vùng client nhỏ nhất (dp) mà người dùng kéo tới được. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Cạnh 0 là không giới hạn chiều đó. Lớn hơn [`size`](Self::size) thì cửa sổ mở ở cỡ nhỏ nhất (xét từng chiều). Cạnh âm
+    /// hoặc không hữu hạn thì `platform::run` trả [`Error::InvalidSize`] trước khi mở cửa sổ.
+    ///
+    /// Áp cho cả hai kiểu [`WindowFrame`]. Đây là giới hạn cho người dùng, không phải lời hứa: `Resized` vẫn có thể nhỏ hơn (cửa
+    /// sổ thu nhỏ, trình xếp ô của Linux). Chỉ có tác dụng trên desktop: Android và iOS phủ màn hình, trên web trang quyết
+    /// định cỡ canvas.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0));
+    /// assert_eq!(config.min_size, None);
+    /// let config = config.with_min_size(Size::new(320.0, 240.0));
+    /// assert_eq!(config.min_size, Some(Size::new(320.0, 240.0)));
+    /// ```
+    #[must_use]
+    pub const fn with_min_size(mut self, min_size: Size) -> Self {
+        self.min_size = Some(min_size);
+        self
+    }
+
+    /// Cho hoặc không cho người dùng đổi cỡ cửa sổ. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// `false` thì cũng không phóng to được: nút phóng to bị tắt, `WindowCommand::Maximize` bị bỏ qua và `ToggleMaximize` chỉ
+    /// còn bỏ phóng to. Với [`WindowFrame::Custom`], engine bỏ dải đổi cỡ ở mép, nên chuột ở mép thuộc về ứng dụng. Cỡ vẫn có
+    /// thể đổi khi cửa sổ sang màn hình khác tỷ lệ.
+    ///
+    /// Chỉ có tác dụng trên desktop. Linux: trình quản lý cửa sổ Xfwm4 vẫn cho đổi cỡ cửa sổ có khung hệ thống.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(400.0, 300.0));
+    /// assert!(config.resizable);
+    /// assert!(!config.with_resizable(false).resizable);
+    /// ```
+    #[must_use]
+    pub const fn with_resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// Lỗi nếu cấu hình có giá trị mà cửa sổ không dùng được. Gọi trước khi tạo vòng lặp sự kiện, trên mọi nền tảng.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if let Some(min) = self.min_size
+            && ![min.width, min.height]
+                .iter()
+                .all(|edge| edge.is_finite() && *edge >= 0.0)
+        {
+            return Err(Error::InvalidSize(format!(
+                "minimum window size must be finite and not negative (got {}x{})",
+                min.width, min.height
+            )));
+        }
+        Ok(())
     }
 }
 
