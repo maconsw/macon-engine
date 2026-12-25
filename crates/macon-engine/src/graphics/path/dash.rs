@@ -13,8 +13,6 @@ pub(super) const MAX_DASHES: u64 = 1 << 14;
 /// Nét hay khoảng ngắn nhất (pixel vật lý). Tolerance lớn hơn số này thì lấy tolerance: lyon gộp hai điểm cách nhau dưới
 /// `tolerance / √2`.
 const MIN_DASH_PX: f64 = 0.125;
-/// Sai số độ dài cung (pixel) khi tìm đầu nét trên đường cong.
-const LENGTH_ERROR_PX: f64 = 1.0e-4;
 
 /// Dash pattern of a stroke (**Experimental**): a drawn `length`, then a `gap`, repeated along the path.
 ///
@@ -217,29 +215,10 @@ impl Curve {
         // `s < length = steps[cuối]`, nên `i` luôn trong bảng.
         let i = self.steps.partition_point(|&end| end < s);
         let before = if i == 0 { 0.0 } else { self.steps[i - 1] };
-        let count = self.steps.len() as f64;
-        let from = i as f64 / count;
-        let (mut low, mut high) = (from, (i + 1) as f64 / count);
-        let mut t = low + (high - low) * (s - before) / (self.steps[i] - before);
-        // Newton; bước ra ngoài khoảng đang kẹp (tốc độ gần 0) thì chia đôi.
-        for _ in 0..32 {
-            let error = before + self.length_between(from, t) - s;
-            if error.abs() < LENGTH_ERROR_PX {
-                break;
-            }
-            if error > 0.0 {
-                high = t;
-            } else {
-                low = t;
-            }
-            let next = t - error / self.speed(t);
-            t = if next > low && next < high {
-                next
-            } else {
-                (low + high) / 2.0
-            };
-        }
-        t
+        // Nội suy thẳng trong một bước là đủ: số bước `n >= sqrt(L / tolerance)` ([`flatten_steps`], `L` là chiều dài đa
+        // giác điều khiển) và đạo hàm bậc hai không quá `6L`, nên lệch tối đa `6L / (8n²) <= 0,75 · tolerance`.
+        let within = (s - before) / (self.steps[i] - before);
+        (i as f64 + within) / self.steps.len() as f64
     }
 }
 

@@ -610,7 +610,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PathBuilder` (`src/graphics/path.rs:169`): `new` L171, `move_to` L217, `line_to` L243, `quad_to` L251, `cubic_to` L262, `close` L273, `finish` L283
   - `Path` (`src/graphics/path.rs:424`): `segment_count` L426
   - `StrokeStyle` (`src/graphics/path.rs:1218`): `new` L1222, `with_dash` L1239, `with_join` L1246, `with_cap` L1253, `with_miter_limit` L1259
-  - `Dash` (`src/graphics/path/dash.rs:53`): `new` L58, `with_offset` L80
+  - `Dash` (`src/graphics/path/dash.rs:51`): `new` L56, `with_offset` L78
   - `Quad` (`src/graphics/quads.rs:30`): `new` L32, `with_rotation` L43
   - `Camera2d` (`src/graphics/quads.rs:96`): `new` L98, `with_rotation` L108, `to_screen` L114, `to_map` L125
   - `QuadGroupPrimitive` (`src/graphics/quads.rs:197`): `new` L199, `with_seamless` L229

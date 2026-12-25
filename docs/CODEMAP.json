@@ -9551,17 +9551,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 53,
+          "line": 51,
           "methods": [
             {
               "class": "production",
-              "line": 58,
+              "line": 56,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 80,
+              "line": 78,
               "name": "with_offset",
               "vis": "pub"
             }

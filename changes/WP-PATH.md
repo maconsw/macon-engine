@@ -693,8 +693,8 @@ impl PathPrimitive {
   `#[non_exhaustive]` nên thêm trường được, và vẫn `Copy` (vì thế mẫu là hai số, không phải `Vec`). Trường của `Dash` để
   riêng: `Dash` nào cũng hợp lệ, không phải kiểm lại như các trường công khai của `StrokeStyle`.
 - **Cắt trên CPU, trước lyon, ở pixel vật lý** (`graphics/path/dash.rs`): mỗi nét là một đường con mở. Đường cong được cắt
-  thành đường cong con theo độ dài cung (cầu phương Gauss 5 điểm trên từng bước tham số, rồi Newton có chặn), không theo
-  dây cung hay tham số `t`. Góc nằm trong một nét giữ kiểu nối; `cap` áp cho cả hai đầu mỗi nét.
+  thành đường cong con theo độ dài cung (cầu phương Gauss 5 điểm trên từng bước tham số, nội suy thẳng trong một bước:
+  đầu nét lệch tối đa 0,75 × tolerance), không theo tham số `t`. Góc nằm trong một nét giữ kiểu nối; `cap` áp cho cả hai đầu mỗi nét.
 - **Mỗi đường con bắt đầu lại mẫu** (như SVG). Đường con khép kín mà nét cuối chạm điểm đầu và mẫu cũng bắt đầu bằng nét
   thì hai nét nối làm một, có kiểu nối ở điểm đầu. Không co giãn mẫu cho vừa chu vi.
 - **Pha:** `offset` như `stroke-dashoffset`, rút về `[0, length + gap)` lúc dựng. Đổi pha là khoá cache khác: **dựng lại
