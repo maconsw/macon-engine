@@ -436,7 +436,7 @@ impl OffscreenRenderer {
     /// (SDK mục 7.1: "ở khung hay sự kiện kế tiếp"). Thả texture là huỷ tài nguyên GPU nên giữ khoá GPU như
     /// `render`; không có gì để thả thì không chờ khoá (runner gọi sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng
     /// khác). Chi phí khi không có gì để thả: O(1), so mốc hết tuổi lưu sẵn của pool với `now` (đọc `now`
-    /// một lần, chỉ khi pool có ô rảnh) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
+    /// một lần, chỉ khi pool có ô rảnh hay còn bộ đệm nạp texture) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
     /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần. Cache lưới path (CPU) theo
     /// mức áp lực của sổ ở mỗi lần gọi, không cần khoá.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
@@ -444,7 +444,13 @@ impl OffscreenRenderer {
         self.gpu.fit_path_memory();
         let deadline = self.gpu.idle_deadline();
         let mut clock = Some(now);
-        let t = deadline.and_then(|_| clock.take()).map(|now| now());
+        let uploaded = self.gpu.uploads_need_note();
+        let read = deadline.is_some() || uploaded;
+        let t = clock.take_if(|_| read).map(|now| now());
+        if let Some(t) = t {
+            // Lần nạp vừa rồi có thể không có khung nào theo sau: tính tuổi của bộ đệm nạp từ đây.
+            self.gpu.note_uploads(t);
+        }
         let expired = deadline.zip(t).is_some_and(|(deadline, t)| t >= deadline);
         if expired || self.gpu.memory_over_quota() {
             let _gpu = lock_gpu();

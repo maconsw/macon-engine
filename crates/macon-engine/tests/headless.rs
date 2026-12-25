@@ -11,6 +11,7 @@ use common::{renderer, skip_required as skip};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::image::DecodedImage;
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use macon_engine::offscreen::Image;
 use macon_engine::platform::{App, Context, PlatformEvent};
@@ -403,6 +404,53 @@ fn an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle() {
             assert_eq!(seen[1], (0, 0), "gap {gap:?}: sự kiện hẹn giờ 1 thả ô");
         }
     }
+}
+
+/// Ảnh lớn nạp ở một sự kiện, không có khung nào sau đó: bộ đệm nạp được thả ở sự kiện đầu tiên sau `T_IDLE` (issue #452).
+#[test]
+fn an_event_without_a_frame_releases_the_upload_buffer_after_t_idle() {
+    struct UploadApp {
+        timers: u32,
+        seen: Arc<Mutex<Vec<u64>>>,
+    }
+    impl App for UploadApp {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(PERIOD).unwrap();
+                }
+                PlatformEvent::Timer(_) => {
+                    self.timers += 1;
+                    if self.timers == 1 {
+                        let image = DecodedImage::from_rgba8(1024, 1024, vec![255; 4 << 20]);
+                        ctx.create_texture(&image.unwrap()).unwrap();
+                    } else {
+                        let held = ctx.resource_stats().upload_buffer_bytes;
+                        self.seen.lock().unwrap().push(held);
+                    }
+                    if self.timers == 4 {
+                        ctx.exit();
+                    } else {
+                        ctx.set_timer_after(Duration::from_millis(600)).unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let _watchdog = common::watchdog!();
+    if renderer(true).is_none() {
+        return;
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let app = UploadApp {
+        timers: 0,
+        seen: Arc::clone(&seen),
+    };
+    let limit = Some(Duration::from_secs(10));
+    run(config(TimeMode::Virtual, limit), app, |_| {}).unwrap();
+    // Hẹn giờ 2 (0,6 s) và 3 (1,2 s) đọc trước điểm kiểm của chính nó, nên chỉ hẹn giờ 4 thấy vòng đã thả.
+    assert_eq!(*seen.lock().unwrap(), [4 << 20, 4 << 20, 0]);
 }
 
 /// `(viewport_textures, byte macon.viewport_pool giữ)` đọc ở mỗi sự kiện hẹn giờ.

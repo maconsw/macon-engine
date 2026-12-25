@@ -722,6 +722,18 @@ impl Gpu {
             .min()
     }
 
+    /// Có lần nạp texture lớn mà tuổi của bộ đệm nạp chưa được tính: người gọi [`Gpu::note_uploads`].
+    pub(crate) fn uploads_need_note(&self) -> bool {
+        self.textures.uploads.needs_tick()
+    }
+
+    /// Bắt đầu tính tuổi của bộ đệm nạp từ `now`; sau đó [`Gpu::idle_deadline`] có mốc của nó. Không thả gì, không đụng GPU.
+    pub(crate) fn note_uploads(&mut self, now: Instant) {
+        if self.uploads_need_note() {
+            self.textures.uploads.tick(now);
+        }
+    }
+
     /// Phép nhận chỗ duy nhất (`gpu/admit.rs`) cho một bước của lớp đang dựng (`used_here` byte instance
     /// đã dựng): thả `R` TRƯỚC nếu thả giúp được hoặc `R` góp vào phần thiếu GPU; `false` ⇒ bỏ bước này.
     pub(crate) fn admit(&mut self, item: Item, used_here: u64, demand: Demand) -> bool {

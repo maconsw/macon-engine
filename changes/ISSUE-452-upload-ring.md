@@ -33,7 +33,7 @@ Hai ca log cho thấy còn nguồn khác: nạp ảnh 1440p và 4K, 4 mẫu. Ở
 | Trần | `min(64 MiB, ngân sách còn dư)`. Không vừa, hoặc một lần nạp lớn hơn trần, thì đi qua `write_texture` |
 | Ngân sách | Vòng nhường chỗ trước mọi tài nguyên khác, nên không lần tạo nào bị từ chối vì nó. Trong một khung, phần khung cấp thêm có thể tạm chồng lên phần vòng đang giữ; cuối khung vòng co lại |
 | Sổ | `ResourceStats::upload_buffer_bytes`, ngoài `gpu_bytes_held` vì đây là bộ nhớ CPU ghi được |
-| Rảnh | Thả sau 1 giây không có lần nạp lớn. Cửa sổ đứng yên có hẹn thức một lần cho việc này |
+| Rảnh | Thả sau 1 giây không có lần nạp lớn. Cửa sổ đứng yên có hẹn thức một lần cho việc này. Headless và offscreen thả ở khung hay sự kiện đầu tiên sau hạn đó, kể cả khi không khung nào theo sau lần nạp |
 | Mất device | Thả ngay ở lời gọi đầu tiên thấy nó |
 | Web | Không chỗ nào chờ map: callback tới sau một lượt của vòng lặp sự kiện. Chưa chạy trên trình duyệt |
 

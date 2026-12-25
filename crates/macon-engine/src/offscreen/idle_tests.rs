@@ -140,3 +140,27 @@ fn an_idle_target_older_than_t_idle_is_released_at_the_next_frame() {
         assert_eq!(total, created, "gap {gap} ms");
     }
 }
+
+/// Nạp ảnh lớn rồi KHÔNG vẽ khung nào: điểm kiểm đầu tiên sau lần nạp (`fit_memory`) bắt đầu tính tuổi của vòng bộ đệm nạp, và
+/// điểm kiểm sau `T_IDLE` thả nó (issue #452). Điểm kiểm đọc đồng hồ, nhưng chỉ khi vòng còn giữ gì.
+#[test]
+fn an_upload_without_a_frame_releases_its_buffer_after_t_idle() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let t0 = Instant::now();
+    r.fit_memory(|| panic!("chưa có gì để tính tuổi"));
+    let pixels = vec![255; 1024 * 1024 * 4];
+    let image = crate::graphics::image::DecodedImage::from_rgba8(1024, 1024, pixels);
+    r.create_texture(&image.expect("image")).expect("texture");
+    let held = |r: &OffscreenRenderer| r.resource_stats().upload_buffer_bytes;
+    assert!(held(&r) > 0, "lần nạp lớn đi qua vòng");
+
+    r.fit_memory(|| t0);
+    r.fit_memory(|| t0 + Duration::from_millis(999));
+    assert!(held(&r) > 0, "chưa tới hạn");
+    r.fit_memory(|| t0 + Duration::from_secs(1));
+    assert_eq!(held(&r), 0, "quá T_IDLE mà không có khung nào");
+    r.fit_memory(|| panic!("vòng đã rỗng"));
+}

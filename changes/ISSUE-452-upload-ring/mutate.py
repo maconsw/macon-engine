@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Đột biến của vòng bộ đệm nạp (issue #452): mỗi đột biến phải làm đỏ ít nhất một test `uploads::`.
+"""Đột biến của vòng bộ đệm nạp (issue #452): mỗi đột biến phải làm đỏ ít nhất một test `uploads::` hay test offscreen của vòng.
 
 Dùng, từ gốc repo (sửa tệp nguồn rồi trả lại, nên chạy trên một bản chép):  python3 changes/ISSUE-452-upload-ring/mutate.py [--part I/N] [tên ...]
 `ring_off` là mã trước issue #452: test "không tạo bộ đệm" phải đỏ ở đó.
@@ -12,6 +12,7 @@ from pathlib import Path
 
 GPU = Path("crates/macon-engine/src/gpu")
 RING, STORE, CONTEXT = GPU / "uploads.rs", GPU / "textures.rs", GPU / "context.rs"
+OFFSCREEN = GPU.parent / "offscreen.rs"
 MUTATIONS = {
     "ring_off": (RING, "if self.off {", "if self.off || !self.off {"),
     "never_mapped_again": (RING, "if mapped.is_ok() { MAPPED } else { DEAD }", "if mapped.is_ok() { DEAD } else { DEAD }"),
@@ -23,11 +24,12 @@ MUTATIONS = {
     "never_idle": (RING, "} else if now >= *self.since.get_or_insert(now) + T_IDLE {", "} else if now < *self.since.get_or_insert(now) {"),
     "upload_keeps_old_deadline": (RING, "} else if std::mem::take(&mut self.used) {\n            self.since = Some(now);",
                                   "} else if std::mem::take(&mut self.used) {\n            self.since.get_or_insert(now);"),
+    "kept_until_the_next_frame": (OFFSCREEN, "            self.gpu.note_uploads(t);\n", "            let _ = t;\n"),
     "kept_after_loss": (STORE, "            self.uploads.clear();\n", ""),
     "frame_does_not_shrink": (CONTEXT, "        self.fit_uploads(now);\n        self.advance", "        self.advance"),
 }
 BUILD = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked"]
-TEST = ["flock", "/tmp/macon-452-mutate.lock", *BUILD, "--", "uploads::"]
+TEST = ["flock", "/tmp/macon-452-mutate.lock", *BUILD, "--", "uploads::", "an_upload_without_a_frame"]
 
 
 def run():

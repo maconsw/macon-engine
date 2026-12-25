@@ -264,6 +264,11 @@ impl UploadRing {
         }
     }
 
+    /// Có lần nạp mà chưa `tick` nào thấy: tuổi của vòng chưa được tính, nên [`UploadRing::deadline`] chưa có mốc.
+    pub(super) fn needs_tick(&self) -> bool {
+        self.used && !self.slots.is_empty()
+    }
+
     /// Mốc [`UploadRing::tick`] có thể thả vòng. `None`: vòng rỗng, hoặc chưa có `tick` nào sau lần nạp cuối.
     pub(super) fn deadline(&self) -> Option<Instant> {
         let waiting = !self.slots.is_empty() && !self.used;

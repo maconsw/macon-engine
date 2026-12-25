@@ -140,7 +140,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 13 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `image.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
@@ -175,7 +175,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_total.rs` (theo import; 3 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
@@ -216,7 +216,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
@@ -442,7 +442,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Fullscreen` (`src/gpu/compose.rs:273`): `pipeline` L275
   - `ComposePipeline` (`src/gpu/compose.rs:323`): `new` L325
   - `FilterPipelines` (`src/gpu/compose.rs:363`): `new` L365, `of` L399
-  - `Gpu` (`src/gpu/context.rs:196`): `new` L199, `with_health` L215, `create_benchmark_timer` L316, `begin_attempt` L322, `times` L347, `legacy_timer` L353, `next_timed_pass` L360, `pass_timestamps` L373, `begin_plan` L385, `advance` L395, `open_frame` L408, `hold_frame` L423, `timer_mark` L429, `encode_in_frame` L435, `submit_frame` L453, `discard_frame` L487, `note_transient_peak` L525, `collect_legacy_timer` L531, `timed` L540, `end_attempt` L555, `attach_memory` L616, `scene_pool` L638, `fit_memory` L652, `maintenance_deadline` L673, `maintain_idle` L682, `targets_gpu_idle` L689, `drain_target_progress` L694, `set_gpu_done_hook` L699, `fit_path_memory` L705, `memory_over_quota` L710, `idle_deadline` L716, `admit` L727, `scene_events` L744, `check_device` L755, `budget_key` L763, `holds_scene` L770, `scene_hold` L775, `finish_scene` L783, `finish_attachments` L796, `drop_frame_timer` L804, `distrust_frame_resources` L813, `release_idle_attachments` L828, `release_next_idle` L833, `attachments_wait` L839 (test-only), `release_idle_viewports` L845, `gpu_bytes_held` L853, `held_without_scene` L861, `held_outside_pool` L867, `create_texture` L911, `update_texture` L918, `create_texture_blocking` L932, `update_texture_blocking` L943, `destroy_texture` L955, `reclaim_textures` L961, `texture_info` L966, `open_texture_attempt` L975, `take_texture_damage` L987, `settle_textures` L997, `next_texture_report` L1002, `frame_timer_pairs` L1008 (test-only), `has_scene_texture` L1014 (test-only), `pool_held_and_quota` L1021 (test-only), `pool_slots_scanned` L1028 (test-only), `pool_bytes` L1034 (test-only), `set_msaa` L1047, `set_samples` L1054 (test-only), `ensure_scene_pipelines` L1059, `ensure_thin_rect_pipeline` L1070, `set_transient_attachments` L1079 (test-only), `msaa_targets` L1085 (test-only), `release_scene_while_pinned` L1098 (test-only), `plan_retired` L1115 (test-only), `damage_reused` L1121 (test-only), `fill_glyph_atlas` L1127 (test-only), `drop_mark` L1144, `set_path_frame_budget` L1159, `wants_path_frame` L1164, `paint_fallbacks` L1171 (test-only), `shadow_pipeline_created` L1177 (test-only), `shadow_budget_fallbacks` L1185 (test-only), `path_counters` L1191 (test-only), `set_path_buffer_limit` L1198 (test-only), `set_paint_byte_cap` L1205 (test-only), `path_room_drops` L1211 (test-only), `four_sample_pipelines` L1218 (test-only), `layer_flags_capacity` L1236 (test-only), `path_pipeline_created` L1242 (test-only), `paint_pipeline_created` L1250 (test-only), `restore_diagnostics` L1258, `handover` L1273, `take_over` L1281, `stats` L1286
+  - `Gpu` (`src/gpu/context.rs:196`): `new` L199, `with_health` L215, `create_benchmark_timer` L316, `begin_attempt` L322, `times` L347, `legacy_timer` L353, `next_timed_pass` L360, `pass_timestamps` L373, `begin_plan` L385, `advance` L395, `open_frame` L408, `hold_frame` L423, `timer_mark` L429, `encode_in_frame` L435, `submit_frame` L453, `discard_frame` L487, `note_transient_peak` L525, `collect_legacy_timer` L531, `timed` L540, `end_attempt` L555, `attach_memory` L616, `scene_pool` L638, `fit_memory` L652, `maintenance_deadline` L673, `maintain_idle` L682, `targets_gpu_idle` L689, `drain_target_progress` L694, `set_gpu_done_hook` L699, `fit_path_memory` L705, `memory_over_quota` L710, `idle_deadline` L716, `uploads_need_note` L726, `note_uploads` L731, `admit` L739, `scene_events` L756, `check_device` L767, `budget_key` L775, `holds_scene` L782, `scene_hold` L787, `finish_scene` L795, `finish_attachments` L808, `drop_frame_timer` L816, `distrust_frame_resources` L825, `release_idle_attachments` L840, `release_next_idle` L845, `attachments_wait` L851 (test-only), `release_idle_viewports` L857, `gpu_bytes_held` L865, `held_without_scene` L873, `held_outside_pool` L879, `create_texture` L923, `update_texture` L930, `create_texture_blocking` L944, `update_texture_blocking` L955, `destroy_texture` L967, `reclaim_textures` L973, `texture_info` L978, `open_texture_attempt` L987, `take_texture_damage` L999, `settle_textures` L1009, `next_texture_report` L1014, `frame_timer_pairs` L1020 (test-only), `has_scene_texture` L1026 (test-only), `pool_held_and_quota` L1033 (test-only), `pool_slots_scanned` L1040 (test-only), `pool_bytes` L1046 (test-only), `set_msaa` L1059, `set_samples` L1066 (test-only), `ensure_scene_pipelines` L1071, `ensure_thin_rect_pipeline` L1082, `set_transient_attachments` L1091 (test-only), `msaa_targets` L1097 (test-only), `release_scene_while_pinned` L1110 (test-only), `plan_retired` L1127 (test-only), `damage_reused` L1133 (test-only), `fill_glyph_atlas` L1139 (test-only), `drop_mark` L1156, `set_path_frame_budget` L1171, `wants_path_frame` L1176, `paint_fallbacks` L1183 (test-only), `shadow_pipeline_created` L1189 (test-only), `shadow_budget_fallbacks` L1197 (test-only), `path_counters` L1203 (test-only), `set_path_buffer_limit` L1210 (test-only), `set_paint_byte_cap` L1217 (test-only), `path_room_drops` L1223 (test-only), `four_sample_pipelines` L1230 (test-only), `layer_flags_capacity` L1248 (test-only), `path_pipeline_created` L1254 (test-only), `paint_pipeline_created` L1262 (test-only), `restore_diagnostics` L1270, `handover` L1285, `take_over` L1293, `stats` L1298
   - `Gpu` (`src/gpu/draw.rs:341`) (test-only): `path_room_base` L344, `probe_path_room` L354, `probe_add_path` L386
   - `Gpu` (`src/gpu/draw.rs:625`): `draw` L632, `draw_frame` L659
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L90, `grow` L100
@@ -516,7 +516,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Observed` (`src/gpu/textures.rs:911`): `before_create` L913, `since` L920
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L244, `draw` L263, `resolve` L297
-  - `UploadRing` (`src/gpu/uploads.rs:72`): `new` L73, `bytes` L90, `set_room` L95, `wants_progress` L110, `write` L127, `take_sent` L252, `tick` L257, `deadline` L268, `clear` L274
+  - `UploadRing` (`src/gpu/uploads.rs:72`): `new` L73, `bytes` L90, `set_room` L95, `wants_progress` L110, `write` L127, `take_sent` L252, `tick` L257, `needs_tick` L268, `deadline` L273, `clear` L279
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:301`): `fits`, `admit`
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:587`): `pool`
@@ -617,6 +617,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)
+  - `headless.rs` (theo import; 9 test)
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
@@ -652,7 +653,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 115
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo tên; 8 test)
+  - `headless.rs` (theo tên; 9 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 21 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -730,14 +731,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:166`): `new` L178, `with_prefer_software` L189, `with_profile_level` L207, `with_retained_target` L244, `with_msaa` L261
   - `Image` (`src/offscreen.rs:280`): `pixel` L282, `max_channel_diff` L297, `write_png` L309
-  - `OffscreenRenderer` (`src/offscreen.rs:332`): `new` L346, `set_profile_level` L457, `last_frame_stats` L464, `resource_stats` L469, `set_gpu_timing` L476, `take_gpu_time_ns` L487, `adapter_name` L492, `render` L515, `set_budget` L838, `create_texture` L876, `update_texture` L893, `destroy_texture` L906, `texture_info` L913, `texture_status` L938, `flush_resources` L973, `create_texture_blocking` L998, `update_texture_blocking` L1036, `max_texture_dimension` L1047
+  - `OffscreenRenderer` (`src/offscreen.rs:332`): `new` L346, `set_profile_level` L463, `last_frame_stats` L470, `resource_stats` L475, `set_gpu_timing` L482, `take_gpu_time_ns` L493, `adapter_name` L498, `render` L521, `set_budget` L844, `create_texture` L882, `update_texture` L899, `destroy_texture` L912, `texture_info` L919, `texture_status` L944, `flush_resources` L979, `create_texture_blocking` L1004, `update_texture_blocking` L1042, `max_texture_dimension` L1053
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:100`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:107`): `deref_mut`
   - `Drop for Serialized` (`src/offscreen.rs:113`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 342
+- Test đơn vị trong module (`#[test]`): 343
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -746,7 +747,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 13 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `image.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `limits.rs` (theo import; 6 test)
@@ -809,7 +810,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
@@ -834,7 +835,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 12
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `lifecycle.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
 
@@ -951,7 +952,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 98
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
-  - `headless.rs` (theo import; 8 test)
+  - `headless.rs` (theo import; 9 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
 
