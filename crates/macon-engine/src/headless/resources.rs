@@ -6,7 +6,9 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::error::Error;
+use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
@@ -390,6 +392,36 @@ impl ResourceService for HeadlessResources {
             .as_ref()
             .ok_or_else(|| self.absent())?
             .mesh_status(mesh)
+    }
+
+    fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        self.renderer_or_create()?.create_quads(quads)
+    }
+
+    fn update_quads(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        quads: &[Quad],
+    ) -> Result<(), Error> {
+        self.existing()?.update_quads(group, first, quads)
+    }
+
+    fn set_quad_colors(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        colors: &[Color],
+    ) -> Result<(), Error> {
+        self.existing()?.set_quad_colors(group, first, colors)
+    }
+
+    fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
+        // Như `destroy_texture`: nhóm cũ đã đi cùng bộ vẽ cũ.
+        if self.renderer.is_none() && self.lost.is_some() {
+            return Ok(());
+        }
+        self.existing()?.destroy_quads(group)
     }
 }
 

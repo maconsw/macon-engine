@@ -535,14 +535,18 @@ mod tests {
             "wait_submitted",
         ];
         assert_eq!(polling, allowed, "textures.rs: hàm chạm tới Device::poll");
-        // Hai kho đòi byte của nhau: cũng chỉ trong lời gọi tạo, và `reclaim_textures` của offscreen.
-        let across = ["wait_gpu(", "reclaim_from(", "reclaim_meshes_for("];
+        // Các kho đòi byte của nhau: cũng chỉ trong lời gọi tạo, và `reclaim_textures` của offscreen.
+        let across = [
+            "wait_gpu(",
+            "wait_for_stores(",
+            "reclaim_for(",
+            "reclaim_for_texture(",
+        ];
         assert_eq!(
             functions_with(include_str!("context.rs"), &across),
             [
                 "create_texture",
                 "create_texture_blocking",
-                "reclaim_meshes_for",
                 "reclaim_textures"
             ],
             "context.rs: hàm có thể chờ GPU"
@@ -551,19 +555,37 @@ mod tests {
             ".poll(",
             "poll_checked(",
             "poll_progress(",
+            "poll_stores(",
             "wait_idle(",
+            "make_room(",
             "make_room_for_upload(",
         ];
         let words = [&across[..], &direct[..]].concat();
         assert_eq!(
-            functions_with(include_str!("meshes.rs"), &words),
+            functions_with(include_str!("reclaim.rs"), &words),
+            [
+                "poll_stores",
+                "reclaim_for",
+                "reclaim_for_texture",
+                "wait_for_stores"
+            ],
+            "reclaim.rs: hàm có thể chạm tới Device::poll"
+        );
+        assert_eq!(
+            functions_with(include_str!("quads.rs"), &words),
             [
                 "create",
-                "create_mesh",
+                "create_quads",
+                "make_room",
                 "poll_progress",
-                "reclaim_from",
-                "try_create"
+                "reclaim_for",
+                "upload"
             ],
+            "quads.rs: hàm có thể chạm tới Device::poll"
+        );
+        assert_eq!(
+            functions_with(include_str!("meshes.rs"), &words),
+            ["create", "create_mesh", "poll_progress", "try_create"],
             "meshes.rs: hàm có thể chạm tới Device::poll"
         );
     }

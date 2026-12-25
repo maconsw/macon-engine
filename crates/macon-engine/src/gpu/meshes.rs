@@ -23,6 +23,7 @@ use crate::resource::{Demand, GpuHealth, ResourceBudget};
 
 use super::admit::Item;
 use super::context::Gpu;
+use super::reclaim::Store;
 use super::scope::with_frame_scopes;
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
 
@@ -357,7 +358,7 @@ impl Gpu {
         self.admit(Item::AppMesh, 0, demand);
         let max_cpu = self.acct.budget.max_cpu_bytes;
         if self.meshes.helped_by_gpu_room(mesh, max_cpu) {
-            self.reclaim_from(Store::Textures, demand.gpu)?;
+            self.reclaim_for(Store::Meshes, demand.gpu)?;
         }
         let others = self.gpu_bytes_held().saturating_sub(self.meshes.bytes());
         let total = self.acct.budget;
@@ -365,35 +366,6 @@ impl Gpu {
         let budget = ResourceBudget::new(room, total.max_cpu_bytes);
         let (device, queue) = (&self.core.device, &self.core.queue);
         self.meshes.create(device, queue, budget, mesh)
-    }
-
-    /// Bước trước khi một kho nhận `bytes` byte mới, khi thiếu chỗ mà kho **kia** (`other`) còn byte của tài nguyên đã huỷ:
-    /// hỏi tiến độ GPU không chờ; vẫn thiếu mà byte chờ của cả hai kho bù đủ thì chờ GPU, có hạn. Byte chờ của riêng kho
-    /// đang nhận đủ bù thì để kho đó tự chờ, nên vì ngân sách mỗi lời gọi chờ nhiều nhất một lần. Không bù đủ thì không
-    /// chờ, và kho từ chối như thường. Lỗi: hết hạn chờ, hoặc mất device trong lúc chờ.
-    pub(super) fn reclaim_from(&mut self, other: Store, bytes: u64) -> Result<(), Error> {
-        let pending = |gpu: &Self| match other {
-            Store::Meshes => gpu.meshes.pending_release(),
-            Store::Textures => gpu.textures.pending_release(),
-        };
-        let fits = |gpu: &Self, freed: u64| {
-            let held = gpu.gpu_bytes_held().saturating_sub(freed);
-            held.saturating_add(bytes) <= gpu.acct.budget.max_gpu_bytes
-        };
-        if pending(self) == 0 || fits(self, 0) {
-            return Ok(());
-        }
-        self.textures.poll_progress(&self.core.device);
-        self.meshes.poll_progress(&self.core.device);
-        let total = self.textures.pending_release() + self.meshes.pending_release();
-        let own = total - pending(self);
-        if own == total || fits(self, own) || !fits(self, total) {
-            return Ok(());
-        }
-        self.textures
-            .wait_gpu(&self.core.device, &self.core.queue)?;
-        self.meshes.gpu_idle();
-        Ok(())
     }
 
     /// Huỷ lưới (xem [`MeshStore::destroy`]). Ảnh của mọi ô vẽ lưới đó đổi mà danh sách thì không, nên lưới được báo cho damage.
@@ -432,13 +404,6 @@ impl Gpu {
     pub(crate) fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
         self.meshes.status(mesh)
     }
-}
-
-/// Kho tài nguyên của ứng dụng mà [`Gpu::reclaim_from`] lấy lại byte.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Store {
-    Meshes,
-    Textures,
 }
 
 /// Byte CPU tạm của một lần tạo: một khối [`UPLOAD_CHUNK`], hoặc cả lưới nếu nhỏ hơn.

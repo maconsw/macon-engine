@@ -6,8 +6,8 @@
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
 //! [`Primitive::Clip`] (nhóm clip hình chữ nhật hoặc chữ nhật bo góc, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
-//! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
-//! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
+//! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap (emoji CBDT, sbix) và COLR
+//! (v0, v1) được vẽ bằng atlas RGBA; glyph SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
@@ -30,6 +30,7 @@ use crate::geometry::{Color, Point, Rect};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::graphics::path::{FillRule, Path, PathStyle, StrokeStyle};
+use crate::graphics::quads::QuadGroupPrimitive;
 use crate::graphics::texture::{PixelRegion, TextureHandle};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
@@ -422,7 +423,7 @@ impl PathPrimitive {
 /// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
-/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu COLR v1/SVG): ứng dụng PHẢI chủ động
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu không vẽ được, vd. SVG): ứng dụng PHẢI chủ động
 /// đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`) hay
 /// `Context::resource_stats` (cửa sổ và headless, ảnh chụp lúc bắt đầu sự kiện). Cỡ chữ không hợp lệ (NaN, vô cực,
 /// <= 0) không vẽ gì; lớn hơn
@@ -929,6 +930,8 @@ pub enum Primitive {
     Path(PathPrimitive),
     /// Ảnh: texture của ứng dụng.
     Image(ImagePrimitive),
+    /// A retained group of quads seen through a 2D camera (**Experimental**).
+    Quads(QuadGroupPrimitive),
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
@@ -944,9 +947,11 @@ impl Primitive {
             Primitive::Clip(group) => Some(&group.content),
             Primitive::Viewport(viewport) => Some(&viewport.content),
             Primitive::Layer(layer) => Some(&layer.content),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                None
-            }
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => None,
             Primitive::Scene3d(_) => None,
         }
     }
@@ -1037,7 +1042,11 @@ impl Primitive {
                     layer.depth = 1 + layer.content.layer_depth;
                 }
             }
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {}
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => {}
             Primitive::Scene3d(_) => {}
         }
     }
@@ -1089,7 +1098,8 @@ impl Drop for DisplayList {
                 Primitive::Rect(_)
                 | Primitive::Text(_)
                 | Primitive::Path(_)
-                | Primitive::Image(_) => None,
+                | Primitive::Image(_)
+                | Primitive::Quads(_) => None,
                 Primitive::Scene3d(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
@@ -1118,6 +1128,7 @@ impl PartialEq for DisplayList {
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
                     Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
+                    Primitive::Quads(a) => matches!(b, Primitive::Quads(b) if a == b),
                     Primitive::Scene3d(a) => matches!(b, Primitive::Scene3d(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
@@ -1240,6 +1251,11 @@ impl DisplayList {
     /// ```
     pub fn push_image(&mut self, image: ImagePrimitive) {
         self.push(Primitive::Image(image));
+    }
+
+    /// Adds a retained group of quads on top (**Experimental**, see [`QuadGroupPrimitive`]).
+    pub fn push_quads(&mut self, quads: QuadGroupPrimitive) {
+        self.push(Primitive::Quads(quads));
     }
 
     /// Thêm một viewport lên trên cùng.
@@ -2461,9 +2477,11 @@ pub(crate) mod deep {
             Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
             Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
             Primitive::Layer(l) => Some((Kind::Layer, &*l.content)),
-            Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                None
-            }
+            Primitive::Rect(_)
+            | Primitive::Text(_)
+            | Primitive::Path(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_) => None,
             Primitive::Scene3d(_) => None,
         }
     }

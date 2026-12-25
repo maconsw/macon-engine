@@ -21,7 +21,8 @@
 //!
 //! Từ WP-PATH b2 có thêm mô hình công (mục 3.5 của WP-PATH, đơn vị ≈ 1 ns bản release trên home1): công
 //! của một path không vượt `U_PATH` (16.000.000), số cặp xa khi tô không vượt `MAX_CROSSING_PAIRS` (4.096), vượt thì
-//! `Error::Budget`. Mỗi `Path` có số nhận dạng riêng (cache của renderer dùng làm khoá) và hộp bao điểm
+//! `Error::Budget`. Path tô vượt một trong hai trần đó được tách thành các phần có vùng trong rời nhau rồi kiểm lại, đếm
+//! cặp cắt nhau thật (`Prepared::check_parts`, issue #462): chỉ path vẫn vượt mới là lỗi. Mỗi `Path` có số nhận dạng riêng (cache của renderer dùng làm khoá) và hộp bao điểm
 //! điều khiển tính sẵn khi dựng.
 
 use std::sync::Arc;
@@ -89,6 +90,9 @@ pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 18;
 /// quạt đường cong cùng xuất phát từ một đỉnh, cạnh thẳng chồng khít ở hai đường con (b2 fix2; trước đó mọi cặp chung
 /// đầu mút đều được miễn). 4.096 từ WP-PATH b2 (D-3; b0: sao 4.004 cặp xa 5,5 ms, 65.340 cặp 236–265 ms). Chuỗi đường
 /// cong dài (mọi cặp là loại (2)) bị trần công [`U_PATH`] chặn.
+///
+/// Path vượt trần này được đếm lại ở [`Prepared::check_parts`] (issue #462): cặp ở hai phần rời nhau, và hai đoạn thẳng
+/// chồng hộp bao mà không chạm nhau, không còn tính.
 pub(crate) const MAX_CROSSING_PAIRS: u64 = 1 << 12;
 /// Số lần so sánh hộp bao tối đa khi đếm cặp chồng nhau (chặn chính phép đếm; b0 đo 7,3 ms ở trần).
 pub(crate) const MAX_OVERLAP_TESTS: u64 = 4 << 20;
@@ -120,7 +124,16 @@ pub(crate) mod weights {
     pub(crate) const FAR_PAIR: u64 = 1_300;
     /// Mỗi bước thêm của nối/đầu tròn (nét, `steps_thêm`).
     pub(crate) const EXTRA_STEP: u64 = 30;
+    /// Mỗi đường con khi tách path tô ([`super::Prepared::split`]), gồm cả lưới của phần lồi.
+    pub(crate) const CONTOUR: u64 = 1_200;
+    /// Phí nền của mỗi phần phải qua lyon sau khi tách (dựng path, một lượt lyon, ghép lưới).
+    pub(crate) const PART: u64 = 1_500;
 }
+
+/// Số cạnh tối đa của một đường con toàn đoạn thẳng mà phép tìm đường phân cách còn thử ([`separated`]).
+const MAX_SEPARATION_EDGES: usize = 16;
+/// Phần toàn đoạn thẳng có không quá chừng này cạnh thì lấy `n²` làm cận của hoạt động quét, khỏi đếm.
+const SMALL_PART_EDGES: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Segment {
@@ -607,6 +620,17 @@ impl Piece {
         }
         false
     }
+
+    /// Hai đoạn THẲNG chắc chắn không chạm nhau: một đoạn nằm hẳn về một phía của đường thẳng chứa đoạn kia.
+    fn apart(&self, other: &Self) -> bool {
+        let one_side = |of: &Self, piece: &Self| {
+            let [a, b, p, q] = [of.start, of.end, piece.start, piece.end]
+                .map(|v| [f64::from(v.x), f64::from(v.y)]);
+            let side = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+            side(p) * side(q) > 0.0
+        };
+        self.line && other.line && (one_side(self, other) || one_side(other, self))
+    }
 }
 
 /// Thêm cạnh đóng `last -> start` (nếu có độ dài) vào danh sách đoạn và số bước làm phẳng.
@@ -686,6 +710,93 @@ fn flatten_steps(length: f64, tolerance: f64) -> u64 {
     ((length / tolerance).sqrt().ceil() as u64).max(1)
 }
 
+/// Một đường con của path tô, dùng khi tách path ([`Prepared::split`]).
+struct Contour {
+    /// Hộp bao (nút snap), kể cả điểm điều khiển.
+    bbox: [i64; 4],
+    /// Chỉ có đoạn thẳng, không quá [`MAX_SEPARATION_EDGES`]: thử được đường phân cách.
+    polygon: bool,
+    /// Các đoạn trong `Prepared::pieces`, kể cả cạnh đóng.
+    pieces: std::ops::Range<usize>,
+    /// Ước lượng số bước làm phẳng, như `Prepared::steps`.
+    steps: u64,
+    /// Sự kiện lyon của đường con (trong danh sách sự kiện của path), từ `Begin` tới `End`.
+    events: std::ops::Range<usize>,
+    /// [`convex_turn`] của đường con khi `polygon`, không thì 0.
+    turn: i128,
+}
+
+/// Các phần của một path tô, vùng trong đôi một rời nhau ([`Prepared::split`]).
+#[derive(Default)]
+struct Parts {
+    /// Lưới của mọi phần chỉ gồm một đa giác lồi: số vòng quấn ±1 nên luật tô nào cũng tô kín, không cần lyon.
+    convex: Mesh,
+    /// Các phần còn lại, tô bằng lyon.
+    rest: Vec<Prepared>,
+}
+
+/// Hướng quay (1 hay −1, dấu của [`cross`]) của đa giác lồi chặt đi đúng một vòng; 0 cho mọi đa giác khác.
+fn convex_turn(ring: &[Node]) -> i128 {
+    let n = ring.len();
+    if n < 3 {
+        return 0;
+    }
+    let turn = cross(ring[0], ring[1], ring[2]).signum();
+    let same =
+        (1..n).all(|k| cross(ring[k], ring[(k + 1) % n], ring[(k + 2) % n]).signum() == turn);
+    // Góc quay ở mỗi đỉnh khác 0, cùng dấu và dưới 180°, nên số lần hướng cạnh đổi từ nửa trên sang nửa dưới là số vòng.
+    let up = |k: usize| {
+        let (p, q) = (ring[k % n], ring[(k + 1) % n]);
+        (q[1], q[0]) > (p[1], p[0])
+    };
+    let turns = (0..n).filter(|&k| up(k) && !up(k + 1)).count();
+    if same && turns == 1 { turn } else { 0 }
+}
+
+/// Tích có hướng `(q − p) × (v − p)`: dấu cho biết `v` ở phía nào của đường thẳng `pq`. Số nguyên nên chính xác.
+fn cross(p: Node, q: Node, v: Node) -> i128 {
+    let side = |a: i64, b: i64| i128::from(a) * i128::from(b);
+    side(q[0] - p[0], v[1] - p[1]) - side(q[1] - p[1], v[0] - p[0])
+}
+
+/// Gốc của phần chứa đường con `c`, rút ngắn đường đi trên đường tới gốc.
+fn root(parent: &mut [usize], mut c: usize) -> usize {
+    while parent[c] != c {
+        parent[c] = parent[parent[c]];
+        c = parent[c];
+    }
+    c
+}
+
+/// Có đường thẳng chứa một cạnh của `a` hay `b` mà `a` và `b` nằm về hai phía của nó (được chạm vào nó): vùng trong của
+/// hai đa giác, lồi hay không, chắc chắn rời nhau. Mỗi đa giác đi kèm [`convex_turn`] của nó. Cộng số đỉnh đã xét vào
+/// `tests`.
+fn separated(a: (&[Node], i128), b: (&[Node], i128), tests: &mut u64) -> bool {
+    let mut by_edge_of = |(own, turn): (&[Node], i128), other: &[Node]| {
+        (0..own.len()).any(|k| {
+            let (p, q) = (own[k], own[(k + 1) % own.len()]);
+            // Mọi đỉnh của `ring` ở cùng phía `side`; `side` bằng 0 thì đỉnh đầu tiên nằm ngoài đường thẳng quyết định.
+            let mut one_side = |ring: &[Node], side: &mut i128| {
+                ring.iter().all(|&v| {
+                    *tests += 1;
+                    let at = cross(p, q, v).signum();
+                    if *side == 0 {
+                        *side = at;
+                    }
+                    at == 0 || at == *side
+                })
+            };
+            // Đa giác lồi luôn nằm về phía `turn` của mọi cạnh của nó.
+            let mut side = turn;
+            p != q && (turn != 0 || one_side(own, &mut side)) && {
+                side = -side;
+                one_side(other, &mut side)
+            }
+        })
+    };
+    by_edge_of(a, b.0) || by_edge_of(b, a.0)
+}
+
 /// Path của lyon cùng số đo cần để chặn chi phí tính toán.
 struct Prepared {
     path: lyon::path::Path,
@@ -729,7 +840,7 @@ impl Prepared {
         meter: &mut WorkMeter,
     ) -> Result<u64, Stop> {
         self.check_work(tolerance, 0)?;
-        let pairs = self.pair_count(limits.max_crossing_pairs, meter)?;
+        let pairs = self.pair_count::<false>(limits.max_crossing_pairs, meter)?;
         meter.charge(self.steps.saturating_mul(weights::ACTIVITY_COUNT))?;
         let activity = self.sweep_activity(tolerance);
         Ok(fill_lyon_units(self.steps, activity, pairs.far))
@@ -743,7 +854,13 @@ impl Prepared {
     /// Mỗi phép so hộp bao tiêu `weights::TEST` đơn vị của `meter` khi nó xảy ra: phép so kế tiếp làm vượt ngân
     /// sách thì dừng (`Deferred`, hay `Budget` ở trần [`U_PATH`]), phần đã chạy vẫn tính. Phép đếm còn tự bị chặn
     /// bởi `MAX_OVERLAP_TESTS` phép so.
-    fn pair_count(&self, max_far: u64, meter: &mut WorkMeter) -> Result<PairCount, Stop> {
+    ///
+    /// `EXACT`: hai đoạn thẳng chồng hộp bao mà không chạm nhau ([`Piece::apart`]) không phải là cặp.
+    fn pair_count<const EXACT: bool>(
+        &self,
+        max_far: u64,
+        meter: &mut WorkMeter,
+    ) -> Result<PairCount, Stop> {
         let pieces = &self.pieces;
         let mut spans = [
             f32::INFINITY,
@@ -798,7 +915,7 @@ impl Prepared {
                 }
                 let overlaps =
                     b.bbox[other_lo] <= a.bbox[other_hi] && a.bbox[other_lo] <= b.bbox[other_hi];
-                if overlaps && !a.only_touches(b) {
+                if overlaps && !a.only_touches(b) && !(EXACT && a.apart(b)) {
                     count.pairs += 1;
                     if !a.at_junction(i, b, j) {
                         count.far += 1;
@@ -815,6 +932,195 @@ impl Prepared {
         }
         meter.charge(count.tests * weights::TEST)?;
         Ok(count)
+    }
+
+    /// Kiểm lại một path tô mà [`Self::check_fill`] từ chối vì trần (issue #462): tách nó thành các phần có vùng trong
+    /// rời nhau ([`Self::split`]), rồi đếm cặp cắt nhau thật trong từng phần. Tổng số cặp xa vẫn không vượt
+    /// `max_crossing_pairs`, tổng công vẫn không vượt [`U_PATH`] (gồm cả công của lần kiểm đã thất bại). Trả các phần và
+    /// công phần lyon của chúng, chưa tiêu.
+    fn check_parts(
+        &self,
+        tolerance: f32,
+        limits: MeshLimits,
+        meter: &mut WorkMeter,
+    ) -> Result<(Parts, u64), Stop> {
+        // Công làm phẳng đường cong không giảm khi tách: không vừa thì khỏi tách.
+        let curve_steps = self.steps.saturating_sub(self.pieces.len() as u64);
+        meter.check_path(weights::STEP_FILL.saturating_mul(curve_steps))?;
+        let parts = self.split(tolerance, meter)?;
+        let mut far = 0;
+        let mut units = 0_u64;
+        for part in &parts.rest {
+            let pairs = part.pair_count::<true>(limits.max_crossing_pairs - far, meter)?;
+            far += pairs.far;
+            let edges = part.pieces.len() as u64;
+            let activity = if edges <= SMALL_PART_EDGES && part.steps == edges {
+                edges * edges
+            } else {
+                meter.charge(part.steps.saturating_mul(weights::ACTIVITY_COUNT))?;
+                part.sweep_activity(tolerance)
+            };
+            units = units.saturating_add(fill_lyon_units(part.steps, activity, pairs.far));
+            meter.check_path(units)?;
+        }
+        Ok((parts, units))
+    }
+
+    /// Tách path thành các phần tô riêng được. Hai đường con ở hai phần khác nhau có vùng trong rời nhau (sau khi snap về
+    /// lưới 1/256 px của rasterizer), nên ở mọi mẫu nhiều nhất một phần có số vòng quấn khác 0: tô từng phần rồi ghép
+    /// lưới cho đúng hình tô chung, với cả `EvenOdd` lẫn `NonZero`. Rời nhau khi hộp bao rời nhau, hoặc khi cả hai chỉ có
+    /// đoạn thẳng và [`separated`]. Mọi cặp khác (chồng nhau, lồng nhau, đường cong có hộp bao chạm nhau) ở chung phần.
+    fn split(&self, tolerance: f32, meter: &mut WorkMeter) -> Result<Parts, Stop> {
+        let nodes: Vec<Node> = self
+            .pieces
+            .iter()
+            .map(|piece| [snap_node(piece.start.x), snap_node(piece.start.y)])
+            .collect();
+        let events: Vec<PathEvent> = self.path.iter().collect();
+        let contours = self.contours(&events, &nodes, f64::from(tolerance));
+        meter.charge(weights::CONTOUR.saturating_mul(contours.len() as u64))?;
+        let span = |axis: usize| {
+            let lo = contours.iter().map(|c| c.bbox[axis]).min();
+            let hi = contours.iter().map(|c| c.bbox[axis + 2]).max();
+            hi.unwrap_or(0) - lo.unwrap_or(0)
+        };
+        let (axis, other) = if span(0) >= span(1) { (0, 1) } else { (1, 0) };
+        let mut order: Vec<usize> = (0..contours.len()).collect();
+        order.sort_unstable_by_key(|&c| contours[c].bbox[axis]);
+        // Hợp-tìm: `parent[c]` là một đường con cùng phần, gốc trỏ vào chính nó.
+        let mut parent: Vec<usize> = (0..contours.len()).collect();
+        for (position, &i) in order.iter().enumerate() {
+            let a = &contours[i];
+            for &j in &order[position + 1..] {
+                let b = &contours[j];
+                if b.bbox[axis] > a.bbox[axis + 2] {
+                    break;
+                }
+                meter.charge(weights::TEST)?;
+                if b.bbox[other] > a.bbox[other + 2] || a.bbox[other] > b.bbox[other + 2] {
+                    continue;
+                }
+                let (root_a, root_b) = (root(&mut parent, i), root(&mut parent, j));
+                if root_a == root_b {
+                    continue;
+                }
+                let mut tests = 0;
+                let apart = a.polygon
+                    && b.polygon
+                    && separated(
+                        (&nodes[a.pieces.clone()], a.turn),
+                        (&nodes[b.pieces.clone()], b.turn),
+                        &mut tests,
+                    );
+                meter.charge(tests * weights::TEST)?;
+                if !apart {
+                    parent[root_b] = root_a;
+                }
+            }
+        }
+        // Mỗi phần giữ thứ tự đường con của path.
+        let mut members: Vec<(usize, usize)> = (0..contours.len())
+            .map(|c| (root(&mut parent, c), c))
+            .collect();
+        members.sort_unstable();
+        let mut parts = Parts::default();
+        for part in members.chunk_by(|a, b| a.0 == b.0) {
+            let first = &contours[part[0].1];
+            if part.len() == 1 && first.turn != 0 {
+                parts
+                    .convex
+                    .fan(&self.pieces[first.pieces.clone()], first.turn);
+            } else {
+                meter.charge(weights::PART)?;
+                let part = part.iter().map(|&(_, c)| &contours[c]);
+                parts.rest.push(self.part(&events, part));
+            }
+        }
+        Ok(parts)
+    }
+
+    /// Các đường con có đoạn vẽ, theo thứ tự trong path. `events` là sự kiện của path, `nodes` là điểm đầu đã snap của
+    /// mỗi đoạn trong `pieces`.
+    fn contours(&self, events: &[PathEvent], nodes: &[Node], tolerance: f64) -> Vec<Contour> {
+        let mut contours = Vec::new();
+        let (mut begin, mut first, mut curves) = (0, 0, 0);
+        for (k, event) in events.iter().enumerate() {
+            match *event {
+                PathEvent::Begin { .. } => begin = k,
+                PathEvent::Line { .. } => {}
+                PathEvent::Quadratic { from, ctrl, to } => {
+                    curves += flatten_steps(polygon_length(&[from, ctrl, to]), tolerance);
+                }
+                PathEvent::Cubic {
+                    from,
+                    ctrl1,
+                    ctrl2,
+                    to,
+                } => curves += flatten_steps(polygon_length(&[from, ctrl1, ctrl2, to]), tolerance),
+                // Đường con chỉ có `Begin`, `End` không có đoạn nào.
+                PathEvent::End { .. } if k == begin + 1 => {}
+                PathEvent::End { .. } => {
+                    let pieces = first..self.pieces[first].ring[1] + 1;
+                    first = pieces.end;
+                    let edges = &self.pieces[pieces.clone()];
+                    let bbox = edges.iter().skip(1).fold(edges[0].bbox, |b, piece| {
+                        let c = piece.bbox;
+                        [
+                            b[0].min(c[0]),
+                            b[1].min(c[1]),
+                            b[2].max(c[2]),
+                            b[3].max(c[3]),
+                        ]
+                    });
+                    let lines = edges.iter().filter(|piece| piece.line).count();
+                    let polygon = lines == edges.len() && lines <= MAX_SEPARATION_EDGES;
+                    contours.push(Contour {
+                        bbox: bbox.map(snap_node),
+                        polygon,
+                        turn: if polygon {
+                            convex_turn(&nodes[pieces.clone()])
+                        } else {
+                            0
+                        },
+                        pieces,
+                        steps: std::mem::take(&mut curves) + lines as u64,
+                        events: begin..k + 1,
+                    });
+                }
+            }
+        }
+        contours
+    }
+
+    /// Path chỉ gồm các đường con `contours`.
+    fn part<'a>(&self, events: &[PathEvent], contours: impl Iterator<Item = &'a Contour>) -> Self {
+        let mut builder = lyon::path::Path::builder();
+        let mut part_pieces: Vec<Piece> = Vec::new();
+        let mut steps = 0;
+        let mut subpaths = 0;
+        for contour in contours {
+            let first = part_pieces.len();
+            let ring = [first, first + contour.pieces.len() - 1];
+            part_pieces.extend(
+                self.pieces[contour.pieces.clone()]
+                    .iter()
+                    .map(|&piece| Piece { ring, ..piece }),
+            );
+            subpaths += 1;
+            for &event in &events[contour.events.clone()] {
+                builder.path_event(event);
+            }
+            steps += contour.steps;
+        }
+        Self {
+            path: builder.build(),
+            extent: self.extent,
+            steps,
+            subpaths,
+            drawn: part_pieces.len() as u64,
+            turns: 0,
+            pieces: part_pieces,
+        }
     }
 
     /// Hoạt động quét `A` (WP-PATH mục 10, b0 (6)) của path đã làm phẳng ở `tolerance`: Σ qua mọi đỉnh, số cạnh
@@ -948,6 +1254,38 @@ impl StrokeStyle {
 pub(crate) struct Mesh {
     pub(crate) positions: Vec<[f32; 2]>,
     pub(crate) indices: Vec<u32>,
+}
+
+impl Mesh {
+    /// Thêm đa giác lồi có cạnh `edges`, chia thành quạt tam giác cùng hướng với lưới của lyon.
+    fn fan(&mut self, edges: &[Piece], turn: i128) {
+        let base = self.positions.len() as u32;
+        self.positions
+            .extend(edges.iter().map(|edge| edge.start.to_array()));
+        for k in 1..edges.len() as u32 - 1 {
+            let (b, c) = if turn > 0 { (k + 1, k) } else { (k, k + 1) };
+            self.indices.extend([base, base + b, base + c]);
+        }
+    }
+
+    /// Nối `other` vào sau lưới này; quá `limits` thì `Err(Budget)`.
+    fn append(&mut self, other: &Self, limits: MeshLimits) -> Result<(), Error> {
+        let base = self.positions.len();
+        if base + other.positions.len() > limits.max_vertices {
+            return Err(Error::Budget(
+                "path tessellation exceeds the vertex limit".into(),
+            ));
+        }
+        if self.indices.len() + other.indices.len() > limits.max_indices {
+            return Err(Error::Budget(
+                "path tessellation exceeds the index limit".into(),
+            ));
+        }
+        self.positions.extend_from_slice(&other.positions);
+        self.indices
+            .extend(other.indices.iter().map(|&i| base as u32 + i));
+        Ok(())
+    }
 }
 
 /// Gom đỉnh/chỉ số, từ chối khi quá `max_vertices` (lyon trả `TooManyVertices`).
@@ -1153,26 +1491,23 @@ impl Path {
     ) -> Result<Mesh, Stop> {
         let (plan, lyon_units) = self.plan(style, scale, tolerance, limits, meter)?;
         meter.charge(lyon_units)?;
-        let mut out = limits.collector();
         match plan {
             Plan::Fill { prepared, options } => {
-                lyon::FillTessellator::new()
-                    .tessellate_path(&prepared.path, &options, &mut out)
-                    .map_err(map_tessellation_error)?;
-                let mut mesh = out.finish()?;
-                let folded = drop_folded_triangles(&mut mesh);
-                if folded.is_empty() {
-                    return Ok(mesh);
+                let mut tessellator = lyon::FillTessellator::new();
+                prepared.fill(&mut tessellator, &options, tolerance, limits, meter)
+            }
+            Plan::FillParts { parts, options } => {
+                let mut tessellator = lyon::FillTessellator::new();
+                let mut mesh = Mesh::default();
+                mesh.append(&parts.convex, limits)?;
+                for part in &parts.rest {
+                    let part = part.fill(&mut tessellator, &options, tolerance, limits, meter)?;
+                    mesh.append(&part, limits)?;
                 }
-                match refill_outline(&mesh, &folded, tolerance, limits, meter) {
-                    Ok(refilled) => Ok(refilled),
-                    // Hoãn chứ không trả lưới chưa tô lại: lưới vào cache không được phụ thuộc ngân sách của khung.
-                    Err(Stop::Deferred) => Err(Stop::Deferred),
-                    // Tất định theo path (trần của path, đỉnh, chỉ số, lỗi lyon): giữ lưới đã lọc, vẫn vẽ được.
-                    Err(Stop::Failed(_)) => Ok(mesh),
-                }
+                Ok(mesh)
             }
             Plan::Stroke { prepared, options } => {
+                let mut out = limits.collector();
                 lyon::StrokeTessellator::new()
                     .tessellate_path(&prepared.path, &options, &mut out)
                     .map_err(map_tessellation_error)?;
@@ -1202,8 +1537,20 @@ impl Path {
                 let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
                 meter.charge(fill_front_units(segments))?;
                 let prepared = self.prepare(scale, tolerance)?;
-                let units = prepared.check_fill(tolerance, limits, meter)?;
-                Ok((Plan::Fill { prepared, options }, units))
+                let checked = prepared
+                    .check_fill(tolerance, limits, meter)
+                    .and_then(|units| meter.check_path(units).map(|()| units));
+                let refused = match checked {
+                    Ok(units) => return Ok((Plan::Fill { prepared, options }, units)),
+                    Err(Stop::Failed(Error::Budget(message))) => message,
+                    Err(stop) => return Err(stop),
+                };
+                match prepared.check_parts(tolerance, limits, meter) {
+                    Ok((parts, units)) => Ok((Plan::FillParts { parts, options }, units)),
+                    Err(Stop::Deferred) => Err(Stop::Deferred),
+                    // Vẫn vượt trần: báo lý do của cả path.
+                    Err(Stop::Failed(_)) => Err(Stop::Failed(Error::Budget(refused))),
+                }
             }
             MeshStyle::Stroke(style) => {
                 let width = stroke_pixel_width(style, scale)?;
@@ -1254,6 +1601,11 @@ pub(crate) fn stroke_pixel_width(style: &StrokeStyle, scale: f32) -> Result<f32,
 enum Plan {
     Fill {
         prepared: Prepared,
+        options: lyon::FillOptions,
+    },
+    /// Các phần có vùng trong rời nhau của một path vượt trần khi tô chung ([`Prepared::split`]).
+    FillParts {
+        parts: Parts,
         options: lyon::FillOptions,
     },
     Stroke {
@@ -1374,6 +1726,33 @@ fn snapped_outline<'a>(
 }
 
 impl Prepared {
+    /// Lưới tô, đã lọc tam giác lật và tô lại biên khi cần ([`refill_outline`]); công lyon của lượt đầu đã tiêu.
+    fn fill(
+        &self,
+        tessellator: &mut lyon::FillTessellator,
+        options: &lyon::FillOptions,
+        tolerance: f32,
+        limits: MeshLimits,
+        meter: &mut WorkMeter,
+    ) -> Result<Mesh, Stop> {
+        let mut out = limits.collector();
+        tessellator
+            .tessellate_path(&self.path, options, &mut out)
+            .map_err(map_tessellation_error)?;
+        let mut mesh = out.finish()?;
+        let folded = drop_folded_triangles(&mut mesh);
+        if folded.is_empty() {
+            return Ok(mesh);
+        }
+        match refill_outline(&mesh, &folded, tolerance, limits, meter) {
+            Ok(refilled) => Ok(refilled),
+            // Hoãn chứ không trả lưới chưa tô lại: lưới vào cache không được phụ thuộc ngân sách của khung.
+            Err(Stop::Deferred) => Err(Stop::Deferred),
+            // Tất định theo path (trần của path, đỉnh, chỉ số, lỗi lyon): giữ lưới đã lọc, vẫn vẽ được.
+            Err(Stop::Failed(_)) => Ok(mesh),
+        }
+    }
+
     /// Các vòng khép kín `rings` làm đầu vào của lyon: mọi đỉnh nằm đúng trên nút snap.
     fn from_rings(rings: &[Vec<Node>]) -> Self {
         let mut builder = lyon::path::Path::builder();
@@ -1559,15 +1938,21 @@ impl WorkMeter {
         }
     }
 
-    /// Tiêu `units` đơn vị: vượt [`U_PATH`] của path ⇒ `Failed(Budget)`; vượt ngân sách khung (path không được
-    /// miễn) ⇒ `Deferred`. Không vừa thì không tiêu gì.
-    pub(crate) fn charge(&mut self, units: u64) -> Result<(), Stop> {
+    /// `Failed(Budget)` khi `units` đơn vị nữa vượt trần của path; không tiêu gì.
+    fn check_path(&self, units: u64) -> Result<(), Stop> {
         if self.path.saturating_add(units) > self.path_cap {
             return Err(Stop::Failed(Error::Budget(format!(
                 "path needs more than {} work units to tessellate (the limit of one path)",
                 self.path_cap
             ))));
         }
+        Ok(())
+    }
+
+    /// Tiêu `units` đơn vị: vượt [`U_PATH`] của path ⇒ `Failed(Budget)`; vượt ngân sách khung (path không được
+    /// miễn) ⇒ `Deferred`. Không vừa thì không tiêu gì.
+    pub(crate) fn charge(&mut self, units: u64) -> Result<(), Stop> {
+        self.check_path(units)?;
         if !self.fits_frame(units) {
             return Err(Stop::Deferred);
         }
@@ -1695,7 +2080,7 @@ impl Path {
     pub(crate) fn pair_count_for_test(&self, scale: f32) -> PairCount {
         self.prepare(scale, 0.1)
             .expect("prepared")
-            .pair_count(u64::MAX, &mut WorkMeter::uncapped())
+            .pair_count::<false>(u64::MAX, &mut WorkMeter::uncapped())
             .expect("count")
     }
 
@@ -1741,6 +2126,9 @@ impl Collector {
         Ok(self.mesh)
     }
 }
+
+#[cfg(test)]
+mod split_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2868,7 +3256,7 @@ mod tests {
     fn pair_count_of(path: &Path) -> PairCount {
         path.prepare(1.0, 0.1)
             .expect("prepared")
-            .pair_count(u64::MAX, &mut WorkMeter::uncapped())
+            .pair_count::<false>(u64::MAX, &mut WorkMeter::uncapped())
             .expect("count")
     }
 
@@ -2962,27 +3350,27 @@ mod tests {
         let path = star(61, 30, 500.0);
         let prepared = path.prepare(1.0, 0.1).expect("prepared");
         let full = prepared
-            .pair_count(u64::MAX, &mut WorkMeter::unlimited())
+            .pair_count::<false>(u64::MAX, &mut WorkMeter::unlimited())
             .expect("count");
         assert!(full.tests > 100, "{full:?}");
         let tests_units = full.tests * weights::TEST;
         // Ngân sách đủ đúng số phép so: chạy hết, tiêu đúng chừng đó.
         let mut meter = WorkMeter::frame(tests_units);
         meter.begin_path(false);
-        assert_eq!(prepared.pair_count(u64::MAX, &mut meter), Ok(full));
+        assert_eq!(prepared.pair_count::<false>(u64::MAX, &mut meter), Ok(full));
         assert_eq!(meter.used(), tests_units);
         // Thiếu một đơn vị: dừng trước phép so làm vượt, phần đã chạy vẫn tính.
         let mut meter = WorkMeter::frame(tests_units - 1);
         meter.begin_path(false);
         assert_eq!(
-            prepared.pair_count(u64::MAX, &mut meter),
+            prepared.pair_count::<false>(u64::MAX, &mut meter),
             Err(Stop::Deferred)
         );
         assert_eq!(meter.used(), (full.tests - 1) * weights::TEST);
         // Path được miễn (đầu tiên của khung) bỏ qua ngân sách khung.
         let mut meter = WorkMeter::frame(0);
         meter.begin_path(true);
-        assert_eq!(prepared.pair_count(u64::MAX, &mut meter), Ok(full));
+        assert_eq!(prepared.pair_count::<false>(u64::MAX, &mut meter), Ok(full));
         assert_eq!(meter.used(), tests_units);
     }
 

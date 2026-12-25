@@ -12,10 +12,12 @@ use crate::memory::{CacheError, MemoryLedger};
 mod cache;
 mod caret;
 mod color;
+mod colr;
 mod fallback;
 mod font;
 mod footprint;
 mod layout;
+mod nesting;
 mod raster;
 mod report;
 mod shaping;
@@ -30,18 +32,20 @@ use font::{
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
-pub(crate) use raster::{PlacedGlyph, Raster};
+pub(crate) use raster::{GlyphBitmap, PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
 pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextAlign, TextStyle};
 
-/// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
+/// The text system: the available fonts and the glyph rasterizer.
 ///
-/// Glyph màu bitmap (CBDT, sbix) và COLR v0 được vẽ bằng atlas RGBA. Giới hạn: COLR v1 và SVG không
-/// vẽ được: chúng không được vẽ và được đếm trong `Diagnostics::glyphs_unsupported`. Chữ thường và
-/// emoji đơn sắc vẽ bình thường.
+/// Bitmap colour glyphs (CBDT, sbix) and COLR glyphs (v0, v1) are drawn through an RGBA atlas. SVG glyphs are
+/// left blank and counted in `Diagnostics::glyphs_unsupported`, and so is a glyph built from so many nested
+/// components that reading it would not finish in a bounded time; no ordinary font has one. Normal text and
+/// monochrome emoji draw as usual.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
+    nesting: nesting::Nesting,
     loaded: Vec<LoadedFont>,
     /// Face do app nạp bằng `load_font` (không phải font hệ điều hành); `system_font` bỏ qua chúng.
     app_faces: HashSet<fontdb::ID>,
@@ -61,6 +65,12 @@ pub struct TextSystem {
     layout_cache_hits: u64,
     /// Thế hệ chữ: tăng đơn điệu mỗi khi bộ font/generic/dự phòng đổi (xem `bump_generation`).
     generation: u64,
+    /// Số lần gọi `rasterize` (chỉ test: kiểm glyph không bị rasterize lại).
+    #[cfg(test)]
+    pub(crate) rasterized: u64,
+    /// Số lần gọi `colr::render` (chỉ test).
+    #[cfg(test)]
+    pub(crate) colr_rendered: u64,
 }
 
 #[cfg(test)]
@@ -77,6 +87,7 @@ impl TextSystem {
         Self {
             fonts,
             swash: SwashCache::new(),
+            nesting: nesting::Nesting::default(),
             loaded: Vec::new(),
             app_faces: HashSet::new(),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
@@ -89,6 +100,10 @@ impl TextSystem {
             has_system_fonts: false,
             layout_cache_hits: 0,
             generation: 0,
+            #[cfg(test)]
+            rasterized: 0,
+            #[cfg(test)]
+            colr_rendered: 0,
         }
     }
 
@@ -162,6 +177,12 @@ impl TextSystem {
         self.generation
     }
 
+    /// Mã của hệ thống này, không hệ nào khác trong tiến trình có: id font (`fontdb::ID`) chỉ có nghĩa kèm
+    /// mã này. Trong một hệ, id font không được dùng lại, nên không cần thế hệ chữ.
+    pub(crate) fn owner(&self) -> u64 {
+        self.owner
+    }
+
     /// `(mã hệ thống, thế hệ chữ)`: cùng cặp thì cùng `TextPrimitive` dàn và vẽ ra cùng kết quả. Damage
     /// (ADR 0017 QĐ-8) coi cặp khác khung trước là đổi toàn khung; mã hệ thống phân biệt hai `TextSystem`
     /// khác nhau có cùng thế hệ.
@@ -209,6 +230,8 @@ mod bench_draw;
 mod bench_first_use;
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod colr_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]

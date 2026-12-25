@@ -120,8 +120,10 @@ pub struct Diagnostics {
     /// Primitive chữ bỏ nguyên khối vì cache glyph đã đầy giữa khung (không dàn chữ, nên không biết
     /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
     pub texts_skipped: u64,
-    /// Glyph MÀU không vẽ được (COLR v1, SVG, nội dung lạ) nên không vẽ; tính mỗi lần xuất hiện. Emoji
-    /// bitmap (CBDT, sbix) và COLR v0 vẽ được và KHÔNG tính ở đây.
+    /// Glyphs left blank because they cannot be drawn, counted at every appearance: colour glyphs in an
+    /// unsupported format (SVG, unknown content), COLR v1 glyphs that are broken, larger than 1024 pixels or
+    /// too complex, and glyphs whose nested components exceed the fixed work limit (a broken or hostile
+    /// font). Bitmap emoji (CBDT, sbix) and COLR (v0, v1) are drawn and NOT counted here.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
     pub viewports_skipped: u64,
@@ -167,6 +169,10 @@ pub struct Diagnostics {
     /// ngân sách (cộng `over_budget`, offscreen trả lỗi). Ảnh không nhìn thấy (đích rỗng, opacity 0, ngoài clip hay
     /// ngoài đích) thì KHÔNG đếm.
     pub images_skipped: u64,
+    /// Visible quad groups (`Primitive::Quads`) that were not drawn, counted once per draw: the group was destroyed or
+    /// belongs to another renderer, the camera is not usable (neither is an error, the frame is still `Ok`), or the
+    /// budget has no room (also counted in `over_budget`). **Experimental.**
+    pub quad_groups_skipped: u64,
     /// **Experimental.** Objects left out of 3D cells that were drawn, counted at every draw: the mesh handle is dead or
     /// belongs to another renderer, the mesh is `Failed`, or the transform cannot be used (see
     /// [`Object3d::transform`](crate::graphics::Object3d::transform)). This is not an error: it is not added to
@@ -283,6 +289,7 @@ impl Diagnostics {
             paths_dropped,
             paths_deferred,
             images_skipped,
+            quad_groups_skipped,
             mesh_draws_skipped,
             scenes_skipped,
         } = *earlier;
@@ -299,6 +306,7 @@ impl Diagnostics {
             paths_dropped: self.paths_dropped + paths_dropped,
             paths_deferred: self.paths_deferred + paths_deferred,
             images_skipped: self.images_skipped + images_skipped,
+            quad_groups_skipped: self.quad_groups_skipped + quad_groups_skipped,
             mesh_draws_skipped: self.mesh_draws_skipped + mesh_draws_skipped,
             scenes_skipped: self.scenes_skipped + scenes_skipped,
         }
@@ -706,8 +714,9 @@ mod tests {
                 paths_dropped: 14 * k,
                 paths_deferred: 15 * k,
                 images_skipped: 22 * k,
-                mesh_draws_skipped: 26 * k,
-                scenes_skipped: 27 * k,
+                quad_groups_skipped: 26 * k,
+                mesh_draws_skipped: 27 * k,
+                scenes_skipped: 28 * k,
             },
             gpu_bytes_held: 16 * k,
             scene_target_bytes: 17 * k,

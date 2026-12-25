@@ -1,7 +1,7 @@
 //! Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của
 //! trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use wgpu::web_sys::js_sys::Reflect;
@@ -14,7 +14,7 @@ use winit::window::Window;
 
 use super::{App, Runner, WindowConfig};
 use crate::error::Error;
-use crate::platform::page::{panic_may_report, touch_action};
+use crate::platform::page::{WheelQueue, panic_may_report, touch_action};
 use crate::text::TextSystem;
 
 /// Thuộc tính của canvas mà trang đọc được trạng thái khởi tạo.
@@ -104,29 +104,32 @@ fn keep_gestures(canvas: &HtmlCanvasElement) {
 /// theo thứ tự gắn, nên chỗ mới có sẵn khi `WindowEvent::MouseWheel` của cùng sự kiện tới. Thả ra thì gỡ hàm nghe.
 pub(super) struct WheelPosition {
     canvas: HtmlCanvasElement,
-    at: Rc<Cell<Option<(f64, f64)>>>,
+    queue: Rc<RefCell<WheelQueue>>,
     listener: Closure<dyn FnMut(WheelEvent)>,
 }
 
 impl WheelPosition {
     fn watch(canvas: &HtmlCanvasElement) -> Self {
-        let at = Rc::new(Cell::new(None));
-        let seen = Rc::clone(&at);
+        let queue = Rc::new(RefCell::new(WheelQueue::default()));
+        let heard = Rc::clone(&queue);
         let listener = Closure::<dyn FnMut(WheelEvent)>::new(move |event: WheelEvent| {
-            seen.set(offset(&event));
+            // Đọc độ cuộn TRƯỚC `delta_mode`: Firefox đổi đơn vị từ pixel sang dòng nếu `deltaMode` được hỏi trước, và winit
+            // đọc cùng sự kiện này ngay sau đây.
+            let _ = (event.delta_x(), event.delta_y());
+            heard.borrow_mut().heard(event.delta_mode(), offset(&event));
         });
         // Tên sự kiện và hàm nghe hợp lệ nên lời gọi không lỗi.
         let _ = canvas.add_event_listener_with_callback("wheel", listener.as_ref().unchecked_ref());
         Self {
             canvas: canvas.clone(),
-            at,
+            queue,
             listener,
         }
     }
 
-    /// Chỗ của lần cuộn vừa rồi (pixel CSS, gốc ở góc canvas), mỗi lần cuộn đọc một lần.
-    pub(super) fn take(&self) -> Option<(f64, f64)> {
-        self.at.take()
+    /// Chỗ của lần cuộn mà winit đang chuyển (pixel CSS, gốc ở góc canvas). Gọi đúng một lần cho mỗi `WindowEvent::MouseWheel`.
+    pub(super) fn next(&self) -> Option<(f64, f64)> {
+        self.queue.borrow_mut().next()
     }
 }
 

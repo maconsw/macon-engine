@@ -3,7 +3,9 @@
 
 use super::{LostGpu, ResourceService, TextureTurns, texture_turn};
 use crate::error::Error;
+use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
 use crate::graphics::scene3d::tests::{cube, handle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures};
@@ -225,6 +227,22 @@ impl ResourceService for CpuTextures {
 
     fn max_texture_dimension(&self) -> Option<u32> {
         Some(self.textures.max_dimension())
+    }
+
+    fn create_quads(&mut self, _: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        unimplemented!()
+    }
+
+    fn update_quads(&mut self, _: QuadGroupHandle, _: usize, _: &[Quad]) -> Result<(), Error> {
+        unimplemented!()
+    }
+
+    fn set_quad_colors(&mut self, _: QuadGroupHandle, _: usize, _: &[Color]) -> Result<(), Error> {
+        unimplemented!()
+    }
+
+    fn destroy_quads(&mut self, _: QuadGroupHandle) -> Result<(), Error> {
+        unimplemented!()
     }
 
     #[cfg(not(target_arch = "wasm32"))]

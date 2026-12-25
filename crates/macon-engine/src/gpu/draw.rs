@@ -94,6 +94,7 @@ use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
+mod quads;
 mod scene3d;
 pub(crate) use scene3d::SceneCounters;
 
@@ -172,6 +173,8 @@ struct LayerBuild<'a> {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
+    quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
@@ -214,6 +217,7 @@ impl<'a> LayerBuild<'a> {
             path_vertices: Vec::new(),
             path_indices: Vec::new(),
             image_bytes: Vec::new(),
+            quads: quads::QuadDraws::default(),
             clips: ClipRecords::default(),
             children: Vec::new(),
             plan: BatchPlan::default(),
@@ -249,6 +253,7 @@ impl<'a> LayerBuild<'a> {
             + self.path_vertices.len()
             + self.path_indices.len()
             + self.image_bytes.len()
+            + self.quads.bytes()
             + self.clips.bytes()) as u64
     }
 }
@@ -420,6 +425,8 @@ struct BuiltLayer {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
+    quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     plan: BatchPlan,
@@ -563,6 +570,7 @@ impl BuiltLayer {
             + self.path_vertices.len()
             + self.path_indices.len()
             + self.image_bytes.len()
+            + self.quads.bytes()
             + self.clips.bytes()) as u64
     }
 }
@@ -722,6 +730,7 @@ impl Gpu {
             scene_live,
         );
         self.path.end_frame(scale, physical);
+        self.text.end_frame();
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
         let deferred: u64 = children.iter().map(ChildLayer::used).sum();
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
@@ -766,17 +775,17 @@ impl Gpu {
             .then(|| partial::prepare(&built.plan, &built.quads(), &regions, physical));
         let mut culled = culled_children(&children, decision, partial.as_ref());
         #[cfg(test)]
-        {
+        if self.draw_cost.is_some() {
             let quads = built.quads();
             let whole = partial::Cost::of(&built.plan.batches, &quads);
-            self.draw_cost = [
+            self.draw_cost = Some([
                 whole,
                 match (decision.path, &partial) {
                     (RenderPath::RetainedCopyOnly, _) => partial::Cost::default(),
                     (_, Some(partial)) => partial::Cost::of(&partial.batches, &quads),
                     _ => whole,
                 },
-            ];
+            ]);
         }
         let damaged = partial
             .as_ref()
@@ -1498,6 +1507,7 @@ impl Gpu {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             children,
             plan,
@@ -1514,6 +1524,7 @@ impl Gpu {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             plan,
         };
@@ -1547,6 +1558,7 @@ impl Gpu {
             path_vertices,
             path_indices,
             image_bytes,
+            quads,
             clips,
             plan,
         } = built;
@@ -1576,6 +1588,7 @@ impl Gpu {
             + path_vertices.len()
             + path_indices.len()
             + image_bytes.len()
+            + quads.bytes()
             + clips.bytes()) as u64;
         // Buffer paint có thể chỉ chứa bản ghi path: pipeline gradient chỉ tạo khi lớp có hình gradient, pipeline path
         // khi lớp có lưới (I-P1: list không path không tạo pipeline path).
@@ -1595,6 +1608,7 @@ impl Gpu {
         if plan.batches.iter().any(|b| b.kind == BatchKind::ThinRect) {
             self.ensure_thin_rect_pipeline(samples);
         }
+        let quad_cameras = self.prepare_quads(&quads, samples);
         if clips.bytes() > 0 {
             self.ensure_clip_pipelines(&plan, samples);
         }
@@ -1809,6 +1823,14 @@ impl Gpu {
                             if bound {
                                 buffers.draw(&mut pass, range);
                             }
+                        }
+                    }
+                    (BatchKind::QuadGroup, _, _) => {
+                        if let (Some(cameras), Some(pipeline)) =
+                            (&quad_cameras, choose(self.quads.pipeline(samples)))
+                        {
+                            pass.set_pipeline(pipeline);
+                            self.draw_quads(&mut pass, cameras, &quads, batch.first);
                         }
                     }
                     (BatchKind::Clear, _, _) => self.partial.draw(&mut pass),
@@ -2100,6 +2122,7 @@ impl Gpu {
                     }
                 }
                 Primitive::Path(path) => self.add_path(build, path, clip),
+                Primitive::Quads(quads) => self.add_quads(build, quads, clip),
                 Primitive::Image(image) => {
                     let ink = self.add_image(build, image, clip);
                     self.record_image(build, image.texture, ink);
@@ -2655,6 +2678,7 @@ impl Gpu {
             viewport: &self.targets.layout,
             image: self.textures.bind_layout(),
             sampler: self.image.sampler_layout(),
+            quads: self.quads.layout(),
         };
         for batch in &plan.batches {
             if batch.clip != ClipSetId::NONE {
