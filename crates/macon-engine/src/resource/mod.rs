@@ -201,6 +201,10 @@ pub struct ResourceStats {
     /// chưa xử lý (việc đó xảy ra ở một lần vẽ sau; đọc số liệu không làm số này đổi). Hiện chỉ gồm texture của ứng
     /// dụng. Không chồng với `texture_bytes`; đã gồm trong `gpu_bytes_held`.
     pub pending_release_bytes: u64,
+    /// **Experimental.** Bytes of the reusable buffers that carry large texture uploads to the GPU. They live in memory the CPU
+    /// can write and are NOT part of `gpu_bytes_held`, but they only use the part of `ResourceBudget::max_gpu_bytes` that nothing
+    /// else holds, at most 64 MiB, and are released after about a second without a large upload.
+    pub upload_buffer_bytes: u64,
     /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong
     /// `gpu_bytes_held`. `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (ADR 0017 QĐ-9).
     pub scene_target_bytes: u64,
@@ -229,6 +233,7 @@ impl ResourceStats {
             textures: _,
             texture_bytes: _,
             pending_release_bytes: _,
+            upload_buffer_bytes: _,
             scene_target_bytes: _,
             scene_targets_created,
             scene_seeds,
@@ -693,6 +698,7 @@ mod tests {
             textures: 23 * k,
             texture_bytes: 24 * k,
             pending_release_bytes: 25 * k,
+            upload_buffer_bytes: 26 * k,
         };
         let now = stats(1);
         assert_eq!(
@@ -704,6 +710,7 @@ mod tests {
                 textures: now.textures,
                 texture_bytes: now.texture_bytes,
                 pending_release_bytes: now.pending_release_bytes,
+                upload_buffer_bytes: now.upload_buffer_bytes,
                 scene_target_bytes: now.scene_target_bytes,
                 ..stats(101)
             }

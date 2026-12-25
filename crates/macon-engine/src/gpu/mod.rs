@@ -27,6 +27,7 @@
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
+//! - `uploads`: vòng bộ đệm dùng lại cho lần nạp texture lớn (issue #452).
 //! - `meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
 //!   `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
@@ -136,6 +137,7 @@ mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
+mod uploads;
 #[cfg(test)]
 mod window_fault_tests;
 #[cfg(test)]

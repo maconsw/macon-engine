@@ -523,6 +523,7 @@ mod tests {
                 "wait_idle(",
                 "make_room_for_upload(",
                 "reclaim(",
+                "prepare_upload(",
             ];
             if let Some((_, rest)) = line.split_once("fn ")
                 && line.ends_with(['(', '{', ')', ',', '>'])
@@ -539,6 +540,7 @@ mod tests {
             "make_room_for_upload",
             "poll_checked",
             "poll_progress",
+            "prepare_upload", // Chỉ `create` và `update` gọi: vòng nạp chưa có bộ đệm sẵn sàng.
             "reclaim",
             "try_create",
             "update",

@@ -29,6 +29,8 @@
 //!   lần ghi sẽ đưa tổng vượt `MAX_PENDING_UPLOAD_BYTES` thì kho rút tiến độ, và nếu vẫn vượt thì submit rồi
 //!   chờ GPU, có hạn `GPU_WAIT_LIMIT`. Không còn gì chờ thì lần ghi được nhận dù lớn hơn trần: trần thực tế là
 //!   `max(MAX_PENDING_UPLOAD_BYTES, cỡ một lần ghi)`.
+//! - **Lần nạp lớn dùng lại bộ đệm (issue #452).** Từ 1 MiB, dữ liệu đi qua [`UploadRing`] và được submit ngay trong thao tác; mọi
+//!   điều trên về mốc và trần byte chờ vẫn đúng, vì submit đó cũng được cấp mốc.
 //! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ phân giải (`results`) và bản ghi damage
 //!   chỉ được lấy ở lần thử vẽ, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
 //!   ngay mọi kết quả của texture (`resolve` vốn bỏ chúng, nên không mất kết quả nào quan sát được),
@@ -59,6 +61,8 @@ use crate::resource::{GpuHealth, ResourceBudget};
 
 use super::pipeline::image_texture_layout;
 use super::scope::{ScopeErrors, with_frame_scopes};
+use super::uploads::UploadRing;
+use crate::time::Instant;
 
 /// Định dạng lưu (ADR 0013 QĐ-3 (b)): sRGB 8 bit, byte đã nhân alpha tuyến tính.
 pub(crate) const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -88,6 +92,8 @@ pub(crate) struct TextureStore {
     injected: VecDeque<TextureFailure>,
     /// Mốc submit, tiến độ GPU và byte upload chờ.
     marks: SubmitMarks,
+    /// Bộ đệm dùng lại của các lần nạp lớn.
+    pub(super) uploads: UploadRing,
     /// Số lần kho được biết GPU rảnh nhờ **chờ** nó (`gpu_idle`, `reclaim`, trần upload).
     #[cfg(test)]
     idles: u64,
@@ -218,6 +224,7 @@ impl TextureStore {
             results: ByTexture::default(),
             injected: VecDeque::new(),
             marks: SubmitMarks::default(),
+            uploads: UploadRing::new(),
             #[cfg(test)]
             idles: 0,
             #[cfg(test)]
@@ -281,6 +288,7 @@ impl TextureStore {
         if !self.lost_noted {
             self.lost_noted = true;
             self.marks.device_lost();
+            self.uploads.clear();
             self.ledger.device_lost();
         }
     }
@@ -298,6 +306,46 @@ impl TextureStore {
     fn fit_budget(&mut self, budget: ResourceBudget) {
         self.ledger.set_budget(budget);
         self.ledger.apply_budget();
+    }
+
+    /// Trước một lần nạp `size` texel sẽ cấp thêm `gpu` byte texture: vòng chỉ được giữ phần ngân sách còn dư sau đó, và nếu nó
+    /// chưa có bộ đệm sẵn sàng thì hỏi GPU một lần (không chờ) trước khi tạo thêm.
+    fn prepare_upload(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        gpu: u64,
+    ) -> Result<(), Error> {
+        let s = self.ledger.snapshot();
+        let used = s.used.saturating_add(gpu);
+        self.uploads
+            .set_room(s.budget.max_gpu_bytes.saturating_sub(used));
+        if self.uploads.wants_progress(size) {
+            self.poll_progress(device);
+            self.check_health()?;
+        }
+        Ok(())
+    }
+
+    /// Vòng vừa submit một lần nạp: cấp mốc cho submit đó như cho khung.
+    fn note_upload(&mut self, queue: &wgpu::Queue) {
+        if self.uploads.take_sent() {
+            self.note_submit(queue);
+        }
+    }
+
+    /// Byte bộ đệm nạp đang giữ. Không nằm trong [`bytes`](Self::bytes).
+    pub(super) fn upload_bytes_held(&self) -> u64 {
+        self.uploads.bytes()
+    }
+
+    /// Cuối khung hay điểm kiểm ngoài khung: vòng chỉ giữ tối đa `room` byte, và thả hết khi rảnh lâu. Chỉ đọc `now` khi vòng
+    /// còn giữ gì.
+    pub(super) fn fit_uploads(&mut self, room: u64, now: impl FnOnce() -> Instant) {
+        self.uploads.set_room(room);
+        if self.uploads.bytes() > 0 {
+            self.uploads.tick(now());
+        }
     }
 
     /// Đổi `failures` với hàng đợi lỗi giả lập.
@@ -351,6 +399,7 @@ impl TextureStore {
             // Chính lần rút có thể là chỗ thấy mất device: báo nó, không báo `Budget`.
             self.check_health()?;
         }
+        self.prepare_upload(device, (image.width(), image.height()), incoming)?;
         let made = match self.try_create(device, queue, image) {
             // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại, chỉ khi việc đó
             // làm yêu cầu vừa ngân sách.
@@ -493,6 +542,7 @@ impl TextureStore {
         let health = &self.health;
         let bind = &self.layout;
         let marks = &mut self.marks;
+        let uploads = &mut self.uploads;
         let op = self
             .textures
             .create(&mut self.ledger, &NoPins, image, |bytes| {
@@ -506,7 +556,7 @@ impl TextureStore {
                     marks.issue();
                 }
                 let (texture, mut errors) = with_frame_scopes(device, || {
-                    GpuTexture::make(device, queue, bind, size, bytes)
+                    GpuTexture::make(device, queue, uploads, bind, size, bytes)
                 });
                 fault::scope(fault::Point::Make, &mut errors);
                 marks.add_upload(incoming);
@@ -516,6 +566,7 @@ impl TextureStore {
         if waited {
             self.gpu_idle();
         }
+        self.note_upload(queue);
         let result = self.outcome(scope);
         self.results.push(op.texture(), (op, result));
         Ok(op)
@@ -541,11 +592,13 @@ impl TextureStore {
             self.poll_progress(device);
             self.check_health()?;
         }
+        self.prepare_upload(device, (image.width(), image.height()), 0)?;
         let mut scope = None;
         let mut waited = false;
         let health = &self.health;
         let over_cap = self.marks.over_cap(incoming);
         let marks = &mut self.marks;
+        let uploads = &mut self.uploads;
         let updated = self.textures.update(
             &mut self.ledger,
             &NoPins,
@@ -569,7 +622,7 @@ impl TextureStore {
                 }
                 marks.add_upload(incoming);
                 let ((), mut errors) =
-                    with_frame_scopes(device, || gpu.write(device, queue, region, bytes));
+                    with_frame_scopes(device, || gpu.write(device, queue, uploads, region, bytes));
                 fault::scope(fault::Point::ApplyAfterWrite, &mut errors);
                 scope = Some(errors);
             },
@@ -578,6 +631,7 @@ impl TextureStore {
         if waited {
             self.gpu_idle();
         }
+        self.note_upload(queue);
         let result = self.outcome(scope);
         self.results.push(op.texture(), (op, result));
         Ok(())
@@ -881,22 +935,6 @@ pub(super) fn lost(message: &str) -> Error {
     Error::DeviceLost(message.to_owned())
 }
 
-fn extent((width, height): (u32, u32)) -> wgpu::Extent3d {
-    wgpu::Extent3d {
-        width,
-        height,
-        depth_or_array_layers: 1,
-    }
-}
-
-fn layout(width: u32, height: u32) -> wgpu::TexelCopyBufferLayout {
-    wgpu::TexelCopyBufferLayout {
-        offset: 0,
-        bytes_per_row: Some(width * 4),
-        rows_per_image: Some(height),
-    }
-}
-
 /// Phần GPU của một texture, **kín** trong module con này (Codex wpt2-r2 #6).
 ///
 /// `wgpu::Texture` là `Clone` (đếm tham chiếu), nên không kiểu nào chặn được bản sao của chính nó.
@@ -906,7 +944,8 @@ fn layout(width: u32, height: u32) -> wgpu::TexelCopyBufferLayout {
 /// lúc biên dịch ngay dưới. Giới hạn: bên trong module con (`make`, `write`), `self.texture.clone()` vẫn
 /// biên dịch được; phần đó giữ bằng review.
 mod sealed {
-    use super::{PixelRegion, TEXTURE_FORMAT, USAGE, extent, fault, layout};
+    use super::super::uploads::{UploadRing, extent};
+    use super::{PixelRegion, TEXTURE_FORMAT, USAGE, fault};
 
     /// Phần GPU của một texture. Chỉ kho giữ.
     pub(super) struct GpuTexture {
@@ -935,6 +974,7 @@ mod sealed {
         pub(super) fn make(
             device: &wgpu::Device,
             queue: &wgpu::Queue,
+            uploads: &mut UploadRing,
             bind: &wgpu::BindGroupLayout,
             size: (u32, u32),
             bytes: &[u8],
@@ -951,12 +991,7 @@ mod sealed {
                 texture_binding_view_dimension: None,
             });
             fault::hit(fault::Point::Make, device);
-            queue.write_texture(
-                texture.as_image_copy(),
-                bytes,
-                layout(size.0, size.1),
-                extent(size),
-            );
+            uploads.write(device, queue, texture.as_image_copy(), size, bytes);
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("app texture"),
@@ -974,24 +1009,22 @@ mod sealed {
             &self,
             device: &wgpu::Device,
             queue: &wgpu::Queue,
+            uploads: &mut UploadRing,
             region: PixelRegion,
             bytes: &[u8],
         ) {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: region.x,
-                        y: region.y,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
+            let target = wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: region.x,
+                    y: region.y,
+                    z: 0,
                 },
-                bytes,
-                layout(region.width, region.height),
-                extent((region.width, region.height)),
-            );
+                aspect: wgpu::TextureAspect::All,
+            };
+            let size = (region.width, region.height);
+            uploads.write(device, queue, target, size, bytes);
             fault::hit(fault::Point::ApplyAfterWrite, device);
         }
 

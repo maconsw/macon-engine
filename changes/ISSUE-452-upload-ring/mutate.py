@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Đột biến của vòng bộ đệm nạp (issue #452): mỗi đột biến phải làm đỏ ít nhất một test `uploads::`.
+
+Dùng, từ gốc repo (sửa tệp nguồn rồi trả lại, nên chạy trên một bản chép):  python3 changes/ISSUE-452-upload-ring/mutate.py [tên ...]
+`ring_off` là mã trước issue #452: test "không tạo bộ đệm" phải đỏ ở đó.
+"""
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+GPU = Path("crates/macon-engine/src/gpu")
+RING, STORE, CONTEXT = GPU / "uploads.rs", GPU / "textures.rs", GPU / "context.rs"
+MUTATIONS = {
+    "ring_off": (RING, "if self.off {", "if self.off || !self.off {"),
+    "never_mapped_again": (RING, "if mapped.is_ok() { MAPPED } else { DEAD }", "if mapped.is_ok() { DEAD } else { DEAD }"),
+    "reuse_while_busy": (RING, "slot.is(MAPPED) && slot.buffer.size() >= bytes", "slot.buffer.size() >= bytes"),
+    "ignore_row_padding": (RING, "view.slice(y * stride..y * stride + row)", "view.slice(y * row..y * row + row)"),
+    "no_cap": (RING, "self.room = room.min(MAX_UPLOAD_RING_BYTES);", "self.room = room;"),
+    "ignore_budget": (RING, "self.room = room.min(MAX_UPLOAD_RING_BYTES);", "let _ = room; self.room = MAX_UPLOAD_RING_BYTES;"),
+    "small_uploads_too": (RING, "pub(super) const LARGE_UPLOAD: u64 = 1 << 20;", "pub(super) const LARGE_UPLOAD: u64 = 1;"),
+    "never_idle": (RING, "} else if now >= *self.since.get_or_insert(now) + T_IDLE {", "} else if now < *self.since.get_or_insert(now) {"),
+    "upload_keeps_old_deadline": (RING, "} else if std::mem::take(&mut self.used) {\n            self.since = Some(now);",
+                                  "} else if std::mem::take(&mut self.used) {\n            self.since.get_or_insert(now);"),
+    "kept_after_loss": (STORE, "            self.uploads.clear();\n", ""),
+    "frame_does_not_shrink": (CONTEXT, "        self.fit_uploads(now);\n        self.advance", "        self.advance"),
+}
+TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "uploads::"]
+
+
+def run():
+    done = subprocess.run(TEST, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", done.stdout, re.M)))
+    passed = re.search(r"^test result: ok\. (\d+) passed", done.stdout, re.M)
+    return done.stdout, failed, int(passed.group(1)) if passed else 0
+
+
+def main(names):
+    out, failed, passed = run()
+    print(f"BASE passed={passed} failed={failed}", flush=True)
+    if failed or not passed or "SKIPPED" in out:
+        print(out[-6000:])
+        return 1
+    alive = 0
+    for name in names or MUTATIONS:
+        path, old, new = MUTATIONS[name]
+        source = path.read_text(encoding="utf-8")
+        assert source.count(old) == 1, (name, source.count(old))
+        path.write_text(source.replace(old, new), encoding="utf-8")
+        try:
+            out, failed, passed = run()
+        finally:
+            path.write_text(source, encoding="utf-8")
+        if failed:
+            print(f"KILLED {name}: {' '.join(t.rsplit('::', 1)[-1] for t in failed)}", flush=True)
+        else:
+            alive += 1
+            print(f"{'ALIVE' if passed else 'NO RESULT'} {name}\n{'' if passed else out[-1500:]}", flush=True)
+    return 1 if alive else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

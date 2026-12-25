@@ -449,7 +449,8 @@ impl Gpu {
     /// `FrameWork::submits`. Sau submit: `map_async` của vòng profiler (không chờ), rồi `TargetPool::end_frame`
     /// nhả pin của khung (E-1). `now`: nguồn thời gian của host cho pool (3.2). Ngoài lệnh của khung chỉ còn
     /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`) và của khung bị từ chối trước khi mở
-    /// (`submit_release`, issue #276), không đếm (RA-17). Test
+    /// (`submit_release`, issue #276), và lệnh chép của mỗi lần nạp texture lớn (`uploads.rs`, ngoài khung, issue #452),
+    /// không đếm (RA-17). Test
     /// `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
     pub(crate) fn submit_frame(&mut self, now: &dyn Fn() -> Instant) {
         let Some(FrameEncoder { mut encoder, .. }) = self.frame.take() else {
@@ -517,6 +518,7 @@ impl Gpu {
         let end = self.targets.end_frame(now, pins);
         let debt = pinned_over_quota(end.debt, scene_pinned, scene_held, scene_quota);
         self.work.pinned_over_quota_bytes = self.work.pinned_over_quota_bytes.max(debt);
+        self.fit_uploads(now);
         self.advance(PlanStep::EndFrame);
     }
 
@@ -651,21 +653,36 @@ impl Gpu {
     /// của sổ ([`Gpu::fit_path_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
         self.targets.drain_progress();
-        self.targets.fit_to_quota(&FramePins::EMPTY, now);
+        let mut now = Some(now);
+        let mut read = None;
+        let mut clock = || *read.get_or_insert_with(|| now.take().expect("một lần")());
+        self.targets.fit_to_quota(&FramePins::EMPTY, &mut clock);
+        self.fit_uploads(clock);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         self.fit_path_memory();
     }
 
+    /// Bộ đệm nạp texture chỉ giữ phần ngân sách mà không tài nguyên nào khác dùng, và được thả khi rảnh lâu.
+    fn fit_uploads(&mut self, now: impl FnOnce() -> Instant) {
+        let budget = self.acct.budget.max_gpu_bytes;
+        let room = budget.saturating_sub(self.gpu_bytes_held());
+        self.textures.fit_uploads(room, now);
+    }
+
     /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
-    /// (Q-P16). `None`: không cần thức.
+    /// (Q-P16), hoặc khi bộ đệm nạp texture sắp hết hạn rảnh. `None`: không cần thức.
     pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
-        self.targets.maintenance_deadline(&self.core.queue, now)
+        self.fit_uploads(|| now);
+        let targets = self.targets.maintenance_deadline(&self.core.queue, now);
+        let uploads = self.textures.uploads.deadline();
+        targets.into_iter().chain(uploads).min()
     }
 
     /// Hẹn bảo trì đã tới: hỏi GPU một lần, không chờ, và trả byte của target đã thả mà GPU đã xong. Chưa tới thì không làm gì.
-    /// Không vẽ, không xin khung.
+    /// Không vẽ, không xin khung. Thả cả bộ đệm nạp texture đã rảnh lâu; byte của chúng không nằm trong số trả về.
     pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.fit_uploads(|| now);
         self.targets
             .maintain_idle(&self.core.device, &self.core.queue, now)
     }
@@ -696,10 +713,15 @@ impl Gpu {
         self.targets.over_quota() || self.retained.over_quota()
     }
 
-    /// Mốc sớm nhất một texture rảnh của pool có thể hết tuổi (`T_IDLE`); trước mốc đó (hoặc `None`)
+    /// Mốc sớm nhất một texture rảnh của pool, hay bộ đệm nạp texture, có thể hết tuổi (`T_IDLE`); trước mốc đó (hoặc `None`)
     /// [`Gpu::fit_memory`] không thả gì vì tuổi. O(1), không đọc đồng hồ, không đụng GPU.
     pub(crate) fn idle_deadline(&self) -> Option<Instant> {
-        self.targets.idle_deadline()
+        let uploads = self.textures.uploads.deadline();
+        self.targets
+            .idle_deadline()
+            .into_iter()
+            .chain(uploads)
+            .min()
     }
 
     /// Phép nhận chỗ duy nhất (`gpu/admit.rs`) cho một bước của lớp đang dựng (`used_here` byte instance
@@ -1284,6 +1306,7 @@ impl Gpu {
             textures: self.textures.len() as u64,
             texture_bytes: self.textures.live_bytes(),
             pending_release_bytes: self.textures.pending_release(),
+            upload_buffer_bytes: self.textures.upload_bytes_held(),
             scene_target_bytes: self.targets.scene_bytes(),
             scene_targets_created: counters.created,
             scene_seeds: counters.seeds,
@@ -1305,9 +1328,10 @@ fn image_bytes(image: &DecodedImage) -> u64 {
 mod tests {
     use super::*;
 
-    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở ba chỗ: `Gpu::submit_frame` (lệnh vẽ của
+    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh của khung lên queue ở ba chỗ: `Gpu::submit_frame` (lệnh vẽ của
     /// khung, đếm `FrameWork::submits`), `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi) và
-    /// `submit_release` (submit rỗng của khung bị từ chối, issue #276).
+    /// `submit_release` (submit rỗng của khung bị từ chối, issue #276). Thêm một chỗ ngoài khung: `UploadRing::send`, lệnh chép
+    /// của một lần nạp texture lớn (issue #452); gửi ngay để giữ thứ tự với `write_texture`.
     /// Quét MỌI tệp `.rs` dưới `src/` (tệp mới cũng bị quét), bỏ tệp chỉ có test (`tests.rs`, `*_tests.rs`) và
     /// module test cuối tệp.
     #[test]
@@ -1368,9 +1392,10 @@ mod tests {
                 "gpu/context.rs::submit_frame",
                 "gpu/meshes.rs::submit_release",
                 "gpu/textures.rs::submit_release",
-                "gpu/textures.rs::wait_idle"
+                "gpu/textures.rs::wait_idle",
+                "gpu/uploads.rs::send"
             ],
-            "queue.submit ngoài Gpu::submit_frame, submit_release và wait_idle"
+            "queue.submit ngoài Gpu::submit_frame, submit_release, wait_idle và UploadRing::send"
         );
     }
 
