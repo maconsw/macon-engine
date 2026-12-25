@@ -663,7 +663,7 @@ toán `f64` (G-B1); cổng GPU là khoảng (G-B2); lệch GPU so lý tưởng c
 | Cổng | Đối tượng | Tiêu chí | Ở đâu |
 |---|---|---|---|
 | **G-B1** | Thuật toán `f64` của P-B (CPU, không lượng tử trung gian) so lý tưởng `f64` (Gaussian **rời rạc** lấy mẫu trên lưới pixel ở độ phân giải đầy đủ, nhân cắt 6σ, chuẩn hoá; không hạ mẫu), ảnh cuối ghép trên nền, mã sRGB 8 bit | Q4 nguyên văn: `d = 1` max ≤ 3; `d > 1` max ≤ 8 **và** trung bình ≤ 1 (mã) | `bl1`, CPU, CI |
-| **G-B2** | Ảnh GPU (llvmpipe) | Mọi pixel-kênh trong khoảng `[lo, hi]` của mô hình 8 bit: ghi `*Srgb` sai tới 0,2 mã ngoài làm tròn, đọc sai tới 0,35 mã, mã 0 và 255 đọc đúng (quyết 2026-12-24, issue #325; 11.7). `adapter_srgb_error_within_model` canh hai hằng trên chính adapter của cổng | `bl5`, `bl6`, `bl12`, GPU |
+| **G-B2** | Ảnh GPU (adapter phần mềm đã đo) | Mọi pixel-kênh trong khoảng `[lo, hi]` của mô hình 8 bit, mỗi adapter một bộ hằng (ghi không trộn / đọc / ghi có trộn trên nền mã 0 hoặc 255, tính bằng mã): llvmpipe và lavapipe 0,2 / 0,35 / 0,2; WARP 0,35 / 0,001 / 0,35; adapter chưa đo thì đỏ. Mã 0 và 255 đọc đúng. WARP so với hằng của llvmpipe: đỏ, đã báo, đã quyết (2026-12-25, issue #325; 11.7). `adapter_srgb_error_within_model` canh bộ hằng trên chính adapter của cổng | `bl5`, `bl6`, `bl12`, GPU |
 | **ĐO-B3** | Ảnh GPU so lý tưởng `f64` | **Chỉ báo số** (max, trung bình, p99, tỉ lệ pixel > 3 mã), mỗi cảnh; không cổng | `bl5`, `bl6`, báo trong PR |
 | **G-B4** | Ảnh thuật toán `f64` lượng tử (CPU) của mỗi cảnh golden | sha256 ghim trong test; đổi `blur_ref` mà đổi ảnh ⇒ đỏ, PM duyệt ảnh mới (PNG ghi ra `target/`, không commit). Ghim sha256 có thể lệch giữa OS (`powf`, `exp`; ghi chú thực thi `bl1` (3)). **Quyết định của PM (2026-12-21):** (i) Q-B5 do chủ dự án quyết 2026-12-20 GIỮ NGUYÊN: không commit PNG, ghim sha256, PNG ra `target/`; (ii) PM chấp nhận dời GIAO G-B4 sang bl5 vì cảnh golden (bảy σ x ba cặp màu trên T 2D) chỉ được định nghĩa cùng test GPU của bl5; cổng KHÔNG bị bỏ: bl5 không được merge nếu thiếu G-B4; (iii) PM chọn phương án (a): ghim sha256 kèm khẳng định không giá trị trước làm tròn nào cách `x,5` dưới `1e-9` mã; cảnh nào không qua khẳng định đó mới dùng (b) (dung sai 1 mã như `golden_cpu`), và phải được ghi rõ từng cảnh. | `bl5` (dời từ `bl1`: cảnh golden định nghĩa ở `bl5`; `bl5` không merge nếu thiếu G-B4) |
 
@@ -1663,11 +1663,41 @@ Shader và `encode_effect` lấy nguyên từ 11.6. API vẫn `pub(crate)`. Bỏ
 
 **Ba điều kiện của G-B2 (issue #325, 2026-12-24).**
 
-1. `adapter_srgb_error_within_model` chạy trên chính device của cổng, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`. llvmpipe (LLVM 20.1.2): đọc lệch
-   0,3424 mã (hằng 0,35), ghi lệch 0,1577 (hằng 0,2), alpha đọc 0,000019, alpha ghi 0. Đỏ trên adapter khác thì báo, không tăng hằng.
+1. `adapter_srgb_error_within_model` chạy trên chính device của cổng, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`, và so với bộ hằng của adapter
+   đó. llvmpipe (LLVM 20.1.2): đọc lệch 0,3424 mã (hằng 0,35), ghi lệch 0,1577 (hằng 0,2), ghi có trộn 0,1583 (hằng 0,2), alpha đọc
+   0,000019, alpha ghi 0. Vượt hằng thì báo, không tăng hằng.
 2. Chạy lại A.4 và A.5 với mô hình mới (dưới).
 3. `blur_ref::composite` ở `Store::Adapter` chỉ nhận nền mã 0 hoặc 255, khác thì trả lỗi (`adapter_composite_takes_exact_backgrounds_only`); test
    adapter khẳng định hai mã đó đọc đúng.
+
+**Hằng theo adapter: đỏ, đã báo, đã quyết (2026-12-25).** Đỏ: bản đầu dùng một cặp hằng (ghi 0,2, đọc 0,35) cho mọi adapter, mà WARP ghi lệch
+0,34326 mã (CI Windows của PR #430), vượt 0,2. Đã báo, không tăng hằng. Đã quyết (Opus theo ủy quyền của chủ dự án):
+
+| Adapter | Ghi không trộn | Đọc | Ghi có trộn, nền mã 0 hoặc 255 |
+|---|---|---|---|
+| llvmpipe, lavapipe (Vulkan) | 0,2 | 0,35 | 0,2 |
+| WARP (D3D12) | 0,35 | 0,001 | 0,35 |
+| Adapter chưa đo | đỏ | đỏ | đỏ |
+
+- Trần bề rộng 24 mã và Q4 = 3 không đổi. Bộ hằng ở `blur_ref::AdapterErrors`; `gpu::srgb_probe_tests::adapter_errors` là chỗ duy nhất chọn theo
+  adapter, cho cả G-B2 lẫn G-K2. G-K2 giữ `ε_q` 0,16 của llvmpipe (WP-BACKDROP 6.1): hai cổng làm tròn cùng số đo lên hai mức khác nhau.
+- Ghi có trộn chỉ xét nền mã 0 và 255. Nền khác gộp thêm sai số đọc đích (llvmpipe 0,3795, lavapipe của CI 0,39209, đều ở nền mã 96), không dùng ở
+  bl5: `composite` trả lỗi với nền đó.
+- Phép dò `measure_exact_blend`: hai định dạng, ít nhất 1.024 điểm giữa mỗi cặp mã trong tầm của từng kênh (test đếm và khẳng định). Nền 255:
+  nguồn đen `v = 0`, `a = 1 − decode(p)`, và nguồn `(decode(220)·a, decode(40)·a, decode(40)·a)`. Nền 0: `a = decode(p)`, nguồn trắng và
+  nguồn đỏ đó.
+
+| llvmpipe (LLVM 20.1.2), laptop, 2026-12-25; hai định dạng cho cùng số | `ε_q` màu có trộn | Ít nhất, điểm mỗi cặp mã |
+|---|---|---|
+| Nền 0, nguồn trắng | 0,15772 | 1.024 |
+| Nền 0, nguồn đỏ | 0,15799 | 1.174 |
+| Nền 255, nguồn đen | 0,15770 | 1.024 |
+| Nền 255, nguồn đỏ (cảnh đỏ/trắng của cổng) | 0,15831 (giá trị 55,3417, GPU 56) | 1.046 |
+
+- **WARP trên bl5: CHƯA KIỂM.** Cổng chỉ chạy trên llvmpipe; WARP cần CI Windows của PR (sau #379). Số ghi có trộn đã có của WARP là 0,34326 trên nền 0;
+  nền 255 chưa đo.
+- Bề rộng khoảng với hằng của WARP (tính bằng script A.4, chỉ thay `ε_q` và thêm sai số đọc; cảnh 64 × 64 ở bảy σ và 61 × 53 ở ba σ): đỏ/trắng 11,
+  đen/trắng 22, trắng/đen 3 mã, đều dưới 24.
 
 **A.4 chạy lại** (script của phụ lục A, `eps` ghi 0,2 và đọc 0,35; chữ "eps_q = 0,4" trong đầu ra là chữ cố định của script). G-B1 không đổi: đạt hết.
 
@@ -1694,6 +1724,19 @@ mười có test bắt. Sau review thêm ba đột biến (ba hàng cuối), cũ
 | Khối uniform luôn là khối 0 | `effect_uniform_slots_multi_layer`, ở đoạn khối 3 ô |
 | X13: σ trên 64 px dừng ở `d = 4` | `blur_d8_large_sigma` (σ 128 px); `blur_large_sigma_scale5_clamped` (σ 150 px trở lên, nhân vượt chỗ chứa) |
 | X13: σ px kẹp ở 100 | ba test cặp màu, đều ở hàng σ 128 px; `blur_large_sigma_scale5_clamped` |
+
+Kit chạy lại cả bộ sau khi hằng theo adapter (laptop, llvmpipe, 2026-12-25), thêm tám đột biến MH-* của mô hình cổng: 21/21 đỏ. PB-3 vẫn
+chỉ bị `blur_gpu_in_interval_odd_edges` và `blur_passes_counted` bắt. Kit chạy hai lượt vì laptop rớt kết nối (13 đột biến cũ, MH-1, MH-2; rồi
+MH-3 đến MH-8).
+
+| Đột biến của mô hình cổng | Bắt bởi |
+|---|---|
+| MH-1 trần ghi có trộn của llvmpipe 0,15 (dưới số đo) | phép dò trên adapter, `adapter_srgb_error_within_model`, hai test số |
+| MH-2 llvmpipe lấy bộ của WARP | `srgb_errors_of_the_software_adapter`, `adapter_srgb_error_within_model`, hai test số |
+| MH-3 adapter lạ mượn trần của llvmpipe | `srgb_errors_only_for_measured_adapters` |
+| MH-4, MH-5, MH-6 `composite` nhận mọi nền; nền 254; nền 1 | `adapter_composite_takes_exact_backgrounds_only` (thử 1, 30, 96, 254 ở từng kênh) |
+| MH-7 lần ghép dùng `ε_q` không trộn | `adapter_composite_uses_the_blend_error` |
+| MH-8 phép dò đọc nhầm mã GPU một bậc | phép dò trên adapter, `blend_error_detects_a_store_above_the_limit`, `adapter_srgb_error_within_model` |
 
 PB-9 chạy lại sau review (laptop, llvmpipe, 2026-12-25, `mut.py PB-9`, bản gốc xanh trước đó), nguyên văn:
 
@@ -1739,6 +1782,7 @@ mã, nên không cảnh nào cần dung sai 1 mã. Ảnh PNG ghi ra `target/blur
 **Gate** (laptop, llvmpipe, 2026-12-24): fmt, clippy, doc, `check_boundaries.py` đạt; `cargo test --workspace --locked -- --skip offscreen_` (bỏ thêm hai test hết bộ nhớ) đạt, lib 2.004 qua, 0 hỏng; khung không hiệu ứng: `--test offscreen --test clip --test image --test text_rtl_golden` (không bỏ `offscreen_`) đạt, không golden nào đổi.
 Sau review (laptop, llvmpipe, 2026-12-25): fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và 348 test Python đạt; `cargo test` cùng bộ lọc,
 lib 2.005 qua, 0 hỏng.
+Sau khi gộp PR #430 và tách hằng theo adapter (laptop, llvmpipe, 2026-12-25): cùng các kiểm đó đạt; `cargo test` cùng bộ lọc, lib 2.072 qua, 0 hỏng.
 Chưa chạy: wasm, di động, WARP, GPU thật (CI của PR và máy có GPU).
 
 **Phép đo đăng ký, CHƯA CHẠY.** Quy tắc theo 7.3; máy đo và lịch do PM xếp.
