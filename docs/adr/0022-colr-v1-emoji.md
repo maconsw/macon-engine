@@ -1,6 +1,6 @@
 # ADR 0022 — Emoji màu COLR v1: vẽ trên CPU, không thêm crate
 
-- **Trạng thái: ĐỀ NGHỊ (Đề xuất) — 2026-12-25. Chưa duyệt; chờ chủ dự án trả lời các câu ở mục 6.** Mã đã có ở PR nháp #437, chưa merge.
+- **Trạng thái: Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận.** Ba quyết định của review và một câu còn chờ: mục 6. Mã ở PR #437.
 - **Issue:** #396. **Liên quan:** ADR 0016 (chữ), ADR 0015 (ngân sách tài nguyên).
 - **Mốc mã:** nhánh `fix/text-followups` sau khi gộp `main` `fe7ee82e`; cosmic-text 0.19.0, `skrifa` 0.40.
 
@@ -8,9 +8,10 @@
 
 1. Có một kiểu font emoji (COLR v1, ví dụ bản mới của Noto Color Emoji) mà engine hiện để trống. Windows không bị, vì font emoji của Windows có kèm kiểu cũ.
 2. Mã để vẽ kiểu này đã viết xong, không thêm thư viện nào, và không đổi cách vẽ các chữ và emoji khác.
-3. Font hỏng hoặc cố tình phá không làm treo ứng dụng: emoji quá phức tạp thì để trống và được đếm.
+3. Mỗi emoji có trần thời gian và bộ nhớ: quá phức tạp thì để trống và được đếm. Trần tính cho từng emoji, không cho cả khung. Font cố tình phá
+   vẫn có thể làm chậm rất lâu bằng hình ghép lồng nhau; chỗ này sửa riêng ở issue #460.
 4. Cái giá: phải tự giữ khoảng 1200 dòng mã, và lần đầu gặp một emoji lớn có thể làm chậm khung hình đó.
-5. Đã thử với hai bản Noto COLRv1 thật của Google: vẽ được mọi emoji, hình gần như trùng Chrome (mục 5). Đề nghị: nhận.
+5. Đã thử với hai bản Noto COLRv1 thật của Google: vẽ được mọi emoji, hình gần như trùng Chrome (mục 5).
 
 ## 1. Bối cảnh
 
@@ -19,7 +20,7 @@ trống và đếm ở `Diagnostics::glyphs_unsupported`. Glyph có cả bản g
 
 cosmic-text 0.19 re-export `skrifa` (đi được cây vẽ), swash re-export `zeno` (tô được mặt nạ), nên không cần đổi `Cargo.toml`.
 
-## 2. Quyết định đề nghị
+## 2. Quyết định
 
 Vẽ COLR v1 trên CPU trong `src/text/colr.rs`, rồi đưa ảnh vào atlas màu như emoji bitmap.
 
@@ -27,17 +28,34 @@ Vẽ COLR v1 trên CPU trong `src/text/colr.rs`, rồi đưa ảnh vào atlas m�
 - **Ngoài phạm vi:** emoji SVG (vẫn để trống và đếm); chọn bảng màu khác; vẽ bằng GPU. "Màu chữ" bên trong emoji là xám cố định, như COLR v0.
 - Glyph có cả v0 và v1 vẫn dùng v0. Không có API mới.
 
-Font là dữ liệu bên ngoài, nên mỗi glyph có trần cứng. Vượt trần thì để trống và đếm.
+Font là dữ liệu bên ngoài, nên mỗi glyph có trần cứng. Vượt trần thì để trống và đếm. **Trần tính theo từng glyph, không theo khung:** khung có
+nhiều emoji mới thì thời gian cộng lại.
 
 | Giới hạn | Giá trị | Để làm gì |
 |---|---|---|
 | Bước đi trong cây vẽ, tính cả mốc màu (`MAX_STEPS`) | 16384 | Font vài trăm byte có thể đòi 2^64 bước. `skrifa` 0.50 cũng dùng số này |
-| Công tô (`MAX_WORK`) | 2^28 (268 435 456) đơn vị | Chặn thời gian: khoảng nửa giây một glyph ở ca xấu nhất (ước từ một lượt đo thô trên laptop đang bận) |
+| Công tô (`MAX_WORK`) | 56 120 512 đơn vị | Chặn thời gian và bộ nhớ tạm. Bằng bốn lần glyph nặng nhất đo được ở 200 px (mục 5) |
 | Lệnh vẽ cộng số điểm của nét (`MAX_COMMANDS`) | 2^18 | Chặn bộ nhớ |
 | Lớp trộn lồng nhau (`MAX_LAYERS`) | 16 | Chặn bộ nhớ |
 | Cạnh ảnh (`MAX_SIDE`) | 1024 px | Bằng cạnh atlas màu |
 
-**Màu trong gradient làm theo Chrome, không theo chữ của đặc tả.** Đặc tả OpenType (bảng CPAL, "Interpolation of colors") đòi nội suy ở ánh sáng
+- **Bước 16384 giữ nguyên.** Bước lớn nhất đo được ở font thật là 6688, dưới mức 8192 mà review đòi.
+- **Công tăng theo bình phương của cỡ.** Glyph nặng nhất của Noto chạm trần ở khoảng 400 px; lớn hơn nữa thì nó để trống. Emoji khác còn xa hơn.
+- **Bộ nhớ tạm không nằm trong sổ ngân sách.** Các lớp trộn và mặt nạ của một glyph tốn nhiều nhất khoảng 70 MiB (tính từ trần công: mỗi đơn vị nhiều
+  nhất một byte, cộng khung gốc 16 MiB), rồi trả lại ngay khi vẽ xong. Với trần công cũ 2^28, số này là khoảng 256 MiB.
+- **Chưa chặn: glyph ghép.** `Recorder::push_clip_glyph` (`colr.rs`) nhờ `skrifa` đọc nét trước khi tính trần. `skrifa` đi glyph ghép sâu 32 tầng và chỉ
+  kiểm số điểm khi đã đi hết, nên một font nhỏ có thể làm treo. Chữ thường trên `main` cũng có đường này. Issue #460 sửa ở nhánh
+  `fix/nested-glyph-limit`. Chỗ ghép: gọi phép đếm của nhánh đó ở đầu `push_clip_glyph`, một bộ đếm cho cả emoji; quá trần thì đặt `failed`.
+
+**Atlas màu đầy.** Atlas màu là 1024×1024, chứa khoảng 25 emoji cỡ 200 px. Cảnh cần nhiều hơn thì atlas bị xoá và nạp lại ở mọi khung. Để không vẽ lại
+COLR v1 mỗi khung, `gpu/glyph_images.rs` giữ ảnh đã vẽ ở CPU:
+
+- Chỉ giữ khi atlas vừa đầy, và chỉ glyph COLR v1. Emoji bitmap và chữ thường đi đường cũ.
+- Trần 16 MiB, đủ khoảng 70 emoji cỡ 200 px. Phần vượt trần thì vẽ lại mỗi khung.
+- Ghi vào sổ bộ nhớ dưới tên `macon.glyph_image`. Thả hết ngay ở khung đầu tiên mà atlas chứa đủ, hoặc khi ứng dụng bị ẩn lâu.
+- Emoji không còn chỗ trong atlas vẫn thiếu trên màn hình và được đếm, như trước.
+
+**Màu trong gradient tạm làm theo Chrome, không theo chữ của đặc tả (chờ review, mục 6).** Đặc tả OpenType (bảng CPAL, "Interpolation of colors") đòi nội suy ở ánh sáng
 tuyến tính với alpha nhân trước. Chrome cho kết quả khớp với nội suy ở sRGB đã mã hoá, alpha thẳng. Đo trên cả 4012 emoji của bản
 v2026-09-24 ở 128 px (0 là trùng, 255 là khác hẳn; trung bình trên cả ô của emoji):
 
@@ -60,15 +78,14 @@ v2026-09-24 ở 128 px (0 là trùng, 255 là khác hẳn; trung bình trên c�
 - Phải giữ `colr.rs` và `colr/walk.rs` (khoảng 1200 dòng). Bộ đếm bước phải khớp cách đi của `skrifa` 0.40; có test so hai bên. Nâng `skrifa` lên bản tự
   chặn số bước (0.50 có) thì xoá được `walk.rs`.
 - Emoji được vẽ trên luồng vẽ ở lần đầu gặp, nên khung đó có thể chậm: xem thời gian ở mục 5. Nhiều emoji mới trong cùng một khung thì cộng lại.
-- Atlas màu cố định 1024×1024: khoảng 25 emoji cỡ 200 px cùng lúc là đầy, và khi đó mọi khung đều vẽ lại. Lỗi có từ trước với mọi loại emoji màu, nhưng COLR
-  v1 làm nó đắt hơn (`changes/ISSUE-396.md` mục 1).
+- Khi atlas màu đầy, bộ vẽ giữ thêm tới 16 MiB ảnh emoji ở CPU (mục 2).
 
 ## 5. Thử với font thật (2026-12-25)
 
 Hai bản Noto COLRv1 chính thức của Google (OFL), để ngoài repo: v2.051 (3993 emoji) và v2026-09-24 (4012 emoji). Test
-`every_glyph_of_a_real_font_is_drawn` vẽ mọi glyph gốc của bảng COLR ở 16, 32, 64, 128 và 256 px.
+`every_glyph_of_a_real_font_is_drawn` vẽ mọi glyph gốc của bảng COLR ở 16, 32, 40, 64, 128, 160, 200 và 256 px.
 
-- **Vẽ được hết:** 0 emoji bị từ chối, 0 lỗi, 0 panic, ở mọi cỡ trên và cả hai bản. Không phải nới trần nào.
+- **Vẽ được hết:** 0 emoji bị từ chối, 0 lỗi, 0 panic, ở mọi cỡ trên và cả hai bản, với các trần ở mục 2.
 - **Chuỗi** (cờ, màu da, ZWJ): 110 chuỗi thử đều ra đúng một glyph màu.
 
 Mức dùng lớn nhất so với trần:
@@ -76,22 +93,28 @@ Mức dùng lớn nhất so với trần:
 | Trần | Lớn nhất | Phần của trần | Glyph (v2.051 / v2026-09-24) |
 |---|---|---|---|
 | Bước, 16384 | 6688 | 41% | 3811 / 3830 |
-| Công ở 128 px, 2^28 | 5 789 034 | 2,2% | 2636 / 2637 |
-| Công ở 256 px, 2^28 | 22 792 879 | 8,5% | 2636 / 2637 |
+| Công ở 200 px, 56 120 512 | 14 030 128 | 25% | 2636 / 2637 |
+| Công ở 256 px, 56 120 512 | 22 792 879 | 41% | 2636 / 2637 |
 | Lệnh, 2^18 | 62 982 | 24% | 3960 / 3979 |
 | Lớp, 16 | 5 | 31% | 3811 / 3830 |
 | Cạnh ở 256 px, 1024 | 304 | 30% | 4005 / 4024 |
 
-Thời gian mỗi emoji, bản release, một luồng, đo một lượt trên laptop **đang bận** (tải khoảng 5 tới 8): chỉ để biết cỡ độ lớn.
+Thời gian mỗi emoji, bản release, một luồng, đo một lượt trên laptop **đang bận** (tải khoảng 7 tới 11): chỉ để biết cỡ độ lớn.
 Mỗi ô ghi hai bản font.
 
 | Cỡ | Trung vị (ms) | p99 (ms) | Lớn nhất (ms) |
 |---|---|---|---|
-| 16 px | 0,09 / 0,09 | 0,7 / 0,7 | 5,4 / 5,4 |
-| 32 px | 0,15 / 0,15 | 1,0 / 0,9 | 6,4 / 6,3 |
-| 64 px | 0,33 / 0,28 | 1,4 / 1,3 | 6,6 / 7,3 |
-| 128 px | 0,68 / 0,82 | 2,6 / 2,9 | 9,0 / 9,1 |
-| 256 px | 2,2 / 2,3 | 7,4 / 7,6 | 16,8 / 18,0 |
+| 16 px | 0,13 / 0,11 | 1,3 / 0,87 | 7,0 / 6,9 |
+| 32 px | 0,18 / 0,18 | 1,1 / 0,78 | 11,2 / 5,1 |
+| 40 px | 0,27 / 0,17 | 2,0 / 0,85 | 12,4 / 5,2 |
+| 64 px | 0,51 / 0,27 | 1,5 / 1,4 | 7,7 / 7,3 |
+| 128 px | 0,70 / 0,68 | 2,7 / 2,6 | 8,5 / 8,9 |
+| 160 px | 1,0 / 0,97 | 5,6 / 3,6 | 15,9 / 10,3 |
+| 200 px | 1,9 / 1,4 | 8,8 / 5,4 | 25,0 / 12,7 |
+| 256 px | 2,6 / 2,3 | 10,1 / 7,9 | 19,5 / 20,5 |
+
+Ngưỡng của review ở 40, 160 và 200 px: p99 không quá 8 ms, lớn nhất không quá 33 ms. **Mọi ô đạt, trừ một:** p99 ở 200 px của bản v2.051 là 8,8 ms.
+Lượt đo 25 phút trước đó, cùng mã vẽ và chỉ khác trần công, cho 5,1 / 5,7 ms (lớn nhất 13,2 / 14,1 ms). Nhiều khả năng do máy bận; cần đo lại khi máy rảnh.
 
 **Đúng hình:** so từng glyph với Chrome 159 (bộ vẽ Skia) trên cùng máy, ở 128 px. So trung bình từng khối 4×4 px để bỏ qua khác biệt khử răng cưa.
 Cả hai bản font cho cùng kết quả: lệch trung bình của một emoji có trung vị 0,25, p99 0,70, lớn nhất 1,24 (thang 255). Chỉ hai emoji có một khối
@@ -100,10 +123,14 @@ Lần so đầu tiên lộ ra một lỗi, đã sửa: gradient có mốc trong 
 
 **Chưa kiểm chứng:** máy thật trên màn hình; font COLR v1 khác Noto; thời gian trên máy rảnh.
 
-## 6. Còn mở — chủ dự án quyết
+## 6. Quyết định của review (2026-12-25)
 
-| # | Câu hỏi | Nếu có | Nếu không | Khuyến nghị |
-|---|---|---|---|---|
-| 1 | Đưa tính năng này vào bản Beta? | Ứng dụng dùng font chỉ có COLR v1 thấy emoji | Emoji đó để trống như trước, không ai phải bảo trì mã này | **Có**: điều kiện thử font thật đã đạt (mục 5) |
-| 2 | Màu gradient theo Chrome thay vì theo chữ của đặc tả? | Emoji giống trên Chrome | Đúng đặc tả, nhưng vài emoji (ví dụ 🎃) khác Chrome thấy rõ | **Có** |
-| 3 | Emoji quá phức tạp: vẽ hình một màu thay vì để trống? | Có hình, nhưng thường là khối đặc sai hình | Để trống và đếm, như SVG | **Không**: để trống và đếm. Chưa emoji Noto nào rơi vào ca này |
+| # | Câu hỏi | Quyết định |
+|---|---|---|
+| 1 | Nhận tính năng này, tự giữ khoảng 1200 dòng mã? | **Có**, khi đủ điều kiện merge: font thật (mục 5), atlas màu đầy không vẽ lại mỗi khung (mục 2), ADR nêu đúng giới hạn |
+| 2 | Bắt buộc thử với font Noto thật? | **Có**. Đã thử (mục 5) |
+| 3 | Emoji quá phức tạp: vẽ hình một màu thay vì để trống? | **Không**: để trống và đếm, như emoji SVG |
+
+**Còn chờ review: màu của gradient có mốc trong suốt.** Quyết định tạm: theo Chrome. Lệch so với Chrome của emoji lệch nhất, ở 128 px, thang 255: 1,24 nếu
+làm theo Chrome; 5,31 nếu làm theo đặc tả (bảng ở mục 2). Theo đặc tả thì vài emoji, ví dụ 🎃, khác Chrome thấy rõ. Đổi lại chỉ sửa cách nội suy trong
+`colr.rs`.

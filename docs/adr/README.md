@@ -35,7 +35,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | 0019 | API hiệu ứng công khai: paint, bóng, lớp và hiệu ứng lớp | Chấp nhận (2026-12-14) | [0019-effects-api.md](0019-effects-api.md) |
 | 0020 | API cảnh 3D: `Scene3d`, `create_mesh`, `destroy_mesh` | Chấp nhận hướng thiết kế (2026-12-23); API chờ chủ dự án duyệt ở bước 8 | [0020-scene3d-api.md](0020-scene3d-api.md) |
 | 0021 | Cây trợ năng: trình đọc màn hình trên Windows | Chấp nhận (2026-12-24); API chốt sau A0; mục 9 (bổ sung) chấp nhận 2026-12-25 | [0021-accessibility-tree.md](0021-accessibility-tree.md) |
-| 0022 | Emoji màu COLR v1: vẽ trên CPU, không thêm crate | Đề xuất (2026-12-25), chờ chủ dự án | [0022-colr-v1-emoji.md](0022-colr-v1-emoji.md) |
+| 0022 | Emoji màu COLR v1: vẽ trên CPU, không thêm crate | Chấp nhận (2026-12-25); màu gradient tạm theo Chrome, chờ review | [0022-colr-v1-emoji.md](0022-colr-v1-emoji.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 

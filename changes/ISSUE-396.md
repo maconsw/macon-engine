@@ -20,7 +20,7 @@ emoji của Windows không rơi vào trường hợp để trống. Không cần
 (`cosmic_text::skrifa`), và swash re-export `zeno`. Không đổi `Cargo.toml` hay `Cargo.lock`. `skrifa` đi cây paint, `zeno` tô mặt nạ, engine tự viết
 phần gradient (thẳng, tròn, quét), biến đổi, vùng cắt và 28 chế độ trộn. Đường vẽ của glyph khác không đổi; glyph có cả v0 và v1 vẫn dùng v0.
 
-Giới hạn (đề nghị ADR: `docs/adr/0022-colr-v1-emoji.md`):
+Giới hạn (`docs/adr/0022-colr-v1-emoji.md`):
 - Test trong CI dùng font tổng hợp. Đã thử tay với hai bản Noto COLRv1 thật (để ngoài repo), 16–256 px: không emoji nào bị từ chối, hình gần như
   trùng Chrome. Số đo: ADR 0022 mục 5; test `text::colr::real_font_tests` (`#[ignore]`, đọc `MACON_COLRV1_FONT`).
 - Lần thử đó tìm ra một lỗi, đã sửa: gradient có mốc trong suốt mất màu của mốc đó (`a_gradient_to_a_transparent_stop_passes_through_its_colour`).
@@ -32,9 +32,10 @@ Giới hạn (đề nghị ADR: `docs/adr/0022-colr-v1-emoji.md`):
 - Công tô tính theo diện tích vùng cắt của từng lệnh, không theo cả khung, nên lá cờ nhiều hình nhỏ vẽ được
   (`thousands_of_small_shapes_are_drawn_at_200_px`).
 
-**Không sửa ở đây: atlas màu đầy.** Atlas màu là 1024×1024. Khi các glyph màu của một khung không vừa (khoảng 25 emoji cỡ 200 px), đầu khung sau cả
-atlas chữ lẫn atlas màu bị xoá, mọi glyph được rasterize lại, rồi atlas lại đầy: vòng này lặp ở mọi khung, và vài emoji vẫn thiếu. Với COLR v1 thì đắt
-nhất, vì vẽ bằng CPU. Hướng sửa: cache ảnh glyph màu ở CPU có trần byte, hoặc atlas màu lớn dần. Lỗi có từ trước, với mọi loại emoji màu.
+**Atlas màu đầy (sửa 2026-12-25).** Atlas màu là 1024×1024. Khi các glyph màu của một khung không vừa (khoảng 25 emoji cỡ 200 px), đầu khung sau cả
+atlas chữ lẫn atlas màu bị xoá và mọi glyph phải nạp lại. Nay ảnh COLR v1 được giữ ở CPU trong lúc đó (`gpu/glyph_images.rs`, ADR 0022 mục 2), nên từ
+khung 3 không còn lần vẽ COLR v1 nào (`a_full_colour_atlas_does_not_render_colr_v1_glyphs_every_frame`). Còn lại, có từ trước: glyph bitmap vẫn
+rasterize lại mỗi khung, và các emoji không vừa atlas vẫn thiếu. Muốn hết hẳn thì atlas màu phải lớn dần.
 
 Trường hợp khác, đã sửa: atlas màu không vừa ngân sách GPU. Trước đây mỗi khung rasterize lại glyph rồi mới bị từ chối; nay khoá được nhớ và ngân
 sách được hỏi trước. Lần đầu gặp một glyph vẫn phải rasterize một lần, vì chỉ khi đó mới biết nó có màu (`offscreen::glyph_budget_tests`).
@@ -114,8 +115,7 @@ không tính, dấu cách thêm ở đó tính khi còn vừa khung.
 - `TextAlign` làm trước, `TextDirection` sau, khi cosmic-text nhận mức đoạn. Cả hai trái mục "Phi mục tiêu" của ADR 0016, nên cần PR ADR
   riêng do chủ dự án duyệt trước khi viết mã.
 - COLR v1: để sau, khi hỗ trợ Linux; đổi đường rasterize nên cũng cần ADR. SVG: không làm.
-  **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). Bản đề nghị ADR chờ chủ dự án quyết:
-  `docs/adr/0022-colr-v1-emoji.md`.
+  **Thay ngày 2026-12-25:** COLR v1 được làm theo yêu cầu mới, với điều kiện không thêm crate (mục 1). ADR 0022 đã chấp nhận.
 
 ## Trạng thái (2026-12-25): issue chưa đóng được
 
@@ -123,8 +123,9 @@ không tính, dấu cách thêm ở đó tính khi còn vừa khung.
 |---|---|---|
 | Canh lề (`TextAlign`) | Xong, trên `main` (#450) | — |
 | Hướng đoạn (`TextDirection`) | Nối vào `Buffer::set_direction` | cosmic-text phát hành bản sau 0.19.0, rồi duyệt nâng phụ thuộc |
-| COLR v1 | Duyệt ADR 0022, merge #437 (đã thử với font Noto COLRv1 thật) | Chủ dự án: ba câu ở ADR 0022 mục 6 |
-| Atlas màu đầy, vẽ lại mỗi khung | Chưa sửa (mục 1) | PM xếp việc riêng |
+| COLR v1 | Merge #437. ADR 0022 đã chấp nhận | Review: màu gradient theo Chrome hay đặc tả (ADR 0022 mục 6) |
+| Emoji không vừa atlas màu vẫn thiếu | Atlas màu lớn dần (mục 1) | PM xếp việc riêng |
+| Glyph ghép lồng nhau trong COLR v1 | Gọi phép đếm của #460 ở `push_clip_glyph` | Ghép với nhánh `fix/nested-glyph-limit` |
 | Chi phí lần đầu | Bench có sẵn, chưa chạy (mục 3) | PM chạy khi máy rảnh (#290) |
 | `#[deprecated]` cho `family`, `wrapped` | Gắn và sửa chỗ gọi trong repo (mục 4) | macon-ui đổi `tabs.rs:983` |
 | Emoji SVG | Không làm (đã quyết) | — |
