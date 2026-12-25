@@ -538,7 +538,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Slot` (`src/gpu/uploads.rs:52`): `drop`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 728
+- Test đơn vị trong module (`#[test]`): 730
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

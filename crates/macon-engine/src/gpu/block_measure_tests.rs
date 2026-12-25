@@ -5,11 +5,11 @@
 //! thật lấy từ driver, nên mỗi lần đổi cỡ ở đây xin THÊM một texture cỡ cửa sổ so với thật. Việc kéo cửa sổ thật chưa được đo.
 //!
 //! Khối mới đếm bằng cách so danh sách cỡ khối ở vài thời điểm trong khung, nên là cận dưới: khối sinh rồi mất giữa hai thời điểm,
-//! hay thay đúng một khối cùng cỡ, thì không thấy.
+//! hay thay đúng một khối cùng cỡ, thì không thấy. Mỗi khối mới in kèm tên phần cấp phát lớn nhất trong nó.
 //!
 //! Biến môi trường: `MACON_BLOCKS_HARDWARE=1` (card thật), `MACON_BLOCKS_STEPS` (200), `MACON_BLOCKS_ROUNDS` (4),
-//! `MACON_BLOCKS_CAP_MIB` (1536), `MACON_BLOCKS_PACE_US` (5000: 200 khung mỗi giây), `WGPU_BACKEND`. Riêng `idle_renderer`:
-//! `MACON_BLOCKS_ARM`, `MACON_BLOCKS_SIZE`, `MACON_BLOCKS_MSAA`.
+//! `MACON_BLOCKS_CAP_MIB` (1536), `MACON_BLOCKS_PACE_US` (5000: 200 khung mỗi giây), `WGPU_BACKEND`. `MACON_BLOCKS_SIZES`
+//! ("1080p 4k") chọn cỡ cửa sổ của các phép đo theo khung. Riêng `idle_renderer`: `MACON_BLOCKS_ARM`, `MACON_BLOCKS_SIZE`, `MACON_BLOCKS_MSAA`.
 
 #![cfg(any(windows, target_os = "linux"))]
 
@@ -22,6 +22,7 @@ use super::context::Gpu;
 use super::lock::lock_gpu;
 use super::scope::with_frame_scopes;
 use super::surface::{Card, FRAME_LATENCY, settle_frame, window_gpu};
+use super::targets::book::T_IDLE;
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
 use crate::display_list::{
     ClipGroup, ClipShape, DisplayList, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive,
@@ -43,6 +44,18 @@ const MIB: u64 = 1024 * 1024;
 const WARM_UP: u32 = 10;
 /// Cạnh của ảnh nạp mỗi khung (16 MiB).
 const UPLOAD_SIDE: u32 = 2048;
+/// Thư viện ảnh: mỗi loạt 40 ảnh 1 đến 4 MiB (100 MiB), 8 ảnh mỗi khung trong 5 khung.
+const GALLERY: [(u32, u32); 8] = [
+    (512, 512),
+    (1024, 512),
+    (1024, 768),
+    (1024, 1024),
+    (1024, 1024),
+    (1024, 768),
+    (1024, 512),
+    (512, 512),
+];
+const GALLERY_FRAMES: u32 = 5;
 const SIZES: [(&str, (u32, u32)); 3] = [
     ("1080p", (1920, 1080)),
     ("1440p", (2560, 1440)),
@@ -163,9 +176,14 @@ impl Drop for Probe {
     }
 }
 
-fn image(side: u32, shade: u8) -> DecodedImage {
-    let pixels = vec![shade; (side * side * 4) as usize];
-    DecodedImage::from_rgba8(side, side, pixels).expect("image")
+fn image((width, height): (u32, u32), shade: u8) -> DecodedImage {
+    let pixels = vec![shade; (width * height * 4) as usize];
+    DecodedImage::from_rgba8(width, height, pixels).expect("image")
+}
+
+/// Ảnh nạp ở khung `step` của `nạp-ảnh` và `cập-nhật-ảnh`.
+fn uploaded(step: u32) -> DecodedImage {
+    image((UPLOAD_SIDE, UPLOAD_SIDE), step as u8)
 }
 
 /// Một màn hình giao diện phủ `size`: ô, chữ, một viewport chiếm 3/4 mỗi chiều (đích riêng, đổi cỡ theo cửa sổ), một clip bo góc,
@@ -222,17 +240,45 @@ fn dragged(base: (u32, u32), step: u32) -> (u32, u32) {
     (base.0 - 160 + 16 * k, base.1 - 90 + 9 * k)
 }
 
-/// Các khối có ở `now` mà không có ở `before`.
-fn added(before: &[u64], now: &[u64]) -> Vec<u64> {
+/// Một khối bộ nhớ của driver.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Block {
+    size: u64,
+    /// Tên phần cấp phát lớn nhất trong khối.
+    owner: String,
+}
+
+fn blocks(device: &wgpu::Device) -> Vec<Block> {
+    let Some(report) = device.generate_allocator_report() else {
+        return Vec::new();
+    };
+    let owner = |range: &std::ops::Range<usize>| {
+        let inside = report.allocations[range.clone()].iter();
+        let largest = inside.max_by_key(|a| a.size);
+        largest.map_or_else(|| "trống".to_owned(), |a| a.name.clone())
+    };
+    let blocks = report.blocks.iter();
+    blocks
+        .map(|b| Block {
+            size: b.size,
+            owner: owner(&b.allocations),
+        })
+        .collect()
+}
+
+/// Các khối có ở `now` mà không có ở `before`, so theo cỡ.
+fn added(before: &[Block], now: &[Block]) -> Vec<Block> {
     let mut rest = before.to_vec();
     let mut new = now.to_vec();
-    new.retain(|size| match rest.iter().position(|r| r == size) {
-        Some(i) => {
-            rest.swap_remove(i);
-            false
-        }
-        None => true,
-    });
+    new.retain(
+        |block| match rest.iter().position(|r| r.size == block.size) {
+            Some(i) => {
+                rest.swap_remove(i);
+                false
+            }
+            None => true,
+        },
+    );
     new
 }
 
@@ -242,7 +288,7 @@ struct Sample {
     total: Duration,
     /// Riêng phần thay texture thay bề mặt.
     surface: Duration,
-    new_blocks: Vec<u64>,
+    new_blocks: Vec<Block>,
     /// Byte wgpu dành nhiều nhất trong khung.
     reserved: u64,
     /// Khung phải chờ GPU: phần dọn của lần chờ đó không nằm trong `total`.
@@ -255,12 +301,28 @@ struct Window {
     target: wgpu::Texture,
     text: TextSystem,
     texture: TextureHandle,
+    /// Ảnh của thư viện đang mở.
+    gallery: Vec<TextureHandle>,
+    /// Thời gian nghỉ đã bỏ qua: đồng hồ của bộ vẽ đi trước đồng hồ thật chừng này.
+    skipped: Duration,
     sent: u32,
     done: Arc<AtomicU32>,
 }
 
+/// Việc nạp ảnh của một khung.
+#[derive(Clone, Copy)]
+enum Work<'a> {
+    Nothing,
+    /// Huỷ texture rồi tạo cái mới.
+    Replace(&'a DecodedImage),
+    /// Ghi đè cả texture đang có.
+    Update(&'a DecodedImage),
+    /// Tạo thêm các texture này.
+    Load(&'a [DecodedImage]),
+}
+
 impl Window {
-    fn open(arm: &str, size: (u32, u32), msaa: Msaa) -> Self {
+    fn open(arm: &str, size: (u32, u32), msaa: Msaa, load: Load) -> Self {
         let hardware = setting("MACON_BLOCKS_HARDWARE", 0) != 0;
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -279,19 +341,27 @@ impl Window {
         let mut gpu = built.expect("bộ vẽ").gpu;
         gpu.attach_memory(&MemoryLedger::new()).expect("ledger");
         gpu.textures.uploads.off = !arm.ends_with("-ring");
+        // `Update` ghi đè cả texture này, nên nó phải cùng cỡ với ảnh nạp.
+        let side = if load == Load::Update {
+            UPLOAD_SIDE
+        } else {
+            512
+        };
+        let first = image((side, side), 200);
         Self {
             target: surface_stand_in(&gpu.core.device, size),
             text: TextSystem::with_font_data(FONT.to_vec()).expect("font"),
-            texture: gpu.create_texture(&image(512, 200)).expect("texture"),
+            texture: gpu.create_texture(&first).expect("texture"),
+            gallery: Vec::new(),
+            skipped: Duration::ZERO,
             gpu,
             sent: 0,
             done: Arc::default(),
         }
     }
 
-    fn blocks(&self) -> Vec<u64> {
-        let report = self.gpu.core.device.generate_allocator_report();
-        report.map_or_else(Vec::new, |r| r.blocks.iter().map(|b| b.size).collect())
+    fn blocks(&self) -> Vec<Block> {
+        blocks(&self.gpu.core.device)
     }
 
     /// Số bộ đệm tạm đã tạo cho các lần nạp lớn: của vòng, và của wgpu khi lần nạp không qua vòng.
@@ -308,8 +378,22 @@ impl Window {
         self.sent - self.done.load(Ordering::SeqCst)
     }
 
-    /// Một khung cỡ `size`, nạp `upload` thay cho ảnh cũ nếu có. Texture thay bề mặt chỉ tạo lại khi cỡ đổi.
-    fn frame(&mut self, size: (u32, u32), step: u32, upload: Option<&DecodedImage>) -> Sample {
+    /// Đứng yên quá `T_IDLE` (không chờ thật): bộ đệm nạp được thả, rồi thư viện ảnh đóng lại.
+    fn rest(&mut self) {
+        self.wait();
+        let now = Instant::now() + self.skipped;
+        self.gpu.maintenance_deadline(now);
+        self.skipped += T_IDLE;
+        self.gpu.maintain_idle(now + T_IDLE);
+        assert_eq!(self.gpu.textures.uploads.bytes(), 0, "vòng còn giữ bộ đệm");
+        for texture in self.gallery.drain(..) {
+            self.gpu.destroy_texture(texture).expect("destroy");
+        }
+        self.wait();
+    }
+
+    /// Một khung cỡ `size`, làm `work` trước khi vẽ. Texture thay bề mặt chỉ tạo lại khi cỡ đổi.
+    fn frame(&mut self, size: (u32, u32), step: u32, work: Work<'_>) -> Sample {
         let device = self.gpu.core.device.clone();
         let mut seen = vec![self.blocks()];
 
@@ -331,32 +415,43 @@ impl Window {
         total += surface;
         seen.push(self.blocks());
 
-        if let Some(image) = upload {
-            let start = Instant::now();
-            self.gpu.destroy_texture(self.texture).expect("destroy");
-            self.texture = self.gpu.create_texture(image).expect("texture");
-            total += start.elapsed();
-            seen.push(self.blocks());
+        let start = Instant::now();
+        match work {
+            Work::Nothing => {}
+            Work::Replace(image) => {
+                self.gpu.destroy_texture(self.texture).expect("destroy");
+                self.texture = self.gpu.create_texture(image).expect("texture");
+            }
+            Work::Update(image) => {
+                let updated = self.gpu.update_texture(self.texture, (0, 0), image);
+                updated.expect("update");
+            }
+            Work::Load(images) => {
+                for image in images {
+                    let loaded = self.gpu.create_texture(image).expect("texture");
+                    self.gallery.push(loaded);
+                }
+            }
         }
+        total += start.elapsed();
+        seen.push(self.blocks());
 
-        let list = screen(size, step, self.texture);
+        let list = screen(size, step, *self.gallery.last().unwrap_or(&self.texture));
         // Đếm khối giữa khung, và trừ thời gian đếm.
         let middle = Arc::new(Mutex::new((Vec::new(), Duration::ZERO)));
         let (note, probe) = (Arc::clone(&middle), device.clone());
         self.gpu.mid_frame = Some(Box::new(move || {
             let start = Instant::now();
-            let report = probe.generate_allocator_report();
-            let blocks =
-                report.map_or_else(Vec::new, |r| r.blocks.iter().map(|b| b.size).collect());
+            let blocks = blocks(&probe);
             *note.lock().expect("blocks") = (blocks, start.elapsed());
         }));
         let start = Instant::now();
         self.gpu.open_texture_attempt();
         let view = self.target.create_view(&Default::default());
-        let (gpu, text) = (&mut self.gpu, &mut self.text);
+        let (gpu, text, skipped) = (&mut self.gpu, &mut self.text, self.skipped);
         let ((), errors) = with_frame_scopes(&device, || {
             gpu.draw(&view, Color::BLACK, &list, Some(text), 1.0, size);
-            gpu.submit_frame(&Instant::now);
+            gpu.submit_frame(&move || Instant::now() + skipped);
         });
         assert_eq!(errors, Default::default());
         settle_frame(gpu, None, false);
@@ -377,7 +472,11 @@ impl Window {
             total,
             surface,
             new_blocks: new_blocks.collect(),
-            reserved: seen.iter().map(|s| s.iter().sum()).max().unwrap_or(0),
+            reserved: seen
+                .iter()
+                .map(|s| s.iter().map(|b| b.size).sum())
+                .max()
+                .unwrap_or(0),
             waited,
         }
     }
@@ -387,7 +486,23 @@ impl Window {
 #[derive(Clone, Copy, PartialEq)]
 enum Load {
     Resize,
+    /// Thay ảnh 16 MiB mỗi khung bằng huỷ rồi tạo: ca xấu nhất, vì cả texture cũng được cấp lại.
     Upload,
+    /// Ghi đè một texture 16 MiB cố định mỗi khung, như video hay canvas.
+    Update,
+    /// Mở một thư viện ảnh ([`GALLERY`]), nghỉ quá `T_IDLE`, rồi lặp lại.
+    Gallery,
+}
+
+impl Load {
+    fn name(self) -> &'static str {
+        match self {
+            Load::Resize => "đổi-cỡ",
+            Load::Upload => "nạp-ảnh",
+            Load::Update => "cập-nhật-ảnh",
+            Load::Gallery => "thư-viện-ảnh",
+        }
+    }
 }
 
 /// Mọi khung của một lựa chọn trong một ca.
@@ -398,7 +513,9 @@ struct Series {
     surface: Vec<f64>,
     /// Khung chậm nhất của mỗi vòng.
     round_max: Vec<f64>,
-    new_blocks: Vec<u64>,
+    /// Tổng thời gian các khung của mỗi loạt ảnh; chỉ thư viện ảnh có.
+    bursts: Vec<f64>,
+    new_blocks: Vec<Block>,
     /// Bộ đệm tạm tạo cho các lần nạp lớn, trong các khung được đo.
     upload_buffers: u64,
     busy: u32,
@@ -423,13 +540,16 @@ fn compare(base: &Series, arm: &Series) -> (f64, f64, bool) {
     (p95, max, whole && p95 <= P95_LIMIT && max <= MAX_LIMIT)
 }
 
-/// Cỡ khối gộp theo cỡ, vd. `3x64.00MiB`.
-fn sizes(blocks: &[u64]) -> String {
+/// Khối gộp theo cỡ và chủ, vd. `3x64.00MiB=msaa`.
+fn sizes(blocks: &[Block]) -> String {
     let mut sorted = blocks.to_vec();
     sorted.sort_unstable();
     let groups = sorted.chunk_by(|a, b| a == b);
     let names: Vec<_> = groups
-        .map(|g| format!("{}x{:.2}MiB", g.len(), g[0] as f64 / MIB as f64))
+        .map(|g| {
+            let size = g[0].size as f64 / MIB as f64;
+            format!("{}x{size:.2}MiB={}", g.len(), g[0].owner)
+        })
         .collect();
     names.join(" ")
 }
@@ -471,9 +591,27 @@ impl Series {
             self.upload_buffers,
             self.total.len()
         );
+        if !self.bursts.is_empty() {
+            let of = |p| percentile(&self.bursts, p);
+            let (p50, p95, max) = (of(0.5), of(0.95), of(1.0));
+            let count = self.bursts.len();
+            println!(
+                "BURST {case} {arm}: cả loạt p50 {p50:.3} p95 {p95:.3} max {max:.3} ms, {count} loạt"
+            );
+        }
         if let Some(why) = &self.stopped {
             println!("STOPPED {case} {arm}: {why}");
         }
+    }
+}
+
+/// Việc nạp của một khung: `next` cho cảnh một ảnh mỗi khung, `gallery` cho thư viện ảnh.
+fn work<'a>(load: Load, next: &'a DecodedImage, gallery: &'a [DecodedImage]) -> Work<'a> {
+    match load {
+        Load::Resize => Work::Nothing,
+        Load::Upload => Work::Replace(next),
+        Load::Update => Work::Update(next),
+        Load::Gallery => Work::Load(gallery),
     }
 }
 
@@ -488,10 +626,23 @@ fn round(
     let steps = setting("MACON_BLOCKS_STEPS", 200) as u32;
     let cap = setting("MACON_BLOCKS_CAP_MIB", 1536) * MIB;
     let pace = Duration::from_micros(setting("MACON_BLOCKS_PACE_US", 5000));
-    let mut window = Window::open(arm, base, msaa);
+    let mut window = Window::open(arm, base, msaa, load);
+    let gallery: Vec<_> = match load {
+        Load::Gallery => GALLERY.iter().map(|&size| image(size, 90)).collect(),
+        _ => Vec::new(),
+    };
+    // Khung `step` của một loạt: các khung đầu nạp ảnh, và mỗi loạt mới bắt đầu sau một lần nghỉ.
+    let steps = if load == Load::Gallery {
+        steps / 4
+    } else {
+        steps
+    };
     for step in 0..WARM_UP {
-        let upload = (load == Load::Upload).then(|| image(UPLOAD_SIDE, step as u8));
-        window.frame(base, step, upload.as_ref());
+        let picture = uploaded(step);
+        window.frame(base, step, work(load, &picture, &gallery));
+        if load == Load::Gallery && (step + 1) % GALLERY_FRAMES == 0 {
+            window.rest();
+        }
     }
     window.wait();
     let first = series.total.len();
@@ -500,12 +651,15 @@ fn round(
     for step in 0..steps {
         let size = match load {
             Load::Resize => dragged(base, step),
-            Load::Upload => base,
+            Load::Upload | Load::Update | Load::Gallery => base,
         };
-        let upload = (load == Load::Upload).then(|| image(UPLOAD_SIDE, step as u8));
+        if load == Load::Gallery && step > 0 && step % GALLERY_FRAMES == 0 {
+            window.rest();
+        }
+        let picture = uploaded(step);
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
         next = Instant::now() + pace;
-        let sample = window.frame(size, step, upload.as_ref());
+        let sample = window.frame(size, step, work(load, &picture, &gallery));
         let reserved = sample.reserved;
         series.note(sample);
         if reserved > cap {
@@ -517,6 +671,11 @@ fn round(
         }
     }
     series.upload_buffers += window.upload_buffers() - buffers;
+    if load == Load::Gallery {
+        let (bursts, _) = series.total[first..].as_chunks::<{ GALLERY_FRAMES as usize }>();
+        let sums = bursts.iter().map(|b| b.iter().sum::<f64>());
+        series.bursts.extend(sums);
+    }
     series
         .round_max
         .push(percentile(&series.total[first..], 1.0));
@@ -524,7 +683,7 @@ fn round(
         window.wait();
         return None;
     }
-    window.frame(base, steps, None);
+    window.frame(base, steps, Work::Nothing);
     window.wait();
     let core = &window.gpu.core;
     Some(read_rgba(&core.device, &core.queue, &window.target))
@@ -533,13 +692,16 @@ fn round(
 fn measure(load: Load) {
     let _gpu = lock_gpu();
     let rounds = setting("MACON_BLOCKS_ROUNDS", 4) as usize;
-    let name = if load == Load::Resize {
-        "đổi-cỡ"
-    } else {
-        "nạp-ảnh"
-    };
+    let name = load.name();
+    let sizes = std::env::var("MACON_BLOCKS_SIZES").unwrap_or("1080p 4k".to_owned());
+    for wanted in sizes.split_whitespace() {
+        assert!(SIZES.iter().any(|(size, _)| *size == wanted), "cỡ {wanted}");
+    }
     let mut different = 0;
     for (size_name, size) in SIZES {
+        if !sizes.split_whitespace().any(|wanted| wanted == size_name) {
+            continue;
+        }
         for (samples, msaa) in [(1, Msaa::Off), (4, Msaa::X4)] {
             let case = format!("{name} {size_name} {samples}x");
             let mut series: [Series; ARMS.len()] = Default::default();
@@ -585,6 +747,18 @@ fn upload_every_frame() {
     measure(Load::Upload);
 }
 
+#[test]
+#[ignore = "đo"]
+fn update_every_frame() {
+    measure(Load::Update);
+}
+
+#[test]
+#[ignore = "đo"]
+fn open_a_gallery() {
+    measure(Load::Gallery);
+}
+
 /// Bộ nhớ của một bộ vẽ đã vẽ vài khung rồi đứng yên. Mỗi ca một tiến trình, để ca trước không để lại gì.
 #[test]
 #[ignore = "đo"]
@@ -602,9 +776,9 @@ fn idle_renderer() {
     // Lần đọc đầu làm ấm chính bộ đọc.
     probe.read();
     let start = probe.read();
-    let mut window = Window::open(&arm, size, msaa);
+    let mut window = Window::open(&arm, size, msaa, Load::Resize);
     for step in 0..WARM_UP {
-        window.frame(size, step, None);
+        window.frame(size, step, Work::Nothing);
         window.wait();
     }
     let mut print = |window: &Window, what: &str| {
@@ -632,9 +806,20 @@ fn idle_renderer() {
 
 #[test]
 fn added_blocks_are_counted_by_size() {
-    assert_eq!(added(&[1, 2, 2], &[2, 2, 1]), [0_u64; 0]);
-    assert_eq!(added(&[1, 2], &[2, 2, 3]), [2, 3]);
-    assert_eq!(added(&[], &[4]), [4]);
+    let new = |before: &[u64], now: &[u64]| {
+        let named = |sizes: &[u64], owner: &str| -> Vec<Block> {
+            let owner = owner.to_owned();
+            let block = |&size: &u64| Block {
+                size: size * MIB,
+                owner: owner.clone(),
+            };
+            sizes.iter().map(block).collect()
+        };
+        sizes(&added(&named(before, "cũ"), &named(now, "mới")))
+    };
+    assert_eq!(new(&[1, 2, 2], &[2, 2, 1]), "");
+    assert_eq!(new(&[1, 2], &[2, 2, 3]), "1x2.00MiB=mới 1x3.00MiB=mới");
+    assert_eq!(new(&[], &[4, 4]), "2x4.00MiB=mới");
 }
 
 #[test]
