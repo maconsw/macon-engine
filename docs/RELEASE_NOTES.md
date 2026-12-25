@@ -68,6 +68,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
+- **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
 - **Experimental:** `headless::InputScript::with_gpu_loss(at)`: giả lập GPU mất rồi có lại trong lượt chạy headless, để kiểm việc nạp lại texture khi nhận `PlatformEvent::GpuRestored` (issue #299). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - **Experimental:** `headless::InputScript::with_texture_failure(at, failure)`: làm hỏng thao tác tạo hay cập nhật texture kế tiếp trong lượt chạy headless, để kiểm việc xử lý `TextureStatus::Failed` (macon-ui issue #110). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - Tự phục hồi GPU ở cửa sổ: wgpu panic lúc thả GPU cũ không còn làm sập ứng dụng mà thành `GpuUnavailable`, và driver treo lúc đó không còn làm đứng cửa sổ (Vulkan và DirectX 12 trên desktop), chưa kiểm với driver thật (issue #311); bề mặt `Lost` sau nhiều lần bị che hay hết giờ không còn làm thay cả bộ vẽ ngay (issue #312); trên di động, GPU mất vì chuyển ứng dụng không còn dùng hết số lần phục hồi (issue #316).

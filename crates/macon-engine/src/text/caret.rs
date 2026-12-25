@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
+use cosmic_text::Align;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::TextLayout;
@@ -136,11 +137,13 @@ struct RunIndex<'a> {
     by_end: HashMap<usize, f32>,
     /// ranh giới nằm giữa một cụm -> chỉ số cụm đầu tiên chứa nó.
     inside: HashMap<usize, usize>,
+    /// x (px) khi dòng không có glyph nào.
+    empty_x: f32,
 }
 
 impl<'a> RunIndex<'a> {
-    /// `boundaries`: ranh giới grapheme tương đối đoạn, đã sắp tăng dần.
-    fn new(run: &'a cosmic_text::LayoutRun<'a>, boundaries: &[usize]) -> Self {
+    /// `boundaries`: ranh giới grapheme tương đối đoạn, đã sắp tăng dần. `empty_x`: xem trường cùng tên.
+    fn new(run: &'a cosmic_text::LayoutRun<'a>, boundaries: &[usize], empty_x: f32) -> Self {
         let mut order: HashMap<(usize, usize), usize> = HashMap::new();
         let mut clusters: Vec<Cluster> = Vec::new();
         for g in run.glyphs {
@@ -191,6 +194,7 @@ impl<'a> RunIndex<'a> {
             by_start,
             by_end,
             inside,
+            empty_x,
         }
     }
 
@@ -220,12 +224,23 @@ impl<'a> RunIndex<'a> {
         let glyphs = self.run.glyphs;
         match glyphs.first() {
             Some(first) if at <= first.start => edges(first).0,
-            _ => glyphs.last().map_or(0.0, |last| edges(last).1),
+            _ => glyphs.last().map_or(self.empty_x, |last| edges(last).1),
         }
     }
 }
 
 impl TextLayout {
+    /// x (px) của con trỏ trên dòng cứng `line` khi nó trống: mép canh lề, coi dòng là LTR vì không có ký tự
+    /// để dò hướng. Không có bề rộng để canh (mọi dòng đều trống và không có `max_width`) thì là 0.
+    fn empty_line_x(&self, line: usize) -> f32 {
+        let width = self.buffer.size().0.unwrap_or(0.0);
+        match self.buffer.lines.get(line).and_then(|l| l.align()) {
+            Some(Align::Center) => width / 2.0,
+            Some(Align::Right | Align::End) => width,
+            _ => 0.0,
+        }
+    }
+
     pub(super) fn compute_lines(&self) -> Vec<LineStops> {
         let boundaries: Vec<usize> = self
             .text
@@ -271,7 +286,7 @@ impl TextLayout {
                 .iter()
                 .map(|&b| b - line_start)
                 .collect();
-            let index = RunIndex::new(run, &local);
+            let index = RunIndex::new(run, &local, self.empty_line_x(run.line_i));
             let stops = boundaries[first..last]
                 .iter()
                 .map(|&b| {

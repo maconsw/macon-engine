@@ -1236,7 +1236,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 2
+            "tests": 3
           },
           {
             "file": "tests/viewport_text.rs",
@@ -1680,6 +1680,11 @@
             "tests": 4
           },
           {
+            "file": "tests/text_align.rs",
+            "match": "import",
+            "tests": 10
+          },
+          {
             "file": "tests/text_bidi.rs",
             "match": "import",
             "tests": 15
@@ -1722,7 +1727,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 2
+            "tests": 3
           },
           {
             "file": "tests/texture_context.rs",
@@ -8228,7 +8233,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 694
+        "unit": 696
       },
       "used_by": [
         "offscreen",
@@ -10759,7 +10764,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "import",
-            "tests": 2
+            "tests": 3
           },
           {
             "file": "tests/viewport_text.rs",
@@ -14446,6 +14451,14 @@
         {
           "class": "production",
           "kind": "use",
+          "line": 35,
+          "name": "TextAlign",
+          "path": "src/text/mod.rs",
+          "vis": "pub"
+        },
+        {
+          "class": "production",
+          "kind": "use",
           "line": 31,
           "name": "TextLayout",
           "path": "src/text/mod.rs",
@@ -14624,23 +14637,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 228,
+          "line": 232,
           "methods": [
             {
               "class": "production",
-              "line": 303,
+              "line": 318,
               "name": "caret_rect",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 337,
+              "line": 352,
               "name": "hit_test",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 413,
               "name": "selection_rects",
               "vis": "pub"
             }
@@ -14788,13 +14801,13 @@
             },
             {
               "class": "production",
-              "line": 172,
+              "line": 173,
               "name": "size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 177,
+              "line": 178,
               "name": "line_count",
               "vis": "pub"
             }
@@ -14806,17 +14819,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 312,
+          "line": 313,
           "methods": [
             {
               "class": "production",
-              "line": 319,
+              "line": 320,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 471,
+              "line": 472,
               "name": "layout_text",
               "vis": "pub"
             }
@@ -14878,47 +14891,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 46,
+          "line": 50,
           "methods": [
             {
               "class": "production",
-              "line": 48,
+              "line": 52,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 60,
+              "line": 65,
               "name": "with_max_width",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 67,
+              "line": 72,
               "name": "with_family",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 74,
+              "line": 79,
               "name": "with_weight",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 81,
+              "line": 86,
               "name": "with_style",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 89,
+              "line": 93,
+              "name": "with_align",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 101,
               "name": "wrapped",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 96,
+              "line": 108,
               "name": "family",
               "vis": "pub"
             }
@@ -14930,17 +14949,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 119,
+          "line": 131,
           "methods": [
             {
               "class": "production",
-              "line": 145,
+              "line": 157,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 156,
+              "line": 168,
               "name": "value",
               "vis": "pub"
             }
@@ -15026,11 +15045,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 652,
+          "line": 658,
           "methods": [
             {
               "class": "production",
-              "line": 653,
+              "line": 659,
               "name": "default",
               "vis": ""
             }
@@ -15099,6 +15118,11 @@
       "tests": {
         "integration": [
           {
+            "file": "tests/text_align.rs",
+            "match": "name",
+            "tests": 10
+          },
+          {
             "file": "tests/text_bidi.rs",
             "match": "name",
             "tests": 15
@@ -15151,7 +15175,7 @@
           {
             "file": "tests/text_spans_render.rs",
             "match": "name",
-            "tests": 2
+            "tests": 3
           },
           {
             "file": "tests/text_system_font.rs",
@@ -15224,7 +15248,7 @@
             "tests": 4
           }
         ],
-        "unit": 129
+        "unit": 131
       },
       "used_by": [
         "display_list",
@@ -16198,7 +16222,7 @@
       ]
     }
   ],
-  "src_tests": 2190,
+  "src_tests": 2194,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

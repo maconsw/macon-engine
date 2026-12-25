@@ -91,6 +91,10 @@ fn key_distinguishes_every_field() {
         (base.family(FontFamily::Font(other)), vec![], 1.0),
         (base.wrapped(40.0), vec![], 1.0),
         (base.wrapped(41.0), vec![], 1.0),
+        (base.with_align(TextAlign::Left), vec![], 1.0),
+        (base.with_align(TextAlign::Center), vec![], 1.0),
+        (base.with_align(TextAlign::Right), vec![], 1.0),
+        (base.with_align(TextAlign::End), vec![], 1.0),
         (base, vec![span(0..3)], 1.0),
         (base, vec![span(0..4)], 1.0),
         (base, vec![span(0..3).with_color(red)], 1.0),
@@ -505,6 +509,13 @@ fn variants(font: FontId) -> (Variant, Vec<Variant>) {
             base_spans.clone(),
             1.0,
         ),
+        (
+            "align",
+            "abc def",
+            style.with_align(TextAlign::Center),
+            base_spans.clone(),
+            1.0,
+        ),
         with_spans(
             "span weight",
             vec![base_spans[0].clone().with_weight(FontWeight::NORMAL)],
@@ -542,6 +553,25 @@ fn variants(font: FontId) -> (Variant, Vec<Variant>) {
         with_spans("no spans", vec![]),
     ];
     (base, others)
+}
+
+/// `align` có trong giá trị băm: cùng chữ, khác canh lề thì không dồn vào một ô.
+#[test]
+fn align_changes_the_hash() {
+    let hash = |align| {
+        let style = TextStyle::new(16.0).with_align(align);
+        LayoutKey::new("abc", &style, &[], 1.0).hash_value()
+    };
+    let hashes: HashSet<u64> = [
+        TextAlign::Start,
+        TextAlign::Left,
+        TextAlign::Center,
+        TextAlign::Right,
+        TextAlign::End,
+    ]
+    .map(hash)
+    .into();
+    assert_eq!(hashes.len(), 5);
 }
 
 /// Khoá khác khoá đã lưu đúng một trường, dù CÙNG giá trị băm, không được nhận bố cục của khoá kia.
