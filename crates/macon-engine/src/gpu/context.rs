@@ -894,6 +894,7 @@ impl Gpu {
 
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        self.reclaim_for_texture(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
         })
@@ -918,6 +919,7 @@ impl Gpu {
         &mut self,
         image: &DecodedImage,
     ) -> Result<TextureHandle, Error> {
+        self.reclaim_for_texture(image)?;
         self.with_texture_budget(image_bytes(image), |textures, core, budget| {
             textures.create_blocking(&core.device, &core.queue, budget, image)
         })
@@ -941,9 +943,13 @@ impl Gpu {
         self.textures.destroy(texture)
     }
 
-    /// Trả byte của texture đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
+    /// Trả byte của texture và nhóm tứ giác đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
     /// `TextureStore::reclaim`). Người gọi giữ khoá GPU.
     pub(crate) fn reclaim_textures(&mut self) -> Result<bool, Error> {
+        if self.pending_elsewhere(super::reclaim::Store::Textures) {
+            self.wait_for_stores()?;
+            return Ok(true);
+        }
         self.textures.reclaim(&self.core.device, &self.core.queue)
     }
 
@@ -1300,7 +1306,7 @@ impl Gpu {
 }
 
 /// Byte GPU của texture sẽ tạo từ `image`.
-fn image_bytes(image: &DecodedImage) -> u64 {
+pub(super) fn image_bytes(image: &DecodedImage) -> u64 {
     u64::from(image.width())
         .saturating_mul(u64::from(image.height()))
         .saturating_mul(4)

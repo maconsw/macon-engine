@@ -22,6 +22,7 @@ use super::admit::Item;
 use super::context::Gpu;
 use super::instance::write_floats;
 use super::pipeline::{BLEND, PerSamples, fragment_source, multisample, pipeline_layout};
+use super::reclaim::Store;
 use super::scope::{ScopeErrors, with_frame_scopes};
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
 
@@ -209,6 +210,19 @@ impl QuadState {
         self.ledger.used()
     }
 
+    /// Byte của nhóm đã huỷ mà GPU có thể chưa xong.
+    pub(super) fn pending_release(&self) -> u64 {
+        self.ledger.pending_release()
+    }
+
+    /// Chỗ GPU có giúp được `quads` không: số liệu hợp lệ, buffer vừa giới hạn của device và CPU tạm vừa `max_cpu`.
+    fn helped_by_gpu_room(&self, quads: &[Quad], max_cpu: u64) -> bool {
+        !quads.is_empty()
+            && quads.len() as u64 * GEOMETRY_BYTES <= self.max_buffer
+            && upload_scratch(quads.len()) <= max_cpu
+            && check(quads, middle_of(quads)).is_ok()
+    }
+
     /// Tạo nhóm. `budget`: phần ngân sách của bộ vẽ chưa dùng bởi tài nguyên khác. Lỗi thì không nhóm nào được tạo.
     fn create(
         &mut self,
@@ -242,9 +256,8 @@ impl QuadState {
             .reserve_guarded()
             .map_err(|_| Error::Budget("too many quad groups".into()))?;
         let kind = ResourceKind::AppMesh;
-        let scratch = bytes.min(CHUNK as u64 * GEOMETRY_BYTES);
-        let request =
-            ReserveRequest::new(kind, Retention::Explicit, bytes).with_cpu_scratch(scratch);
+        let request = ReserveRequest::new(kind, Retention::Explicit, bytes)
+            .with_cpu_scratch(upload_scratch(quads.len()));
         let grant = self
             .ledger
             .try_reserve(request, &NoPins)
@@ -428,6 +441,15 @@ impl QuadState {
         self.drain_progress();
     }
 
+    /// Hỏi GPU mà không chờ, rồi [`drain_progress`](Self::drain_progress). Không còn byte chờ thì không `poll`.
+    pub(super) fn poll_progress(&mut self, device: &wgpu::Device) {
+        if !self.health.is_lost() && self.marks.waiting(&self.ledger) {
+            // Lỗi duy nhất đáng kể là mất device; `drain_progress` đọc nó ngay sau đây.
+            let _ = poll_checked(device, &self.health, wgpu::PollType::Poll);
+        }
+        self.drain_progress();
+    }
+
     /// Trả về sổ mọi byte mà GPU đã báo xong. Không gọi wgpu.
     pub(crate) fn drain_progress(&mut self) {
         if self.health.is_lost() {
@@ -437,7 +459,8 @@ impl QuadState {
         }
     }
 
-    fn gpu_idle(&mut self) {
+    /// Bộ vẽ vừa submit rồi chờ GPU xong: mọi việc trước lần submit đó đã xong.
+    pub(super) fn gpu_idle(&mut self) {
         let mark = self.marks.issue();
         self.marks.finish(mark, &mut self.ledger);
     }
@@ -489,6 +512,11 @@ impl QuadState {
     pub(super) fn layout(&self) -> Option<&wgpu::BindGroupLayout> {
         self.layout.as_ref()
     }
+}
+
+/// Byte CPU tạm của một lần tạo: một khối [`CHUNK`], hoặc cả nhóm nếu nhỏ hơn.
+fn upload_scratch(count: usize) -> u64 {
+    group_bytes(count).min(CHUNK as u64 * GEOMETRY_BYTES)
 }
 
 /// Byte GPU của nhóm `count` tứ giác.
@@ -562,7 +590,10 @@ fn build_pipeline(
         vertex: wgpu::VertexState {
             module: &shader,
             entry_point: Some("vs_quads"),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("margin_reaches", reaches)],
+                ..Default::default()
+            },
             buffers: &[
                 per_instance(GEOMETRY_BYTES, &geometry),
                 per_instance(COLOR_BYTES, &color),
@@ -571,10 +602,7 @@ fn build_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("margin_reaches", reaches)],
-                ..Default::default()
-            },
+            compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(BLEND),
@@ -598,6 +626,10 @@ impl Gpu {
         };
         // `false` không chặn ở đây: kho có thể lấy lại byte của nhóm đã huỷ rồi vừa.
         self.admit(Item::AppTexture, 0, demand);
+        let max_cpu = self.acct.budget.max_cpu_bytes;
+        if self.pending_elsewhere(Store::Quads) && self.quads.helped_by_gpu_room(quads, max_cpu) {
+            self.reclaim_for(Store::Quads, demand.gpu)?;
+        }
         let others = self.gpu_bytes_held().saturating_sub(self.quads.bytes());
         let total = self.acct.budget;
         let room = total.max_gpu_bytes.saturating_sub(others);
@@ -649,6 +681,9 @@ impl Gpu {
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod margin_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,9 +716,6 @@ mod tests {
             Quad::new([f64::NAN, 0.0], [1.0, 1.0], Color::BLACK),
             Quad::new([1e300, 0.0], [1.0, 1.0], Color::BLACK),
             Quad::new([0.0, 0.0], [-1.0, 1.0], Color::BLACK),
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod margin_tests;
-
             Quad::new([0.0, 0.0], [1.0, f32::INFINITY], Color::BLACK),
             good.with_rotation(f32::NAN),
         ] {

@@ -30,6 +30,7 @@
 //! - `meshes` (ADR 0020, chỉ biên dịch trong test tới khi mở API): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
 //!   `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
 //! - `quads` (ADR 0023): kho nhóm tứ giác của ứng dụng và pipeline của chúng (`quads.wgsl`); lệnh vẽ ở `draw/quads.rs`.
+//! - `reclaim`: kho texture và kho nhóm tứ giác lấy lại byte chờ GPU của nhau khi thiếu ngân sách.
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
@@ -119,6 +120,7 @@ mod plan;
 #[cfg(test)]
 pub(crate) mod pool_harness;
 mod quads;
+mod reclaim;
 mod recovery;
 mod release;
 mod retained;

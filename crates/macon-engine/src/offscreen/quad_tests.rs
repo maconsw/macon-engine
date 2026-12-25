@@ -544,6 +544,22 @@ fn groups_count_against_the_budget() {
     assert_eq!(r.resource_stats().gpu_bytes_held, held + bytes);
 }
 
+/// Đích của khung thiếu chỗ thì lấy lại byte của nhóm vừa huỷ.
+#[test]
+fn a_frame_takes_the_bytes_of_a_destroyed_group() {
+    let Some(mut r) = renderer() else { return };
+    let empty = DisplayList::new();
+    draw(&mut r, &empty);
+    let group = r.create_quads(&lots(100, 100, [0.0, 0.0])).expect("create");
+    let held = r.resource_stats().gpu_bytes_held;
+    // Đích và buffer đọc về cần hơn 100 byte, và ít hơn 280.000 byte của nhóm.
+    r.set_budget(ResourceBudget::new(held + 100, u64::MAX));
+    let refused = r.render(&empty, SIZE, 1.0, Color::WHITE, None);
+    assert!(matches!(refused, Err(Error::Budget(_))), "{refused:?}");
+    r.destroy_quads(group).expect("destroy");
+    draw(&mut r, &empty);
+}
+
 /// Mất device: mọi lời gọi là `DeviceLost`, huỷ vẫn được.
 #[test]
 fn a_lost_device_ends_the_groups() {
