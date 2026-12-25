@@ -17,6 +17,7 @@ use crate::display_list::{
     ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
+use crate::gpu::admit_log::{self, Step};
 use crate::gpu::damage_tests::FONT;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
@@ -295,9 +296,10 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
         with(list, &rects(300))
     };
     let samples = |b: &Bench| b.r.gpu.scene_counts;
-    for had_cell in [false, true] {
+    // Texture rảnh nhỏ vừa đủ để ô nhận chỗ mà chưa ai phải nhường, và lớn đủ để các hình sau ô thiếu chỗ.
+    for (had_cell, view) in [(false, (120, 90)), (true, (80, 50))] {
         let before = move |_: TextureHandle, mesh: MeshHandle| {
-            let mut list = viewport((90, 60));
+            let mut list = viewport(view);
             if had_cell {
                 list.push(cell(mesh, place));
             }
@@ -321,7 +323,10 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
             }
             plain.forget();
             let (kept, idle, _) = used.r.gpu.pool_bytes();
-            assert!(kept > 0 && idle >= 90 * 60 * 4, "{what}: ca rỗng");
+            assert!(
+                kept > 0 && idle >= u64::from(view.0 * view.1) * 4,
+                "{what}: ca rỗng"
+            );
             for bench in [&mut used, &mut plain] {
                 bench
                     .r
@@ -329,7 +334,14 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
             }
             for frame in 1..=2 {
                 let what = format!("{what}, khung {frame}");
-                let (a, b) = (used.draw(&scene, SIZE), plain.draw(&scene, SIZE));
+                admit_log::start();
+                let a = used.draw(&scene, SIZE);
+                let log = admit_log::take();
+                let b = plain.draw(&scene, SIZE);
+                if frame == 1 {
+                    let yielded = log.first(|step| step == Step::ReleaseIdle);
+                    assert!(yielded.is_some(), "{what}: hình không thiếu chỗ, ca rỗng");
+                }
                 assert!(b.image.is_ok(), "{what}: {:?}", b.image.err());
                 assert_same(&a, &b, &what);
                 assert_eq!(a.dropped, [0; 10], "{what}: bỏ nội dung");
