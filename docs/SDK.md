@@ -288,7 +288,7 @@ match event {
 
 ### Android (Experimental)
 
-Trên Android, `platform::run` trả `Error::EventLoop`: vòng lặp cần `AndroidApp`. Ứng dụng là thư viện `cdylib` xuất `android_main(android_app: AndroidApp)` và gọi `platform::android::run(android_app, config, app)`; `AndroidApp` nằm ở `platform::android`. Engine bật `NativeActivity`. Module này chỉ có khi biên dịch cho Android. Đã chạy trên một điện thoại arm64, Android 13, từ mã trong repo, không vá thêm (2026-12-24, #410): khởi động, chữ sans và đơn cách, dấu tiếng Việt và chữ số đúng. Con số khoảng 145 khung/giây trên màn hình 144 Hz là của lượt trước đó, có vá phông cục bộ. Chưa xem chữ serif và bộ nhớ khi nạp phông. iOS chưa chạy lần nào (`changes/WP-MOBILE.md`).
+Trên Android, `platform::run` trả `Error::EventLoop`: vòng lặp cần `AndroidApp`. Ứng dụng là thư viện `cdylib` xuất `android_main(android_app: AndroidApp)` và gọi `platform::android::run(android_app, config, app)`; `AndroidApp` nằm ở `platform::android`. Engine bật `NativeActivity`. Module này chỉ có khi biên dịch cho Android. Đã chạy trên một điện thoại arm64, Android 13, từ mã trong repo, không vá thêm (2026-12-24, #410): khởi động, chữ sans và đơn cách, dấu tiếng Việt và chữ số đúng, khoảng 145 khung/giây trên màn hình 144 Hz (ghi ở PR #418). Chưa xem chữ serif và bộ nhớ khi nạp phông. iOS chưa chạy lần nào (`changes/WP-MOBILE.md`).
 
 ### Vùng an toàn (Experimental)
 
