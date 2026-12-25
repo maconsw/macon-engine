@@ -155,3 +155,55 @@ Chi phí của `seamless`:
 - `quad_tests/seamless.rs` đòi đúng từng byte màu lô. Màu test khi giải mã rồi trộn lại vẫn là đúng một mã 8 bit, nên chỉ lệch khi card làm
   tròn sai quá nửa mã; llvmpipe sai tối đa 0,4 mã (`changes/WP-PATH.md`, `ε_q`). Card thật chưa đo, nên chưa thêm dung sai. Nếu test đỏ
   ở đó, đo `ε_q` của card trước khi nới.
+
+## 8. Cỡ nhỏ nhất và viền (issue #481, ADR 0023 mục 7)
+
+- **Kiểm bằng gì:** `quad_tests/look.rs` so ảnh llvmpipe với mô hình CPU `f64` viết riêng (`reference_with`), lệch không quá 2/255: 1 và 4 mẫu,
+  camera xoay, ba tỷ lệ màn hình, riêng từng tuỳ chọn và gộp cả với `seamless`. `margin_tests.rs` thử cả hai tuỳ chọn với phần nới hẹp.
+- **Khi tắt:** một test tạm (không giữ trong repo) vẽ 960 cảnh ngẫu nhiên, 40 hình mỗi cảnh, bằng `quads.wgsl` của `0c60ce3c` và bản mới, ở
+  đích 1 mẫu, sRGB và thường, `seamless` tắt và bật: giống từng byte. Byte mỗi khung vẫn 256, cùng số lượt và buffer.
+- **Đột biến:** 12 bản sửa sai một chỗ, chạy mọi test có tên chứa `quad` trên llvmpipe. Lần đầu 10 bản bị bắt; số 8 và 10 sống, nên thêm test
+  `seamless_follows_the_drawn_size_and_its_own_coverage`, sau đó cả hai bị bắt.
+
+| # | Sửa sai | Bị bắt bởi (`look::` nếu không ghi khác) |
+|---|---|---|
+| 1 | cỡ nhỏ nhất không chia đôi | `a_minimum_size_matches_the_cpu_reference` và ba test khác |
+| 2 | cỡ nhỏ nhất bỏ tỷ lệ màn hình | `a_minimum_size_matches_the_cpu_reference` |
+| 3 | bề rộng viền bỏ tỷ lệ màn hình | `an_outline_matches_the_cpu_reference` |
+| 4 | bỏ kiểm số âm | `bad_options_skip_the_group` |
+| 5 | nới cả hình cỡ 0 | `options_without_effect_change_no_byte` |
+| 6 | màu viền không nhân alpha của hình | `an_outline_matches_the_cpu_reference` |
+| 7 | bỏ alpha của viền | `an_outline_matches_the_cpu_reference` |
+| 8 | phần ruột không bị chặn bởi độ phủ của hình | `seamless_follows_the_drawn_size_and_its_own_coverage` |
+| 9 | bỏ kiểm ruột rỗng | `an_outline_matches_the_cpu_reference` |
+| 10 | dải mờ tính theo cỡ chưa nới | `seamless_follows_the_drawn_size_and_its_own_coverage` |
+| 11 | hình vẽ ra tính theo cỡ chưa nới | `margin_tests` và ba test khác |
+| 12 | viền chỉ rộng một nửa | `an_outline_matches_the_cpu_reference` |
+- **Chưa kiểm:** card thật, trình duyệt.
+
+### Nợ: đo thời gian
+
+Khi tắt, mỗi fragment thêm vài phép so; mỗi hình thêm một varying `vec4`. Khi bật viền, pixel ở dải viền tính diện tích hai lần. Chưa đo.
+Lúc máy có card rảnh, chạy xen kẽ ba lượt trên bản trước (`0c60ce3c`) và bản này, so cột GPU của `quads 100000` và `quads rotated 100000`:
+
+```sh
+cargo run -p macon-engine --release --locked --example quad_bench -- --frames 120
+```
+
+Lệnh này chỉ đo lúc **tắt**. `quad_bench` chưa có cờ bật viền hay cỡ nhỏ nhất; muốn đo lúc bật thì thêm `.with_outline(1.0, ..)` vào lệnh
+`push_quads` của ví dụ trong bản đo.
+
+## 9. `Proxy::wake` không mang dữ liệu: hàng đợi của ứng dụng là đủ
+
+Chỉ phân tích, không có mã (issue #481).
+
+- **Đủ, nếu theo đúng thứ tự:** cho dữ liệu vào hàng đợi rồi mới `wake()`; khi nhận `Woken` thì lấy **hết** hàng đợi. Nhiều `wake` gộp thành
+  một `Woken`, nên lấy từng món một sẽ bỏ sót; lấy hết thì không mất món nào.
+- **Trên web:** trang và vòng lặp cùng một luồng, nên hàng đợi là `Rc<RefCell<VecDeque<T>>>`, như `web_map`. Trên native là `mpsc::channel`, như
+  mẫu ở rustdoc của `Proxy::wake`.
+- **Khi ứng dụng đã dừng:** `wake()` trả lỗi, phía gửi biết để bỏ dữ liệu.
+- **Nếu engine mang dữ liệu:** `App` và `Proxy` phải có thêm kiểu sự kiện của ứng dụng (vỡ API), hoặc dùng `Box<dyn Any>` (mất kiểm kiểu lúc biên
+  dịch). Engine cũng phải giữ hàng đợi không trần thay cho ứng dụng, trong khi ứng dụng mới biết dữ liệu cũ có bỏ được không.
+- **Nếu vẫn muốn bớt mã lặp:** thêm một cặp trong `scheduler`, không đụng `App`: `Proxy::channel::<T>() -> (WakeSender<T>, Receiver<T>)`, trong đó
+  `WakeSender::send` là gửi rồi `wake`. Nó chỉ tiết kiệm vài dòng.
+- **Đề nghị:** không thêm. Giữ quyết định 2026-12-25 của ADR 0018 (E5).
