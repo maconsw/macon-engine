@@ -33,7 +33,7 @@ use crate::time::Instant;
 /// Cỡ khung (pixel).
 pub(crate) const SIZE: (u32, u32) = (64, 48);
 /// Số khung của mỗi test. Giữ nhỏ: test GPU khác chờ khoá có hạn (`LOCK_WAIT_SECS`). Lượt dài hơn: `changes/SOAK-RSS.md` 7.3.
-pub(crate) const FRAMES: u64 = 1000;
+pub(crate) const FRAMES: u64 = 600;
 /// Đếm một lần mỗi chừng này khung; lần đầu là khởi động, không so.
 pub(crate) const WINDOW: u64 = 200;
 /// Cảnh lặp lại sau chừng này khung, nên mọi cache có trạng thái ổn định. Chia hết `WINDOW`.

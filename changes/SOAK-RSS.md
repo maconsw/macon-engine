@@ -111,8 +111,8 @@ RTX 5060, driver 621.47, đầu dò của mục 5. Số cấp phát Rust còn s�
 | engine, danh sách rỗng (Vulkan) | 5.000 → 160.000 khung | 2.090 → 2.090 | +5,5 MiB |
 | wgpu thuần, submit một encoder rỗng (Vulkan) | 5.000 → 800.000 submit | 279 → 279 | +47,2 MiB |
 
-Chương trình gọi thẳng Vulkan, không có wgpu, cũng tăng như vậy (bình luận của issue #283). Vậy phần tăng nằm dưới wgpu, trong
-ngăn xếp Vulkan của NVIDIA. **Chưa chứng minh** được là DLL nào; `nvspcap64.dll` chưa tắt được để loại trừ.
+Chương trình gọi thẳng Vulkan, không có wgpu, cũng tăng như vậy (bình luận của issue #283). Vậy phần tăng nằm dưới wgpu, nhiều khả năng
+trong ngăn xếp Vulkan của NVIDIA (mới có một card, một driver, chưa đối chứng hãng khác). **Chưa chứng minh** được là DLL nào; `nvspcap64.dll` chưa tắt được để loại trừ.
 
 ### 7.2 Rà mã engine
 
@@ -134,7 +134,7 @@ chuyện này không liên quan tới 16 byte/khung.
 
 ### 7.3 Test đếm
 
-`gpu/growth_tests.rs` (đường cửa sổ, không có swapchain thật) và `offscreen/growth_tests.rs`: 1.000 khung mỗi đường, có chữ,
+`gpu/growth_tests.rs` (đường cửa sổ, không có swapchain thật) và `offscreen/growth_tests.rs`: 600 khung mỗi đường, có chữ,
 emoji, bóng, gradient, path, ảnh, viewport, clip bo góc, `X4`, timer GPU, ghi texture và tạo rồi huỷ texture mỗi khung. Mọi lần
 đếm sau khởi động phải bằng nhau. Lệnh có đủ bộ đếm của wgpu, không đổi `Cargo.toml`:
 
