@@ -8814,20 +8814,6 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.",
-          "doc_items": [],
-          "path": "src/graphics/scene3d/gltf_load.rs"
-        },
-        {
-          "class": "test-only",
-          "declared": true,
-          "doc": "Test bộ đọc `.glb`. Mọi tệp mẫu được dựng tại chỗ từ chuỗi JSON và byte, không lấy mô hình của ai.",
-          "doc_items": [],
-          "path": "src/graphics/scene3d/gltf_load/tests.rs"
-        },
-        {
-          "class": "test-only",
-          "declared": true,
           "doc": "Test của dữ liệu 3D ở CPU: kiểm lưới, phép chiếu, tia chọn vật.",
           "doc_items": [],
           "path": "src/graphics/scene3d/tests.rs"
@@ -9336,11 +9322,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 136,
+          "line": 134,
           "methods": [
             {
               "class": "production",
-              "line": 147,
+              "line": 145,
               "name": "new",
               "vis": "pub"
             }
@@ -9352,11 +9338,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 614,
+          "line": 612,
           "methods": [
             {
               "class": "production",
-              "line": 625,
+              "line": 623,
               "name": "new",
               "vis": "pub"
             }
@@ -9368,11 +9354,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 667,
+          "line": 665,
           "methods": [
             {
               "class": "production",
-              "line": 669,
+              "line": 667,
               "name": "new",
               "vis": "pub"
             }
@@ -9384,17 +9370,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 715,
+          "line": 713,
           "methods": [
             {
               "class": "production",
-              "line": 717,
+              "line": 715,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 727,
+              "line": 725,
               "name": "with_transform",
               "vis": "pub"
             }
@@ -9406,17 +9392,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 788,
+          "line": 786,
           "methods": [
             {
               "class": "production",
-              "line": 790,
+              "line": 788,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 807,
+              "line": 805,
               "name": "with_background",
               "vis": "pub"
             }
@@ -9684,11 +9670,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 56,
+          "line": 54,
           "methods": [
             {
               "class": "production",
-              "line": 57,
+              "line": 55,
               "name": "from",
               "vis": ""
             }
@@ -9700,11 +9686,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 62,
+          "line": 60,
           "methods": [
             {
               "class": "production",
-              "line": 63,
+              "line": 61,
               "name": "fmt",
               "vis": ""
             }
@@ -9716,11 +9702,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 327,
+          "line": 325,
           "methods": [
             {
               "class": "production",
-              "line": 328,
+              "line": 326,
               "name": "from",
               "vis": ""
             }
@@ -9732,11 +9718,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 333,
+          "line": 331,
           "methods": [
             {
               "class": "production",
-              "line": 334,
+              "line": 332,
               "name": "fmt",
               "vis": ""
             }
@@ -9829,7 +9815,7 @@
             "tests": 5
           }
         ],
-        "unit": 380
+        "unit": 363
       },
       "used_by": [
         "damage",
@@ -16753,7 +16739,7 @@
       ]
     }
   ],
-  "src_tests": 2177,
+  "src_tests": 2160,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

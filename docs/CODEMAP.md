@@ -561,8 +561,6 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/graphics/path.rs`: Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).
   - `src/graphics/path_ref.rs` (test-only): Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).
   - `src/graphics/scene3d.rs`: Dữ liệu 3D ở CPU (ADR 0020): các kiểu công khai của ô 3D, lưới có kiểm hợp lệ, camera, đèn, vật. **Experimental**.
-  - `src/graphics/scene3d/gltf_load.rs` (test-only): Đọc mô hình `.glb` (ADR 0020) thành các lưới [`MeshData`] kèm ma trận và màu của từng vật.
-  - `src/graphics/scene3d/gltf_load/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/scene3d/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/scene3d_ref.rs` (test-only): Bộ vẽ 3D chuẩn ở CPU (chỉ cho test, ADR 0020 QĐ-9): ảnh mà pass 3D trên GPU phải khớp.
   - `src/graphics/scene3d_ref/tests.rs` (test-only): (test đơn vị)
@@ -587,11 +585,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PathBuilder` (`src/graphics/path.rs:148`): `new` L150, `move_to` L196, `line_to` L222, `quad_to` L230, `cubic_to` L241, `close` L252, `finish` L262
   - `Path` (`src/graphics/path.rs:403`): `segment_count` L405
   - `StrokeStyle` (`src/graphics/path.rs:902`): `new` L906, `with_join` L922, `with_cap` L929, `with_miter_limit` L935
-  - `MeshData` (`src/graphics/scene3d.rs:136`): `new` L147
-  - `Camera3d` (`src/graphics/scene3d.rs:614`): `new` L625
-  - `Light3d` (`src/graphics/scene3d.rs:667`): `new` L669
-  - `Object3d` (`src/graphics/scene3d.rs:715`): `new` L717, `with_transform` L727
-  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:788`): `new` L790, `with_background` L807
+  - `MeshData` (`src/graphics/scene3d.rs:134`): `new` L145
+  - `Camera3d` (`src/graphics/scene3d.rs:612`): `new` L623
+  - `Light3d` (`src/graphics/scene3d.rs:665`): `new` L667
+  - `Object3d` (`src/graphics/scene3d.rs:713`): `new` L715, `with_transform` L725
+  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:786`): `new` L788, `with_background` L805
 - `impl Trait for Type`:
   - `From<Blur> for Effect` (`src/graphics/effect.rs:217`): `from`
   - `From<DropShadow> for Effect` (`src/graphics/effect.rs:223`): `from`
@@ -609,15 +607,15 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:1010`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:1019`): `add_stroke_vertex`
   - `From<Error> for Stop` (`src/graphics/path.rs:1472`): `from`
-  - `From<MeshError> for Error` (`src/graphics/scene3d.rs:56`): `from`
-  - `fmt::Display for MeshError` (`src/graphics/scene3d.rs:62`): `fmt`
-  - `From<CameraError> for Error` (`src/graphics/scene3d.rs:327`): `from`
-  - `fmt::Display for CameraError` (`src/graphics/scene3d.rs:333`): `fmt`
+  - `From<MeshError> for Error` (`src/graphics/scene3d.rs:54`): `from`
+  - `fmt::Display for MeshError` (`src/graphics/scene3d.rs:60`): `fmt`
+  - `From<CameraError> for Error` (`src/graphics/scene3d.rs:325`): `from`
+  - `fmt::Display for CameraError` (`src/graphics/scene3d.rs:331`): `fmt`
   - `Default for ByTexture` (`src/graphics/texture.rs:220`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:748`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 380
+- Test đơn vị trong module (`#[test]`): 363
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `clip.rs` (theo import; 13 test)

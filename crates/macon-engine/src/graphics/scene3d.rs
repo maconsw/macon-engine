@@ -17,8 +17,6 @@ use crate::geometry::{Color, Rect};
 use crate::resource::table::RawHandle;
 
 #[cfg(test)]
-pub(crate) mod gltf_load;
-#[cfg(test)]
 pub(crate) mod tests;
 
 /// Số đỉnh nhiều nhất của một lưới (đề xuất, chưa đo).
