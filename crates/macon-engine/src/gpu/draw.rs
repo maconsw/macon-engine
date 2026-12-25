@@ -72,7 +72,7 @@ use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
 use super::image::{BYTES_PER_IMAGE, ImageQuad, clamp_source};
 use super::instance::{
-    clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats,
+    clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats, write_quad,
 };
 use super::layer_bounds::DRAW_NESTING;
 use super::paint::{
@@ -2309,7 +2309,7 @@ impl Gpu {
             return then(self, build, None);
         }
         let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
-        write_floats(&instance, &mut build.rect_bytes);
+        write_quad(&instance, &mut build.rect_bytes);
         build.plan.push_rect(instance[2], instance[3], clip);
         let quad = [instance[0], instance[1], instance[2], instance[3]];
         then(self, build, Some(quad))
