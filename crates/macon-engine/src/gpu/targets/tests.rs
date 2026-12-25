@@ -1117,55 +1117,38 @@ fn release_idle_msaa_frees_only_unpinned_attachments() {
 }
 
 /// `idle_reclaimable` (phép đọc của `FrameRoom::fits`, WP-PATH 3.4) bằng đúng tổng byte mà thang `release_next_idle`
-/// (`release_idle_msaa`, rồi `release_idle` khi `samples > 1`) thả, ở `Off` và ở 4 mẫu, và không thả gì.
+/// (`release_idle_msaa`, rồi `release_idle`) thả, và không thả gì. Hết ô rảnh thì không lần thả nào duyệt pool nữa.
 #[test]
 fn idle_reclaimable_matches_the_release_ladder() {
     let clock = Clock::new();
-    for samples in [1, 4] {
-        let quota = FakeQuota::with_quota(u64::MAX);
-        let mut book = new_book(IdlePolicy::ADR, Some(&quota));
-        let (m, other) = (
-            TargetDesc::msaa((10, 10), FMT),
-            TargetDesc::msaa((6, 5), FMT),
-        );
-        ensure(&mut book, TargetDesc::scene((30, 30), FMT));
-        frame(&mut book, clock.at(0), &[A, B, m, other]);
-        book.begin_frame();
-        let mut pins = FramePins::default();
-        // Ô bị pin (một viewport, một attachment) không thả được.
-        book.acquire(A, TargetKind::Viewport, &mut pins)
-            .expect("ô cùng khoá");
-        book.acquire(other, TargetKind::MsaaAttachment, &mut pins)
-            .expect("ô cùng khoá");
-        let held = (quota.held(), book.bytes());
-        let reclaimable = book.idle_reclaimable(samples, &pins);
-        assert_eq!(
-            (quota.held(), book.bytes()),
-            held,
-            "{samples} mẫu: phép đọc đã thả"
-        );
-        let want = if samples > 1 {
-            m.bytes() + B.bytes()
-        } else {
-            m.bytes()
-        };
-        assert_eq!(reclaimable, want, "{samples} mẫu");
-        // Thang thật thả đúng ngần ấy rồi hết.
-        let mut freed = 0;
-        loop {
-            let step = match book.release_idle_msaa(&pins) {
-                0 if samples > 1 => book.release_idle(&pins),
-                step => step,
-            };
-            if step == 0 {
-                break;
-            }
-            freed += step;
-        }
-        assert_eq!(freed, reclaimable, "{samples} mẫu");
-        assert_eq!(book.idle_reclaimable(samples, &pins), 0, "{samples} mẫu");
-        end(&mut book, clock.at(1), pins);
-    }
+    let quota = FakeQuota::with_quota(u64::MAX);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let (m, other) = (
+        TargetDesc::msaa((10, 10), FMT),
+        TargetDesc::msaa((6, 5), FMT),
+    );
+    ensure(&mut book, TargetDesc::scene((30, 30), FMT));
+    frame(&mut book, clock.at(0), &[A, B, m, other]);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    // Ô bị pin (một viewport, một attachment) không thả được.
+    book.acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("ô cùng khoá");
+    book.acquire(other, TargetKind::MsaaAttachment, &mut pins)
+        .expect("ô cùng khoá");
+    let held = (quota.held(), book.bytes());
+    assert_eq!(book.idle_reclaimable(&pins), m.bytes() + B.bytes());
+    assert_eq!((quota.held(), book.bytes()), held, "phép đọc đã thả");
+    // Thang thật thả đúng ngần ấy, theo thứ tự này, rồi hết.
+    assert_eq!(book.release_idle_msaa(&pins), m.bytes());
+    assert_eq!(book.idle_reclaimable(&pins), B.bytes());
+    assert_eq!(book.release_idle_msaa(&pins), 0);
+    assert_eq!(book.release_idle(&pins), B.bytes());
+    assert_eq!(book.idle_reclaimable(&pins), 0);
+    let scanned = book.slots_scanned();
+    assert_eq!(book.release_idle(&pins), 0);
+    assert_eq!(book.slots_scanned(), scanned, "hết ô rảnh: không duyệt");
+    end(&mut book, clock.at(1), pins);
 }
 
 /// Không giữ ô nhiều mẫu nào (luôn vậy ở `Off`) thì `release_idle_msaa` không duyệt ô nào, dù pool có bao nhiêu texture
