@@ -34,6 +34,8 @@ pub(super) enum BatchKind {
     Image {
         source: u32,
     },
+    /// Xoá vùng scissor về màu xoá, không trộn (`gpu/partial.rs`, đường P). Chỉ `partial::prepare` tạo; list không có lượt này.
+    Clear,
 }
 
 impl BatchKind {
@@ -130,6 +132,10 @@ impl BatchPlan {
             BatchKind::Viewport => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
             BatchKind::Image { .. } => &mut self.images,
+            BatchKind::Clear => {
+                debug_assert!(false, "lượt xoá không vào kế hoạch của lớp");
+                return;
+            }
         };
         let first = *total;
         *total += count;

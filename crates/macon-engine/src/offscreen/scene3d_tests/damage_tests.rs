@@ -1,13 +1,12 @@
 //! Damage của ô 3D (ADR 0020 QĐ-8, ADR 0015 QĐ-13 và QĐ-15): cảnh, lưới và số mẫu không đổi thì ô không hỏng và đường C không vẽ
-//! nó; đổi thì hỏng đúng hộp của ô (cũ ∪ mới). Đường P chưa có bộ vẽ thật (E-D3b), nên phần P của "P == F == D" được kiểm
-//! bằng định nghĩa của nó: ảnh khung trước, thay các pixel trong damage đã gộp bằng ảnh mới, phải là ảnh vẽ toàn bộ.
+//! nó; đổi thì hỏng đúng hộp của ô (cũ ∪ mới). Mọi pixel đổi phải nằm trong damage đã gộp ([`assert_patch`]), và đường P thật
+//! (E-D3b) chỉ vẽ lại ô nằm trong đó. Chuỗi có cả ô 3D và mọi loại lệnh 2D: `offscreen/partial_tests.rs`.
 
 use glam::{Mat4, Vec3};
 
 use super::*;
 use crate::damage::model::Rng;
 use crate::damage::quad_box;
-use crate::gpu::PathCaps;
 use crate::gpu::damage_tests::damage_mask;
 use crate::profile::RenderPath;
 
@@ -40,14 +39,9 @@ fn counting() -> OffscreenConfig {
     auto().with_profile_level(ProfileLevel::Counters)
 }
 
-/// `R` bật, đường C được phép.
-fn copying() -> Option<OffscreenRenderer> {
-    let mut r = renderer(counting().with_retained_target(true))?;
-    r.gpu.path_caps = PathCaps {
-        partial: false,
-        copy_only: true,
-    };
-    Some(r)
+/// `R` bật: mọi đường đều được phép, như sản phẩm.
+fn retaining() -> Option<OffscreenRenderer> {
+    renderer(counting().with_retained_target(true))
 }
 
 /// Damage từng phần của khung vừa vẽ, trước gộp; khung toàn khung là lỗi.
@@ -146,7 +140,7 @@ fn every_part_of_a_scene_damages_its_cell() {
 #[test]
 fn destroying_a_mesh_damages_only_the_cells_that_draw_it() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut r) = copying() else {
+    let Some(mut r) = retaining() else {
         return;
     };
     let [a, b, unused] = [1.0, 0.6, 0.4].map(|size| r.create_mesh(&cube(size)).unwrap());
@@ -259,7 +253,7 @@ fn a_cell_over_the_device_limit_damages_only_its_box() {
 #[test]
 fn an_unchanged_frame_does_not_draw_its_cells() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut r) = copying() else {
+    let Some(mut r) = retaining() else {
         return;
     };
     let mesh = r.create_mesh(&cube(1.0)).unwrap();
@@ -292,7 +286,7 @@ fn an_unchanged_frame_does_not_draw_its_cells() {
 #[test]
 fn a_waiting_cell_is_copied_then_redrawn_alone() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut r) = copying() else {
+    let Some(mut r) = retaining() else {
         return;
     };
     let mesh = r.create_mesh(&cube(1.0)).unwrap();
@@ -330,7 +324,7 @@ fn a_cell_lost_by_the_plan_forces_the_next_full_frame() {
     let _watchdog = crate::gpu::test_watchdog();
     let local = rect(0.0, 0.0, 40.0, 40.0);
     for nested in [false, true] {
-        let Some(mut r) = copying() else {
+        let Some(mut r) = retaining() else {
             return;
         };
         let mesh = r.create_mesh(&cube(1.0)).unwrap();
@@ -351,25 +345,29 @@ fn a_cell_lost_by_the_plan_forces_the_next_full_frame() {
     }
 }
 
-/// Kế hoạch làm mất một viewport (bị phép kiểm từ chối, hay hết `TargetId`) ở khung đi đường F: `R` thiếu nội dung, nên khung sau vẽ lại toàn bộ chứ không chép `R`.
+/// Kế hoạch làm mất một viewport (bị phép kiểm từ chối, hay hết `TargetId`) ở khung đi đường F hay P: `R` thiếu nội dung, nên khung sau vẽ lại toàn bộ chứ không chép `R`.
 #[test]
 fn content_lost_by_the_plan_is_never_copied() {
     let _watchdog = crate::gpu::test_watchdog();
     let red = |at| list_of([Primitive::Rect(RectPrimitive::new(at, RED))]);
     let view = viewport(BLOCK, red(rect(0.0, 0.0, 30.0, 30.0)));
-    for (case, item, fault) in [
+    // Hết `TargetId` thì không bao giờ đi P (`Gpu::keeps_samples`).
+    for (case, item, fault, partial) in [
         (
-            "viewport, bị từ chối",
+            "bị từ chối, F",
             &view,
             Some(PlanFault::FirstViewport),
+            false,
         ),
-        ("viewport, hết TargetId", &view, None),
+        ("bị từ chối, P", &view, Some(PlanFault::FirstViewport), true),
+        ("hết TargetId", &view, None, true),
     ] {
-        let (Some(mut r), Some(mut direct)) = (copying(), renderer(auto())) else {
+        let (Some(mut r), Some(mut direct)) = (retaining(), renderer(auto())) else {
             return;
         };
         let list = list_of([item.clone()]);
         let want = render(&mut direct, &list);
+        r.gpu.path_caps.partial = partial;
         render(&mut r, &DisplayList::new());
 
         r.gpu.plan_fault = fault;
@@ -377,7 +375,12 @@ fn content_lost_by_the_plan_is_never_copied() {
         let lost = render(&mut r, &list);
         r.gpu.target_ids = None;
         let path = r.last_frame_stats().render_path;
-        assert_eq!(path, Some(RenderPath::RetainedFull), "{case}: tiền đề");
+        let first = if partial && fault.is_some() {
+            RenderPath::RetainedPartial
+        } else {
+            RenderPath::RetainedFull
+        };
+        assert_eq!(path, Some(first), "{case}: tiền đề");
         assert_ne!(lost.rgba, want.rgba, "{case}: tiền đề");
 
         let back = render(&mut r, &list);
@@ -397,7 +400,7 @@ fn content_lost_by_the_plan_is_never_copied() {
 #[test]
 fn a_rejected_copy_plan_redraws_every_node() {
     let _watchdog = crate::gpu::test_watchdog();
-    let (Some(mut r), Some(mut direct)) = (copying(), renderer(auto())) else {
+    let (Some(mut r), Some(mut direct)) = (retaining(), renderer(auto())) else {
         return;
     };
     let frame = |r: &mut OffscreenRenderer, color| {
@@ -449,6 +452,159 @@ fn a_rejected_copy_plan_redraws_every_node() {
     assert!(changed.rgba == render(&mut direct, &same).rgba, "hình đổi");
 }
 
+/// Khung P có viewport và ô 3D ngoài vùng hỏng: chúng không được vẽ lại, không bị đếm là bị bỏ, không tính vào hạ mẫu và không
+/// làm mất bản ghi, nên khung sau vẫn là P hay C. Ô đang ở 1 mẫu không chặn đường P: số mẫu của ô nằm trong damage của nó.
+#[test]
+fn a_partial_frame_leaves_the_cells_outside_the_damage_alone() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut r), Some(mut direct)) = (retaining(), renderer(auto())) else {
+        return;
+    };
+    let local = rect(0.0, 0.0, 40.0, 40.0);
+    let list = |mesh, at: (f32, f32), color| {
+        let mark = RectPrimitive::new(rect(at.0, at.1, 9.0, 9.0), color);
+        list_of([
+            segment(0, list_of([scene3d(small_scene(mesh, CELL_A, 0.3))])),
+            viewport(BLOCK, list_of([scene3d(small_scene(mesh, local, 0.3))])),
+            segment(1, list_of([Primitive::Rect(mark)])),
+        ])
+    };
+    let mesh = r.create_mesh(&cube(1.0)).unwrap();
+    let same = direct.create_mesh(&cube(1.0)).unwrap();
+    // `R` có trước, để lỗi dưới đây không phải là của `R`. Rồi lần cấp attachment lỗi: cả hai bộ vẽ chờ ở 1 mẫu, nên mọi ô đang
+    // hạ mẫu.
+    render(&mut r, &DisplayList::new());
+    for (r, mesh) in [(&mut r, mesh), (&mut direct, same)] {
+        OffscreenRenderer::force_scope_error();
+        let _ = r.render(&list(mesh, (0.0, 0.0), RED), FRAME, 1.0, Color::BLACK, None);
+    }
+    let (full, partial, copied) = (
+        RenderPath::RetainedFull,
+        RenderPath::RetainedPartial,
+        RenderPath::RetainedCopyOnly,
+    );
+    let away = (220.0, 100.0);
+    // (chỗ của dấu, màu, đường, số ô được vẽ).
+    for (i, (at, color, path, drawn)) in [
+        (away, RED, full, 2),
+        (away, BACK, partial, 0),
+        (away, BACK, copied, 0),
+        (away, RED, partial, 0),
+        ((20.0, 20.0), RED, partial, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = render(&mut r, &list(mesh, at, color));
+        let want = render(&mut direct, &list(same, at, color));
+        let stats = r.last_frame_stats();
+        assert!(r.gpu.attachments_wait(), "khung {i}: tiền đề");
+        assert_eq!(stats.render_path, Some(path), "khung {i}");
+        assert_eq!(r.last_damage().full, None, "khung {i}");
+        let counts = r.gpu.scene_counts;
+        assert_eq!(
+            (counts.drawn, counts.degraded, counts.skipped),
+            (drawn, drawn, 0),
+            "khung {i}"
+        );
+        assert_eq!(stats.effects_degraded, u64::from(drawn), "khung {i}");
+        assert!(now == want, "khung {i}: khác ảnh vẽ thẳng");
+    }
+}
+
+/// Ô 3D ở 1 mẫu vì ngân sách, trong khi phần 2D đổi từ 4 mẫu về 1: viewport có path ngoài vùng hỏng đổi ảnh, nên khung đó phải
+/// vẽ đủ. Hạ mẫu của ô mà lẫn vào đáp án của phần 2D thì hai khung trông như cùng đáp án, và `R` cũ được dùng lại.
+#[test]
+fn a_degraded_cell_does_not_hide_a_change_of_the_2d_samples() {
+    use crate::display_list::PathPrimitive;
+    use crate::graphics::path::FillRule;
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (retaining(), renderer(auto())) else {
+        return;
+    };
+    let big = rect(8.0, 8.0, 128.0, 100.0);
+    let list = |cell: Option<MeshHandle>, color| {
+        let points = [[2.0, 3.0], [31.0, 9.0], [12.0, 28.0]];
+        let path = crate::offscreen::path_tests::polygon(&points);
+        let path = PathPrimitive::fill(path, FillRule::NonZero, Color::WHITE);
+        let mark = RectPrimitive::new(rect(220.0, 100.0, 9.0, 9.0), color);
+        let mut list = list_of([
+            viewport(
+                rect(160.0, 20.0, 36.0, 32.0),
+                list_of([Primitive::Path(path)]),
+            ),
+            segment(1, list_of([Primitive::Rect(mark)])),
+        ]);
+        if let Some(mesh) = cell {
+            let cell = scene3d(small_scene(mesh, big, 0.3));
+            list.push(segment(2, list_of([cell])));
+        }
+        list
+    };
+    let meshes = [&mut on, &mut off].map(|r| r.create_mesh(&cube(1.0)).unwrap());
+    render(&mut on, &list(None, RED));
+    // Chỗ cho ô ở 1 mẫu (8 byte mỗi pixel), kể cả khi giữ `R`; không đủ cho 4 mẫu (36), kể cả khi bỏ `R` (bộ vẽ kia).
+    let frame_bytes = (FRAME.width * FRAME.height) as u64 * 4;
+    let room = 14 * (big.size.width * big.size.height) as u64;
+    let held = on.resource_stats().gpu_bytes_held + 2 * frame_bytes;
+    for r in [&mut on, &mut off] {
+        r.set_budget(ResourceBudget::new(held + room, 1 << 30));
+    }
+    let mut paths = Vec::new();
+    for (frame, color) in [RED, BACK, RED].into_iter().enumerate() {
+        let [now, want] = [(&mut on, meshes[0]), (&mut off, meshes[1])].map(|(r, mesh)| {
+            r.gpu.attachment_fault = (frame == 2).then_some(0);
+            let image = render(r, &list(Some(mesh), color));
+            assert_eq!(r.gpu.attachment_fault, None, "khung {frame}: tiền đề");
+            image
+        });
+        assert_eq!(last_samples(&off), [1], "khung {frame}: tiền đề");
+        assert!(now == want, "khung {frame}: khác ảnh vẽ thẳng");
+        paths.push(on.last_frame_stats().render_path);
+    }
+    let (full, partial) = (RenderPath::RetainedFull, RenderPath::RetainedPartial);
+    assert_eq!(paths, [full, partial, full].map(Some));
+}
+
+/// Kế hoạch của khung P làm mất một nút TRONG vùng hỏng: `R` thiếu nội dung, nên khung sau vẽ đủ. Kế hoạch P bị từ chối cả lớp
+/// chính: khung lùi về D với mọi nút, kể cả ô ngoài vùng hỏng, và không đếm gì là bị bỏ.
+#[test]
+fn a_partial_plan_that_loses_a_node_is_followed_by_a_full_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for (fault, path, drawn, skipped) in [
+        (PlanFault::FirstScene3d, RenderPath::RetainedPartial, 0, 1),
+        (PlanFault::Root, RenderPath::Direct, 2, 0),
+    ] {
+        let case = format!("{fault:?}");
+        let (Some(mut r), Some(mut direct)) = (retaining(), renderer(auto())) else {
+            return;
+        };
+        let list = |mesh, turn| {
+            list_of([
+                segment(0, list_of([scene3d(small_scene(mesh, CELL_A, turn))])),
+                segment(1, list_of([scene3d(small_scene(mesh, CELL_B, 0.3))])),
+            ])
+        };
+        let mesh = r.create_mesh(&cube(1.0)).unwrap();
+        let same = direct.create_mesh(&cube(1.0)).unwrap();
+        render(&mut r, &list(mesh, 0.3));
+        let want = render(&mut direct, &list(same, 0.8));
+
+        r.gpu.plan_fault = Some(fault);
+        let now = render(&mut r, &list(mesh, 0.8));
+        assert_eq!(r.last_frame_stats().render_path, Some(path), "{case}");
+        let counts = r.gpu.scene_counts;
+        assert_eq!((counts.drawn, counts.skipped), (drawn, skipped), "{case}");
+        assert_eq!(now == want, skipped == 0, "{case}");
+
+        let back = render(&mut r, &list(mesh, 0.8));
+        let path = r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedFull), "{case}");
+        assert!(back == want, "{case}: khung sau còn thiếu");
+    }
+}
+
 /// Đối chứng: không báo lưới đổi, hay không so số mẫu, thì chính các khung đó chép `R` với ảnh cũ của ô.
 #[test]
 fn missing_cell_damage_shows_a_stale_cell() {
@@ -462,7 +618,7 @@ fn missing_cell_damage_shows_a_stale_cell() {
         (false, Mutation::NoCellDamage),
     ] {
         let case = format!("huỷ lưới {destroy}, {mutation:?}");
-        let Some(mut r) = copying() else {
+        let Some(mut r) = retaining() else {
             return;
         };
         let mesh = r.create_mesh(&cube(1.0)).unwrap();
@@ -593,13 +749,13 @@ impl Twin {
 const SCALES: [f32; 3] = [1.0, 1.5, 0.5];
 
 /// Seed cố định: 30 chuỗi 50 việc (đổi cảnh, dời, ẩn, huỷ lưới, tạo lại lưới, huỷ rồi tạo lại giữa hai khung liền nhau, đổi ngân
-/// sách, đổi scale, lần thử lỗi sau khi damage đã tính, mất device, không làm gì), vẽ sau mỗi việc. Ảnh của bộ vẽ có `R` (F, C,
-/// D) bằng từng byte ảnh vẽ thẳng, và mọi pixel đổi nằm trong damage đã gộp (P). Không khung nào sau một khung đủ phần 2D là toàn
+/// sách, đổi scale, lần thử lỗi sau khi damage đã tính, mất device, không làm gì), vẽ sau mỗi việc. Ảnh của bộ vẽ có `R` (F, P,
+/// C, D) bằng từng byte ảnh vẽ thẳng, và mọi pixel đổi nằm trong damage đã gộp. Không khung nào sau một khung đủ phần 2D là toàn
 /// khung, trừ khi scale đổi. Không gì đổi thì damage rỗng.
 #[test]
 fn random_cell_frames_match_a_full_redraw() {
     let _watchdog = crate::gpu::test_watchdog();
-    let fresh = || Some([Twin::new(copying()?), Twin::new(renderer(auto())?)]);
+    let fresh = || Some([Twin::new(retaining()?), Twin::new(renderer(auto())?)]);
     let Some(mut twins) = fresh() else {
         return;
     };
@@ -628,7 +784,7 @@ fn random_cell_frames_match_a_full_redraw() {
     let mut waited = false;
     // Việc trước có đụng tới lưới không: byte của lưới bị huỷ chỉ về sau submit, nên khung kế có thể rộng chỗ hơn.
     let mut meshes_moved = false;
-    let (mut copies, mut partial, mut refused) = (0, 0, 0);
+    let (mut copies, mut partial, mut redrawn, mut refused) = (0, 0, 0, 0);
     let (mut meshes_only, mut quality, mut quiet) = (0, 0, 0);
     let (mut scaled, mut failed, mut swapped, mut lost, mut resumes) = (0, 0, 0, 0, 0);
     for seed in 0..30_u64 {
@@ -738,6 +894,7 @@ fn random_cell_frames_match_a_full_redraw() {
             assert_patch(r, &old, now, &case);
             copies += u32::from(path == Some(RenderPath::RetainedCopyOnly));
             partial += u32::from(damage.px > 0);
+            redrawn += u32::from(path == Some(RenderPath::RetainedPartial));
             let changed = old.rgba != now.rgba;
             if was == specs {
                 meshes_only += u32::from(op == 4 && changed);
@@ -754,6 +911,7 @@ fn random_cell_frames_match_a_full_redraw() {
     let counts = [
         copies,
         partial,
+        redrawn,
         meshes_only,
         quality,
         quiet,
@@ -763,7 +921,7 @@ fn random_cell_frames_match_a_full_redraw() {
         lost,
     ];
     eprintln!(
-        "đường C, từng phần, chỉ lưới, chỉ số mẫu, không gì đổi, scale, lỗi, thay lưới, mất device: {counts:?}; vượt ngân sách: {refused}, hết hạn chờ: {resumes}"
+        "đường C, từng phần, đường P, chỉ lưới, chỉ số mẫu, không gì đổi, scale, lỗi, thay lưới, mất device: {counts:?}; vượt ngân sách: {refused}, hết hạn chờ: {resumes}"
     );
     assert!(resumes > 0);
     assert!(counts.iter().all(|&n| n > 15), "{counts:?}");

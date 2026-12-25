@@ -434,7 +434,7 @@ công khai: Q2 đã quyết theo ủy quyền của chủ dự án (2026-12-22).
 - **I25 và I26** ép đường P và C bằng `PathCaps`; sản phẩm vẫn tắt cả hai. I26 chỉ ép C ở danh sách không có viewport: kế hoạch
   khung của E-D3a từ chối C khi có viewport (`UnusedTransient`). Damage của ảnh trong viewport do I20 và mô hình kiểm.
 - **Test chặn:** `partial_and_copy_paths_stay_off_until_they_are_proven` đỏ khi mặc định của `PathCaps` bật P hay C, và chú thích
-  của nó liệt kê những gì E-D3b phải có trước.
+  của nó liệt kê những gì E-D3b phải có trước. (2026-12-25: E-D3b bật P và C, test này được bỏ; xem `changes/E-D3.md` mục 10.4.)
 
 **P3 sau khi sửa (issue #318): ĐẠT**, đo ngày 2026-12-24, một lượt, cùng kit và cùng ngưỡng với lần trượt ghi ngay dưới.
 a = `596ff9e`, b = `0fc980f5`; 24 vòng ABBA, cổng độc quyền trên home1; kit không thấy cargo/rustc ở đầu hoặc cuối vòng.

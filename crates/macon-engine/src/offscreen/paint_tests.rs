@@ -331,7 +331,7 @@ fn in_a(x: u32, y: u32) -> bool {
 }
 
 /// Ảnh của bộ vẽ có `R` và bộ vẽ cờ tắt, damage (hai bộ vẽ phải báo cùng damage) và mặt nạ pixel của nó.
-/// Kiểm: hai ảnh bằng nhau từng byte, bộ vẽ có `R` đi đường F.
+/// Kiểm: hai ảnh bằng nhau từng byte; bộ vẽ có `R` đi C khi không có damage, P khi damage nhỏ, còn lại F.
 fn render_both(
     on: &mut OffscreenRenderer,
     off: &mut OffscreenRenderer,
@@ -351,12 +351,16 @@ fn render_both(
         Some(0),
         "{at}: ảnh có R khác ảnh vẽ thẳng"
     );
-    assert_eq!(
-        on.last_frame_stats().render_path,
-        Some(RenderPath::RetainedFull),
-        "{at}: bộ vẽ có R phải đi F"
-    );
     let damage = off.last_damage();
+    let stats = on.last_frame_stats();
+    let path = if damage.full.is_some() || stats.damage_fraction >= 0.25 {
+        RenderPath::RetainedFull
+    } else if damage.px == 0 {
+        RenderPath::RetainedCopyOnly
+    } else {
+        RenderPath::RetainedPartial
+    };
+    assert_eq!(stats.render_path, Some(path), "{at}: đường của R");
     assert_eq!(
         on.last_damage(),
         damage,
@@ -392,10 +396,10 @@ fn changed_inside(before: &Image, after: &Image, mask: &[bool], at: &str) -> u64
 ///
 /// Hai cách đặt: ba hình là lệnh rời ở gốc (phần rời so cả khối, nên damage là biên cả phần rời: phủ thừa
 /// B, C, đúng mô hình của `damage`), và mỗi hình một segment (chỉ segment của A khác: damage đúng bằng biên
-/// quad của A, `quad_box`). Mỗi bước: (a) damage không rỗng, không toàn khung, và bộ vẽ có `R` (đi F) cho ảnh bằng từng
+/// quad của A, `quad_box`). Mỗi bước: (a) damage không rỗng, không toàn khung, và bộ vẽ có `R` cho ảnh bằng từng
 /// byte ảnh của bộ vẽ cờ tắt (vẽ lại từ đầu); (b) ảnh trước/sau khác nhau, chỉ trong quad của A, và mọi pixel
-/// đổi nằm trong damage. Đường P/C chưa có ở bản này (`PathCaps::default()`), nên ảnh của `R` chưa phụ thuộc
-/// damage: ý (a) về ảnh chỉ xác nhận F; điều P sẽ dựa vào là damage phủ mọi pixel đổi (ý b). Đột biến bỏ
+/// đổi nằm trong damage. Khung damage nhỏ đi P, nên ý (a) kiểm cả damage: thiếu
+/// vùng thì ảnh khác; ý (b) nói thẳng damage phủ mọi pixel đổi. Đột biến bỏ
 /// `paint` khỏi `loose_eq` (phép so phần rời, dùng cho cả gốc và nội dung segment) làm test đỏ:
 /// `changes/WP-GRAD.md` mục 11.
 #[test]
@@ -529,10 +533,9 @@ fn quad_at(x: u32) -> (u32, u32, u32, u32) {
 
 /// GRAD-b (3): với `R` bật (`with_retained_target`), khung đổi SỐ stop, bỏ hay thêm gradient của một hình,
 /// đổi hình màu đặc thành gradient và ngược lại, thêm hay bớt cả một hình gradient: ảnh của bộ vẽ có `R`
-/// (đi F) bằng từng byte ảnh vẽ lại từ đầu (bộ vẽ cờ tắt; `render_both`), hai bộ vẽ báo cùng damage, damage
+/// bằng từng byte ảnh vẽ lại từ đầu (bộ vẽ cờ tắt; `render_both`), hai bộ vẽ báo cùng damage, damage
 /// không rỗng và không toàn khung, mọi pixel đổi nằm trong damage và trong quad của đúng hình đổi. Hai
 /// cách đặt như `stop_only_changes_are_damaged` (lệnh rời ở gốc; mỗi hình một segment, D là segment thêm/bớt).
-/// Đường P/C chưa có ở bản này (`PathCaps::default()`): ảnh P/C chưa kiểm.
 #[test]
 fn stop_count_and_gradient_presence_changes_are_damaged() {
     use crate::display_list::{SegmentKey, SegmentPrimitive};
