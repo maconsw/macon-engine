@@ -4193,6 +4193,52 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Đề xuất cho ứng dụng, không thêm API:** đọc `Diagnostics::paths_dropped` trước và sau khung; tìm đúng path bằng cách vẽ thử từng path
     qua `OffscreenRenderer::render`. Đã ghi ở `docs/SDK.md`, mục path.
 
+- 2026-12-25, **issue #474 và #476: hàn đỉnh gần trùng, và tách trước khi đếm cặp.** Thay hai điều ở mục trên: "path không vượt trần đi
+  đúng đường cũ" và "lỗi có sẵn, chưa sửa (issue #474)". Không trần nào đổi.
+  - **Gốc của #474 là lượt quét của lyon**, không phải bộ lọc tam giác hay phép snap. Khảo sát 150 góc, bốn cỡ lưới (4, 100, 225, 400 ô), góc
+    tính từ tâm, 4 mẫu mỗi pixel, tổng số mẫu sai (lượt `pf-red1`):
+
+    | Cách tô | `NonZero` | `EvenOdd` |
+    |---|---|---|
+    | lyon, lưới thô | 4.478 | 1.111 |
+    | như trước (có bộ lọc và tô lại biên) | 2.370 | 625 |
+    | lyon, đầu vào snap về 1/256 px | 29 | 36 |
+    | lyon, đỉnh gần trùng đã hàn | 31 | 31 |
+    | tô theo phần | 7 | 11 |
+
+    Đỉnh chung lệch nhau tối đa 6,1e-5 px. Lyon coi đỉnh cách cạnh không quá nửa tolerance (0,025 px) là nằm trên cạnh, nên cạnh gần
+    trùng khít bị xếp sai thứ tự; đây là đọc từ mã lyon 1.0.23, chưa lần theo từng sự kiện. Ở các ca còn sai được in ra, mỗi ca một tới ba mẫu; hình đối chiếu
+    của khảo sát dùng đỉnh chưa hàn nên tự nó cũng lệch một nút snap.
+  - **Sửa:** (1) `Path::weld`: khi tô path nhiều đường con, đầu mút cách một đầu mút trước đó không quá `2^-21` lần toạ độ lớn nhất, và không
+    quá 1/512 px, lấy đúng toạ độ của nó. (2) Path có từ hai đa giác lồi trở lên thử `Prepared::check_parts` trước; không vừa trần thì trả lại
+    công của path (công của khung vẫn tính) và đi đường cũ, nên path trước đây tô được vẫn tô được. Trường hợp xấu nhất, một path bị từ chối
+    sau khi tiêu tới hai lần `U_PATH`.
+  - **#476, đếm công của 5.000 ô:** lượt đếm cặp đầu, luôn kết thúc bằng từ chối, là phần thừa. Lưới giờ không qua đếm cặp và không qua lyon:
+
+    | Lưới | Đơn vị công trước | Sau | Phép so sau |
+    |---|---|---|---|
+    | hai ô chung đỉnh | 15,60 triệu | 11,38 triệu | 539.885 |
+    | góc tính từ tâm từng ô | 12,41 triệu | 11,38 triệu | 539.878 |
+    | có khe hở 1 px | 14,74 triệu | 11,03 triệu | 424.950 |
+
+    Số ở cột "Sau" chưa gồm phép tìm đỉnh chữ T và công hàn đỉnh (mục 2026-12-26). **Còn nợ:** thời gian thật trên home1, chạy độc quyền, bằng
+    `measure_merged_quads` (lệnh ở chú thích của test); chưa biết hàng "≤ 16 ms" có đạt không.
+  - **Đổi thấy được:** lưới của ô kề nhau không còn chung đỉnh, 4 đỉnh mỗi ô thay vì khoảng 1.
+  - **Kiểm:** lưới tứ giác ở 30 góc và lưới ô lõm ở 30 góc, hai luật, khớp từng mẫu với tô riêng từng ô, không mẫu nào phủ hai lần; 2.000 path ngẫu nhiên so
+    với tô chung như trước. Bảy đột biến (`pf-m1`, `pf-mutall`, `pf-mutall2`) đều bị bắt; một cái (không tra ô bên cạnh khi hàn) chỉ bị bắt sau khi thêm ca đỉnh nằm hai bên biên ô.
+
+- 2026-12-26, **sửa sau review của mục trên.**
+  - **Miền toạ độ kiểm trước khi hàn** (`Path::prepare_fill`): ở scale cực lớn khoá ô bão hoà `i64`, mọi đỉnh dồn một ô và phép hàn tốn `n²`
+    bước rồi path mới bị từ chối.
+  - **Đỉnh chữ T (gạch so le) là lỗi do mục trên gây ra.** Tường 7 × 12 viên 16 × 8 px, 31 góc, hai luật, hai chế độ mẫu: tô như trước 0 mẫu
+    hở, 0 phủ hai lần; tô theo phần 104 hở, 2 phủ hai lần. Snap làm cạnh dài lệch tới một nút so với hai cạnh ngắn bên kia. Nay lần tách đầu
+    bỏ cuộc khi hai đa giác `meets_in_a_tee` (cách không quá 2 nút), và path đi đường tô chung. **Giới hạn còn lại, như trước mục trên:** tường vượt trần
+    khi tô chung vẫn bị tách, nên vẫn có thể hở.
+  - **Công hàn đỉnh:** `weights::WELD` = 100 mỗi đoạn cộng `TEST` mỗi đỉnh gốc phải xét, chỉ tính vào ngân sách khung, không vào `U_PATH`, để path sát
+    trần không bị mất. 100 là ước lượng, **chưa đo**; đo cùng `measure_merged_quads` (nợ ở mục trên). Công ghi trong cache lưới nay là công tính vào khung.
+  - Công của path 5.000 ô nay (gồm phép tìm đỉnh chữ T, chưa gồm công hàn): chung đỉnh 12,29 triệu đơn vị (843.677 phép so), góc tính từ tâm 12,29 triệu
+    (843.670), có khe hở 11,27 triệu (503.814).
+
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
 Mỗi khối chạy bằng `python - <<'EOF' … EOF` ở gốc repo (khối có chữ tiếng Việt trong `print` cần
