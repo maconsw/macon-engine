@@ -7,7 +7,7 @@
 mod map;
 
 use macon_engine::geometry::{Color, Size};
-use macon_engine::platform::{App, Context, PlatformEvent, WindowConfig};
+use macon_engine::platform::{App, Context, PlatformEvent};
 use macon_engine::text::FontFamily;
 
 use map::{Connection, Inbox, Map, Outcome};
@@ -120,7 +120,7 @@ fn main() -> Result<(), macon_engine::Error> {
         }
     }
     let clicked = |id: Option<&str>| println!("bấm: {}", id.unwrap_or("(chỗ trống)"));
-    let config = WindowConfig::new("Macon web_map", SIZE);
+    let config = macon_engine::platform::WindowConfig::new("Macon web_map", SIZE);
     macon_engine::platform::run(config, app(inbox, clicked))
 }
 
