@@ -69,6 +69,12 @@ impl Fingers {
         events
     }
 
+    /// Đang giữa `Started` và `Ended`.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) const fn is_pinching(&self) -> bool {
+        self.pinch.is_some()
+    }
+
     /// Quên mọi ngón. Trả `Ended` nếu đang chụm.
     pub(super) fn clear(&mut self) -> Option<PlatformEvent> {
         self.down.clear();

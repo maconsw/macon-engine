@@ -1397,8 +1397,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 #[cfg(target_arch = "wasm32")]
                 {
                     self.pointer = page::wheel_position(self.pointer, wheel.at);
-                    if wheel.ctrl && self.config.pinch {
-                        let events = page::wheel_pinch(delta, self.pointer);
+                    if wheel.ctrl
+                        && let Some(events) = self.touch.ctrl_wheel(delta, self.pointer)
+                    {
                         dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
                         return;
                     }

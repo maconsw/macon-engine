@@ -40,7 +40,7 @@ còn bước giảm thì không, nên chỉ kéo thôi mà bản đồ nhỏ d�
 | Mất focus, Alt+Space, mở menu hệ thống (Windows); ứng dụng bị treo (di động) | `Pinch Ended` trước, quên mọi ngón |
 | Tỷ lệ màn hình đổi giữa chừng | Lần di chuyển kế tiếp là `Ended`, `Started` theo tỷ lệ mới |
 | Hai ngón báo trùng một chỗ | Khoảng cách được coi là ít nhất 1 pixel, `scale` luôn hữu hạn |
-| Trình duyệt: chụm touchpad, hoặc `Ctrl` + con lăn | `Started`, `Moved`, `Ended` liền nhau ở chỗ con trỏ, thay cho `Scroll` |
+| Trình duyệt: chụm touchpad, hoặc `Ctrl` + con lăn | `Started`, `Moved`, `Ended` liền nhau ở chỗ con trỏ, thay cho `Scroll`. Trong lúc hai ngón đang chụm thì lần cuộn đó bị bỏ, để hai cú chụm không lồng nhau |
 
 Mã: `platform/pinch.rs` (cặp ngón, hàm thuần), `platform/touch.rs` (nối với con trỏ), `platform/page.rs` (con lăn trên web).
 

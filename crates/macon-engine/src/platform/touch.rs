@@ -7,9 +7,13 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::runtime::input::ScrollDelta;
 use crate::runtime::input::{ButtonState, Modifiers, PointerButton};
 
 use super::input::{KeyInput, physical_to_dp};
+#[cfg(any(test, target_arch = "wasm32"))]
+use super::page::wheel_pinch;
 use super::pinch::Fingers;
 
 /// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động, web và Windows: ở đó winit báo chạm (và
@@ -113,6 +117,17 @@ impl TouchPointer {
         let mut events = self.cancel_pointer();
         events.extend(self.fingers.as_mut().and_then(Fingers::clear));
         events
+    }
+
+    /// Sự kiện cho một lần cuộn kèm `ctrl` trên web. `None`: ứng dụng không bật chụm, lần cuộn vẫn là `Scroll`. Hai ngón đang
+    /// chụm thì bỏ lần cuộn: một cú chụm chen vào giữa sẽ làm `Started` và `Ended` lồng nhau.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(super) fn ctrl_wheel(&self, delta: ScrollDelta, at: Point) -> Option<Vec<PlatformEvent>> {
+        let fingers = self.fingers.as_ref()?;
+        if fingers.is_pinching() {
+            return Some(Vec::new());
+        }
+        Some(wheel_pinch(delta, at).into())
     }
 
     fn cancel_pointer(&mut self) -> Vec<PlatformEvent> {
@@ -650,5 +665,33 @@ mod tests {
     fn a_menu_about_to_open_ends_the_pinch() {
         let ended = [pinch(PinchPhase::Ended, 20.0, 1.0)];
         assert_eq!(pinching().before_menu(true), ended);
+    }
+
+    const WHEEL: ScrollDelta = ScrollDelta::Points { x: 0.0, y: 10.0 };
+
+    #[test]
+    fn a_ctrl_wheel_stays_a_scroll_without_pinch() {
+        let mut touch = TouchPointer::new(false);
+        assert_eq!(touch.ctrl_wheel(WHEEL, Point::new(3.0, 5.0)), None);
+        touch_at(&mut touch, Started, 0, 10.0);
+        touch_at(&mut touch, Started, 1, 30.0);
+        assert_eq!(touch.ctrl_wheel(WHEEL, Point::new(3.0, 5.0)), None);
+    }
+
+    #[test]
+    fn a_ctrl_wheel_during_a_pinch_is_dropped() {
+        let at = Point::new(3.0, 5.0);
+        let whole = Some(wheel_pinch(WHEEL, at).to_vec());
+        assert_eq!(TouchPointer::new(true).ctrl_wheel(WHEEL, at), whole);
+
+        let mut touch = pinching();
+        assert_eq!(touch.ctrl_wheel(WHEEL, at), Some(Vec::new()));
+        assert_eq!(
+            touch_at(&mut touch, Moved, 1, 50.0),
+            [pinch(PinchPhase::Moved, 30.0, 2.0)],
+            "cú chụm của hai ngón đi tiếp"
+        );
+        touch_at(&mut touch, Ended, 1, 50.0);
+        assert_eq!(touch.ctrl_wheel(WHEEL, at), whole);
     }
 }
