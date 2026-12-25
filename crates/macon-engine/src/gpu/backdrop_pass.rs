@@ -1,22 +1,23 @@
 //! Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6): dữ liệu uniform ([`BackdropParams`]) và pipeline của
-//! `backdrop.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với
+//! `compose.wgsl` ([`BackdropPipelines`]). Chưa có bộ vẽ gọi (bk5, bk6); test chạy shader với texture dựng sẵn và so với
 //! `graphics/backdrop_ref.rs`.
 
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::graphics::effect::{BackdropFilter, LUMA};
 
+use super::compose::{FilterTail, Fullscreen, WGSL, images_layout, pack, params_layout};
 use super::instance::linear_rgba;
-use super::pipeline::{BLEND, multisample};
+use super::pipeline::BLEND;
 
 #[cfg(test)]
 mod tests;
 
-/// Nguồn của `backdrop.wgsl`.
-const WGSL: &str = include_str!("backdrop.wgsl");
+/// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (WP-GLASS C.1, `BackdropParamsGlass`).
+pub(super) const BACKDROP_PARAMS_SIZE: u64 = 544;
 
-/// Cỡ `BackdropParams` (byte) theo luật bố trí uniform của WGSL (A.2).
-pub(super) const BACKDROP_PARAMS_SIZE: u64 = 160;
+/// Bề rộng viền sáng, dp (WP-GLASS Q-G1; tạm, chốt ở M-V3).
+const RIM_WIDTH_DP: f32 = 1.0;
 
 /// Ảnh nội dung của lớp trong lệnh ghép.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,6 +45,12 @@ pub(super) struct BackdropParams {
     pub(super) content: Option<ContentImage>,
     /// Opacity của lớp.
     pub(super) opacity: f32,
+    /// Đuôi bộ lọc của nội dung.
+    pub(super) tail: FilterTail,
+    /// Gốc neo hạt: góc trên-trái của hình chưa cắt, làm tròn xuống.
+    pub(super) anchor: [i32; 2],
+    /// Pixel vật lý mỗi dp, dương: bề rộng viền sáng theo dp.
+    pub(super) scale: f32,
 }
 
 impl BackdropParams {
@@ -88,12 +95,14 @@ impl BackdropParams {
             self.opacity.to_le_bytes(),
             d.to_le_bytes(),
             flags.to_le_bytes(),
-        ]);
-        let mut out = [0; BACKDROP_PARAMS_SIZE as usize];
-        for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-            *slot = word;
-        }
-        out
+        ])
+        // Đệm tới 160.
+        .chain([[0; 4]; 3])
+        .chain([f.noise, f.highlight, RIM_WIDTH_DP * self.scale, 0.0].map(f32::to_le_bytes))
+        .chain(self.tail.words())
+        .chain(self.anchor.map(i32::to_le_bytes))
+        .chain([self.tail.count().to_le_bytes()]);
+        pack(words)
     }
 }
 
@@ -119,75 +128,38 @@ impl BackdropPipelines {
         samples: u32,
         binding_size: u64,
     ) -> Self {
+        Self::from_source(device, WGSL, format, samples, binding_size)
+    }
+
+    /// [`Self::with_binding_size`] với nguồn WGSL cho trước (test thay một dòng của [`WGSL`]).
+    fn from_source(
+        device: &wgpu::Device,
+        source: &str,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        binding_size: u64,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("backdrop"),
-            source: wgpu::ShaderSource::Wgsl(WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let uniform = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("backdrop params"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(binding_size),
-                },
-                count: None,
-            }],
-        });
-        let texture = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let images = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("backdrop images"),
-            entries: &[texture(0), texture(1), texture(2)],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("backdrop"),
-            bind_group_layouts: &[Some(&uniform), Some(&images)],
-            immediate_size: 0,
-        });
-        let pipeline = |entry, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_backdrop"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: multisample(samples),
-                multiview_mask: None,
-                cache: None,
-            })
+        let layouts = [
+            params_layout(device, "backdrop params", binding_size),
+            images_layout(device, "backdrop images", &[0, 1, 2]),
+        ];
+        let kind = Fullscreen {
+            shader: &shader,
+            vertex: "vs_backdrop",
+            layouts: &layouts,
+            format,
+            samples,
         };
         let (run, solid) = (
-            pipeline("fs_backdrop", None),
-            pipeline("fs_backdrop_solid", Some(BLEND)),
+            kind.pipeline(device, "fs_backdrop", None),
+            kind.pipeline(device, "fs_backdrop_solid", Some(BLEND)),
         );
         Self {
-            layouts: [uniform, images],
+            layouts,
             run,
             solid,
         }

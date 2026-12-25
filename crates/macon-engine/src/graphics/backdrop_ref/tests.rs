@@ -277,7 +277,7 @@ fn root(region: IRect, target: IRect, at: impl Fn(i64, i64) -> Code) -> Root {
     }
 }
 
-/// Năm cảnh (a)–(e) của 6.1, đích 128 × 96.
+/// Sáu cảnh (a)–(f) của 6.1, đích 128 × 96.
 fn scenes() -> Vec<Scene> {
     let dst = IRect::new(0, 0, 128, 96);
     let checker = |x: i64, y: i64| {
@@ -331,6 +331,13 @@ fn scenes() -> Vec<Scene> {
             ),
             shape: middle,
         },
+        Scene {
+            name: "f: dải hẹp",
+            root: root(dst, dst, |x, y| {
+                [(160 + x / 8) as u8, (176 + y / 8) as u8, 192, 255]
+            }),
+            shape: middle,
+        },
     ]
 }
 
@@ -354,7 +361,7 @@ fn backdrop_algorithm_meets_q4() {
             let ideal: Vec<u8> = codes(&ideal_blurred(&scene.root, &scene.shape, sigma)).collect();
             let full = blur_ref::d_sigma(sigma);
             for d in [1, 2, 4, 8].into_iter().filter(|d| *d >= full) {
-                let got = blurred(&scene.root, &scene.shape, sigma, d, Store::Exact).lo;
+                let got = blurred(&scene.root, &scene.shape, sigma, d, Precision::Exact).lo;
                 let (mut most, mut sum, mut count) = (0, 0_u64, 0_u64);
                 for (n, g) in codes(&got).enumerate() {
                     let diff = g.abs_diff(ideal[n]);
@@ -393,15 +400,15 @@ fn backdrop_ref_blur_matches_layer_blur() {
         let a = capture(&shape, sigma);
         assert!(a.x0 >= 0 && a.y0 >= 0 && a.x1 <= 256 && a.y1 <= 256);
         let layer = blur_ref::run(
-            &Bounds::exact(read_image(&source, &a)),
+            &Bounds::exact(read_image(&source, &a, 0.0)),
             None,
             &[(StepPx::Blur { sigma }, d)],
-            Store::Exact,
+            blur_ref::Store::Exact,
         )
         .expect("miền")
         .image
         .lo;
-        let own = blurred(&source, &shape, sigma, d, Store::Exact).lo;
+        let own = blurred(&source, &shape, sigma, d, Precision::Exact).lo;
         for c in 0..4 {
             for y in shape.y0..shape.y1 {
                 for x in shape.x0..shape.x1 {
@@ -420,13 +427,13 @@ fn backdrop_ref_pixel_independent_of_panel() {
     let scene = &scenes()[2];
     let whole = IRect::new(30, 20, 90, 70);
     for (sigma, d) in [(4.0, 1), (12.0, 2), (24.0, 4), (24.0, 8)] {
-        let full = blurred(&scene.root, &whole, sigma, d, Store::Exact).lo;
+        let full = blurred(&scene.root, &whole, sigma, d, Precision::Exact).lo;
         for part in [
             IRect::new(31, 20, 91, 70),
             IRect::new(47, 33, 60, 51),
             IRect::new(36, 25, 96, 75),
         ] {
-            let got = blurred(&scene.root, &part, sigma, d, Store::Exact).lo;
+            let got = blurred(&scene.root, &part, sigma, d, Precision::Exact).lo;
             let both = part.intersect(&whole).expect("giao");
             for y in both.y0..both.y1 {
                 for x in both.x0..both.x1 {
@@ -469,37 +476,40 @@ fn dot(shape: IRect) -> impl Fn([i64; 2]) -> (Lin, Lin) {
     }
 }
 
-/// Với `ε = 0,5` mọi lần ghi kẹp giá trị thật, nên khoảng phải chứa mã của thuật toán `f64`; in luôn bề rộng khoảng ở
-/// `EPS_Q` (8.3: rộng hơn 24 mã thì báo PM trước `bk6`). Trần 30 mã chỉ chặn khoảng rộng thêm so với số đã đo (11.3),
-/// không thay ngưỡng 24.
+/// Với `ε = 0,5` mọi lần ghi kẹp giá trị thật, nên khoảng phải chứa mã của thuật toán `f64`.
 #[test]
 fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
+    let wide = Precision::Interval {
+        eps: 0.5,
+        delta: 0.0,
+    };
     for scene in scenes() {
         let content = dot(scene.shape);
         for sigma in [0.0, 4.0, 12.0, 24.0, 128.0] {
             let d = blur_ref::d_sigma(sigma);
-            let blur = |store| blurred(&scene.root, &scene.shape, sigma, d, store);
-            let wide = Store::Quantize { eps: 0.5 };
-            let gate = Store::Quantize {
-                eps: layer_ref::EPS_Q,
+            let blur = |precision| blurred(&scene.root, &scene.shape, sigma, d, precision);
+            let (exact, loose) = (blur(Precision::Exact), blur(wide));
+            // Bốn lọc màu, rồi kính đủ hạt và viền.
+            let [.., last] = tones();
+            let full = Glass {
+                noise: 0.3,
+                highlight: 0.35,
+                ..last.glass()
             };
-            let (exact, loose, tight) = (blur(Store::Exact), blur(wide), blur(gate));
-            for (t, tone) in tones().into_iter().enumerate() {
+            let glasses = tones().map(|tone| tone.glass()).into_iter().chain([full]);
+            for (t, glass) in glasses.enumerate() {
                 let pane = Pane {
                     shape: scene.rounded(),
                     opacity: 0.75,
-                    tone,
+                    glass,
+                    scale: 2.0,
                     content: &content,
                 };
-                let run =
-                    |n0: &Bounds, store| composite(&scene.root, &pane, &scene.shape, n0, store);
-                let (point, outer, inner) = (
-                    run(&exact, Store::Exact),
-                    run(&loose, wide),
-                    run(&tight, gate),
-                );
-                assert_eq!((point.len(), inner.len()), (outer.len(), outer.len()));
-                let (mut most, mut sum) = (0, 0_u64);
+                let run = |n0: &Bounds, precision| {
+                    composite(&scene.root, &pane, &scene.shape, n0, precision)
+                };
+                let (point, outer) = (run(&exact, Precision::Exact), run(&loose, wide));
+                assert_eq!(point.len(), outer.len());
                 for n in 0..point.len() {
                     for c in 0..4 {
                         let (lo, hi) = (outer[n].0[c], outer[n].1[c]);
@@ -509,23 +519,137 @@ fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
                             "{}, σ {sigma}, lọc {t}, pixel {n}, kênh {c}: {v} ngoài {lo}..{hi}",
                             scene.name
                         );
-                        let width = inner[n].1[c] - inner[n].0[c];
-                        most = most.max(width);
-                        sum += u64::from(width);
                     }
                 }
-                println!(
-                    "MEASURED khoảng {}, σ {sigma}, d {d}, lọc {t}: rộng nhất {most}, trung bình {:.2}",
-                    scene.name,
-                    sum as f64 / (4 * point.len()) as f64
-                );
-                assert!(
-                    most <= 30,
-                    "{}, σ {sigma}, lọc {t}: rộng {most}",
-                    scene.name
-                );
             }
         }
+    }
+}
+
+/// Bề rộng khoảng của một cảnh ở bậc đầy đủ.
+#[derive(Debug, PartialEq)]
+struct Width {
+    /// Rộng nhất (mã), và ca đầu tiên đạt số đó.
+    most: u8,
+    sigma: f64,
+    tone: usize,
+    /// Số pixel-kênh rộng hơn [`INTERVAL_LIMIT`], cộng mọi ca.
+    over: usize,
+}
+
+fn interval_width(scene: &Scene, sigmas: &[f64], precision: Precision) -> Width {
+    let content = dot(scene.shape);
+    let mut width = Width {
+        most: 0,
+        sigma: 0.0,
+        tone: 0,
+        over: 0,
+    };
+    for &sigma in sigmas {
+        let d = blur_ref::d_sigma(sigma);
+        let n0 = blurred(&scene.root, &scene.shape, sigma, d, precision);
+        for (t, tone) in tones().into_iter().enumerate() {
+            let pane = Pane {
+                shape: scene.rounded(),
+                opacity: 0.75,
+                glass: tone.glass(),
+                scale: 1.0,
+                content: &content,
+            };
+            for (lo, hi) in composite(&scene.root, &pane, &scene.shape, &n0, precision) {
+                for c in 0..4 {
+                    let w = hi[c] - lo[c];
+                    width.over += usize::from(w > INTERVAL_LIMIT);
+                    if w > width.most {
+                        (width.most, width.sigma, width.tone) = (w, sigma, t);
+                    }
+                }
+            }
+        }
+    }
+    width
+}
+
+/// Bề rộng khoảng của sáu cảnh ở cặp của llvmpipe bằng đúng cột llvmpipe của bảng ở 6.1, do mô hình Python
+/// `changes/WP-BACKDROP-model/model.py` tính riêng.
+#[test]
+fn backdrop_ref_interval_widths_match_the_python_model() {
+    assert_widths(
+        SrgbErrors::LLVMPIPE,
+        [
+            ("a", (10, 24.0, 1, 0)),
+            ("b", (12, 12.0, 1, 0)),
+            ("c", (53, 12.0, 1, 54)),
+            ("d", (12, 4.0, 1, 0)),
+            ("e", (19, 12.0, 1, 0)),
+            ("f", (12, 12.0, 1, 0)),
+        ],
+    );
+}
+
+/// Như test trên, ở cặp của WARP.
+#[test]
+fn backdrop_ref_interval_widths_on_warp_match_the_python_model() {
+    assert_widths(
+        SrgbErrors::WARP,
+        [
+            ("a", (6, 4.0, 1, 0)),
+            ("b", (5, 48.0, 1, 0)),
+            ("c", (29, 12.0, 1, 1)),
+            ("d", (13, 4.0, 1, 0)),
+            ("e", (20, 4.0, 0, 0)),
+            ("f", (3, 4.0, 1, 0)),
+        ],
+    );
+}
+
+/// Một hàng của bảng 6.1: chữ đầu tên cảnh, rồi rộng nhất, σ và lọc của ca đó, số pixel-kênh vượt ngưỡng.
+type WidthRow = (&'static str, (u8, f64, usize, usize));
+
+fn assert_widths(errors: SrgbErrors, want: [WidthRow; 6]) {
+    let scenes = scenes();
+    // Mỗi cảnh một luồng: bản test không tối ưu chạy lần lượt thì lâu.
+    let got: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = scenes
+            .iter()
+            .map(|scene| {
+                let sigmas = &[0.0, 4.0, 12.0, 24.0, 48.0, 128.0];
+                scope.spawn(move || interval_width(scene, sigmas, errors.precision()))
+            })
+            .collect();
+        let widths = runs.into_iter().map(|run| run.join().expect("luồng"));
+        scenes
+            .iter()
+            .zip(widths)
+            .map(|(scene, w)| (&scene.name[..1], (w.most, w.sigma, w.tone, w.over)))
+            .collect()
+    });
+    println!("MEASURED bề rộng khoảng ở {errors:?}: {got:?}");
+    assert_eq!(got, want);
+}
+
+/// Giải mã chính xác và `ε_q = 0,4` vẫn cho hai số đã báo trước khi đo (khoá `interval_exact_decode_c` của mô hình Python).
+#[test]
+fn backdrop_ref_scene_c_width_before_the_measurement() {
+    let before = Precision::Interval {
+        eps: layer_ref::EPS_Q,
+        delta: 0.0,
+    };
+    let width = |sigma| interval_width(&scenes()[2], &[sigma], before).most;
+    assert_eq!([width(4.0), width(12.0)], [23, 30]);
+}
+
+/// Ngưỡng 24 mã **không đạt** ở cảnh (c) trên cả hai adapter đã đo (năm cảnh kia đạt: cột cuối của hai test bề rộng). Vì vậy bk6 không được dùng khoảng cộng
+/// dồn làm cổng cho cảnh (c): bước đó đọc lại target sau từng pass và so từng pass với đầu vào GPU thật, vẫn ngưỡng 24
+/// (11.3, #384). Test này đỏ khi cảnh (c) thôi vượt ngưỡng; lúc đó xem lại quyết định, đừng nới [`INTERVAL_LIMIT`].
+#[test]
+fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
+    assert_eq!(INTERVAL_LIMIT, 24);
+    let scene = &scenes()[2];
+    assert_eq!(scene.name, "c: sát mép đích");
+    for errors in [SrgbErrors::LLVMPIPE, SrgbErrors::WARP] {
+        let width = interval_width(scene, &[12.0], errors.precision());
+        assert!(width.most > INTERVAL_LIMIT, "{errors:?}: {width:?}");
     }
 }
 
@@ -533,12 +657,13 @@ fn backdrop_ref_interval_contains_algorithm_when_eps_large() {
 /// lệch dấu nghĩa là tham chiếu đã đổi ảnh, phải xem lại ảnh rồi mới sửa số.
 #[test]
 fn backdrop_cpu_images_pinned() {
-    let pins: [(&str, u64); 5] = [
+    let pins: [(&str, u64); 6] = [
         ("a", 0xa2f5_ff92_7431_33e5),
         ("b", 0xf2d9_c3c7_63f2_f00d),
         ("c", 0xbd9c_dea6_7133_665e),
         ("d", 0xb7d2_d4bc_1e99_c076),
         ("e", 0x16b6_ddac_e302_e00a),
+        ("f", 0x6ac3_38b0_496c_6eab),
     ];
     let mut got = Vec::new();
     for scene in scenes() {
@@ -546,7 +671,7 @@ fn backdrop_cpu_images_pinned() {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for sigma in [0.0, 4.0, 24.0, 128.0] {
             let d = blur_ref::d_sigma(sigma);
-            let n0 = blurred(&scene.root, &scene.shape, sigma, d, Store::Exact);
+            let n0 = blurred(&scene.root, &scene.shape, sigma, d, Precision::Exact);
             for tone in tones() {
                 for y in scene.shape.y0..scene.shape.y1 {
                     for x in scene.shape.x0..scene.shape.x1 {

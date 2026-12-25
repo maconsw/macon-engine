@@ -125,6 +125,12 @@ impl TouchPointer {
             && *key.logical_key == Key::Named(NamedKey::Space);
         self.before_menu(lost_silently && opens_menu)
     }
+
+    /// Sự kiện `event` của CHUỘT còn phải phát hay không. Ngón đang đóng vai con trỏ thì bỏ `PointerLeft` của chuột: ứng
+    /// dụng sẽ hiểu nhầm là lần chạm bị huỷ. Lần chạm nào cũng tự kết thúc bằng `PointerLeft`, nên hover không kẹt.
+    pub(super) fn mouse_event(&self, event: Option<PlatformEvent>) -> Option<PlatformEvent> {
+        event.filter(|event| self.active.is_none() || *event != PlatformEvent::PointerLeft)
+    }
 }
 
 fn moved(position: Point) -> PlatformEvent {
@@ -323,6 +329,42 @@ mod tests {
         );
         // Chính hai sự kiện đó được phát khi menu vẫn còn chờ.
         assert_eq!(touch.before_menu(true), []);
+    }
+
+    /// Chuột rời cửa sổ, hoặc vào dải đổi cỡ của khung tự vẽ, khi ngón còn chạm.
+    #[test]
+    fn the_mouse_leaving_does_not_cancel_a_touch() {
+        let left = || Some(PlatformEvent::PointerLeft);
+        let mut touch = touching();
+        assert_eq!(touch.mouse_event(left()), None);
+        // Ngón thứ hai nhấc lên không kết thúc lần chạm.
+        assert_eq!(touch.event(Ended, 4, Point::new(8.0, 5.0)), []);
+        assert_eq!(touch.mouse_event(left()), None);
+        // Ngón nhấc: ứng dụng vẫn nhận đủ, và từ đây chuột rời thì báo như thường.
+        assert_eq!(
+            touch.event(Ended, 3, Point::new(2.0, 5.0)),
+            [button(Released, 2.0), PlatformEvent::PointerLeft]
+        );
+        assert_eq!(touch.mouse_event(left()), left());
+    }
+
+    #[test]
+    fn a_cancelled_touch_still_leaves_after_the_mouse_left() {
+        let mut touch = touching();
+        assert_eq!(touch.mouse_event(Some(PlatformEvent::PointerLeft)), None);
+        assert_eq!(
+            touch.cancel(),
+            [PlatformEvent::PointerLeft, button(Released, 2.0)]
+        );
+    }
+
+    #[test]
+    fn only_the_mouse_leaving_is_dropped_and_only_during_a_touch() {
+        let left = Some(PlatformEvent::PointerLeft);
+        assert_eq!(TouchPointer::default().mouse_event(left.clone()), left);
+        // Chuột rê vẫn tới ứng dụng: ngón kẹt (hệ thống lấy mất mà không báo) không được làm chuột chết theo.
+        assert_eq!(touching().mouse_event(Some(moved(9.0))), Some(moved(9.0)));
+        assert_eq!(touching().mouse_event(None), None);
     }
 
     const ALT: Modifiers = Modifiers {

@@ -22,6 +22,8 @@
 //!   `draw::layer` gọi chúng từ bl5, cho lớp không hình chỉ có `Blur`; `DropShadow` và lớp có hình chờ bl6.
 //! - `backdrop_plan` (WP-BACKDROP bk3, thuần CPU, chưa nối vào bộ vẽ): vùng thu, hàm đọc gốc, byte, hạng, bảng quyết định
 //!   và thang hạ của một lớp có `Backdrop`. `backdrop_pass` (chưa nối vào bộ vẽ): uniform và pipeline của lệnh ghép tầng nền.
+//!   `compose` (WP-GLASS gl3, chưa nối vào bộ vẽ): đuôi `ColorMatrix`/`Noise`, lệnh ghép lớp không `Backdrop` và pass
+//!   riêng của hai bộ lọc đó (`compose.wgsl`, `effect.wgsl`, hàm chung ở `filter.wgsl`).
 //! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
 //!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -37,6 +39,8 @@
 //! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
 //!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
 //!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `retry` (WP-LAYER b9, thuần CPU, chưa nối vào khung): lịch thử lại chất lượng của lớp bị lùi hay hạ (bảng R-L);
+//!   `retry::book` (WP-LAYER-POOL pc0): lịch theo từng phần tử (bảng R-E).
 //! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
 //!   (`B_eff`, ADR 0019 8.2).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
@@ -70,6 +74,7 @@ mod batch;
 pub(crate) use batch::MAPPED_BYTES;
 mod blur_plan;
 mod clip;
+mod compose;
 mod context;
 #[cfg(test)]
 pub(crate) mod damage_tests;
@@ -107,6 +112,7 @@ mod plan;
 mod recovery;
 mod release;
 mod retained;
+mod retry;
 mod samples;
 #[cfg(test)]
 mod scene3d;
@@ -181,7 +187,7 @@ pub(crate) use retained::{
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;
 #[cfg(test)]
-pub(crate) use srgb_probe_tests::srgb_errors;
+pub(crate) use srgb_probe_tests::measure_errors;
 pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]

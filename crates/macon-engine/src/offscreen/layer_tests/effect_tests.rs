@@ -604,7 +604,7 @@ fn adapter_srgb_error_within_model() {
         wgpu::TextureFormat::Bgra8UnormSrgb,
     ] {
         let [load, load_alpha, store, store_alpha] =
-            crate::gpu::srgb_errors((&core.device, &core.queue), format);
+            crate::gpu::measure_errors((&core.device, &core.queue), format);
         println!(
             "MEASURED sRGB \"{}\" {:?} {format:?}: đọc {load:.4} (alpha {load_alpha:.6}), ghi {store:.4} (alpha \
              {store_alpha:.6})",

@@ -54,6 +54,11 @@ Theo đúng ADR 0020, không mở rộng thêm. Làm tuần tự.
 - **Phụ thuộc:** `glam` chuyển từ `[dev-dependencies]` sang `[dependencies]` ở mốc 1.3 (mốc 1.2 còn sau `cfg(test)`). `gltf` ở lại `[dev-dependencies]`.
 - **Chuyển mã:** `graphics/scene3d/gltf_load.rs` dời sang ứng dụng mẫu ở mốc 1.4. Như vậy ADR 0020 (đọc tệp ở ngoài engine) đúng trở lại
   và bản phát hành không kéo `gltf`. `OrbitCamera` cũng dời nếu engine không dùng (ADR 0020 Q5).
+- **Phần thuần của 1.4 đã viết (2026-12-25), không cần API:** `examples/model_viewer/` có `orbit.rs` (camera xoay, dời, phóng, vừa khung, tia qua
+  pixel; thay `OrbitCamera`, đã bỏ khỏi engine), `pick.rs` (hộp bao rồi tam giác, vật gần nhất), `redraw.rs` (đứng yên thì không xin khung). Test ở
+  `tests/model_viewer.rs`. `pick` của engine ở lại: nó kiểm `scene3d_ref`. Bộ đọc `.glb` còn trong engine vì cần `MeshData` công khai (1.3).
+  Đột biến: 28 trên 29 đỏ; cái còn lại tương đương (bỏ phép so `area == 0` thì 0/0 cho NaN, vẫn bị loại).
+- **1.4 còn:** `main.rs`, dời `gltf_load`, nối chuột với `Orbit`, golden 3D, xem ở cửa sổ thật.
 
 Đóng được issue #298 khi xong 1.4 và có golden 3D.
 

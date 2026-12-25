@@ -54,7 +54,7 @@ issue #242, chạm thành con trỏ cũng bật trên Windows (`changes/ISSUE-24
 | M3 | **Xong** (`ci/mobile-targets`, issue #323): job `mobile` chạy `cargo check` (cả `--tests`) cho `aarch64-linux-android` và `aarch64-apple-ios` với `-D warnings`. Chỉ biên dịch, không link | |
 | M4 | Ứng dụng mẫu Android; thử treo, chạy lại, xoay màn hình, chạm, đổi mật độ | M1, M2, công cụ A, giả lập hoặc máy |
 | M5 | Ứng dụng mẫu iOS; thử như M4, và vùng an toàn | Máy Mac, công cụ B, simulator hoặc máy |
-| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu), và vùng an toàn (tai thỏ, thanh hệ thống) | Duyệt API công khai mới |
+| M6 | Báo ứng dụng khi bị treo và chạy lại (để lưu dữ liệu). Vùng an toàn (tai thỏ, thanh hệ thống): **xong phần mã**, Experimental (`changes/ISSUE-411.md`), chưa kiểm trên máy | Duyệt API công khai mới; máy Android để kiểm vùng an toàn |
 | M7 | Bàn phím ảo, IME, nút Back | M4, M5 |
 
 NativeActivity (M1) không cần Java hay Kotlin, nhưng IME hạn chế. GameActivity hỗ trợ chữ tốt hơn và cần Gradle. Đề xuất: NativeActivity cho
@@ -102,4 +102,4 @@ Chạy trên iPhone thật cần Apple ID để ký; phát hành cần tài kho�
    - Thời gian: ghi giờ trước và sau `TextSystem::new()`.
    - Tổng kích thước tệp: `TextSystem::stats().system_font_bytes` (byte trên đĩa, không phải RAM).
    - Nếu lần đo sau tăng nhiều: đề xuất danh sách dự phòng theo hệ chữ cho Android (cosmic-text để trống trên Android nên phải thử lần lượt từng font), làm ở PR riêng.
-8. iOS, font: `fontdb` 0.23 không đọc `/System/Library/Fonts` trên iOS (nhánh Unix chung: fontconfig, `/usr/share/fonts`), nên dự kiến lỗi như #410. Kiểm trên simulator trước khi chọn cách vá.
+8. iOS, font: engine tự nạp `/System/Library/Fonts` (vì `fontdb` 0.23 không đọc nó trên iOS) và đặt generic như Android; CHƯA CHẠY trên iOS. Kiểm: `TextSystem::new()` không lỗi, ba họ generic đúng tên (Helvetica Neue, Times New Roman, Menlo), tiếng Việt và chữ CJK hiện đúng (cosmic-text dùng danh sách dự phòng Unix trên iOS). Simulator có thể đọc font của máy Mac, nên cần máy thật.

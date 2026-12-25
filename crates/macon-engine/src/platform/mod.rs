@@ -22,6 +22,7 @@ mod opening;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
 mod release;
+mod safe_area;
 mod suspend;
 mod touch;
 #[cfg(target_arch = "wasm32")]
@@ -32,6 +33,7 @@ use self::alarm::Alarm;
 use self::gpu_slot::{GpuHost, GpuSlot, serve_gpu};
 use self::menu::MenuQueue;
 use self::opening::{ANSWER_LIMIT, Opening};
+use self::safe_area::SafeArea;
 use self::suspend::SuspendHost;
 #[cfg(target_arch = "wasm32")]
 pub use self::web::run_on_canvas;
@@ -411,6 +413,8 @@ struct Runner<A: App> {
     frame: FrameState,
     /// Ngón đang đóng vai con trỏ (Windows, di động và web, xem `TOUCH_IS_POINTER`).
     touch: TouchPointer,
+    /// Vùng an toàn (chỉ di động khác 0) và giá trị đã báo ứng dụng.
+    safe_area: SafeArea,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
@@ -453,6 +457,7 @@ impl<A: App> Runner<A> {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame),
             touch: TouchPointer::default(),
+            safe_area: SafeArea::default(),
             config,
             attributes,
             app,
@@ -640,9 +645,11 @@ impl<A: App> Runner<A> {
         match created {
             Ok(gfx) => {
                 let physical = self.frame.physical_size(&*gfx.window);
-                let size = physical_to_logical(physical, gfx.window.scale_factor());
-                let scale_factor = gfx.window.scale_factor() as f32;
+                let scale = gfx.window.scale_factor();
+                let size = physical_to_logical(physical, scale);
+                let scale_factor = scale as f32;
                 self.state = Some(gfx);
+                self.read_safe_area(scale);
                 // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
                 dispatch_start(
                     self,
@@ -726,6 +733,7 @@ impl<A: App> Runner<A> {
         ctx.stats = stats;
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
+        ctx.safe_area = self.safe_area.current();
         ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
@@ -862,16 +870,44 @@ impl<A: App> Runner<A> {
 }
 
 impl<A: App> Runner<A> {
-    /// Đặt hình con trỏ rồi giao sự kiện của `reaction`. Trả `true` nếu app đã thoát.
+    /// Đặt hình con trỏ rồi giao sự kiện của `reaction` (luôn do CHUỘT gây ra, xem `TouchPointer::mouse_event`). Trả `true`
+    /// nếu app đã thoát.
     fn react(&mut self, event_loop: &ActiveEventLoop, reaction: Reaction) -> bool {
         if let Some(cursor) = reaction.cursor
             && let Some(gfx) = self.state.as_ref()
         {
             gfx.window.set_cursor(cursor);
         }
-        dispatch_in_order(reaction.event, |event| {
-            self.dispatch_event(event_loop, event)
-        })
+        let event = self.touch.mouse_event(reaction.event);
+        dispatch_in_order(event, |event| self.dispatch_event(event_loop, event))
+    }
+
+    /// Đọc lại vùng an toàn, trước mỗi `Resized` để `Context` trong đó đã có giá trị mới. Desktop và web không đọc gì.
+    fn read_safe_area(&mut self, scale: f64) {
+        let Some(gfx) = &self.state else {
+            return;
+        };
+        let active = MOBILE && !self.loop_state.is_suspended();
+        self.safe_area.refresh(active, || {
+            let size = self.frame.physical_size(&*gfx.window);
+            safe_area::read(&gfx.window, (size.width, size.height), scale)
+        });
+    }
+
+    /// Đọc lại vùng an toàn và phát `SafeAreaChanged` nếu nó khác lần báo trước. winit không có sự kiện nào cho việc này, nhưng
+    /// trên Android thay đổi đánh thức vòng lặp, nên hỏi ở cuối mỗi lượt là đủ.
+    fn announce_safe_area(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(gfx) = &self.state else {
+            return;
+        };
+        let scale = gfx.window.scale_factor();
+        self.read_safe_area(scale);
+        if !event_loop.exiting()
+            && !self.loop_state.is_suspended()
+            && let Some(event) = self.safe_area.take_change()
+        {
+            self.dispatch(event_loop, event);
+        }
     }
 
     /// Xử lý yêu cầu từ `Proxy`. Chưa có cửa sổ thì giữ lại (không xoá) tới `resumed`.
@@ -1024,9 +1060,10 @@ impl<A: App> SuspendHost for WindowHost<'_, A> {
     }
 
     fn measure(&mut self, now: Instant) -> Option<((u32, u32), PlatformEvent)> {
+        let scale = self.runner.state.as_ref()?.window.scale_factor();
+        self.runner.read_safe_area(scale);
         let window = &self.runner.state.as_ref()?.window;
         let physical = self.runner.frame.physical_size(&**window);
-        let scale = window.scale_factor();
         self.runner
             .loop_state
             .set_minimized(!has_area(physical), now);
@@ -1125,6 +1162,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
         self.poll_opening(event_loop);
         // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
         self.serve_gpu(event_loop);
+        // Trước mốc ngủ bên dưới: ứng dụng có thể hẹn giờ khi nhận `SafeAreaChanged`.
+        self.announce_safe_area(event_loop);
         // Mốc "ẩn lâu" có thể đã qua GIỮA `new_events` và lúc này (app xử lý lâu): áp `Hidden` ngay
         // trước khi ngủ, không để "quá hạn mà chưa áp" đi kèm "không có lịch thức". Đọc hẹn giờ SAU
         // bước này vì app có thể hẹn giờ khi nhận `MemoryPressure`.
@@ -1175,6 +1214,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 if was_hidden && !self.loop_state.is_hidden() {
                     self.nudge_gpu();
                 }
+                self.read_safe_area(scale);
                 self.update_pressure(event_loop, now);
                 // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`; ở `MaximizedChanged` cũng vậy.
                 if !event_loop.exiting() {
@@ -1186,6 +1226,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let physical = self.frame.physical_size(&*gfx.window);
                 let size = physical_to_logical(physical, scale_factor);
+                self.read_safe_area(scale_factor);
                 self.dispatch(
                     event_loop,
                     PlatformEvent::Resized {
@@ -1368,6 +1409,7 @@ mod tests {
     use super::window_frame::tests::{FakeWindow, ICONIC, windows_custom};
     use super::*;
     use crate::display_list::DisplayList;
+    use crate::geometry::EdgeInsets;
     use crate::memory::MemoryPressure;
     use crate::resource::ResourceBudget;
     use crate::runtime::frame::FrameOutcome;
@@ -1683,6 +1725,8 @@ mod tests {
         /// Lệnh cửa sổ gửi ở sự kiện có tên tương ứng.
         window_commands: Vec<(&'static str, WindowCommand)>,
         seen: Vec<PlatformEvent>,
+        /// `Context::safe_area_insets` ở từng sự kiện của `seen`.
+        insets: Vec<EdgeInsets>,
     }
 
     impl ClipApp {
@@ -1692,6 +1736,7 @@ mod tests {
                 exit_on,
                 window_commands: Vec::new(),
                 seen: Vec::new(),
+                insets: Vec::new(),
             }
         }
     }
@@ -1712,6 +1757,7 @@ mod tests {
             PlatformEvent::FocusChanged(_) => "Focus",
             PlatformEvent::TextInput(_) => "Text",
             PlatformEvent::Resized { .. } => "Resized",
+            PlatformEvent::SafeAreaChanged { .. } => "SafeArea",
             PlatformEvent::Woken => "Woken",
             PlatformEvent::Timer(_) => "Timer",
             _ => "Other",
@@ -1732,6 +1778,7 @@ mod tests {
                     ctx.window_command(command);
                 }
             }
+            self.insets.push(ctx.safe_area_insets());
             self.seen.push(event);
         }
     }
@@ -1763,6 +1810,8 @@ mod tests {
         shown: bool,
         /// Các lần `reveal_after` đòi hiện cửa sổ, kèm số sự kiện app đã nhận lúc đó.
         reveals: Vec<(Reveal, usize)>,
+        /// Như `Runner::safe_area`.
+        safe_area: SafeArea,
     }
 
     struct Post(Arc<AtomicU32>);
@@ -1801,19 +1850,21 @@ mod tests {
                 attempt: FrameAttemptOutcome::Presented,
                 shown: false,
                 reveals: Vec::new(),
+                safe_area: SafeArea::default(),
             }
         }
 
         /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
             let is_redraw = event == PlatformEvent::RedrawRequested;
-            let ctx = Context::new(
+            let mut ctx = Context::new(
                 &mut self.text,
                 &mut self.memory,
                 &mut self.timers,
                 &self.proxy,
                 Instant::now(),
             );
+            ctx.safe_area = self.safe_area.current();
             let Some((mut commands, reply)) = deliver_to_app(
                 &mut self.app,
                 event,
@@ -1990,6 +2041,24 @@ mod tests {
             state: ButtonState::Released,
             position: Point::default(),
         }
+    }
+
+    #[test]
+    fn resized_already_sees_the_safe_area_that_is_announced_after_it() {
+        let bars = EdgeInsets::new(0.0, 24.0, 0.0, 48.0);
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "");
+        // Như nhánh `WindowEvent::Resized`: đọc trước khi phát.
+        sim.safe_area.refresh(true, || Some(bars));
+        sim.resized();
+        // Như `about_to_wait`, hai lượt liền nhau.
+        for _ in 0..2 {
+            sim.safe_area.refresh(true, || Some(bars));
+            if let Some(event) = sim.safe_area.take_change() {
+                sim.dispatch(event);
+            }
+        }
+        assert_eq!(sim.kinds(), ["Resized", "SafeArea"]);
+        assert_eq!(sim.app.insets, [bars, bars]);
     }
 
     #[test]

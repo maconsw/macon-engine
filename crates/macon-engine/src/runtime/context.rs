@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
-use crate::geometry::{Color, Rect, Size};
+use crate::geometry::{Color, EdgeInsets, Rect, Size};
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::{
@@ -41,6 +41,8 @@ pub struct Context<'a> {
     pub(crate) frame_stats: FrameStats,
     /// Id của lần thử khung đang chạy: `Some` chỉ trong dispatch `RedrawRequested`.
     pub(crate) frame_attempt: Option<u64>,
+    /// Vùng an toàn lúc sự kiện bắt đầu.
+    pub(crate) safe_area: EdgeInsets,
     pub(crate) commands: Commands,
     /// Bộ vẽ giữ texture của ứng dụng; `None` khi `Context` không có bộ vẽ. `+ 'static` là bắt buộc: thiếu nó, giới hạn mặc
     /// định của `dyn` là `'a` và `Context<'a>` mất tính hiệp biến theo `'a`.
@@ -65,6 +67,7 @@ impl<'a> Context<'a> {
             stats: ResourceStats::default(),
             frame_stats: FrameStats::default(),
             frame_attempt: None,
+            safe_area: EdgeInsets::ZERO,
             commands: Commands::default(),
             resources: None,
         }
@@ -130,6 +133,19 @@ impl Context<'_> {
     /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
     pub fn set_redraw_mode(&mut self, mode: RedrawMode) {
         self.commands.mode = Some(mode);
+    }
+
+    /// **Experimental.** Phần mỗi cạnh vùng client bị hệ thống che (thanh trạng thái, thanh điều hướng, tai thỏ).
+    ///
+    /// Đơn vị dp, cùng hệ toạ độ với `Resized::size`; mỗi lề hữu hạn và không âm. Engine không tự thu nhỏ vùng vẽ: vẽ nền tràn
+    /// cả cửa sổ, đặt nội dung cách mép theo các lề này. Có giá trị từ `Resized` đầu tiên nếu hệ thống đã báo; đổi sau đó thì có
+    /// [`PlatformEvent::SafeAreaChanged`](crate::platform::PlatformEvent::SafeAreaChanged).
+    ///
+    /// Chỉ Android và iOS (chưa chạy trên iOS) có thể khác 0. Desktop và web luôn là [`EdgeInsets::ZERO`]; headless theo kịch bản.
+    /// Đừng dùng để đoán bàn phím ảo: trên Android lề dưới có thể gồm cả bàn phím. Từ Android 15 với `targetSdk` 35, giá trị có
+    /// thể là 0 dù thanh hệ thống vẫn che (chưa kiểm).
+    pub fn safe_area_insets(&self) -> EdgeInsets {
+        self.safe_area
     }
 
     /// Số liệu tài nguyên GPU của bộ vẽ cửa sổ tại thời điểm bắt đầu sự kiện này (ảnh chụp, không cập

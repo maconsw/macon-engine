@@ -164,9 +164,11 @@ FILE_GROUPS = {
             "tests/common/scissor_probe.rs",
         )),
         ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
-        ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", ("effect_budget", "layer_bounds", "layer_decide", "layer_plan_tests")),
+        ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", (
+            "effect_budget", "layer_bounds", "layer_decide", "layer_plan_tests", "retry",
+        )),
         ("Hiệu ứng (WP-BLUR: biên bóng của hình đã nối vào bộ vẽ; blur trên lớp thuần CPU, chờ tích hợp)", (
-            "backdrop_pass", "backdrop_plan", "blur_plan", "effect_bounds", "effect_draw", "effect_passes", "effect_plan",
+            "backdrop_pass", "backdrop_plan", "blur_plan", "compose", "effect_bounds", "effect_draw", "effect_passes", "effect_plan",
             "srgb_probe_tests",
         )),
         ("Texture của ứng dụng", ("textures",)),

@@ -128,9 +128,22 @@ pub(super) const ANDROID_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
     ),
 ];
 
+/// Họ generic mặc định trên iOS: mỗi generic lấy họ đầu tiên có thật. Không nêu San Francisco: tên
+/// họ của phông này ẩn (bắt đầu bằng dấu chấm), Apple không cho gọi theo tên. CHƯA CHẠY trên máy
+/// iOS: tên họ lấy theo hiểu biết về bộ phông iOS, chưa đọc từ máy thật.
+pub(super) const IOS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
+    (
+        FontFamily::SansSerif,
+        &["Helvetica Neue", "Helvetica", "Arial"],
+    ),
+    (FontFamily::Serif, &["Times New Roman", "Georgia"]),
+    (FontFamily::Monospace, &["Menlo", "Courier New", "Courier"]),
+];
+
 /// Face hợp lý nhất cho `generic` khi không có họ ứng viên nào: `Monospace` chỉ nhận face đơn cách,
 /// `Serif` chỉ nhận họ có "Serif" trong tên, `SansSerif` ưu tiên họ có "Sans" trong tên; rồi tới kiểu
-/// thường, độ giãn thường, weight gần 400 và tên họ (kết quả không theo thứ tự đọc thư mục).
+/// thường, độ giãn thường, weight gần 400 và tên họ (kết quả không theo thứ tự đọc thư mục). Bỏ qua họ ẩn (tên bắt đầu
+/// bằng dấu chấm, kiểu của Apple: San Francisco, LastResort).
 /// `covers(face, chữ)` cho biết face có đủ glyph không; chỉ được gọi tới face đầu tiên đạt.
 pub(super) fn fallback_face<'a>(
     faces: impl Iterator<Item = &'a fontdb::FaceInfo>,
@@ -144,6 +157,7 @@ pub(super) fn fallback_face<'a>(
     };
     let mut faces: Vec<_> = faces
         .filter(|face| face.monospaced == mono)
+        .filter(|face| !face.families.iter().any(|(name, _)| name.starts_with('.')))
         .filter(|face| generic != FontFamily::Serif || named(face, "Serif"))
         .collect();
     faces.sort_by_cached_key(|face| {
@@ -356,11 +370,11 @@ impl TextSystem {
         }
     }
 
-    /// Đặt họ generic trên Android theo [`ANDROID_DEFAULT_GENERICS`]; thiếu hết ứng viên thì theo
-    /// [`fallback_face`], rồi tới font đã chọn cho `SansSerif`. Không tìm được gì thì để nguyên mặc
-    /// định của cosmic-text, không lỗi.
-    pub(super) fn apply_android_generics(&mut self) {
-        self.apply_default_generics(ANDROID_DEFAULT_GENERICS);
+    /// Đặt họ generic trên Android và iOS theo bảng `defaults` ([`ANDROID_DEFAULT_GENERICS`],
+    /// [`IOS_DEFAULT_GENERICS`]); thiếu hết ứng viên thì theo [`fallback_face`], rồi tới font đã
+    /// chọn cho `SansSerif`. Không tìm được gì thì để nguyên mặc định của cosmic-text, không lỗi.
+    pub(super) fn apply_generics_with_fallback(&mut self, defaults: &[(FontFamily, &[&str])]) {
+        self.apply_default_generics(defaults);
         let generics = [
             FontFamily::SansSerif,
             FontFamily::Serif,

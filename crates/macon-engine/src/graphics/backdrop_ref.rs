@@ -4,13 +4,14 @@
 //! # (a)–(c) Ảnh
 //! Nền là ảnh mã 8 bit của target gốc ([`Root`]), đọc qua [`read_rule`].
 //! - **(a) Lý tưởng** ([`ideal_blurred`]): Gaussian rời rạc cắt `6σ` ở độ phân giải đầy đủ.
-//! - **(b) Thuật toán** ([`blurred`], [`composite`] với [`Store::Exact`]): bảng P-K bằng `f64`, làm tròn một lần ở lần
+//! - **(b) Thuật toán** ([`blurred`], [`composite`] với [`Precision::Exact`]): bảng P-K bằng `f64`, làm tròn một lần ở lần
 //!   ghi cuối.
-//! - **(c) Khoảng** (cùng hai hàm với [`Store::Quantize`]): mỗi lần ghi target 8 bit sinh hai cận; lọc màu và công thức
-//!   ghép tính bằng số học khoảng. Mặt nạ coi là chính xác.
+//! - **(c) Khoảng** (cùng hai hàm với [`Precision::Interval`]): mỗi lần ghi target 8 bit sinh hai cận, mỗi lần đọc texel
+//!   `*Srgb` giải mã hai cận; lọc màu và công thức ghép tính bằng số học khoảng. Mặt nạ và kênh alpha lúc đọc coi là
+//!   chính xác.
 //!
-//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`. Khoảng của
-//! kính đủ hạt và viền là [`glass_interval`] (WP-GLASS gl1); [`composite`] chưa dùng, vì hai số hạng này vào shader ở gl4.
+//! Lọc màu, hạt và viền dùng `glass_ref`, công thức ghép dùng `layer_ref::compose`. [`composite`] ở chế độ khoảng lấy
+//! khoảng của kính từ [`glass_interval`] (WP-GLASS gl1, nối ở gl4).
 //!
 //! # (d) Kế hoạch
 //! [`composite_box`], [`capture`], [`read_rule`], [`level`], [`ranks`], [`plan`]. Thang H-K viết theo thủ tục
@@ -20,7 +21,7 @@
 //! Tham chiếu và mã sản phẩm của bước này cùng một người viết (kế hoạch 5.2 muốn hai người), nên ca số cố định của kế
 //! hoạch được ghim riêng ở test của hai phía.
 
-use super::blur_ref::{self, Bounds, Demand, IRect, Plane, Rgba, StepPx, Store};
+use super::blur_ref::{self, Bounds, Demand, IRect, Plane, Rgba, StepPx};
 use super::glass_ref::{self, Glass};
 use super::layer_ref::{self, Code, Lin, RoundedBox, TRANSPARENT};
 
@@ -28,6 +29,71 @@ use super::layer_ref::{self, Code, Lin, RoundedBox, TRANSPARENT};
 mod tests;
 
 // ---------------------------------------------------------------- (a)–(c): ảnh
+
+/// Trần sai số sRGB của một adapter **đã đo** (#384), đầu vào của cổng G-K2. Mỗi adapter có một cặp riêng: gộp hai cặp
+/// lấy số lớn hơn thì cổng rộng hơn sai số thật của cả hai. `gpu::srgb_probe_tests` đo và chọn cặp theo adapter đang chạy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SrgbErrors {
+    /// `δ`: sai số giải mã sRGB khi đọc texel, tính theo mã.
+    pub(crate) delta: f64,
+    /// `ε_q`: chỗ làm tròn khi ghi target `*Srgb` **không trộn** (`Down`, `H`, `V`, `fs_backdrop`).
+    /// [`layer_ref::EPS_Q`] là số của một lần ghi có trộn.
+    pub(crate) eps: f64,
+}
+
+impl SrgbErrors {
+    /// llvmpipe (Vulkan). Đo đủ 256 mã: `δ` từ −0,3424 tới +0,3206; `ε_q` 0,1577 (Mesa 25.2.8), 0,1587 (Mesa 26.2.4).
+    pub(crate) const LLVMPIPE: Self = Self {
+        delta: 0.35,
+        eps: 0.16,
+    };
+
+    /// WARP (D3D12, `Microsoft Basic Render Driver`). Đo trong CI: `δ` 0,00004; `ε_q` 0,34326.
+    pub(crate) const WARP: Self = Self {
+        delta: 0.001,
+        eps: 0.35,
+    };
+
+    /// Khoảng của cổng G-K2 trên adapter này.
+    pub(crate) const fn precision(self) -> Precision {
+        Precision::Interval {
+            eps: self.eps,
+            delta: self.delta,
+        }
+    }
+
+    /// Hai số đo `delta`, `eps` có nằm trong trần này không.
+    pub(crate) fn cover(self, delta: f64, eps: f64) -> bool {
+        delta <= self.delta && eps <= self.eps
+    }
+}
+
+/// Ngưỡng bề rộng khoảng của 6.1 (mã). Cảnh nào vượt thì khoảng cộng dồn không dùng làm cổng cho cảnh đó được.
+pub(crate) const INTERVAL_LIMIT: u8 = 24;
+
+/// Độ chính xác của một lượt tính.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Precision {
+    /// Thuật toán `f64` (b): không lượng tử giữa các pass.
+    Exact,
+    /// Khoảng 8 bit (c).
+    Interval {
+        /// `ε_q` của mỗi lần ghi, `[0, 0,5]`.
+        eps: f64,
+        /// `δ` của mỗi lần đọc texel màu: mã `c` đọc ra một giá trị trong `[decode(c − δ), decode(c + δ)]`.
+        delta: f64,
+    },
+}
+
+impl Precision {
+    /// `δ`; thuật toán giải mã chính xác.
+    fn delta(self) -> f64 {
+        match self {
+            Self::Exact => 0.0,
+            Self::Interval { delta, .. } => delta,
+        }
+    }
+}
 
 /// Gốc backdrop: nền đã vẽ xong trước lớp, trên target `T_P`.
 #[derive(Clone, Debug)]
@@ -49,12 +115,25 @@ impl Root {
     }
 }
 
-/// Ảnh `region` của gốc, đọc qua [`read_rule`].
-fn read_image(root: &Root, region: &IRect) -> Rgba {
+/// Texel đã lưu, giải mã lệch `offset` mã.
+pub(crate) fn load(code: Code, offset: f64) -> Lin {
+    [0, 1, 2, 3].map(|c| from_code(code[c], c, offset))
+}
+
+/// Hai cận của ảnh `region` của gốc khi sai số giải mã là `delta`.
+fn read_bounds(root: &Root, region: &IRect, delta: f64) -> Bounds {
+    Bounds {
+        lo: read_image(root, region, -delta),
+        hi: read_image(root, region, delta),
+    }
+}
+
+/// Ảnh `region` của gốc, đọc qua [`read_rule`], giải mã lệch `offset` mã.
+fn read_image(root: &Root, region: &IRect, offset: f64) -> Rgba {
     let (w, h) = (region.width() as usize, region.height() as usize);
     let texels: Vec<Lin> = (region.y0..region.y1)
         .flat_map(|y| (region.x0..region.x1).map(move |x| [x, y]))
-        .map(|q| layer_ref::load(root.code(q)))
+        .map(|q| load(root.code(q), offset))
         .collect();
     [0, 1, 2, 3].map(|c| Plane::new(w, h, texels.iter().map(|t| t[c]).collect()))
 }
@@ -99,19 +178,17 @@ fn enlarge(line: &[f64], d: i64, from: i64, to: i64) -> Vec<f64> {
         .collect()
 }
 
-/// Ghi một ảnh vào target theo `store`: thuật toán giữ nguyên, khoảng làm tròn hai phía.
-fn write(b: Bounds, store: Store) -> Bounds {
-    let eps = match store {
-        Store::Exact => return b,
-        Store::Quantize { eps } => eps,
-        // Sai số đọc của adapter chưa có trong mô hình backdrop.
-        Store::Adapter { .. } => panic!("backdrop_ref không nhận Store::Adapter"),
+/// Ghi một ảnh vào target theo `precision`: thuật toán giữ nguyên, khoảng làm tròn hai phía rồi giải mã hai cận.
+fn write(b: Bounds, precision: Precision) -> Bounds {
+    let Precision::Interval { eps, delta } = precision else {
+        return b;
     };
     let side = |img: &Rgba, upper: bool| {
         [0, 1, 2, 3].map(|c| {
             img[c].map(|v| {
                 let (lo, hi) = layer_ref::round_options(to_code(v, c), eps);
-                from_code(if upper { hi } else { lo }, c)
+                let (code, offset) = if upper { (hi, delta) } else { (lo, -delta) };
+                from_code(code, c, offset)
             })
         })
     };
@@ -131,18 +208,28 @@ fn to_code(v: f64, c: usize) -> f64 {
         }
 }
 
-/// Ngược của [`to_code`] cho một mã đã lưu.
-fn from_code(code: u8, c: usize) -> f64 {
-    let v = f64::from(code) / 255.0;
-    if c == 3 { v } else { layer_ref::decode(v) }
+/// Ngược của [`to_code`] cho một mã đã lưu, giải mã lệch `offset` mã (alpha không qua sRGB nên không lệch).
+fn from_code(code: u8, c: usize, offset: f64) -> f64 {
+    let v = f64::from(code);
+    if c == 3 {
+        v / 255.0
+    } else {
+        layer_ref::decode(((v + offset) / 255.0).clamp(0.0, 1.0))
+    }
 }
 
 /// Nền đã mờ `N₀` trên hộp ghép `shape` ở bậc `d` (bảng P-K): `σ < 0,25` là chính nền; `d = 1` là `H`, `V`; `d > 1` là
 /// `Down`, `H`, `V` rồi song tuyến ngay trong lệnh ghép (không có lần ghi nào sau phép phóng). (b) với
-/// [`Store::Exact`], (c) với [`Store::Quantize`].
-pub(crate) fn blurred(root: &Root, shape: &IRect, sigma: f64, d: u32, store: Store) -> Bounds {
+/// [`Precision::Exact`], (c) với [`Precision::Interval`].
+pub(crate) fn blurred(
+    root: &Root,
+    shape: &IRect,
+    sigma: f64,
+    d: u32,
+    precision: Precision,
+) -> Bounds {
     if sigma < blur_ref::SIGMA_IDENTITY_PX {
-        return Bounds::exact(read_image(root, shape));
+        return read_bounds(root, shape, precision.delta());
     }
     let a = capture(shape, sigma);
     let weights = blur_ref::kernel(sigma / f64::from(d), blur_ref::CUT_SIGMAS);
@@ -153,10 +240,10 @@ pub(crate) fn blurred(root: &Root, shape: &IRect, sigma: f64, d: u32, store: Sto
                 lo: apply(&b.lo),
                 hi: apply(&b.hi),
             },
-            store,
+            precision,
         )
     };
-    let mut img = Bounds::exact(read_image(root, &a));
+    let mut img = read_bounds(root, &a, precision.delta());
     if d > 1 {
         img = pass(&img, &|p| {
             p.rows(|r| shrink(r, d as usize))
@@ -185,7 +272,7 @@ pub(crate) fn blurred(root: &Root, shape: &IRect, sigma: f64, d: u32, store: Sto
 /// tổng trên `G_P`, không cần dựng vùng thu.
 pub(crate) fn ideal_blurred(root: &Root, shape: &IRect, sigma: f64) -> Rgba {
     if sigma < blur_ref::SIGMA_IDENTITY_PX {
-        return read_image(root, shape);
+        return read_image(root, shape, 0.0);
     }
     let kernel = blur_ref::kernel(sigma, blur_ref::IDEAL_CUT_SIGMAS);
     let half = (kernel.len() / 2) as i64;
@@ -201,7 +288,7 @@ pub(crate) fn ideal_blurred(root: &Root, shape: &IRect, sigma: f64) -> Rgba {
             .collect()
     };
     let g = &root.region;
-    read_image(root, g).map(|p| {
+    read_image(root, g, 0.0).map(|p| {
         p.rows(|r| gather(r, g.x0, shape.x0, shape.x1))
             .cols(|c| gather(c, g.y0, shape.y0, shape.y1))
     })
@@ -303,8 +390,10 @@ pub(crate) struct Pane<'a> {
     pub(crate) shape: RoundedBox,
     /// Opacity của lớp.
     pub(crate) opacity: f64,
-    /// Lọc màu.
-    pub(crate) tone: Tone,
+    /// Lọc màu, hạt và viền. Gốc neo hạt là [`glass_ref::anchor`] của `shape`.
+    pub(crate) glass: Glass,
+    /// Pixel vật lý mỗi dp (bề rộng viền).
+    pub(crate) scale: f64,
     /// `C'` tại pixel khung, hai cận; đã nhân mặt nạ và qua bộ lọc nội dung.
     pub(crate) content: &'a dyn Fn([i64; 2]) -> (Lin, Lin),
 }
@@ -315,33 +404,50 @@ pub(crate) fn composite(
     pane: &Pane<'_>,
     shape: &IRect,
     n0: &Bounds,
-    store: Store,
+    precision: Precision,
 ) -> Vec<(Code, Code)> {
     let mut out = Vec::new();
+    let anchor = glass_ref::anchor(&pane.shape);
     for y in shape.y0..shape.y1 {
         for x in shape.x0..shape.x1 {
             let (i, j) = ((x - shape.x0) as usize, (y - shape.y0) as usize);
-            let m = pane.shape.mask([x as f64 + 0.5, y as f64 + 0.5]);
-            let b = layer_ref::load(root.code([x, y]));
+            let center = [x as f64 + 0.5, y as f64 + 0.5];
+            let m = pane.shape.mask(center);
+            let d_px = pane.shape.inside_distance(center);
+            let at = [x as i32 - anchor[0], y as i32 - anchor[1]];
+            let code = root.code([x, y]);
             let (c_lo, c_hi) = (pane.content)([x, y]);
             let pick = |img: &Rgba| [0, 1, 2, 3].map(|c| img[c].at(i, j));
             let o = pane.opacity;
-            let (lo, hi, eps) = match store {
-                Store::Exact => {
-                    let v = layer_ref::compose(b, pane.tone.apply(pick(&n0.lo)), m, o, c_lo);
+            let (lo, hi, eps) = match precision {
+                Precision::Exact => {
+                    let b = load(code, 0.0);
+                    let n =
+                        glass_ref::backdrop_term(pick(&n0.lo), &pane.glass, d_px, pane.scale, at);
+                    let v = layer_ref::compose(b, n, m, o, c_lo);
                     (v, v, 0.0)
                 }
-                Store::Quantize { eps } => {
-                    let (n_lo, n_hi) = pane.tone.apply_interval(pick(&n0.lo), pick(&n0.hi));
+                Precision::Interval { eps, delta } => {
+                    let (n_lo, n_hi) = glass_interval(
+                        pick(&n0.lo),
+                        pick(&n0.hi),
+                        &pane.glass,
+                        d_px,
+                        pane.scale,
+                        at,
+                    );
                     // Kênh màu giảm theo `a_C'` nên lấy alpha của cận kia; alpha tăng theo `a_C'`.
-                    let ends = |n: Lin, c: Lin, other: f64| {
+                    let ends = |b: Lin, n: Lin, c: Lin, other: f64| {
                         let [r, g, bl, _] =
                             layer_ref::compose(b, n, m, o, [c[0], c[1], c[2], other]);
                         [r, g, bl, layer_ref::compose(b, n, m, o, c)[3]]
                     };
-                    (ends(n_lo, c_lo, c_hi[3]), ends(n_hi, c_hi, c_lo[3]), eps)
+                    (
+                        ends(load(code, -delta), n_lo, c_lo, c_hi[3]),
+                        ends(load(code, delta), n_hi, c_hi, c_lo[3]),
+                        eps,
+                    )
                 }
-                Store::Adapter { .. } => panic!("backdrop_ref không nhận Store::Adapter"),
             };
             let code = |v: Lin, upper: bool| {
                 [0, 1, 2, 3].map(|c| {
