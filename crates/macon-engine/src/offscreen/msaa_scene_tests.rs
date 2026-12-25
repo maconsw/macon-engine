@@ -659,8 +659,7 @@ fn an_app_texture_takes_the_room_of_idle_msaa() {
 }
 
 /// Chuỗi khung ngẫu nhiên có viewport (0–4, cỡ trùng và khác) và cờ `R`, trần quanh các ngưỡng: không bước nào vượt trần
-/// (I-5); khung `Off` vẽ đủ thì bộ vẽ 4 mẫu vẽ đủ (I-6), và không bộ đếm nào bỏ nhiều hơn `Off`, trừ ngoại lệ đã chốt của I-6
-/// (`Off` giữ một texture viewport rảnh mà bỏ hình); khung hạ mẫu giống `Off` từng byte, đếm một lần (I-7); khung 4 mẫu
+/// (I-5); bộ vẽ 4 mẫu bỏ đúng bằng `Off` ở từng bộ đếm, nên `Off` vẽ đủ thì nó cũng vẽ đủ (I-6); khung hạ mẫu giống `Off` từng byte, đếm một lần (I-7); khung 4 mẫu
 /// lệch tối đa một mã; mọi pass của khung cùng số mẫu; cùng số pass, một submit (I-2).
 #[test]
 fn random_frames_with_viewports_and_a_scene_match_off() {
@@ -668,7 +667,7 @@ fn random_frames_with_viewports_and_a_scene_match_off() {
     let _watchdog = crate::gpu::test_watchdog();
     let mut rng = Rng(0x0b45_eed0_b5b5);
     let (mut four, mut single, mut shared, mut sheds) = (0, 0, 0, 0);
-    let (mut dropped, mut traded, mut differing) = (0, 0, 0);
+    let (mut dropped, mut differing) = (0, 0);
     for retained in [false, true] {
         let (Some((mut off, mut x4)), Some(mut free)) = (pair(retained), renderer(1, false)) else {
             return;
@@ -714,7 +713,6 @@ fn random_frames_with_viewports_and_a_scene_match_off() {
             }
             let what = format!("R {retained}, khung {frame}, cỡ {size:?}, {boxes:?}, trần {max}");
             let marks = [&off, &x4].map(|r| r.resource_stats().diagnostics);
-            let off_idle = off.gpu.pool_bytes().1;
             let (a, off_work) = draw(&mut off, &list, size, &mut texts[0]);
             admit_log::start();
             let (b, work) = draw(&mut x4, &list, size, &mut texts[1]);
@@ -730,14 +728,8 @@ fn random_frames_with_viewports_and_a_scene_match_off() {
                 ]
             };
             let (off_drops, x4_drops) = (drops(&off, marks[0]), drops(&x4, marks[1]));
-            // `X4` thả texture viewport rảnh rồi vẽ hình mà `Off` bỏ, nên byte của hình đó có thể làm thiếu chỗ một
-            // primitive sau nó (I-6; danh tính từng primitive: `x4_drops_the_primitives_that_off_drops`).
-            let more = off_drops.iter().zip(x4_drops).any(|(a, b)| b > *a);
-            assert!(
-                !more || (off_drops != [0; 4] && off_idle > 0),
-                "{what}: bỏ {x4_drops:?}, Off {off_drops:?}, ô rảnh của Off {off_idle}"
-            );
-            traded += u32::from(more);
+            // Danh tính từng primitive bị bỏ: `x4_drops_the_primitives_that_off_drops`.
+            assert_eq!(x4_drops, off_drops, "{what}: bỏ khác Off (I-6)");
             dropped += u32::from(off_drops != [0; 4]);
             let samples = x4.gpu.drawn_samples.clone();
             if work.passes > 0 {
@@ -774,7 +766,7 @@ fn random_frames_with_viewports_and_a_scene_match_off() {
     }
     println!(
         "MEASURED msaa b5 random frames={} four={four} single={single} shared_size={shared} \
-         four_without_scene={sheds} off_dropped={dropped} traded={traded} differing={differing}",
+         four_without_scene={sheds} off_dropped={dropped} differing={differing}",
         2 * FRAMES
     );
     assert!(
