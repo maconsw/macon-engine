@@ -3,8 +3,8 @@
 Trang HTML gửi danh sách lô đất (JSON) vào ứng dụng; ứng dụng vẽ bằng Macon Engine trên một `<canvas>`. Kéo để dịch, cuộn để
 phóng quanh con trỏ, bấm một lô thì trang nhận mã của lô. Trang gỡ rồi mở lại bản đồ được, và nạp font cho nhãn tiếng Việt. Phần còn lại của trang là HTML thường. Dữ liệu do trang tự bịa.
 
-Chạy trên web là **Experimental**. Phần tính toán của ví dụ đã được kiểm bằng test trên native. Phần gỡ, mở lại và nạp font
-**chưa được biên dịch cho web**, và cả ví dụ **chưa mở trong trình duyệt nào**: danh sách kiểm tay ở dưới còn phải làm.
+Chạy trên web là **Experimental**. Ví dụ đã được biên dịch cho web và phần tính toán đã được kiểm bằng test trên native, nhưng
+**chưa mở trong trình duyệt nào**: danh sách kiểm tay ở dưới còn phải làm.
 
 ## Các tệp
 

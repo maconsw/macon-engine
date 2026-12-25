@@ -171,6 +171,13 @@ Theo soát PR #463 (#459), trên home1, 2026-12-25:
 |---|---|---|
 | `webmap2-wasm` | Với `RUSTFLAGS=-D warnings`, đều kèm `--locked`: `cargo check -p macon-engine --target wasm32-unknown-unknown`, `cargo check -p macon-engine --tests --target wasm32-unknown-unknown`, `cargo clippy --lib --example web_map --example web_canvas`, `cargo build --example web_map --release` | Qua |
 
+Gỡ, mở lại và font (`WEB-E6-E4.md`), sau khi gộp phần sửa của PR #463, trên home1, 2026-12-26:
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `e6d-wasm-lint` | Với `RUSTFLAGS` và `RUSTDOCFLAGS` là `-D warnings`, target `wasm32-unknown-unknown`, `--locked`: `cargo check`, `cargo check --tests`, `cargo check --example web_map`, `cargo clippy --lib --example web_map --example web_canvas`, `cargo doc --no-deps` | Qua |
+| `e6d-wasm-build` | `cargo build --example web_map --example web_canvas --release`, `wasm-bindgen` 0.2.130 | Qua; sau `wasm-bindgen`: `web_map_bg.wasm` 4.532.878 byte, `web_canvas_bg.wasm` 4.414.426 byte; `web_map.js` có `startMap`, `stopMap`, `setLots`, `setFont`, `onLotClick` |
+
 Test mới của lần merge (native): `an_attempt_that_waits_for_the_gpu_does_not_spin_or_fail` (`platform/gpu_slot.rs`);
 `platform_passes_the_window_msaa_to_the_renderer` nay kiểm cả `Renderer::open`.
 

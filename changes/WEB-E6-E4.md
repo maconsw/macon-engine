@@ -1,7 +1,7 @@
 # WEB-E6-E4: gỡ bản đồ khỏi trang, và chữ Việt trên web
 
 Kế hoạch cho issue #459, mục E6 và E4. Yêu cầu gốc: `docs/tech/macon-engine-requirements.md` của kho `city`, E4 và E6. Đọc mã ngày
-2026-12-25 trên `e64c296a`, `winit` 0.30.13, `wgpu` 31.0.1. **Đã có mã (bước 1–9), chưa biên dịch cho `wasm32`, chưa chạy trên trình
+2026-12-25 trên `e64c296a`, `winit` 0.30.13, `wgpu` 31.0.1. **Đã có mã (bước 1–9), đã biên dịch cho `wasm32`, chưa chạy trên trình
 duyệt**: mọi kết luận về trình duyệt dưới đây là đọc mã. Chỗ mã khác kế hoạch: mục 6; mục đó đúng khi hai bên trái nhau.
 
 Đạt khi:
@@ -342,8 +342,8 @@ panic và `stopped` chỉ được ghi khi `App` đã bị thả; Q-7 sửa ADR 
 
 ## 5. Còn nợ
 
-- Mọi cổng `wasm32` (`cargo check`, `clippy`, `cargo doc`, dựng `web_map`, `wasm-bindgen`): chưa chạy; đêm 2026-12-25 home1 đo độc quyền. Cần cho
-  bước 4–7 và 9: `platform/web.rs`, phần `cfg(wasm32)` của `platform/mod.rs` và `mod page` của ví dụ chưa qua trình biên dịch.
+- Đã trả 2026-12-26: mọi cổng `wasm32` (`cargo check`, `clippy`, `cargo doc`, dựng `web_map`, `wasm-bindgen`) qua; số liệu ở `WP-WEB.md`,
+  lượt `e6d-wasm-lint` và `e6d-wasm-build`.
 - Mọi kiểm trên trình duyệt ở 2.5 và 3.5.
 - Số đo: thời gian từ `stopMap` tới `stopped`, từ `startMap` tới `ready` lần hai, byte GPU sau 20 vòng, chi phí khung khi nhãn đổi bậc.
 

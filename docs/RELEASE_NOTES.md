@@ -83,7 +83,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 Không có trong `v0.1.0-beta.1`.
 
 **Tính năng mới**
-- **Experimental:** `platform::stop_on_canvas(canvas_id) -> bool`, chỉ có trên `wasm32`: dừng ứng dụng mà `run_on_canvas` đã mở, gỡ hàm nghe và huỷ thiết bị GPU; `App` nhận `CloseRequested` là sự kiện cuối. `data-macon-state` có thêm giá trị `stopped`: từ đó trang gọi lại `run_on_canvas` được, trên canvas cũ hay mới. Canvas bị bỏ khỏi trang mà không gọi hàm này thì ứng dụng tự dừng sau 5 tới 10 giây. Ví dụ `web_map` có nút gỡ, mở lại, và nạp font cho nhãn tiếng Việt (issue #459, E6 và E4). Mới kiểm bằng test trên native: chưa biên dịch cho `wasm32`, chưa mở trong trình duyệt.
+- **Experimental:** `platform::stop_on_canvas(canvas_id) -> bool`, chỉ có trên `wasm32`: dừng ứng dụng mà `run_on_canvas` đã mở, gỡ hàm nghe và huỷ thiết bị GPU; `App` nhận `CloseRequested` là sự kiện cuối. `data-macon-state` có thêm giá trị `stopped`: từ đó trang gọi lại `run_on_canvas` được, trên canvas cũ hay mới. Canvas bị bỏ khỏi trang mà không gọi hàm này thì ứng dụng tự dừng sau 5 tới 10 giây. Ví dụ `web_map` có nút gỡ, mở lại, và nạp font cho nhãn tiếng Việt (issue #459, E6 và E4). Canvas chỉ bị ẩn thì ứng dụng chạy tiếp và thức dậy mỗi 5 giây để kiểm. Đã biên dịch cho `wasm32` và kiểm bằng test trên native, chưa mở trong trình duyệt.
 
 **Sửa lỗi**
 - Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
