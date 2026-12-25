@@ -320,7 +320,8 @@ fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
 /// (xem [`WindowConfig::with_msaa`]). GPU lỗi lúc tạo bộ vẽ: `Error::Budget` nếu hết bộ nhớ GPU, `Error::DeviceLost` nếu
 /// mất thiết bị, còn lại `Error::Device`.
 ///
-/// Trả `Error::InvalidSize` ngay nếu `config.min_size` có cạnh âm hoặc không hữu hạn.
+/// Trả `Error::InvalidSize` ngay nếu `config.min_size` có cạnh âm hoặc không hữu hạn, hoặc `config.icon` không vuông hay có cạnh
+/// ngoài khoảng 16 đến 256 pixel.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
     // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
@@ -493,7 +494,7 @@ impl<A: App> Runner<A> {
             .clone()
             .with_visible(false)
             .with_title(self.config.title.clone());
-        let attributes = window_options::apply(attributes, &self.config);
+        let attributes = window_options::apply(attributes, &self.config)?;
         let window = Arc::new(
             event_loop
                 .create_window(attributes)

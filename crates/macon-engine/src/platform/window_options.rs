@@ -1,12 +1,14 @@
-//! Thuộc tính cửa sổ lúc mở, lấy từ `WindowConfig`: cỡ, cỡ nhỏ nhất, đổi cỡ được hay không, kiểu khung. Chỉ dựng giá trị, không
+//! Thuộc tính cửa sổ lúc mở, lấy từ `WindowConfig`: cỡ, cỡ nhỏ nhất, đổi cỡ được hay không, biểu tượng, kiểu khung. Chỉ dựng giá trị, không
 //! chạm cửa sổ thật.
 
 use winit::dpi::LogicalSize;
-use winit::window::{WindowAttributes, WindowButtons};
+use winit::window::{Icon, WindowAttributes, WindowButtons};
 
 use super::MOBILE;
 use super::window_frame::frame_attributes;
+use crate::error::Error;
 use crate::geometry::Size;
+use crate::graphics::image::DecodedImage;
 use crate::runtime::event::WindowConfig;
 
 /// Người dùng kéo và đổi cỡ được cửa sổ. Di động phủ màn hình; trên web cỡ canvas là việc của trang (winit sẽ ghi `min-width`
@@ -14,7 +16,10 @@ use crate::runtime::event::WindowConfig;
 const DESKTOP: bool = !MOBILE && !cfg!(target_arch = "wasm32");
 
 /// Áp `config` (trừ tiêu đề) lên `attributes`.
-pub(super) fn apply(attributes: WindowAttributes, config: &WindowConfig) -> WindowAttributes {
+pub(super) fn apply(
+    attributes: WindowAttributes,
+    config: &WindowConfig,
+) -> Result<WindowAttributes, Error> {
     let mut attributes = attributes;
     let min = config.min_size.filter(|_| DESKTOP);
     if let Some(size) = initial_size(config.size, min, MOBILE) {
@@ -29,7 +34,30 @@ pub(super) fn apply(attributes: WindowAttributes, config: &WindowConfig) -> Wind
             .with_resizable(false)
             .with_enabled_buttons(WindowButtons::all() - WindowButtons::MAXIMIZE);
     }
-    frame_attributes(attributes, config.frame)
+    if DESKTOP && let Some(image) = &config.icon {
+        attributes = with_icon(attributes, icon(image)?);
+    }
+    Ok(frame_attributes(attributes, config.frame))
+}
+
+/// Ảnh đã qua `WindowConfig::check`, nên chỉ còn lỗi của hệ thống.
+fn icon(image: &DecodedImage) -> Result<Icon, Error> {
+    Icon::from_rgba(image.rgba().to_vec(), image.width(), image.height())
+        .map_err(|e| Error::Window(format!("window icon: {e}")))
+}
+
+/// winit chỉ đặt biểu tượng ở thanh tiêu đề; thanh tác vụ và Alt+Tab của Windows dùng một biểu tượng riêng.
+#[cfg(windows)]
+fn with_icon(attributes: WindowAttributes, icon: Icon) -> WindowAttributes {
+    use winit::platform::windows::WindowAttributesExtWindows;
+    attributes
+        .with_window_icon(Some(icon.clone()))
+        .with_taskbar_icon(Some(icon))
+}
+
+#[cfg(not(windows))]
+fn with_icon(attributes: WindowAttributes, icon: Icon) -> WindowAttributes {
+    attributes.with_window_icon(Some(icon))
 }
 
 fn logical(size: Size) -> LogicalSize<f64> {
@@ -49,7 +77,6 @@ mod tests {
     use winit::window::Window;
 
     use super::*;
-    use crate::error::Error;
     use crate::platform::{App, Context, PlatformEvent, WindowFrame, run};
 
     const SIZE: Size = Size::new(800.0, 600.0);
@@ -87,7 +114,7 @@ mod tests {
     fn the_options_reach_the_window_with_both_frames() {
         for frame in [WindowFrame::System, WindowFrame::Custom] {
             let open = |config: WindowConfig| {
-                apply(Window::default_attributes(), &config.with_frame(frame))
+                apply(Window::default_attributes(), &config.with_frame(frame)).unwrap()
             };
             let plain = open(config());
             assert_eq!(plain.min_inner_size, None, "{frame:?}");
@@ -103,6 +130,35 @@ mod tests {
                 limited.enabled_buttons,
                 WindowButtons::all() - WindowButtons::MAXIMIZE,
                 "{frame:?}"
+            );
+        }
+    }
+
+    fn icon(width: u32, height: u32) -> DecodedImage {
+        let bytes = width as usize * height as usize * 4;
+        DecodedImage::from_rgba8(width, height, vec![0x80; bytes]).unwrap()
+    }
+
+    #[test]
+    fn the_icon_reaches_the_window_with_both_frames() {
+        for frame in [WindowFrame::System, WindowFrame::Custom] {
+            let open = |config: WindowConfig| {
+                apply(Window::default_attributes(), &config.with_frame(frame)).unwrap()
+            };
+            assert!(open(config()).window_icon.is_none(), "{frame:?}");
+            for edge in [16, 33, 256] {
+                let opened = open(config().with_icon(icon(edge, edge)));
+                assert!(opened.window_icon.is_some(), "{frame:?} {edge}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_icon_is_refused_before_the_event_loop() {
+        for (width, height) in [(1, 1), (15, 15), (257, 257), (32, 16), (16, 256)] {
+            assert!(
+                refused(config().with_icon(icon(width, height))),
+                "{width}x{height}"
             );
         }
     }

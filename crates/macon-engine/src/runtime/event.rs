@@ -2,6 +2,7 @@
 
 use crate::error::Error;
 use crate::geometry::{EdgeInsets, Point, Size};
+use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureStatus};
 use crate::memory::MemoryPressure;
@@ -32,6 +33,10 @@ pub(crate) fn sanitize_preedit_cursor(
     cursor.filter(|_| preedit_cursor_is_valid(text, cursor))
 }
 
+/// Cạnh (pixel) của biểu tượng cửa sổ: từ cỡ nhỏ nhất Windows dùng tới cỡ lớn nhất nó nhận. Ảnh rộng 1 pixel còn làm Windows
+/// đọc quá mặt nạ mà winit dựng (mỗi hàng của mặt nạ tròn lên 16 bit).
+const ICON_EDGE: std::ops::RangeInclusive<u32> = 16..=256;
+
 /// Cấu hình cửa sổ.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
@@ -59,6 +64,8 @@ pub struct WindowConfig {
     pub min_size: Option<Size>,
     /// Người dùng đổi cỡ được cửa sổ. Mặc định `true`. Xem [`WindowConfig::with_resizable`].
     pub resizable: bool,
+    /// Biểu tượng cửa sổ. Mặc định `None`: hệ điều hành tự chọn. Xem [`WindowConfig::with_icon`].
+    pub icon: Option<DecodedImage>,
 }
 
 impl WindowConfig {
@@ -82,6 +89,7 @@ impl WindowConfig {
             frame: WindowFrame::System,
             min_size: None,
             resizable: true,
+            icon: None,
         }
     }
 
@@ -181,6 +189,32 @@ impl WindowConfig {
         self
     }
 
+    /// Đặt biểu tượng cửa sổ từ một ảnh đã giải mã. **Experimental**: có thể đổi ở bản sau.
+    ///
+    /// Ảnh phải vuông, cạnh từ 16 đến 256 pixel; sai thì `platform::run` trả [`Error::InvalidSize`] trước khi mở cửa sổ. Hệ
+    /// thống tự thu phóng một ảnh này cho mọi chỗ, nên ảnh lớn (vd. 256) nét hơn ở màn hình tỷ lệ cao.
+    ///
+    /// Có tác dụng trên Windows (thanh tiêu đề, thanh tác vụ, Alt+Tab) và Linux X11 (tuỳ trình quản lý cửa sổ). macOS lấy biểu
+    /// tượng từ gói ứng dụng, Wayland từ tệp `.desktop`, web từ favicon của trang: ở đó, và trên di động, ảnh bị bỏ qua.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// # fn main() -> Result<(), macon_engine::Error> {
+    /// let icon = DecodedImage::from_rgba8(32, 32, [0x2f, 0x6f, 0xed, 0xff].repeat(32 * 32))?;
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0)).with_icon(icon);
+    /// assert_eq!(config.icon.map(|icon| icon.width()), Some(32));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_icon(mut self, icon: DecodedImage) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     /// Lỗi nếu cấu hình có giá trị mà cửa sổ không dùng được. Gọi trước khi tạo vòng lặp sự kiện, trên mọi nền tảng.
     pub(crate) fn check(&self) -> Result<(), Error> {
         if let Some(min) = self.min_size
@@ -191,6 +225,17 @@ impl WindowConfig {
             return Err(Error::InvalidSize(format!(
                 "minimum window size must be finite and not negative (got {}x{})",
                 min.width, min.height
+            )));
+        }
+        if let Some(icon) = &self.icon
+            && (icon.width() != icon.height() || !ICON_EDGE.contains(&icon.width()))
+        {
+            return Err(Error::InvalidSize(format!(
+                "window icon must be square, {} to {} pixels on each side (got {}x{})",
+                ICON_EDGE.start(),
+                ICON_EDGE.end(),
+                icon.width(),
+                icon.height()
             )));
         }
         Ok(())
