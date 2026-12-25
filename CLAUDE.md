@@ -87,6 +87,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
 
 ## 5. Ngôn ngữ
 
-- Tài liệu, comment, `//!` và `///` viết tiếng Việt có dấu.
+- Rustdoc (`//!`, `///`) của mục công khai viết tiếng Anh.
+- Tài liệu khác, comment và rustdoc của mục không công khai viết tiếng Việt có dấu.
 - Ngoại lệ: `README.md` viết tiếng Anh (bản nháp chờ chủ dự án duyệt).
 - Code, identifier và thông báo commit theo lịch sử repo (tiếng Anh).
