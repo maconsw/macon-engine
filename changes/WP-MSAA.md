@@ -1608,6 +1608,7 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
   3. **"Ô rảnh khác → `R` trước khi bỏ primitive" (3.5) chỉ áp cho bộ vẽ xin 4 mẫu**, ở đường dựng hình và glyph. `Off` hôm
      nay bỏ hình trong khi còn texture viewport rảnh (có từ trước; MS-73 giữ hành vi đó). Đổi nó là đổi `Off`, trái I-1. Hệ
      quả: cùng ngân sách, `X4` có lúc bỏ **ít** hơn `Off` (12/400 khung ngẫu nhiên). Đề xuất một việc riêng cho `Off`.
+     **Đã làm 2026-12-25:** thang áp cho mọi mức MSAA, `X4` bỏ đúng những gì `Off` bỏ; MS-73 nay là đột biến khác.
   4. **Đường cấp texture của ứng dụng và đích offscreen cũng thả attachment rảnh**, vì chúng đi qua cùng `Admit`. Một phần
      việc "thả trước khi tạo texture ứng dụng" của b5 vậy đã có; b5 vẫn phải có test riêng cho nó.
   5. **Khung có viewport hoặc `R` vẽ 1 mẫu nhưng không tính là hạ mẫu**: chúng chưa xin (b5). Vì thế nhánh N3 và "N4 giữ `R`"
@@ -2207,7 +2208,8 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
      của `unpremultiply::tests` mở `pub(in crate::gpu)` để dùng lại, không chép; `mod tests` vẫn riêng, các hàm đó xuất lại bằng
      `#[cfg(test)] pub(super) use tests::{..}` (`299578a`, xem "Gate").
   2. `MsaaAttachment` rảnh cũng làm từ chối đích trung gian ở đường lùi của cửa sổ: thả **chỉ** attachment (không thả texture viewport rảnh) để `Off`
-     y như cũ; MS-138 ghim điều đó.
+     y như cũ; MS-138 ghim điều đó. **Đã đổi 2026-12-25:** ở mọi mức MSAA, thả attachment mà còn thiếu thì texture viewport rảnh cũng được thả trước
+     khi từ chối; MS-138 nay ghim thứ tự đó (thả attachment là đủ thì texture viewport ở lại).
   3. `PostMultipliedOutput::new` đổi thành `Result` (định dạng không có số byte), thay cho việc loại ở kiểu: định dạng tới đó đã qua `output_format`
      ở `Gpu::with_health`, nên nhánh lỗi chỉ là lưới an toàn, kiểm bằng hàm thuần.
 

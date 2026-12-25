@@ -2546,7 +2546,7 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Quyết định.**
     - `Gpu` giữ `msaa: Msaa` (cấu hình) và `samples`: số mẫu của pass KHÔNG có path (1 ở `Off`/`Auto`, 4 ở `X4`), cũng là số mẫu
       của thang thả ô rảnh (`SceneHold`, `release_next_idle`). `Auto` dùng thang của `Off`, nên khung không path đi đúng các
-      bước của `Off`. `Gpu::set_msaa` thay `set_samples` ở `offscreen.rs` và `surface.rs`; `set_samples` còn lại chỉ cho test.
+      bước của `Off`. (Từ 2026-12-25 `Gpu` không còn `samples`: thang thả ô rảnh là một ở mọi mức MSAA.) `Gpu::set_msaa` thay `set_samples` ở `offscreen.rs` và `surface.rs`; `set_samples` còn lại chỉ cho test.
       `Msaa::samples()` của `Auto` là 4 (số mẫu lớn nhất).
     - Cờ "lớp có path" = `BatchPlan` của lớp có lượt `BatchKind::Path`: chỉ path được vẽ mới tính; path bị cull, bỏ hay hoãn
       không thêm lượt nên không tính.
