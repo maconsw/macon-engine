@@ -8576,6 +8576,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Test của issue #462: một path tô gộp nhiều hình nằm sát nhau. Ảnh đối chiếu là từng hình tô riêng trên tham chiếu CPU ([`Raster`]), so từng mẫu.",
+          "doc_items": [],
+          "path": "src/graphics/path/split_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).",
           "doc_items": [],
           "path": "src/graphics/path_ref.rs"
@@ -9444,7 +9451,7 @@
             "tests": 5
           }
         ],
-        "unit": 380
+        "unit": 382
       },
       "used_by": [
         "damage",
@@ -16410,7 +16417,7 @@
       ]
     }
   ],
-  "src_tests": 2216,
+  "src_tests": 2218,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
