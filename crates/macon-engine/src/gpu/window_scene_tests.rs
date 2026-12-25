@@ -837,6 +837,9 @@ fn a_window_without_the_flag_does_the_work_of_a_plain_draw() {
     };
     let mut plain = Gpu::new(gpu.0.clone(), gpu.1.clone(), FORMATS[0]).expect("bộ vẽ");
     let mut side = Side::new(&gpu, false, Kind::Copy, FORMATS[0]);
+    for gpu in [&mut plain, &mut side.gpu] {
+        gpu.draw_cost = Some(Default::default());
+    }
     let health = plain.textures.health();
     for (attempt, x) in [4.0, 4.0, 20.0, 9.0].into_iter().enumerate() {
         let list = mark(x);
@@ -863,6 +866,7 @@ fn a_window_without_the_flag_does_the_work_of_a_plain_draw() {
         assert!(shown.image == Some(side.read(&target)), "khung {attempt}");
         assert_eq!(side.gpu.last_plan, plain.last_plan);
         assert_eq!(side.gpu.draw_cost, plain.draw_cost);
+        assert_ne!(plain.draw_cost, Some(Default::default()), "phép đếm tắt");
     }
     assert_eq!(side.gpu.targets.scene_bytes(), 0);
     assert_eq!(side.gpu.retained.ledger_held(), None);

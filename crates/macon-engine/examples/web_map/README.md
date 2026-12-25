@@ -51,9 +51,15 @@ setLots(JSON.stringify({ lots: [
   `Proxy::wake`; ứng dụng nhận `PlatformEvent::Woken` và lấy ra. `Proxy` lấy từ `Context::proxy` ở sự kiện đầu tiên. Gọi được
   nhiều lần, kể cả trước khi GPU sẵn sàng và ngay trong hàm của `onLotClick`; không phải tải lại module.
 - **Ra.** Ứng dụng tự tính lô nào nằm dưới con trỏ rồi gọi hàm mà trang đã đưa. Engine không biết gì về lô.
-- Gói mới giữ nguyên khung nhìn, và giữ lô đang chọn nếu mã của nó còn. Mã phải khác nhau giữa các lô.
+- Gói mới giữ nguyên khung nhìn, và giữ lô đang chọn nếu mã của nó còn. Hai lô cùng mã thì cả gói bị từ chối.
 - **Cỡ canvas.** Engine ghi cỡ ban đầu vào `style` của canvas. Muốn canvas theo bố cục của trang thì đặt `width` và `height` kèm
-  `!important` như trong `index.html`. Đừng đặt viền hay đệm lên chính canvas: toạ độ con trỏ sẽ lệch.
+  `!important` như trong `index.html`.
+- **Viền và đệm.** Đừng đặt `border` hay `padding` lên chính canvas: toạ độ con trỏ sẽ lệch, bấm và phóng không đúng chỗ. Bọc
+  canvas bằng một phần tử ngoài rồi đặt lên phần tử đó, như `#frame` trong `index.html`:
+
+  ```html
+  <div style="border: 1px solid #b8b8c0; padding: 8px"><canvas id="macon" style="display: block"></canvas></div>
+  ```
 
 Giới hạn: mỗi khung dựng lại toạ độ của mọi lô trên CPU, đủ cho vài nghìn lô. Lô chỉ là hình chữ nhật không xoay. Nhãn không có
 viền và không tự tránh nhau: thu nhỏ hết cỡ thì chúng chồng lên nhau.
