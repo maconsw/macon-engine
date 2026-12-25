@@ -264,3 +264,44 @@ fn the_options_cost_nothing_and_stay_inside_their_view() {
     assert_eq!(clipped.pixel(12, 12), [255; 4], "góc bo");
     assert_eq!(clipped.pixel(30, 25), whole.pixel(30, 25));
 }
+
+/// Không khe ở hai chỗ dễ sai: dải mờ tính theo cỡ đã nới, và viền mảnh ở hình xoay 45° không vẽ gì ngoài độ phủ của hình.
+#[test]
+fn seamless_follows_the_drawn_size_and_its_own_coverage() {
+    let grown = Look {
+        min_size: 4.0,
+        outline: None,
+        seamless: true,
+    };
+    let thin = Look {
+        min_size: 0.0,
+        outline: Some((0.02, Color::BLACK)),
+        seamless: true,
+    };
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let Some(mut r) = renderer_with(false, msaa) else {
+            return;
+        };
+        // 11,588 px: ở 45°, hàng tâm pixel cách mép 0,57 px, chỗ độ phủ không khe đã bằng 0 mà ô pixel vẫn chạm hình.
+        for (side, look) in [(0.2, grown), (11.588, thin)] {
+            for turn in [0.0, 0.3, std::f32::consts::FRAC_PI_4] {
+                for at in [[48.0, 32.0], [48.3, 32.1], [48.5, 32.5]] {
+                    let quads = [Quad::new(at, [side; 2], RED).with_rotation(turn)];
+                    let group = r.create_quads(&quads).expect("create");
+                    let camera = Camera2d::new([48.0, 32.0], 1.0);
+                    let list = list_of(draw_with(group, camera, look));
+                    let image = r
+                        .render(&list, SIZE, 1.0, Color::BLACK, None)
+                        .expect("render");
+                    let expected = reference_with(&quads, full(), &camera, 1.0, Color::BLACK, look);
+                    let diff = image.max_channel_diff(&expected);
+                    assert!(
+                        diff.is_some_and(|d| d <= 2),
+                        "{msaa:?} {look:?} xoay {turn} ở {at:?}: {diff:?}"
+                    );
+                    r.destroy_quads(group).expect("destroy");
+                }
+            }
+        }
+    }
+}
