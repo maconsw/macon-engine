@@ -806,6 +806,25 @@ fn slivers_with_three_corners_on_one_edge_are_not_welded() {
     assert!(welded(&merged(&rings)).is_some());
 }
 
+/// Đỉnh chèn vào làm cạnh lõm quá tâm của một hình mảnh: quạt từ tâm sẽ có tam giác lật, nên bỏ cuộc.
+#[test]
+fn a_fan_that_would_fold_is_not_welded() {
+    let thin = in_nodes([
+        [0.0, 0.02],
+        [4000.0, 0.02],
+        [4100.0, 0.6],
+        [2000.0, 4.6],
+        [-100.0, 0.6],
+    ]);
+    let tip = in_nodes([[1990.0, 0.505], [2990.0, -1000.0], [990.0, -1000.0]]);
+    let rings: [&[[f32; 2]]; 2] = [&thin, &tip];
+    assert!(welded(&merged(&rings)).is_none());
+    // Mũi nhọn chưa chạm nút 1 thì cạnh vẫn thẳng, quạt không lật.
+    let tip = in_nodes([[1990.0, 0.4], [2990.0, -1000.0], [990.0, -1000.0]]);
+    let rings: [&[[f32; 2]]; 2] = [&thin, &tip];
+    assert!(welded(&merged(&rings)).is_some());
+}
+
 #[test]
 fn only_a_corner_inside_an_edge_is_a_tee() {
     let tee = |a: &[Node], b: &[Node]| {

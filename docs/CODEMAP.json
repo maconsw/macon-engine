@@ -10592,7 +10592,7 @@
             "tests": 5
           }
         ],
-        "unit": 415
+        "unit": 416
       },
       "used_by": [
         "damage",
@@ -18203,7 +18203,7 @@
       ]
     }
   ],
-  "src_tests": 2468,
+  "src_tests": 2469,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
