@@ -9,7 +9,7 @@ use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
 use super::release::safe_to_drop;
 #[cfg(not(target_arch = "wasm32"))]
-use super::release::{REFUSE_DROP, Retired};
+use super::release::{REFUSE_DROP, Retired, Running};
 use super::scope::with_frame_scopes;
 use super::surface::{settle_frame, window_gpu};
 use super::unpremultiply::{FORMAT, read_rgba, surface_stand_in};
@@ -129,6 +129,7 @@ impl Window {
             post: None,
             adapter: self.adapter,
             gpu: self.gpu,
+            running: Running::start(),
         };
         (retired, Arc::downgrade(&self.health))
     }
@@ -519,4 +520,63 @@ fn a_device_kept_by_someone_is_noticed() {
     assert!(old.upgrade().is_some(), "`Weak` không phát hiện rò");
     drop(kept);
     assert!(old.upgrade().is_none());
+}
+
+/// Nửa con của `a_stuck_release_does_not_block_the_next_renderer`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con: nó làm kẹt khoá GPU của cả tiến trình"]
+fn child_abandons_a_stuck_release() {
+    use super::release::{STUCK_DRIVER, abandon_release};
+    use crate::offscreen::{OffscreenConfig, OffscreenRenderer};
+
+    let _watchdog = super::lock::test_watchdog();
+    let config = OffscreenConfig::new().with_prefer_software(true);
+    let Some(window) = Window::open(&MemoryLedger::new()) else {
+        return;
+    };
+    let kept = OffscreenRenderer::new(config).expect("bộ vẽ offscreen");
+    let (retired, device) = window.retire();
+    let driver = STUCK_DRIVER.lock().expect("driver");
+    // Hết hạn chờ khi luồng thả còn xếp hàng sau một bộ vẽ khác.
+    let queue = super::lock::lock_gpu();
+    let releasing = std::thread::spawn(move || retired.release());
+    assert!(abandon_release(), "lần thả chưa tới lượt bị bỏ quên");
+    drop(queue);
+    let next = OffscreenRenderer::new(config).err();
+    assert!(matches!(next, Some(Error::Device(_))), "{next:?}");
+    drop(kept);
+    assert!(device.strong_count() > 0, "driver chưa trả lời mà đã thả");
+
+    drop(driver);
+    assert_eq!(releasing.join().expect("luồng thả"), Ok(()));
+    assert_eq!(device.strong_count(), 0);
+    assert!(!abandon_release(), "không còn lần thả nào");
+    OffscreenRenderer::new(config).expect("khoá GPU dùng lại được");
+    println!("RECOVERED");
+}
+
+/// Đóng cửa sổ khi driver treo (issue #311): luồng thả còn giữ khoá GPU, nên bộ vẽ kế tiếp nhận lỗi và bộ vẽ đang có bị huỷ mà
+/// không chờ. Driver sống lại thì khoá dùng lại được.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stuck_release_does_not_block_the_next_renderer() {
+    let _gpu = super::lock::test_gpu();
+    let out = std::process::Command::new(std::env::current_exe().expect("current_exe"))
+        .args([
+            "--exact",
+            "gpu::window_recovery_tests::child_abandons_a_stuck_release",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .expect("chạy tiến trình con");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}\n{text}\n{errors}", out.status);
+    if text.contains("SKIPPED") {
+        println!("SKIPPED: no software adapter");
+    } else {
+        assert!(text.contains("RECOVERED"), "{text}\n{errors}");
+    }
 }
