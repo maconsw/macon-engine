@@ -404,6 +404,12 @@ impl Gpu {
         self.meshes.drain_progress();
     }
 
+    /// Byte GPU mà kho lưới còn giữ, gồm cả lưới đã huỷ mà GPU chưa xong.
+    #[cfg(test)]
+    pub(crate) fn mesh_bytes(&self) -> u64 {
+        self.meshes.bytes()
+    }
+
     /// Trạng thái lưới (xem [`MeshStore::status`]).
     pub(crate) fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
         self.meshes.status(mesh)

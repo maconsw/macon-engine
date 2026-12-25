@@ -1419,7 +1419,7 @@ mod plan_tests;
 #[cfg(test)]
 mod retained_tests;
 #[cfg(test)]
-mod scene3d_tests;
+pub(crate) mod scene3d_tests;
 #[cfg(test)]
 mod scene_pool_tests;
 #[cfg(test)]

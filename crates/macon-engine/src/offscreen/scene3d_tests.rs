@@ -25,6 +25,7 @@ use crate::resource::ResourceBudget;
 use super::{Image, OffscreenConfig, OffscreenRenderer};
 
 mod damage_tests;
+mod thread_tests;
 
 const FRAME: Size = Size {
     width: 256.0,
@@ -111,7 +112,7 @@ fn scene_of(r: &mut OffscreenRenderer, case: &Case, rect: Rect) -> Scene3dPrimit
 }
 
 /// Một khối nhỏ trên nền trong suốt; `turn` xoay camera quanh vật.
-pub(super) fn small_scene(mesh: MeshHandle, rect: Rect, turn: f32) -> Scene3dPrimitive {
+pub(crate) fn small_scene(mesh: MeshHandle, rect: Rect, turn: f32) -> Scene3dPrimitive {
     let eye = [4.0 * turn.sin(), 1.0, 4.0 * turn.cos()];
     let up = [0.0, 1.0, 0.0];
     let camera = Camera3d::new(eye, [0.0; 3], up, 0.8, 0.1, 100.0).unwrap();
@@ -120,7 +121,7 @@ pub(super) fn small_scene(mesh: MeshHandle, rect: Rect, turn: f32) -> Scene3dPri
     Scene3dPrimitive::new(rect, camera, light, [object])
 }
 
-pub(super) fn scene3d(scene: Scene3dPrimitive) -> Primitive {
+pub(crate) fn scene3d(scene: Scene3dPrimitive) -> Primitive {
     Primitive::Scene3d(scene)
 }
 
