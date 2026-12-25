@@ -149,6 +149,12 @@ fn add_list(
                     proven(out, image_box(&image.rect, scale));
                 }
             }
+            Primitive::Quads(quads) => {
+                proven(
+                    out,
+                    Some(PixelRect::from_clip(&quads.rect, scale).pixel_box()),
+                );
+            }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
                     && let Some((estimate, glyphs)) = text_bounds(system, t, scale)

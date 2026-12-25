@@ -3,7 +3,9 @@
 
 use super::context::Gpu;
 use crate::error::Error;
+use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::quads::{Quad, QuadGroupHandle};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::resources::{ResourceService, TextureTurns};
@@ -52,11 +54,38 @@ impl ResourceService for Gpu {
     fn max_texture_dimension(&self) -> Option<u32> {
         Some(self.textures.max_dimension())
     }
+
+    fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
+        Gpu::create_quads(self, quads)
+    }
+
+    fn update_quads(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        quads: &[Quad],
+    ) -> Result<(), Error> {
+        Gpu::update_quads(self, group, first, quads)
+    }
+
+    fn set_quad_colors(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        colors: &[Color],
+    ) -> Result<(), Error> {
+        Gpu::set_quad_colors(self, group, first, colors)
+    }
+
+    fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
+        Gpu::destroy_quads(self, group)
+    }
 }
 
 impl TextureTurns for Gpu {
     fn open_turn(&mut self) -> u64 {
         self.textures.drain_progress();
+        self.quads.drain_progress();
         #[cfg(test)]
         self.meshes.drain_progress();
         self.settle_textures();

@@ -458,7 +458,7 @@ impl App for Viewer {
 
 ## 4. `DisplayList`
 
-`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` (`#[non_exhaustive]`) có bảy biến thể dùng được: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`, `Image`. Biến thể `Layer` là `#[doc(hidden)]`: ngoài crate không dựng được và bộ vẽ chưa vẽ.
+`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` (`#[non_exhaustive]`) có tám biến thể dùng được: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`, `Image`, `Quads` (Experimental). Biến thể `Layer` là `#[doc(hidden)]`: ngoài crate không dựng được và bộ vẽ chưa vẽ.
 
 - Rect: `RectPrimitive::new(rect, fill)`, thêm `.rounded(r)`, `.bordered(width, color)`, `.with_paint(paint)` (gradient, xem "Gradient" bên dưới), `.with_shadow(shadow)` và `.with_inner_shadow(shadow)` (xem "Bóng" bên dưới). Bán kính và độ dày viền được kẹp vào `[0, min(w, h) / 2]`. Struct là `#[non_exhaustive]`: dùng hàm dựng, không dùng cú pháp literal. `RectPrimitive` là `Clone` nhưng KHÔNG `Copy`: chép bằng `.clone()` (không cấp phát).
 - Chữ: `TextPrimitive::new(origin, text, color, TextStyle)`; `TextStyle::new(size)` (sans-serif, không xuống dòng), `.with_max_width(max_width)`, `.with_family(FontFamily)` (hai tên cũ `.wrapped(..)`, `.family(..)` còn dùng được, sẽ `#[deprecated]` ở lần đổi API phá tương thích kế tiếp của phần chữ; mã mới dùng `with_*`), `.with_weight(FontWeight)`, `.with_style(FontStyle)` (Experimental, xem "Chữ đậm và nghiêng" ở mục 6), `.with_align(TextAlign)` (Experimental, xem "Canh lề" ở mục 6); cỡ không hợp lệ thì không vẽ, lớn hơn `MAX_FONT_DP` bị kẹp. Cỡ, màu, độ đậm, kiểu nghiêng theo khoảng byte: `TextPrimitive::with_spans`.
@@ -636,6 +636,48 @@ list.push_rect(
 );
 assert_eq!(list.len(), 1);
 ```
+
+### Nhóm tứ giác và camera 2D (Experimental)
+
+Dùng khi có hàng nghìn tới 100.000 hình chữ nhật xoay được, mỗi hình một màu, cùng nằm trên một mặt phẳng rồi dịch, phóng, xoay (vd. các lô trên bản đồ). Nhóm nằm sẵn trên GPU: đổi camera chỉ tải 256 byte cho mỗi lệnh vẽ, dù nhóm có bao nhiêu hình.
+
+```rust,ignore
+use macon_engine::graphics::quads::{Camera2d, Quad, QuadGroupPrimitive};
+
+// Trong `event`: tạo một lần, giữ tay cầm.
+let lots = vec![
+    Quad::new([500_010.0, 1_200_020.0], [8.0, 20.0], Color::rgb(0.8, 0.7, 0.5)).with_rotation(0.3),
+    // ...
+];
+self.group = Some(ctx.create_quads(&lots)?);
+
+// Tô lại hai lô, bắt đầu từ lô số 7: tải đúng 8 byte.
+ctx.set_quad_colors(group, 7, &[Color::rgb(1.0, 0.8, 0.0); 2])?;
+ctx.request_redraw();
+
+// Trong `draw`: camera là tham số của lệnh vẽ.
+let camera = Camera2d::new([500_000.0, 1_200_000.0], 2.0); // 2 dp cho mỗi đơn vị bản đồ
+list.push_quads(QuadGroupPrimitive::new(group, map_rect, camera));
+list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A-01", ink, style));
+```
+
+- Lời gọi có trên cả `Context` (cửa sổ, headless) và `OffscreenRenderer`: `create_quads(&[Quad])`, `update_quads(group, first, &[Quad])`, `set_quad_colors(group, first, &[Color])`, `destroy_quads(group)`. Có hiệu lực ngay; ứng dụng tự xin khung.
+- `Quad`: tâm (`f64`), cỡ, góc xoay quanh tâm, màu. Toạ độ cỡ hàng triệu vẫn chính xác: engine giữ gốc riêng cho mỗi nhóm, ở giữa nhóm. Sai số tăng theo khoảng cách tới gốc: dưới 1 mm trong bán kính 8 km (đơn vị là mét), khoảng 1 cm ở 100 km. Bản đồ rộng hơn thì chia thành nhiều nhóm.
+- Hình rất lớn trên màn hình: GPU tính mép bằng `f32`, nên độ phủ ở pixel mép lệch dần theo cạnh hình sau khi phóng (px vật lý). Lệch tối đa theo mô phỏng: 0,0002 tới 1.000 px, 0,0012 tới 10⁴ px, 0,013 tới 10⁵ px, 0,14 (khoảng 36/255) tới 10⁶ px. Bên trong hình không bị ảnh hưởng. Chưa kiểm cạnh trên 10⁶ px; cần mép đẹp ở mức phóng đó thì chia hình thành nhiều hình nhỏ hơn.
+- `Camera2d::new(center, zoom)`: `center` nằm ở giữa `rect` của lệnh vẽ; `zoom` là dp cho mỗi đơn vị bản đồ; `.with_rotation(radians)`. Trục y hướng xuống, góc dương quay theo chiều kim đồng hồ. Bản đồ có y hướng lên thì đổi dấu y và góc.
+- `to_screen(rect, point)` và `to_map(rect, point)` đổi qua lại giữa bản đồ và màn hình: đặt chữ, dò lô dưới con trỏ, phóng quanh con trỏ.
+- Nhóm nằm trong thứ tự vẽ như mọi primitive: thêm trước thì ở dưới, thêm sau thì ở trên. Trong nhóm, hình sau đè hình trước. Bị cắt theo `rect` và mọi clip cha.
+- Số hình của nhóm cố định lúc tạo. Ẩn một hình: đặt alpha 0 hoặc cỡ 0. Thêm bớt: tạo nhóm mới.
+- Tốn 28 byte GPU mỗi hình (2,8 MB cho 100.000), tính vào `ResourceBudget` và `gpu_bytes_held`. `update_quads` tải 28 byte mỗi hình, `set_quad_colors` tải 4 byte.
+- Nhóm rỗng, số không hữu hạn, cỡ âm, đoạn vượt nhóm ⇒ `Error::InvalidSize`; thiếu ngân sách ⇒ `Error::Budget`; tay cầm đã huỷ hay của bộ vẽ khác ⇒ `Error::InvalidHandle`; mất device ⇒ `Error::DeviceLost`. Lệnh vẽ nhóm không vẽ được thì bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`.
+- Mất GPU: tạo lại nhóm khi nhận `PlatformEvent::GpuRestored`, như texture.
+- Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì bật `.with_seamless(true)` (dưới đây) hoặc cho hai hình chồng lên nhau khoảng 1 px. Mới đo trên một máy (RTX 5060, Windows, Edge và bản desktop): 100.000 hình tốn 0,2–0,4 ms CPU mỗi khung trên web, pass GPU khoảng 0,1 ms trên desktop. Chưa thử Chrome, card tích hợp và điện thoại.
+- `QuadGroupPrimitive::with_seamless(true)` (Experimental, mặc định tắt): hình **đục** chung cạnh không lộ nền, ở mọi góc xoay và mức phóng trong giới hạn chính xác `f32` của nhóm (xa gốc nhóm và phóng rất lớn thì khe có thể hiện lại); không thêm pass, bộ nhớ hay byte tải. Đổi lại mỗi cạnh to thêm khoảng 0,3 px, cạnh dưới 2 px to thêm tới khoảng 0,6 px (bề rộng này có thể đổi ở bản sau); ở mép ngoài của dãy lô, đầu mỗi cạnh chung có thể có một chấm đậm mờ. Hình bán trong suốt không đổi (vẫn có vạch ở cạnh chung). Khe **thật** giữa hai hình hẹp đi khoảng 0,6 px: đo trên RTX 5060, khe 4 px còn thấy 86 %, 2 px còn 70 %, 1 px còn 39 %, từ 0,6 px trở xuống gần như mất. Cờ áp cho cả lệnh vẽ, nên hình lát kín và hình có khe thật phải nằm ở hai nhóm.
+  - **Bật** khi lô đục, thật sự chung cạnh và cạnh ngắn từ khoảng 2 px vật lý trở lên.
+  - **Tắt** khi lô nhỏ hơn mức đó mà có khe hở: các lô sẽ dính vào nhau. Bật tắt theo mức phóng được ở từng khung, không tải lại gì.
+  - Toàn cảnh có lô dưới 1 px: vẽ khối phố thay cho từng lô. Tuỳ chọn này không chữa vân moiré.
+
+Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn).
 
 ## 5. Headless và offscreen
 
@@ -1066,6 +1108,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
 | `texture_window` | `cargo run -p macon-engine --example texture_window` | Kiểm tay texture của ứng dụng: mỗi phím một thao tác (tạo, cập nhật, huỷ, bản blocking, ảnh từ luồng nền); in sự kiện `TextureStatus` và `gpu_bytes_held`. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |
 | `image_window` | `cargo run -p macon-engine --example image_window` | Kiểm tay `Primitive::Image` ở cửa sổ: một texture vẽ bốn cách (`Linear`, `Nearest`, vùng nguồn, opacity); `U` cập nhật, `D` huỷ, `C` tạo lại. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |
+| `map_quads` | `cargo run --release -p macon-engine --example map_quads` | Bản đồ 100.000 lô bằng nhóm tứ giác: kéo để dịch, lăn chuột để phóng, nhấn phải để xoay, nhấn trái một lô để tô. Cùng mã chạy trên web (`index.html` cạnh tệp). Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `text_align` | `cargo run -p macon-engine --example text_align -- ra.png --software` | Năm giá trị canh lề, có dòng xuống dòng và con trỏ ở dòng trống, ra PNG; `--scale 1.5` đổi tỷ lệ. Không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |

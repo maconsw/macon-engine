@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Macon Engine: map_quads</title>
+  <style>
+    body { margin: 2rem; font: 16px/1.5 system-ui, sans-serif; background: #f4f4f6; color: #1c1c22; }
+    canvas { display: block; outline: none; }
+    #status[data-failed] { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h1>Bản đồ 100.000 lô trên WebGPU</h1>
+  <p>Kéo để dịch, lăn chuột để phóng, nhấn phải để xoay, nhấn trái một lô để tô vàng.</p>
+  <canvas id="macon"></canvas>
+  <p id="status">Đang tải…</p>
+  <script type="module">
+    const canvas = document.getElementById("macon");
+    const status = document.getElementById("status");
+    const fail = (message) => {
+      status.dataset.failed = "";
+      status.textContent = `Lỗi: ${message}`;
+    };
+    // Engine ghi trạng thái khởi tạo lên canvas (xem rustdoc của `platform::run_on_canvas`).
+    new MutationObserver(() => {
+      const state = canvas.dataset.maconState;
+      if (state === "failed") fail(canvas.dataset.maconError);
+      else status.textContent = state === "ready" ? "Đang chạy." : "Đang xin GPU…";
+    }).observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
+
+    if (!navigator.gpu) {
+      fail("trình duyệt này không có WebGPU, hoặc trang không mở qua https hay localhost.");
+    } else {
+      try {
+        const { default: init } = await import("./map_quads.js");
+        await init();
+      } catch (error) {
+        fail(error);
+      }
+    }
+  </script>
+</body>
+</html>

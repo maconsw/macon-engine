@@ -472,12 +472,29 @@ impl TextureStore {
         if self.ledger.pending_release() == 0 {
             return Ok(false);
         }
+        self.wait_gpu(device, queue)?;
+        Ok(true)
+    }
+
+    /// Submit rồi chờ GPU xong mọi việc đã gửi (có hạn `GPU_WAIT_LIMIT`); byte chờ của kho về sổ. Lỗi như
+    /// [`reclaim`](Self::reclaim).
+    pub(super) fn wait_gpu(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(), Error> {
         self.check_health()?;
         let waited = wait_idle(device, queue, &self.health);
         self.noting_loss(waited)?;
         self.marks.issue();
         self.gpu_idle();
-        Ok(true)
+        Ok(())
+    }
+
+    /// Chỗ GPU có giúp được `image` không: cỡ hợp lệ và CPU tạm vừa `max_cpu`. Quét alpha của ảnh.
+    pub(super) fn helped_by_gpu_room(&self, image: &DecodedImage, max_cpu: u64) -> bool {
+        texture_bytes(image.width(), image.height(), self.max_dimension()).is_ok()
+            && scratch_bytes(image) <= max_cpu
     }
 
     fn try_create(
