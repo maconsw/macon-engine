@@ -53,7 +53,7 @@ home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2), chuỗi `Down`/`H`/`V`/`fs_backdrop` 
   tưởng tính ở σ 4, 12, 24, 48 với hai lọc "không đổi" và bão hoà 1,8; cột so thuật toán tính cả σ 128 và bốn lọc.
 - Mọi pixel của chuỗi f16 nằm trong khoảng, kể cả khi không nới ±1 mã của G-K2.
 - Sai số ghi `Rgba16Float` của llvmpipe đo được: cắt về 0, lệch từ −0,997 tới −0,001 lần `2^-10`. WARP
-  trong CI Windows ra cùng khoảng đó; mô hình của WARP vẫn dùng ±1 ulp, rộng hơn số đo.
+  trong CI Windows ra cùng khoảng đó; mô hình của WARP lúc đó dùng ±1 ulp, rộng hơn số đo (siết 2026-12-26).
 
 ## 3. Các cách đã so
 
@@ -157,11 +157,11 @@ Quyết định nhận (e) làm bằng chứng (1).
   | Cặp `δ`, `ε_q`; sai số ghi f16 | Opacity 0,75 | Opacity 1 |
   |---|---|---|
   | llvmpipe, cắt về 0 (đang dùng, đã đo) | 3, 2, **24**, 2, 6, 3 | 3, 3, **28**, 3, 15, 4 |
-  | WARP, ±1 ulp (đang dùng) | 4, 1, **24**, 3, 5, 3 | 4, 2, **29**, 3, 10, 4 |
-  | WARP, cắt về 0 (đo được trong CI) | 3, 1, 14, 2, 3, 2 | 3, 1, 17, 2, 6, 3 |
+  | WARP, ±1 ulp (trần cũ) | 4, 1, **24**, 3, 5, 3 | 4, 2, **29**, 3, 10, 4 |
+  | WARP, cắt về 0 (đo được trong CI; đang dùng từ 2026-12-26) | 3, 1, 14, 2, 3, 2 | 3, 1, 17, 2, 6, 3 |
 
   Đây là bề rộng khoảng kiểm, không phải ảnh sai. Riêng lệnh ghép, với nền mờ coi là đã biết, chỉ rộng 1–2 mã ở cả sáu cảnh;
-  nên `bk6` kiểm từng pass ở opacity 1. Cách này chưa chạy thử trên GPU, và lệch ảnh thật ở opacity 1 chưa đo.
+  nên `bk6` kiểm từng pass ở opacity 1. Đã chạy thử và đo ở opacity 1 trên llvmpipe 2026-12-26: `changes/WP-BACKDROP-HALF-FLOAT-STEPS.md`.
 - **Dư 0 ở cảnh (c) mỏng ở sai số ghi f16**, không ở `ε_q`: `ε_q` 0,4 vẫn ra 24 trên cả hai cặp. Bề rộng cảnh (c) theo sai số ghi
   (opacity 0,75; đã gồm 0,02 ulp mỗi phía cho tổng `f32` của shader):
 
@@ -169,13 +169,13 @@ Quyết định nhận (e) làm bằng chứng (1).
   |---|---|---|
   | llvmpipe | cắt về 0: −1,02 / +0,02 (đang dùng, đã đo) | 24 |
   | llvmpipe | ±1,02 | **27** |
-  | WARP | ±1,02 (đang dùng, rộng hơn số đo) | 24 |
+  | WARP | ±1,02 (trần cũ, rộng hơn số đo) | 24 |
   | WARP | ±1,03 | **25** |
   | WARP | ±1,1 | **26** |
   | WARP | cắt về 0 (đo được trong CI), hoặc làm tròn gần nhất (±0,52) | 14 |
 
 - **WARP đã đo:** `half_store_errors_of_the_software_adapter` và `backdrop_chain_with_half_float_targets_in_interval` xanh trên WARP
-  trong CI Windows (mục 2). WARP cắt về 0, −0,997 tới −0,001 ulp, nên trong giả định ±1 ulp. Mới một bản WARP; hằng
-  `HalfErrors::WARP` chưa siết theo số đo. Siết thì cảnh (c) trên WARP còn 14, nhưng llvmpipe vẫn 24.
+  trong CI Windows (mục 2). WARP cắt về 0, −0,997 tới −0,001 ulp, nên trong giả định ±1 ulp. Mới một bản WARP. Hằng
+  `HalfErrors::WARP` đã siết theo số đo (2026-12-26): cảnh (c) trên WARP còn 14, llvmpipe vẫn 24.
 - Adapter khác vừa giải mã lệch như llvmpipe vừa ghi f16 lệch hai phía sẽ vượt 24.
 - Chuỗi test nhận nền đã kẹp sẵn ở CPU; `read_P` trong shader thuộc `bk6`.
