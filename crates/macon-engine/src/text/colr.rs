@@ -29,9 +29,9 @@ const MAX_COMMANDS: usize = 1 << 18;
 /// Trần số lớp trộn lồng nhau (mỗi lớp là một khung `f32` RGBA).
 const MAX_LAYERS: usize = 16;
 /// Trần tổng công tô của một glyph: chặn font cố tình làm treo khung hình. Đơn vị là một pixel của một mặt nạ cắt; các
-/// việc khác quy về đơn vị đó bằng những hệ số dưới đây. Đo thô bản release trên một laptop đang bận (2026-12-25): mỗi
-/// đơn vị khoảng 0,4 tới 2 ns, nên trần này là khoảng nửa giây ở ca xấu nhất.
-const MAX_WORK: u64 = 1 << 28;
+/// việc khác quy về đơn vị đó bằng những hệ số dưới đây. Trần là bốn lần glyph nặng nhất của hai font Noto COLRv1 thật ở
+/// 200 px (đo 2026-12-25, ADR 0022 mục 5). Công tăng theo bình phương của cỡ.
+const MAX_WORK: u64 = 4 * 14_030_128;
 /// Tô một pixel bằng màu đặc (đo: 5 ns).
 const FILL_WORK: u64 = 4;
 /// Tô một pixel bằng gradient (đo: 27 tới 58 ns).

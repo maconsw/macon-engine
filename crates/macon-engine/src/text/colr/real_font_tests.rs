@@ -16,9 +16,7 @@ use crate::text::{TextStyle, TextSystem};
 use crate::time::Instant;
 
 /// Cỡ phải vẽ được mọi glyph.
-const REQUIRED: [f32; 4] = [16.0, 32.0, 64.0, 128.0];
-/// Cỡ lớn hơn, chỉ để biết còn cách trần bao xa.
-const EXTRA: [f32; 1] = [256.0];
+const REQUIRED: [f32; 8] = [16.0, 32.0, 40.0, 64.0, 128.0, 160.0, 200.0, 256.0];
 
 /// Emoji của ảnh lưới: mặt, màu da, cờ, chuỗi ZWJ, phím, động vật, đồ ăn, vật có gradient và bóng.
 const GRID: &str = "😀 😂 😍 🥰 😎 🤔 😱 🥶 🥵 🤯 🥳 😈 👻 👽 🤖 💩 🎃 😺 🙈 💀 \
@@ -206,7 +204,7 @@ fn every_glyph_of_a_real_font_is_drawn() {
         glyphs.len()
     );
     let mut bad = Vec::new();
-    for size in REQUIRED.into_iter().chain(EXTRA) {
+    for size in REQUIRED {
         let (mut drawn, mut empty, mut panics) = (0, 0, 0);
         let mut refused: BTreeMap<&str, Vec<u16>> = BTreeMap::new();
         let (mut work, mut commands, mut layers, mut side) = ((0, 0), (0, 0), (0, 0), (0, 0));
@@ -238,9 +236,7 @@ fn every_glyph_of_a_real_font_is_drawn() {
                 None => {
                     let reason = used.refused.unwrap();
                     refused.entry(reason).or_default().push(glyph);
-                    if REQUIRED.contains(&size) {
-                        bad.push((size, glyph, reason));
-                    }
+                    bad.push((size, glyph, reason));
                 }
             }
         }
