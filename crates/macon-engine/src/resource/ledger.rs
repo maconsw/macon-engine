@@ -245,6 +245,23 @@ impl EngineCache {
     pub(crate) fn quota(&self) -> u64 {
         self.0.quota()
     }
+
+    /// Đối chiếu số thật của chủ cache (byte và số mục đang giữ) với `MemoryLedger`.
+    pub(crate) fn report(&self, held: u64, entries: u64) {
+        self.0.report(held, entries);
+    }
+
+    /// Liên kết với `MemoryLedger` (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn link(&self) -> &CacheLink {
+        &self.0
+    }
+
+    /// Byte đang giữ theo `MemoryLedger` (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> u64 {
+        self.0.held()
+    }
 }
 
 impl fmt::Debug for EngineCache {

@@ -301,6 +301,26 @@ impl Renderer {
         self.gpu.fit_memory(crate::time::Instant::now);
     }
 
+    /// Mốc vòng lặp phải gọi [`Renderer::maintain_idle`] (`Gpu::maintenance_deadline`); `None`: không cần thức.
+    pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.gpu.maintenance_deadline(now)
+    }
+
+    /// Chạy hẹn bảo trì nếu đã tới (`Gpu::maintain_idle`): không vẽ, không chờ GPU. Trả số byte vừa về.
+    pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.gpu.maintain_idle(now)
+    }
+
+    /// Rút tiến độ GPU sau tín hiệu của [`Renderer::on_gpu_done`].
+    pub(crate) fn drain_progress(&mut self) {
+        self.gpu.drain_target_progress();
+    }
+
+    /// `notify` chạy mỗi khi GPU xong một submit mà pool target theo dõi. Vòng lặp web dùng nó thay hẹn bảo trì.
+    pub(crate) fn on_gpu_done(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        self.gpu.set_gpu_done_hook(Arc::new(notify));
+    }
+
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;

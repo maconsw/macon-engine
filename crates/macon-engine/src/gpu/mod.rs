@@ -109,6 +109,8 @@ mod pipeline;
 #[cfg(test)]
 mod pipeline_tests;
 mod plan;
+#[cfg(test)]
+pub(crate) mod pool_harness;
 mod recovery;
 mod release;
 mod retained;
