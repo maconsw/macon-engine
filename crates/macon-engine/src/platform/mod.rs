@@ -486,6 +486,9 @@ struct Runner<A: App> {
     /// Canvas của trang: còn để báo lỗi khi winit không tạo được cửa sổ trên nó.
     #[cfg(target_arch = "wasm32")]
     canvas: Option<wgpu::web_sys::HtmlCanvasElement>,
+    /// Chỗ con trỏ mà sự kiện cuộn của trình duyệt mang theo (winit không chuyển nó).
+    #[cfg(target_arch = "wasm32")]
+    wheel: Option<web::WheelPosition>,
 }
 
 impl<A: App> Runner<A> {
@@ -534,6 +537,8 @@ impl<A: App> Runner<A> {
             error: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            wheel: None,
         })
     }
 
@@ -1374,6 +1379,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let at = self.wheel.as_ref().and_then(web::WheelPosition::take);
+                    self.pointer = page::wheel_position(self.pointer, at);
+                }
                 let event = PlatformEvent::Scroll {
                     delta: input::map_scroll(delta, gfx.window.scale_factor()),
                     position: self.pointer,

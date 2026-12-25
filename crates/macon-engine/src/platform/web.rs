@@ -1,8 +1,13 @@
 //! Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của
 //! trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
+use wgpu::web_sys::js_sys::Reflect;
 use wgpu::web_sys::wasm_bindgen::JsCast;
-use wgpu::web_sys::{self, HtmlCanvasElement};
+use wgpu::web_sys::wasm_bindgen::closure::Closure;
+use wgpu::web_sys::{self, HtmlCanvasElement, WheelEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
 use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys, WindowExtWebSys};
 use winit::window::Window;
@@ -22,7 +27,7 @@ const ERROR: &str = "data-macon-error";
 ///
 /// Hàm trả về ngay; vòng lặp chạy tiếp theo sự kiện của trình duyệt tới khi `App` gọi `exit`. GPU được xin bất đồng bộ:
 /// `App` nhận sự kiện đầu tiên (`Resized`) khi GPU đã sẵn sàng, sự kiện của trang trước lúc đó bị bỏ. `config.size` đặt cỡ
-/// CSS của canvas, `config.title` thành thuộc tính `alt`; `config.frame`, `config.min_size`,
+/// CSS của canvas (trong `style`; trang muốn canvas theo bố cục của mình thì đè bằng `!important`), `config.title` thành thuộc tính `alt`; `config.frame`, `config.min_size`,
 /// `config.resizable` và `config.icon` không có tác dụng.
 ///
 /// Trang theo dõi thuộc tính `data-macon-state` của canvas: `starting`, rồi `ready` hoặc `failed` (kèm
@@ -71,6 +76,7 @@ fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Resu
     let text = TextSystem::deterministic();
     let mut runner = Runner::new(&event_loop, attributes, config, app, text)?;
     keep_gestures(&canvas);
+    runner.wheel = Some(WheelPosition::watch(&canvas));
     runner.canvas = Some(canvas);
     event_loop.spawn_app(runner);
     Ok(())
@@ -92,6 +98,51 @@ fn keep_gestures(canvas: &HtmlCanvasElement) {
         // Tên và giá trị là hằng hợp lệ nên lời gọi không lỗi.
         let _ = style.set_property("touch-action", value);
     }
+}
+
+/// Nghe `wheel` của canvas để biết con trỏ ở đâu lúc cuộn. Phải gắn trước khi winit tạo cửa sổ: trình duyệt gọi các hàm nghe
+/// theo thứ tự gắn, nên chỗ mới có sẵn khi `WindowEvent::MouseWheel` của cùng sự kiện tới. Thả ra thì gỡ hàm nghe.
+pub(super) struct WheelPosition {
+    canvas: HtmlCanvasElement,
+    at: Rc<Cell<Option<(f64, f64)>>>,
+    listener: Closure<dyn FnMut(WheelEvent)>,
+}
+
+impl WheelPosition {
+    fn watch(canvas: &HtmlCanvasElement) -> Self {
+        let at = Rc::new(Cell::new(None));
+        let seen = Rc::clone(&at);
+        let listener = Closure::<dyn FnMut(WheelEvent)>::new(move |event: WheelEvent| {
+            seen.set(offset(&event));
+        });
+        // Tên sự kiện và hàm nghe hợp lệ nên lời gọi không lỗi.
+        let _ = canvas.add_event_listener_with_callback("wheel", listener.as_ref().unchecked_ref());
+        Self {
+            canvas: canvas.clone(),
+            at,
+            listener,
+        }
+    }
+
+    /// Chỗ của lần cuộn vừa rồi (pixel CSS, gốc ở góc canvas), mỗi lần cuộn đọc một lần.
+    pub(super) fn take(&self) -> Option<(f64, f64)> {
+        self.at.take()
+    }
+}
+
+impl Drop for WheelPosition {
+    fn drop(&mut self) {
+        let listener = self.listener.as_ref().unchecked_ref();
+        let _ = self
+            .canvas
+            .remove_event_listener_with_callback("wheel", listener);
+    }
+}
+
+/// `offsetX`, `offsetY` nguyên phần lẻ, như winit đọc cho `CursorMoved`; hàm có sẵn của `web-sys` làm tròn thành số nguyên.
+fn offset(event: &WheelEvent) -> Option<(f64, f64)> {
+    let read = |name: &str| Reflect::get(event, &name.into()).ok()?.as_f64();
+    Some((read("offsetX")?, read("offsetY")?))
 }
 
 /// Ghi trạng thái khởi tạo lên canvas.

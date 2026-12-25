@@ -11352,41 +11352,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1080,
+          "line": 1085,
           "methods": [
             {
               "class": "production",
-              "line": 1083,
+              "line": 1088,
               "name": "slot",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1087,
+              "line": 1092,
               "name": "now",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1091,
+              "line": 1096,
               "name": "exiting",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1095,
+              "line": 1100,
               "name": "create",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1111,
+              "line": 1116,
               "name": "dispatch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1115,
+              "line": 1120,
               "name": "request_frame",
               "vis": ""
             }
@@ -11398,41 +11398,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1120,
+          "line": 1125,
           "methods": [
             {
               "class": "production",
-              "line": 1121,
+              "line": 1126,
               "name": "mark_suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1125,
+              "line": 1130,
               "name": "cancel_touch",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1129,
+              "line": 1134,
               "name": "restart_opening",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1133,
+              "line": 1138,
               "name": "measure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1148,
+              "line": 1153,
               "name": "update_pressure",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1152,
+              "line": 1157,
               "name": "arm_alarm",
               "vis": ""
             }
@@ -11444,35 +11444,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1157,
+          "line": 1162,
           "methods": [
             {
               "class": "production",
-              "line": 1160,
+              "line": 1165,
               "name": "menu",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1164,
+              "line": 1169,
               "name": "take_requests",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1169,
+              "line": 1174,
               "name": "leaving",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1173,
+              "line": 1178,
               "name": "serve_deadlines",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1181,
+              "line": 1186,
               "name": "set_alarm",
               "vis": ""
             }
@@ -11484,41 +11484,41 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1196,
+          "line": 1201,
           "methods": [
             {
               "class": "production",
-              "line": 1197,
+              "line": 1202,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1216,
+              "line": 1221,
               "name": "suspended",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1220,
+              "line": 1225,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1224,
+              "line": 1229,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1233,
+              "line": 1238,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 1266,
+              "line": 1271,
               "name": "window_event",
               "vis": ""
             }
@@ -11526,6 +11526,22 @@
           "path": "src/platform/mod.rs",
           "trait": "ApplicationHandler",
           "type": "Runner"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 133,
+          "methods": [
+            {
+              "class": "production",
+              "line": 134,
+              "name": "drop",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/web.rs",
+          "trait": "Drop",
+          "type": "WheelPosition"
         },
         {
           "class": "production",
@@ -11633,7 +11649,7 @@
             "tests": 5
           }
         ],
-        "unit": 247
+        "unit": 248
       },
       "used_by": [],
       "visibility": "pub"
@@ -16222,7 +16238,7 @@
       ]
     }
   ],
-  "src_tests": 2194,
+  "src_tests": 2195,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
