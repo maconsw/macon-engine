@@ -2373,6 +2373,7 @@
             "src/gpu/blur_plan/tests.rs",
             "src/gpu/compose.rs",
             "src/gpu/compose/kit_tests.rs",
+            "src/gpu/compose/layer_tests.rs",
             "src/gpu/compose/tests.rs",
             "src/gpu/effect_bounds.rs",
             "src/gpu/effect_bounds/tests.rs",
@@ -2559,6 +2560,13 @@
           "doc": "Dụng cụ của test lệnh ghép: ảnh mã 8 bit dựng sẵn và một lượt vẽ đọc ngược, không qua bộ vẽ.",
           "doc_items": [],
           "path": "src/gpu/compose/kit_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Lượt ghép lớp có hình (`layer.wgsl`, WP-LAYER b5) với nội dung là texture dựng sẵn, không cần bộ vẽ lớp: mặt nạ theo `layer_ref::RoundedBox` nới `EPS_M`, ghi có trộn theo trần của adapter đang chạy.",
+          "doc_items": [],
+          "path": "src/gpu/compose/layer_tests.rs"
         },
         {
           "class": "test-only",
@@ -3034,7 +3042,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].",
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb`, `ε_q` khi ghi target `*Srgb` không trộn và có trộn. Đây là đầu vào của các mô hình khoảng 8 bit; test nào so ảnh GPU với một mô hình lấy bộ số của adapter đang chạy ở [`adapter_errors`].",
           "doc_items": [],
           "path": "src/gpu/srgb_probe_tests.rs"
         },
@@ -3449,6 +3457,12 @@
               "line": 57,
               "name": "outer_box",
               "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 76,
+              "name": "in_domain",
+              "vis": "pub(crate)"
             }
           ],
           "path": "src/gpu/clip/rounded.rs",
@@ -3532,17 +3546,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 48,
+          "line": 50,
           "methods": [
             {
               "class": "production",
-              "line": 50,
+              "line": 52,
               "name": "count",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 55,
+              "line": 57,
               "name": "words",
               "vis": "pub(super)"
             }
@@ -3554,11 +3568,27 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 128,
+          "line": 104,
+          "methods": [
+            {
+              "class": "test-only",
+              "line": 111,
+              "name": "of",
+              "vis": "pub(super)"
+            }
+          ],
+          "path": "src/gpu/compose.rs",
+          "trait": null,
+          "type": "ShapeMask"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 149,
           "methods": [
             {
               "class": "production",
-              "line": 130,
+              "line": 151,
               "name": "encode",
               "vis": "pub(super)"
             }
@@ -3570,11 +3600,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 160,
+          "line": 181,
           "methods": [
             {
               "class": "production",
-              "line": 162,
+              "line": 183,
               "name": "encode",
               "vis": "pub(super)"
             }
@@ -3586,11 +3616,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 252,
+          "line": 273,
           "methods": [
             {
               "class": "production",
-              "line": 254,
+              "line": 275,
               "name": "pipeline",
               "vis": "pub(super)"
             }
@@ -3602,11 +3632,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 302,
+          "line": 323,
           "methods": [
             {
               "class": "production",
-              "line": 304,
+              "line": 325,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -3618,17 +3648,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 342,
+          "line": 363,
           "methods": [
             {
               "class": "production",
-              "line": 344,
+              "line": 365,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 378,
+              "line": 399,
               "name": "of",
               "vis": "pub(super)"
             }
@@ -7557,7 +7587,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 662
+        "unit": 667
       },
       "used_by": [
         "offscreen",
@@ -8629,7 +8659,7 @@
             "tests": 5
           }
         ],
-        "unit": 373
+        "unit": 379
       },
       "used_by": [
         "damage",
@@ -14834,7 +14864,7 @@
         {
           "class": "test-only",
           "item": "pipelines_in_pass",
-          "line": 292,
+          "line": 293,
           "module": "gpu",
           "path": "src/gpu/pipeline_tests.rs"
         }
@@ -14896,7 +14926,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 23,
+          "line": 25,
           "module": "gpu",
           "path": "src/gpu/compose.rs"
         }
@@ -14960,7 +14990,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 23,
+          "line": 25,
           "module": "gpu",
           "path": "src/gpu/compose.rs"
         },
@@ -14970,6 +15000,13 @@
           "line": 24,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
+        },
+        {
+          "class": "test-only",
+          "item": "LAYER_WGSL",
+          "line": 419,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
         }
       ]
     },
@@ -14992,14 +15029,14 @@
         {
           "class": "production",
           "item": "",
-          "line": 508,
+          "line": 514,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         },
         {
           "class": "test-only",
           "item": "clipped_sources_replace_exactly_one_entry",
-          "line": 32,
+          "line": 33,
           "module": "gpu",
           "path": "src/gpu/clip/pipelines/tests.rs"
         },
@@ -15013,7 +15050,32 @@
         {
           "class": "test-only",
           "item": "image_fragment_reads_no_interpolated_varying",
-          "line": 637,
+          "line": 643,
+          "module": "gpu",
+          "path": "src/gpu/pipeline.rs"
+        }
+      ]
+    },
+    {
+      "doc": "Ghép target của một lớp có hình lên cha (WP-LAYER 3.7): `(o · M · C) over B`. Nối sau `filter.wgsl`, nơi định nghĩa mặt nạ `shape_mask`. Mọi giá trị ở pixel vật lý trong đích của lệnh ghép.",
+      "entry_points": [
+        {
+          "line": 26,
+          "name": "vs_main",
+          "stage": "vertex"
+        },
+        {
+          "line": 38,
+          "name": "fs_main",
+          "stage": "fragment"
+        }
+      ],
+      "path": "src/gpu/layer.wgsl",
+      "used_by": [
+        {
+          "class": "test-only",
+          "item": "LAYER_WGSL",
+          "line": 419,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -15052,7 +15114,7 @@
         {
           "class": "test-only",
           "item": "paint_fragment_reads_no_interpolated_varying",
-          "line": 582,
+          "line": 588,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -15151,7 +15213,7 @@
         {
           "class": "test-only",
           "item": "rect_fragment_reads_no_interpolated_varying",
-          "line": 610,
+          "line": 616,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         }
@@ -15208,7 +15270,7 @@
         {
           "class": "test-only",
           "item": "shadow_fragment_reads_no_interpolated_varying",
-          "line": 660,
+          "line": 666,
           "module": "gpu",
           "path": "src/gpu/pipeline.rs"
         },
@@ -15261,7 +15323,7 @@
         {
           "class": "test-only",
           "item": "pipelines_in_pass",
-          "line": 274,
+          "line": 275,
           "module": "gpu",
           "path": "src/gpu/pipeline_tests.rs"
         }
@@ -15307,7 +15369,7 @@
         {
           "class": "test-only",
           "item": "pipelines_in_pass",
-          "line": 283,
+          "line": 284,
           "module": "gpu",
           "path": "src/gpu/pipeline_tests.rs"
         }
@@ -15339,7 +15401,7 @@
       ]
     }
   ],
-  "src_tests": 2077,
+  "src_tests": 2088,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
