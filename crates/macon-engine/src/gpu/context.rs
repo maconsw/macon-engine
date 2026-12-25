@@ -207,7 +207,7 @@ impl Gpu {
             create_rect_pipeline(&device, format, samples, None)
         });
         let text = TextRenderer::new(&device, format);
-        let targets = TargetPool::new(&device, format, output);
+        let targets = TargetPool::new(&device, format, output, Arc::clone(&health));
         let paint = PaintState::new(&device, format);
         #[cfg(test)]
         let meshes = super::meshes::MeshStore::new(&device, Arc::clone(&health));
@@ -442,12 +442,14 @@ impl Gpu {
         self.textures.note_submit(&self.core.queue);
         #[cfg(test)]
         self.meshes.note_submit(&self.core.queue);
+        self.targets.note_submit(&self.frame_pins);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
             timer.after_submit(resolved);
         }
         self.end_targets(now);
+        self.targets.watch(&self.core.queue);
     }
 
     /// Bỏ khung đang mở mà không submit (vẽ lại vì atlas đầy, 3.4): encoder bị huỷ, vòng timestamp quay về vị
@@ -617,10 +619,16 @@ impl Gpu {
     /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin. Cache lưới path theo mức áp lực
     /// của sổ ([`Gpu::fit_path_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        self.targets.drain_progress();
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         self.fit_path_memory();
+    }
+
+    /// Người gọi vừa chờ GPU xong mọi việc đã gửi: byte của target đã thả về.
+    pub(crate) fn targets_gpu_idle(&mut self) {
+        self.targets.gpu_idle();
     }
 
     /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng
@@ -887,6 +895,7 @@ impl Gpu {
         self.textures.drain_progress();
         #[cfg(test)]
         self.meshes.drain_progress();
+        self.targets.drain_progress();
         self.take_texture_damage()
     }
 

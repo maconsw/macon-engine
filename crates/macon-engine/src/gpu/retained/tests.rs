@@ -11,8 +11,8 @@ use crate::gpu::targets::book::{
     FramePins, IdlePolicy, MSAA_SAMPLES, PoolBook, TargetDesc, TargetFormat,
 };
 use crate::graphics::msaa::Msaa;
-use crate::memory::CacheLink;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+use crate::resource::ledger::EngineCache;
 use crate::resource::{Accounting, ResourceBudget};
 
 // --- Ngân sách giả --------------------------------------------------------------------------------
@@ -871,7 +871,7 @@ fn the_scene_remembers_the_samples_it_was_drawn_with() {
 /// rồi N4, N4 (`choose_samples` thật). F (4 mẫu), F (1 mẫu nhưng `R` còn ở 4 mẫu, I-10), rồi P (1 mẫu, `R` đã ở 1 mẫu).
 #[test]
 fn a_degraded_root_pass_may_take_the_partial_path() {
-    let book = PoolBook::<CacheLink>::new(IdlePolicy::ADR);
+    let book = PoolBook::<EngineCache>::new(IdlePolicy::ADR);
     let attachment = TargetDesc::msaa(SIZE, FMT);
     let effective = |max_gpu: u64| {
         let acct = Accounting {
