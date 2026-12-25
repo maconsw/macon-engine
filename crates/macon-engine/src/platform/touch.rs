@@ -622,6 +622,56 @@ mod tests {
         );
     }
 
+    /// winit trên Windows báo bút lơ lửng là `Moved` với cùng mã như lúc chạm, không có `Started` trước.
+    #[test]
+    fn a_hovering_pen_reports_nothing_before_and_after_its_stroke() {
+        for pinch in [false, true] {
+            let mut touch = TouchPointer::new(pinch);
+            let steps = [
+                (Moved, 1.0),
+                (Started, 2.0),
+                (Moved, 3.0),
+                (Ended, 3.0),
+                (Moved, 4.0),
+            ];
+            assert_eq!(
+                steps.map(|(phase, x)| touch_at(&mut touch, phase, 7, x)),
+                [
+                    vec![],
+                    vec![moved(2.0), button(Pressed, 2.0)],
+                    vec![moved(3.0)],
+                    vec![button(Released, 3.0), PlatformEvent::PointerLeft],
+                    vec![],
+                ],
+                "chụm: {pinch}"
+            );
+        }
+    }
+
+    /// Bút lơ lửng cạnh một ngón đang chạm không phải là ngón thứ hai.
+    #[test]
+    fn a_hovering_pen_does_not_start_a_pinch() {
+        let mut touch = TouchPointer::new(true);
+        touch_at(&mut touch, Started, 0, 10.0);
+        assert_eq!(touch_at(&mut touch, Moved, 7, 30.0), []);
+        assert_eq!(touch_at(&mut touch, Moved, 0, 12.0), [moved(12.0)]);
+    }
+
+    #[test]
+    fn a_touch_is_reported_in_dp_at_the_current_display_scale() {
+        for pinch in [false, true] {
+            let mut touch = TouchPointer::new(pinch);
+            let mut at =
+                |phase, x, y, scale| touch.touched(phase, 7, PhysicalPosition::new(x, y), scale);
+            assert_eq!(
+                at(Started, 15.0, 7.5, 1.5),
+                [moved(10.0), button(Pressed, 10.0)]
+            );
+            // Cửa sổ sang màn hình khác giữa lúc chạm.
+            assert_eq!(at(Moved, 40.0, 10.0, 2.0), [moved(20.0)]);
+        }
+    }
+
     #[test]
     fn the_finger_left_after_a_pinch_never_clicks() {
         for (first, last) in [(0, 1), (1, 0)] {
