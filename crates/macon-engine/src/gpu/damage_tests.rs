@@ -428,6 +428,7 @@ impl Walk<'_> {
                 Primitive::Path(_) => panic!("mô hình damage chưa có path"),
                 // Như `Gpu::add_list` ở WP-LAYER b2: lớp chưa vẽ, lá damage rỗng.
                 Primitive::Layer(_) => self.leaf(|| None),
+                Primitive::Scene3d(_) => panic!("mô hình damage chưa có ô 3D"),
             }
         }
     }

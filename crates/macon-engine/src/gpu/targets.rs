@@ -445,6 +445,24 @@ impl TargetPool {
         self.book.unreserve_msaa();
     }
 
+    /// Xem [`PoolBook::hold_depth`].
+    #[cfg(test)]
+    pub(crate) fn hold_depth(&mut self, size: (u32, u32)) {
+        self.book.hold_depth(size);
+    }
+
+    /// Xem [`PoolBook::unhold_depth`].
+    #[cfg(test)]
+    pub(crate) fn unhold_depth(&mut self, size: (u32, u32)) {
+        self.book.unhold_depth(size);
+    }
+
+    /// Còn depth nào đang được giữ chỗ không.
+    #[cfg(test)]
+    pub(crate) fn holds_depth(&self) -> bool {
+        self.book.holds_depth()
+    }
+
     /// Khung vừa submit: mọi ô trong `pins` chờ submit này. Gọi TRƯỚC [`TargetPool::end_frame`] của khung.
     pub(crate) fn note_submit(&mut self, pins: &FramePins) {
         let mark = self.progress.issue();

@@ -132,6 +132,12 @@ impl Retained {
         self.enabled
     }
 
+    /// Xem [`SceneMachine::scene_reads`].
+    #[cfg(test)]
+    pub(crate) fn scene_reads(&self) -> bool {
+        self.machine.scene_reads()
+    }
+
     /// Trạng thái công khai của `R`.
     pub(crate) fn state(&self) -> SceneTargetState {
         self.machine.state()
