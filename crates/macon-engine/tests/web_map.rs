@@ -9,7 +9,7 @@ use std::time::Duration;
 use macon_engine::display_list::Primitive;
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
-use macon_engine::input::{ButtonState, PointerButton, ScrollDelta};
+use macon_engine::input::{ButtonState, PinchPhase, PointerButton, ScrollDelta};
 use macon_engine::platform::{App, Context, PlatformEvent};
 use macon_engine::text::{TextStyle, TextSystem};
 
@@ -259,6 +259,61 @@ fn the_wheel_zooms_around_the_pointer() {
     same_place(view(&map).to_map(pointer), under);
     let sideways = ScrollDelta::Points { x: 50.0, y: 0.0 };
     assert_eq!(map.event(&scroll(sideways)), Outcome::Nothing);
+}
+
+#[test]
+fn a_pinch_keeps_the_held_place_between_the_fingers() {
+    let mut map = map();
+    let start = at(300.0, 200.0);
+    let held = view(&map).to_map(start);
+    // Ngón đầu đã nhấn; engine huỷ lần nhấn đó trước khi báo chụm.
+    map.event(&press(at(250.0, 200.0)));
+    map.event(&PlatformEvent::PointerLeft);
+    assert_eq!(map.event(&release(at(250.0, 200.0))), Outcome::Nothing);
+
+    let started = PlatformEvent::pinch(PinchPhase::Started, start, 1.0);
+    assert_eq!(map.event(&started), Outcome::Nothing);
+    for (center, scale) in [(start, 2.0), (at(500.0, 90.0), 2.0), (at(40.0, 400.0), 0.5)] {
+        let moved = PlatformEvent::pinch(PinchPhase::Moved, center, scale);
+        assert_eq!(map.event(&moved), Outcome::Redraw);
+        assert_eq!(view(&map).scale, 2.0 * f64::from(scale));
+        same_place(view(&map).to_map(center), held);
+    }
+    let before = view(&map);
+    let end = at(40.0, 400.0);
+    assert_eq!(
+        map.event(&PlatformEvent::pinch(PinchPhase::Ended, end, 0.5)),
+        Outcome::Nothing
+    );
+    map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(0.0, 0.0), 9.0));
+    assert_eq!(view(&map), before, "đã kết thúc thì không nhảy");
+}
+
+/// Trình duyệt báo từng ngón một, nên kéo hai ngón cho hệ số nhích lên rồi về 1 ở mỗi khung.
+#[test]
+fn dragging_two_fingers_at_the_zoom_limit_does_not_shrink_the_map() {
+    let mut map = map();
+    map.view = Some(View {
+        scale: 200.0,
+        origin: (0.0, 0.0),
+    });
+    let held = view(&map).to_map(at(300.0, 200.0));
+    map.event(&PlatformEvent::pinch(
+        PinchPhase::Started,
+        at(300.0, 200.0),
+        1.0,
+    ));
+    for step in 1..=50_u8 {
+        let x = 300.0 + 4.0 * f32::from(step);
+        map.event(&PlatformEvent::pinch(
+            PinchPhase::Moved,
+            at(x - 2.0, 200.0),
+            1.05,
+        ));
+        map.event(&PlatformEvent::pinch(PinchPhase::Moved, at(x, 200.0), 1.0));
+    }
+    assert_eq!(view(&map).scale, 200.0);
+    same_place(view(&map).to_map(at(500.0, 200.0)), held);
 }
 
 #[test]

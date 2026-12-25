@@ -120,7 +120,7 @@ fn main() -> Result<(), macon_engine::Error> {
         }
     }
     let clicked = |id: Option<&str>| println!("bấm: {}", id.unwrap_or("(chỗ trống)"));
-    let config = macon_engine::platform::WindowConfig::new("Macon web_map", SIZE);
+    let config = macon_engine::platform::WindowConfig::new("Macon web_map", SIZE).with_pinch(true);
     macon_engine::platform::run(config, app(inbox, clicked))
 }
 
@@ -156,7 +156,7 @@ mod page {
     /// Mở bản đồ trên `<canvas id="canvas_id">`. Ném `Error` nếu không mở được, kể cả khi bản đồ trước chưa `stopped`.
     #[wasm_bindgen(js_name = startMap, wasm_bindgen = wgpu::web_sys::wasm_bindgen)]
     pub fn start_map(canvas_id: &str) -> Result<(), JsValue> {
-        let config = WindowConfig::new("Bản đồ lô đất", SIZE);
+        let config = WindowConfig::new("Bản đồ lô đất", SIZE).with_pinch(true);
         run_on_canvas(canvas_id, config, super::app(inbox(), clicked))
             .map_err(|error| Error::new(&error.to_string()).into())
     }

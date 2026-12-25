@@ -16,7 +16,7 @@ use winit::window::Window;
 use super::{App, Runner, WindowConfig};
 use crate::error::Error;
 use crate::platform::page::{
-    WheelQueue, end_state, may_write_start_error, panic_may_report, touch_action,
+    Wheel, WheelQueue, end_state, may_write_start_error, panic_may_report, touch_action,
 };
 use crate::runtime::scheduler::Proxy;
 use crate::text::TextSystem;
@@ -58,10 +58,10 @@ thread_local! {
 /// `GpuUnavailable`); `data-macon-state` stays `ready` and the recovery log goes to the console. A page that enters the
 /// back/forward cache stops drawing; when it returns, the `App` receives `Resized` and drawing continues.
 ///
-/// Touch: the first finger acts as the primary mouse button. So that the browser does not take a drag as a page scroll, the
+/// Touch: the first finger acts as the primary mouse button; two fingers can pinch after [`WindowConfig::with_pinch`]. So that the browser does not take a drag as a page scroll, the
 /// canvas gets `touch-action: none`, unless its `style` attribute already sets `touch-action` (a value from a stylesheet is
 /// overridden). Not available on the web yet: system fonts (load one with `Context::load_font` before drawing text), IME,
-/// clipboard, multi-touch. A GPU error of one frame is reported on the next frame, not on that frame.
+/// clipboard. A GPU error of one frame is reported on the next frame, not on that frame.
 ///
 /// # Errors
 /// `Error::InvalidSize` if `config.min_size` or `config.icon` is invalid (see [`WindowConfig`]); `Error::Window` if the page
@@ -170,7 +170,7 @@ fn keep_gestures(canvas: &HtmlCanvasElement) {
     }
 }
 
-/// Nghe `wheel` của canvas để biết con trỏ ở đâu lúc cuộn. Phải gắn trước khi winit tạo cửa sổ: trình duyệt gọi các hàm nghe
+/// Nghe `wheel` của canvas để biết con trỏ ở đâu lúc cuộn, và lần cuộn có phải cú chụm không. Phải gắn trước khi winit tạo cửa sổ: trình duyệt gọi các hàm nghe
 /// theo thứ tự gắn, nên chỗ mới có sẵn khi `WindowEvent::MouseWheel` của cùng sự kiện tới. Thả ra thì gỡ hàm nghe.
 pub(super) struct WheelPosition {
     canvas: HtmlCanvasElement,
@@ -186,7 +186,11 @@ impl WheelPosition {
             // Đọc độ cuộn TRƯỚC `delta_mode`: Firefox đổi đơn vị từ pixel sang dòng nếu `deltaMode` được hỏi trước, và winit
             // đọc cùng sự kiện này ngay sau đây.
             let _ = (event.delta_x(), event.delta_y());
-            heard.borrow_mut().heard(event.delta_mode(), offset(&event));
+            let wheel = Wheel {
+                at: offset(&event),
+                ctrl: event.ctrl_key(),
+            };
+            heard.borrow_mut().heard(event.delta_mode(), wheel);
         });
         // Tên sự kiện và hàm nghe hợp lệ nên lời gọi không lỗi.
         let _ = canvas.add_event_listener_with_callback("wheel", listener.as_ref().unchecked_ref());
@@ -197,8 +201,8 @@ impl WheelPosition {
         }
     }
 
-    /// Chỗ của lần cuộn mà winit đang chuyển (pixel CSS, gốc ở góc canvas). Gọi đúng một lần cho mỗi `WindowEvent::MouseWheel`.
-    pub(super) fn next(&self) -> Option<(f64, f64)> {
+    /// Lần cuộn mà winit đang chuyển (chỗ tính bằng pixel CSS, gốc ở góc canvas). Gọi đúng một lần cho mỗi `WindowEvent::MouseWheel`.
+    pub(super) fn next(&self) -> Wheel {
         self.queue.borrow_mut().next()
     }
 }
