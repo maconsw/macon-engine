@@ -327,6 +327,12 @@ fn filling_in_parts_covers_the_same_samples_as_filling_the_whole() {
                     let truth = u16::from(inside);
                     differing.push((case, rule, p, whole[k], parts[k], truth, distance));
                 }
+                // Dừng sớm: bản hỏng lệch hàng triệu mẫu.
+                assert!(
+                    differing.len() < 20,
+                    "ca {case}: {} mẫu lệch",
+                    differing.len()
+                );
             }
         }
     }
@@ -336,7 +342,7 @@ fn filling_in_parts_covers_the_same_samples_as_filling_the_whole() {
     assert!(convex > 3_000 && several > 1_000, "{convex} {several}");
     // Mẫu lệch phải là chỗ lượt tô chung sai, hay nằm trong một nút snap của biên.
     assert!(
-        differing.len() < 20 && differing.iter().all(|d| d.4 == d.5 || d.6 < 1.0 / 128.0),
+        differing.iter().all(|d| d.4 == d.5 || d.6 < 1.0 / 128.0),
         "{differing:?}"
     );
 }
