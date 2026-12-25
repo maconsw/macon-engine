@@ -408,8 +408,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ReadRule` (`src/gpu/backdrop_plan.rs:74`): `texel` L76
   - `BackdropRank` (`src/gpu/backdrop_plan.rs:152`): `enter` L155
   - `BuildSpare` (`src/gpu/batch.rs:87`): `give_back` L90
-  - `BatchPlan` (`src/gpu/batch.rs:105`): `reusing` L107, `has_path` L116, `push_image` L122, `image_source` L131, `push` L135
-  - `InstanceBuffers` (`src/gpu/batch.rs:305`): `create` L308, `shared` L340, `draw` L369
+  - `BatchPlan` (`src/gpu/batch.rs:105`): `reusing` L107, `has_path` L116, `push_image` L122, `image_source` L131, `push` L138
+  - `InstanceBuffers` (`src/gpu/batch.rs:295`): `create` L298, `shared` L330, `draw` L359
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
   - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
   - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `from_box` L133, `pixel_box` L151, `intersect` L161, `scissor` L170

@@ -132,6 +132,9 @@ impl BatchPlan {
         self.image_sources.get(source as usize).copied()
     }
 
+    /// Thêm `count` instance loại `kind`, gộp vào lượt ngay trước khi được; lượt ghép (viewport, lớp) không bao giờ gộp.
+    /// Đường của hình truyền `kind` là hằng và hàm này được inline, nên phép hỏi loại lượt không còn trong đường của hình. Tách
+    /// lượt ghép ra hàm riêng từng làm mất inline: `encode` thêm khoảng 3% số lệnh (WP-LAYER, nhật ký eng-layer-b5b).
     pub(super) fn push(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
         if count == 0 {
             return;
@@ -142,9 +145,7 @@ impl BatchPlan {
             BatchKind::Shadow => &mut self.shadows,
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
-            BatchKind::Viewport | BatchKind::MaskedLayer => {
-                return self.push_composite(kind, count, clip);
-            }
+            BatchKind::Viewport | BatchKind::MaskedLayer => &mut self.viewports,
             BatchKind::Path => &mut self.path_indices,
             BatchKind::Image { .. } => &mut self.images,
         };
@@ -152,7 +153,10 @@ impl BatchPlan {
         *total += count;
         match self.batches.last_mut() {
             Some(last)
-                if last.kind == kind && last.scissor == clip.scissor && last.clip == clip.set =>
+                if last.kind == kind
+                    && last.scissor == clip.scissor
+                    && last.clip == clip.set
+                    && !matches!(kind, BatchKind::Viewport | BatchKind::MaskedLayer) =>
             {
                 last.count += count;
             }
@@ -164,20 +168,6 @@ impl BatchPlan {
                 clip: clip.set,
             }),
         }
-    }
-
-    /// Lượt ghép target của viewport hay lớp: luôn là lượt mới, vì mỗi lượt đọc một texture riêng. Tách khỏi
-    /// [`BatchPlan::push`] để đường của mọi hình không phải hỏi loại lượt khi gộp.
-    fn push_composite(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
-        let first = self.viewports;
-        self.viewports += count;
-        self.batches.push(Batch {
-            kind,
-            first,
-            count,
-            scissor: clip.scissor,
-            clip: clip.set,
-        });
     }
 }
 
