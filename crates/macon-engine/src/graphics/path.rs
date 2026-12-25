@@ -2139,7 +2139,8 @@ impl WorkMeter {
         self.used
     }
 
-    /// Công đã tiêu của path hiện tại.
+    /// Công đã tiêu của path hiện tại, tính vào trần của path (chỉ test).
+    #[cfg(test)]
     pub(crate) fn path_units(&self) -> u64 {
         self.path
     }
