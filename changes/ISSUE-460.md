@@ -35,7 +35,7 @@ giống nhau.
 | Bảng VARC (bản nháp của chuẩn) | Có | Không đọc được thành phần qua API đang có, nên từ chối mọi glyph của bảng, trên cả nền `glyf` lẫn CFF; font CFF có bảng này thì tắt hinting |
 | Đo chữ (harfrust, bề rộng theo `gvar`) | Không: chỉ theo một thành phần mỗi tầng | Không cần |
 | `get_outline_commands` (path từ chữ) | Có | Engine không gọi |
-| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | **Chưa chặn** (issue #466), xem mục 5 |
+| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | Chặn sau, ở issue #466 (`changes/ISSUE-466.md`) |
 
 ## 3. Giới hạn
 
@@ -80,6 +80,8 @@ Hàm kiểm ở đây dùng chung được:
 Chưa thử ghép thật.
 
 ## 5. Còn hở
+
+Đã xử lý ở `changes/ISSUE-466.md`. Phần dưới là hiện trạng lúc viết.
 
 Nét CFF (`.otf`): chương trình con gọi nhau được 10 tầng và `read-fonts` 0.41 không có trần số lệnh, nên về lý thuyết một font CFF nhỏ cũng
 làm treo được. Mới đọc mã, chưa dựng font. Issue này chỉ nói về `glyf`; phần CFF theo dõi ở issue #466.
