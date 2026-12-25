@@ -14763,7 +14763,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ).",
+          "doc": "Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ). [`Font::cff`] đổi nét sang CFF.",
           "doc_items": [],
           "path": "src/text/nesting/test_font.rs"
         },
@@ -15432,7 +15432,7 @@
             "tests": 4
           }
         ],
-        "unit": 140
+        "unit": 142
       },
       "used_by": [
         "display_list",
@@ -16431,7 +16431,7 @@
       ]
     }
   ],
-  "src_tests": 2225,
+  "src_tests": 2227,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

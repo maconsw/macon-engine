@@ -976,7 +976,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/text/layout.rs`: Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
   - `src/text/mod.rs`: (gốc module, mô tả ở trên)
   - `src/text/nesting.rs`: Chặn glyph ghép lồng nhau quá nhiều TRƯỚC khi giao cho swash (issue #460).
-  - `src/text/nesting/test_font.rs` (test-only): Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ).
+  - `src/text/nesting/test_font.rs` (test-only): Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ). [`Font::cff`] đổi nét sang CFF.
   - `src/text/nesting/tests.rs` (test-only): (test đơn vị)
   - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash).
   - `src/text/report.rs`: Báo cáo glyph (thiếu/dự phòng) và bộ đếm của hệ thống chữ.
@@ -1007,7 +1007,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `std::error::Error for TextLayoutError` (`src/text/layout.rs:128`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 140
+- Test đơn vị trong module (`#[test]`): 142
 - Test tích hợp (`tests/`):
   - `text_align.rs` (theo tên; 10 test)
   - `text_bidi.rs` (theo tên; 15 test)

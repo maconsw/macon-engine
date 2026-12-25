@@ -1,5 +1,5 @@
 //! Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không
-//! có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ).
+//! có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ). [`Font::cff`] đổi nét sang CFF.
 
 const BASE: &[u8] = include_bytes!("../../../tests/fonts/MaconTestColrV0.ttf");
 
@@ -90,6 +90,54 @@ pub(super) fn varc_table(id: u16) -> Vec<u8> {
     out
 }
 
+/// INDEX của CFF, offset một byte.
+fn cff_index(items: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = u16::try_from(items.len()).unwrap().to_be_bytes().to_vec();
+    if !items.is_empty() {
+        out.extend([1, 1]);
+        let mut end = 1;
+        for item in items {
+            end += item.len();
+            out.push(u8::try_from(end).unwrap());
+        }
+        out.extend(items.concat());
+    }
+    out
+}
+
+/// Bảng CFF có `count` glyph, đều là ô vuông 0..900.
+fn cff_table(count: usize) -> Vec<u8> {
+    // 0 0 rmoveto, 900 900 -900 hlineto, endchar.
+    let square = vec![
+        139, 139, 21, 28, 0x03, 0x84, 28, 0x03, 0x84, 28, 0xFC, 0x7C, 6, 14,
+    ];
+    // Số nguyên 32 bit của DICT, nên cỡ của DICT không phụ thuộc giá trị.
+    let number = |v: usize| [vec![29], u32s(&[v])].concat();
+    let table = |private: usize, strings: usize| {
+        // Private: cỡ, offset; CharStrings: offset.
+        let dict = [
+            number(2),
+            number(private),
+            vec![18],
+            number(strings),
+            vec![17],
+        ]
+        .concat();
+        let mut out = vec![1, 0, 4, 1];
+        out.extend(cff_index(&[b"T".to_vec()]));
+        out.extend(cff_index(&[dict]));
+        // Không có chuỗi, không có chương trình con chung.
+        out.extend([0; 4]);
+        out
+    };
+    let private = table(0, 0).len();
+    let mut out = table(private, private + 2);
+    // defaultWidthX = 0.
+    out.extend([139, 20]);
+    out.extend(cff_index(&vec![square; count]));
+    out
+}
+
 impl Font {
     /// Ô vuông ở `B`, và ở `A` một glyph lồng `depth` tầng, mỗi tầng `width` lần tầng dưới, tầng cuối là `leaf`.
     pub(super) fn nested(depth: u16, width: usize, leaf: u16) -> Self {
@@ -114,6 +162,12 @@ impl Font {
     pub(super) fn interpreted(self) -> Self {
         // PUSHB[1] 0, POP.
         self.with_table(b"prep", vec![0xB0, 0, 0x21])
+    }
+
+    /// Nét nằm ở bảng CFF thay cho `glyf`; mọi glyph là ô vuông.
+    pub(super) fn cff(self) -> Self {
+        let table = cff_table(self.glyphs.len());
+        self.with_table(b"CFF ", table)
     }
 
     pub(super) fn build(&self) -> Vec<u8> {
@@ -147,6 +201,10 @@ impl Font {
         tables.insert(*b"cmap", cmap);
         tables.remove(b"COLR");
         tables.extend(self.tables.iter().cloned());
+        if tables.contains_key(b"CFF ") {
+            tables.remove(b"glyf");
+            tables.remove(b"loca");
+        }
 
         let mut out = BASE[..4].to_vec();
         out.extend(u16::try_from(tables.len()).unwrap().to_be_bytes());

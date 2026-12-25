@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use cosmic_text::CacheKeyFlags;
 use cosmic_text::skrifa::{FontRef, GlyphId};
 
 use super::test_font::{BOX, Font, claims_points, color_table, composite, square, varc_table};
@@ -86,6 +87,33 @@ fn glyphs_of_the_varc_table_are_refused_and_the_others_are_drawn() {
     assert_eq!(draw(&font, "AB"), ["unsupported", "mask"]);
     let broken = font.with_table(b"VARC", vec![0]);
     assert_eq!(draw(&broken, "B"), ["unsupported"]);
+}
+
+#[test]
+fn glyphs_of_the_varc_table_are_refused_over_cff_outlines_too() {
+    let font = Font::nested(1, 1, BOX).cff();
+    assert_eq!(draw(&font, "AB"), ["mask", "mask"]);
+    let font = font.with_table(b"VARC", varc_table(BOX + 1));
+    assert_eq!(draw(&font, "AB"), ["unsupported", "mask"]);
+    let broken = font.with_table(b"VARC", vec![0]);
+    assert_eq!(draw(&broken, "B"), ["unsupported"]);
+}
+
+/// Chỉ vẽ `B`: bộ hinting tự động vẫn có thể chọn glyph của bảng VARC làm mẫu.
+#[test]
+fn a_varc_table_over_cff_outlines_turns_automatic_hinting_off() {
+    let font = Font::nested(1, 1, BOX).cff();
+    let with_varc = font.clone().with_table(b"VARC", varc_table(BOX + 1));
+    for (font, disabled) in [(font, false), (with_varc, true)] {
+        let mut system = TextSystem::with_font_data(font.build()).unwrap();
+        let placed = system.layout("B", &TextStyle::new(32.0), 1.0);
+        let key = placed.iter().next().unwrap().key;
+        let admitted = system.admit_nesting(key).unwrap();
+        assert_eq!(
+            admitted.flags.contains(CacheKeyFlags::DISABLE_HINTING),
+            disabled
+        );
+    }
 }
 
 #[test]

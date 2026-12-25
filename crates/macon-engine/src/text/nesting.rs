@@ -6,9 +6,9 @@
 //!
 //! Các đường tới glyph ghép: glyph được vẽ, các lớp COLR v0 của nó, và các glyph mẫu mà bộ hinting tự động của
 //! `skrifa` tự chọn để đo hệ chữ (glyph được vẽ có thể lành mà glyph mẫu thì không). Glyph của bảng VARC (bản nháp của
-//! chuẩn) bị từ chối hết.
+//! chuẩn) bị từ chối hết, dù nét gốc là `glyf` hay CFF.
 //!
-//! Không gồm nét CFF: chương trình con CFF cũng lồng nhau được, bộ đi này không đọc chúng.
+//! Không gồm nét CFF: chương trình con CFF cũng lồng nhau được, bộ đi này không đọc chúng (issue #466).
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,20 +71,20 @@ impl Work {
 
 /// Các bảng nét của một mặt font.
 pub(super) struct Outlines<'a> {
-    loca: Loca<'a>,
-    glyf: Glyf<'a>,
+    /// `None` khi font có VARC mà nét gốc không phải `glyf` (CFF).
+    glyf: Option<(Loca<'a>, Glyf<'a>)>,
     gvar: Option<Gvar<'a>>,
     /// Glyph của bảng VARC; `Err` khi bảng không đọc được ở đây.
     varc: Option<Result<CoverageTable<'a>, ReadError>>,
 }
 
 impl<'a> Outlines<'a> {
-    /// `None` khi font không có nét `glyf`.
+    /// `None` khi font không có nét `glyf` lẫn bảng VARC: không có gì để kiểm.
     pub(super) fn new(font: &FontRef<'a>) -> Option<Self> {
         let varc = (font.data_for_tag(Tag::new(b"VARC"))).map(|_| font.varc()?.coverage());
-        Some(Self {
-            loca: font.loca(None).ok()?,
-            glyf: font.glyf().ok()?,
+        let glyf = font.loca(None).ok().zip(font.glyf().ok());
+        (glyf.is_some() || varc.is_some()).then(|| Self {
+            glyf,
             gvar: font.gvar().ok(),
             varc,
         })
@@ -108,11 +108,14 @@ impl<'a> Outlines<'a> {
         if depth > MAX_DEPTH {
             return Err(Refused);
         }
+        let Some((loca, glyf)) = &self.glyf else {
+            return Ok(());
+        };
         work.step(1)?;
-        let offset = |i: usize| self.loca.get_raw(i).map(|at| at as usize);
+        let offset = |i: usize| loca.get_raw(i).map(|at| at as usize);
         let index = id.to_u32() as usize;
         let data = (offset(index).zip(offset(index + 1)))
-            .and_then(|(start, end)| self.glyf.offset_data().as_bytes().get(start..end))
+            .and_then(|(start, end)| glyf.offset_data().as_bytes().get(start..end))
             .unwrap_or_default();
         let Some(contours) = u16_at(data, 0) else {
             return Ok(());
@@ -134,7 +137,7 @@ impl<'a> Outlines<'a> {
             }
             return Ok(());
         }
-        let Ok(Some(Glyph::Composite(glyph))) = self.loca.get_glyf(id, &self.glyf) else {
+        let Ok(Some(Glyph::Composite(glyph))) = loca.get_glyf(id, glyf) else {
             return Ok(());
         };
         // `skrifa` đếm cả danh sách trước khi đi xuống.
@@ -151,8 +154,20 @@ impl<'a> Outlines<'a> {
 
     /// Mọi glyph của font đều trong giới hạn, nên bộ hinting tự động đo glyph mẫu nào cũng được?
     fn all_within_limits(&self) -> bool {
+        // Glyph của bảng VARC đều bị từ chối, kể cả glyph nằm ngoài `loca` (nền CFF không có `loca`).
+        let variable = match &self.varc {
+            Some(Ok(glyphs)) => glyphs.iter().next().is_some(),
+            Some(Err(_)) => true,
+            None => false,
+        };
+        if variable {
+            return false;
+        }
+        let Some((loca, _)) = &self.glyf else {
+            return true;
+        };
         let mut left = MAX_FONT_STEPS;
-        (0..self.loca.len()).all(|id| {
+        (0..loca.len()).all(|id| {
             let mut work = Work::new();
             work.steps = work.steps.min(left);
             let before = work.steps;
