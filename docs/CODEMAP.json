@@ -11844,7 +11844,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 393,
+          "line": 395,
           "name": "Accounting",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11852,7 +11852,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 412,
+          "line": 414,
           "name": "Demand",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11868,7 +11868,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 325,
+          "line": 327,
           "name": "GpuHealth",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11876,7 +11876,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 287,
+          "line": 289,
           "name": "Handover",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11892,7 +11892,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 179,
+          "line": 181,
           "name": "ResourceStats",
           "path": "src/resource/mod.rs",
           "vis": "pub"
@@ -11900,7 +11900,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 431,
+          "line": 433,
           "name": "Admission",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11908,7 +11908,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 566,
+          "line": 568,
           "name": "admission_calls",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -11916,7 +11916,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 296,
+          "line": 298,
           "name": "surface_bytes_estimate",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12442,11 +12442,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 217,
+          "line": 219,
           "methods": [
             {
               "class": "production",
-              "line": 220,
+              "line": 222,
               "name": "continuing",
               "vis": "pub(crate)"
             }
@@ -12458,41 +12458,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 331,
+          "line": 333,
           "methods": [
             {
               "class": "production",
-              "line": 339,
+              "line": 341,
               "name": "record_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 354,
+              "line": 356,
               "name": "on_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 365,
+              "line": 367,
               "name": "is_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 370,
+              "line": 372,
               "name": "lost_message",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 378,
+              "line": 380,
               "name": "record_uncaptured",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 385,
+              "line": 387,
               "name": "uncaptured_count",
               "vis": "pub(crate)"
             }
@@ -12504,11 +12504,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 419,
+          "line": 421,
           "methods": [
             {
               "class": "production",
-              "line": 421,
+              "line": 423,
               "name": "instance",
               "vis": "pub(crate)"
             }
@@ -12520,53 +12520,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 444,
+          "line": 446,
           "methods": [
             {
               "class": "production",
-              "line": 454,
+              "line": 456,
               "name": "admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 475,
+              "line": 477,
               "name": "checked_admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 496,
+              "line": 498,
               "name": "gpu_short",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 503,
+              "line": 505,
               "name": "fits",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 527,
+              "line": 529,
               "name": "headroom",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 535,
+              "line": 537,
               "name": "headroom_split",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 547,
+              "line": 549,
               "name": "gpu_over_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 552,
+              "line": 554,
               "name": "clear_reservations",
               "vis": "pub(crate)"
             }
@@ -14339,7 +14339,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 42,
+          "line": 44,
           "name": "TextSystem",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14347,7 +14347,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 24,
+          "line": 25,
           "name": "Affinity",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14355,7 +14355,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 24,
+          "line": 25,
           "name": "CaretPosition",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14363,7 +14363,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "DEFAULT_MAX_FONT_BYTES",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14371,7 +14371,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontConfig",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14379,7 +14379,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontFamily",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14387,7 +14387,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontId",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14395,7 +14395,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "FontMode",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14403,7 +14403,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "FontStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14411,7 +14411,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "FontWeight",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14419,7 +14419,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 34,
+          "line": 35,
           "name": "GlyphReport",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14427,7 +14427,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 30,
+          "line": 31,
           "name": "MAX_FONTS",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14435,7 +14435,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "MAX_FONT_DP",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14443,7 +14443,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "Span",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14451,7 +14451,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "TextAlign",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14459,7 +14459,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "TextLayout",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14467,7 +14467,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 31,
+          "line": 32,
           "name": "TextLayoutError",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14475,7 +14475,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 34,
+          "line": 35,
           "name": "TextStats",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14483,7 +14483,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 35,
+          "line": 36,
           "name": "TextStyle",
           "path": "src/text/mod.rs",
           "vis": "pub"
@@ -14589,6 +14589,27 @@
           "doc": "Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.",
           "doc_items": [],
           "path": "src/text/mod.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Chặn glyph ghép lồng nhau quá nhiều TRƯỚC khi giao cho swash (issue #460).",
+          "doc_items": [],
+          "path": "src/text/nesting.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Dựng font `glyf` nhỏ cho test: thay các bảng glyph của `MaconTestColrV0.ttf` bằng glyph dựng tay. Font gốc không có `fpgm`/`prep`, nên hinting mặc định là bộ tự động (nó vẽ thêm glyph mẫu của hệ chữ).",
+          "doc_items": [],
+          "path": "src/text/nesting/test_font.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của `nesting.rs`. Mọi lần vẽ chạy ở luồng riêng có hạn [`LIMIT`]: mất bộ chặn thì test đỏ chứ không treo.",
+          "doc_items": [],
+          "path": "src/text/nesting/tests.rs"
         },
         {
           "class": "production",
@@ -14841,23 +14862,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 75,
+          "line": 78,
           "methods": [
             {
               "class": "production",
-              "line": 104,
+              "line": 108,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 134,
+              "line": 138,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 150,
+              "line": 154,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -15248,7 +15269,7 @@
             "tests": 4
           }
         ],
-        "unit": 131
+        "unit": 140
       },
       "used_by": [
         "display_list",
@@ -16222,7 +16243,7 @@
       ]
     }
   ],
-  "src_tests": 2194,
+  "src_tests": 2203,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
