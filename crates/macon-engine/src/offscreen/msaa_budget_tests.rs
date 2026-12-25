@@ -18,7 +18,7 @@ use crate::resource::BYTES_PER_QUAD;
 use crate::text::TextStyle;
 
 /// Font chỉ có emoji màu (CBDT): mọi glyph cần atlas màu.
-const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+pub(super) const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
 pub(super) const QUAD: u64 = BYTES_PER_QUAD as u64;
 pub(super) const BACKGROUND: Color = Color::rgb(0.12, 0.14, 0.18);
 /// Cỡ đích của phần lớn ca (dp = pixel ở scale 1), và một cỡ lớn hơn cho khung trước.
@@ -134,7 +134,7 @@ pub(super) fn with(mut list: DisplayList, more: &DisplayList) -> DisplayList {
 }
 
 /// Một viewport `size` chứa một hình.
-fn viewport(size: (u32, u32)) -> DisplayList {
+pub(super) fn viewport(size: (u32, u32)) -> DisplayList {
     let mut content = DisplayList::new();
     content.push_rect(RectPrimitive::new(
         Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
@@ -376,10 +376,9 @@ fn idle_msaa_is_released_before_the_scene_target() {
     assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES]);
 }
 
-/// Texture viewport rảnh chiếm chỗ của một hình: bộ vẽ 4 mẫu thả nó trước khi bỏ hình (3.5), còn `Off` giữ nguyên hành vi
-/// có từ trước (giữ texture, bỏ hình) và không duyệt ô nào của pool để tìm attachment.
+/// Texture viewport rảnh chiếm chỗ của một hình: bộ vẽ thả nó trước khi bỏ hình (3.5), ở `Off` như ở 4 mẫu.
 #[test]
-fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
+fn idle_viewports_yield_to_a_rect() {
     let _watchdog = crate::gpu::test_watchdog();
     let view = 40 * 30 * 4;
     for samples in [1, MSAA_SAMPLES] {
@@ -394,20 +393,12 @@ fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
         assert_eq!(r.gpu.pool_bytes(), (0, view, view));
         let budget = fixed_bytes(&r) + target_bytes(SIZE) + view + 40 * QUAD - 1;
         r.set_budget(ResourceBudget::new(budget, u64::MAX));
-        let scanned = r.gpu.pool_slots_scanned();
         let (result, work) = draw(&mut r, &rects(40), SIZE, &mut text);
-        if samples == 1 {
-            assert_eq!(r.gpu.pool_slots_scanned(), scanned, "Off: không duyệt ô");
-        }
         let dropped = r.resource_stats().diagnostics.rects_dropped;
         let kept = r.gpu.pool_bytes().2;
         let got = (result.is_ok(), dropped, kept, degraded(&r, &work).0);
-        let expected = if samples == 1 {
-            (false, 1, view, 0)
-        } else {
-            (true, 0, 0, 1)
-        };
-        assert_eq!(got, expected, "{samples} mẫu");
+        let lowered = u64::from(samples > 1);
+        assert_eq!(got, (true, 0, 0, lowered), "{samples} mẫu");
     }
 }
 
@@ -457,10 +448,8 @@ impl Rng {
 
 /// I-5, I-6, I-7 trên chuỗi khung ngẫu nhiên (cỡ, số hình, chữ, viewport, trần quanh các ngưỡng): sau mỗi lần vẽ, đích +
 /// instance + mọi thứ bộ vẽ còn giữ (attachment của khung nằm lại pool) không vượt trần, và không bước nào giữa khung
-/// vượt (`admit_log`); khung không bỏ gì ở `Off` thì cũng không bỏ gì ở đây (và cùng lượt vẽ, cùng byte instance); khung 1
-/// mẫu giống `Off` từng byte. Chiều ngược lại không đòi: bộ vẽ 4 mẫu thả cả texture viewport rảnh trước khi bỏ một hình,
-/// `Off` thì không (hành vi có từ trước, giữ nguyên), nên `Off` có thể bỏ nhiều hơn. Khung `Off` bỏ bớt thì `X4` không bỏ
-/// nhiều hơn ở TỪNG bộ đếm (hình, viewport, glyph, tổng); danh tính primitive: `x4_drops_the_primitives_that_off_drops`.
+/// vượt (`admit_log`); `X4` bỏ đúng bằng `Off` ở TỪNG bộ đếm (hình, viewport, glyph, tổng), khung vẽ đủ thì cùng lượt vẽ và
+/// byte instance; khung 1 mẫu giống `Off` từng byte. Danh tính primitive: `x4_drops_the_primitives_that_off_drops`.
 #[test]
 fn hard_budget_is_never_exceeded_mid_frame() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -471,7 +460,6 @@ fn hard_budget_is_never_exceeded_mid_frame() {
     let mut rng = Rng(0x0b45_eed0_b4b4);
     let sizes = [(64, 48), (96, 64), (128, 64)];
     let (mut four, mut single, mut short, mut refused, mut dropped) = (0, 0, 0, 0, 0);
-    let mut fewer = 0;
     for frame in 0..400 {
         let size = sizes[rng.below(3) as usize];
         let mut list = rects(rng.below(30) as usize);
@@ -523,13 +511,7 @@ fn hard_budget_is_never_exceeded_mid_frame() {
         };
         let off_drops = dropped_of(off.resource_stats().diagnostics, marks.0);
         let drops = dropped_of(x4.resource_stats().diagnostics, marks.1);
-        assert!(
-            drops.0 <= off_drops.0
-                && drops.1 <= off_drops.1
-                && drops.2 <= off_drops.2
-                && drops.3 <= off_drops.3,
-            "{what}: bỏ {drops:?}, Off {off_drops:?}"
-        );
+        assert_eq!(drops, off_drops, "{what}: bỏ khác Off");
         if a.is_ok() {
             assert!(b.is_ok(), "{what}: {:?}", b.err());
             assert_eq!(drops, (0, 0, 0, 0), "{what}");
@@ -539,7 +521,6 @@ fn hard_budget_is_never_exceeded_mid_frame() {
                 "{what}: cùng lượt vẽ"
             );
         }
-        fewer += u32::from(drops.0 < off_drops.0);
         dropped += u32::from(off_drops != (0, 0, 0, 0));
         refused += u32::from(work.passes == 0);
         short += u32::from(degraded(&x4, &work).0 == 1);
@@ -563,7 +544,7 @@ fn hard_budget_is_never_exceeded_mid_frame() {
     }
     println!(
         "MEASURED msaa b4 budget frames=400 four={four} single={single} degraded={short} refused={refused} \
-         dropped={dropped} fewer_than_off={fewer}"
+         dropped={dropped}"
     );
     assert!(
         four > 50 && single > 50 && short > 50 && dropped > 20,
@@ -676,13 +657,8 @@ fn missing<'a>(full: &Image, got: &Image, boxes: &'a [(String, Rect)]) -> Vec<&'
 }
 
 /// I-6 cho TỪNG primitive, đọc từ ảnh chứ không chỉ từ bộ đếm. Cảnh có hình, glyph, viewport và hình trong viewport; trần
-/// quét từ lúc gần như không đủ chỗ cho gì tới lúc đủ hết; pool của `X4` có thêm một attachment rảnh.
-///
-/// - Không có texture viewport rảnh: `X4` bỏ ĐÚNG những primitive mà `Off` bỏ.
-/// - Có một texture viewport rảnh (đúng khoá của viewport sắp vẽ, hoặc khoá khác): cũng vậy, trừ ngoại lệ đã biết. Thiếu chỗ
-///   cho một hình thì `X4` thả texture đó rồi vẽ hình, còn `Off` bỏ hình và giữ texture
-///   (`idle_viewports_yield_to_a_rect_only_when_msaa_is_requested`), nên byte của hình ấy có thể làm thiếu chỗ một primitive
-///   SAU nó mà `Off` vẽ được. Test đòi mọi ngoại lệ đúng dạng này và còn xuất hiện (`changes/WP-MSAA.md` mục 10, b4 fix1).
+/// quét từ lúc gần như không đủ chỗ cho gì tới lúc đủ hết; pool của `X4` có thêm một attachment rảnh. `X4` bỏ ĐÚNG những
+/// primitive mà `Off` bỏ, dù pool không có texture viewport rảnh, có một cái đúng khoá của viewport sắp vẽ, hay khoá khác.
 #[test]
 fn x4_drops_the_primitives_that_off_drops() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -692,7 +668,7 @@ fn x4_drops_the_primitives_that_off_drops() {
     let (mut text_off, mut text_x4) = (text_system(), text_system());
     // 128 byte: nhỏ hơn phần hình và glyph đứng trước viewport, nên `Off` cũng bỏ bớt cả ở đó.
     let small = (4, 2);
-    let (mut cases, mut dropped, mut traded) = (0, 0, 0);
+    let (mut cases, mut dropped) = (0, 0);
     for views_first in [false, true] {
         let views = [(40, 30), (30, 20)];
         let (list, boxes) = mixed_scene(views, views_first);
@@ -736,31 +712,14 @@ fn x4_drops_the_primitives_that_off_drops() {
                 let what = format!(
                     "viewport trước {views_first}, viewport rảnh {idle_view:?}, dư {extra}: X4 bỏ {b:?}, Off bỏ {a:?}"
                 );
-                let order = |name: &str| boxes.iter().position(|(other, _)| other == name);
-                let more = b.iter().filter(|name| !a.contains(name));
-                let mut trade = false;
-                for extra in more {
-                    // `X4` đã vẽ một primitive đứng trước mà `Off` bỏ.
-                    let earlier = a
-                        .iter()
-                        .any(|name| !b.contains(name) && order(name) < order(extra));
-                    assert!(idle_view.is_some() && earlier, "{what}");
-                    trade = true;
-                }
-                if idle_view.is_none() {
-                    assert_eq!(a, b, "{what}");
-                }
-                traded += u32::from(trade);
+                assert_eq!(a, b, "{what}");
                 cases += 1;
                 dropped += u32::from(!a.is_empty());
                 extra += 136;
             }
         }
     }
-    println!(
-        "MEASURED msaa b4 dropped identity cases={cases} off_dropped={dropped} traded={traded}"
-    );
-    assert!(traded > 0, "ngoại lệ đã biết không còn: sửa tài liệu I-6");
+    println!("MEASURED msaa b4 dropped identity cases={cases} off_dropped={dropped}");
     assert!(cases > 100 && dropped > 50, "bộ ca lệch");
 }
 

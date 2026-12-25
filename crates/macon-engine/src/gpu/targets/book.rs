@@ -490,6 +490,9 @@ pub(crate) struct PoolBook<Q> {
     /// Số ô nhiều mẫu đang giữ (bị pin hay rảnh). Chỉ `create` cộng và chỉ `free` trừ: mọi đường khác đặt hay bỏ ô đều đi
     /// qua hai hàm đó. 0 (luôn vậy ở `Off`) thì `release_idle_msaa` không duyệt ô nào.
     msaa_slots: usize,
+    /// Số ô `Idle`, tức mọi ô mà `release_idle` thả được: `retire_where` cộng, `acquire` (dùng lại) và `free` trừ. 0 thì các
+    /// lần thả không duyệt ô nào, nên khung vẫn thiếu chỗ sau khi thả hết không duyệt pool cho mỗi hình bị bỏ.
+    idle_slots: usize,
     /// Tổng byte giữ sẵn. Như `msaa_slots`: chỉ `create` cộng và chỉ `free` trừ; đổi trạng thái tại chỗ (`InUse`, `Idle`)
     /// không đổi vòng đời hay mô tả của ô.
     live_bytes: LiveBytes,
@@ -517,6 +520,7 @@ impl<Q: Quota> PoolBook<Q> {
             viewport_created: 0,
             next_serial: 0,
             msaa_slots: 0,
+            idle_slots: 0,
             live_bytes: LiveBytes::default(),
             #[cfg(test)]
             slots_scanned: 0,
@@ -602,6 +606,7 @@ impl<Q: Quota> PoolBook<Q> {
             };
             slot.state = SlotState::InUse { reserved };
             slot.kind = kind;
+            self.idle_slots -= 1;
             let slot = PoolSlot::at(i);
             pins.insert(slot);
             return Ok(Acquired {
@@ -671,8 +676,11 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Bậc 1 của thang từ chối: thả mọi ô tạm không bị pin (tức mọi ô `Idle`). Không bao giờ ô bền.
-    /// Trả số byte đã thả.
+    /// Trả số byte đã thả. Không có ô rảnh nào: O(1), không duyệt ô nào.
     pub(crate) fn release_idle(&mut self, pins: &FramePins) -> u64 {
+        if self.idle_slots == 0 {
+            return 0;
+        }
         self.release_idle_where(pins, |_| true)
     }
 
@@ -727,17 +735,16 @@ impl<Q: Quota> PoolBook<Q> {
             .assert_matches(&self.slots, self.memory.as_ref().map(Quota::cache));
     }
 
-    /// Tổng byte mà các lần `TargetPool::release_next_idle(samples, pins)` liên tiếp sẽ thả, KHÔNG thả gì (phép kiểm chỉ
-    /// đọc, WP-PATH 3.4): mọi attachment nhiều mẫu tạm không bị pin, cộng mọi ô tạm không bị pin khác khi `samples > 1`.
-    /// Bão hoà.
-    pub(crate) fn idle_reclaimable(&self, samples: u32, pins: &FramePins) -> u64 {
+    /// Tổng byte mà các lần `TargetPool::release_next_idle(pins)` liên tiếp sẽ thả, KHÔNG thả gì (phép kiểm chỉ đọc,
+    /// WP-PATH 3.4): mọi ô tạm không bị pin. Bão hoà.
+    pub(crate) fn idle_reclaimable(&self, pins: &FramePins) -> u64 {
+        if self.idle_slots == 0 {
+            return 0;
+        }
         saturating_sum(self.slots.iter().enumerate().filter_map(|(i, slot)| {
             let slot = slot.as_ref()?;
-            let picked = samples > 1 || slot.desc.samples > 1;
-            (slot.lifetime() == TargetLifetime::Transient
-                && picked
-                && !pins.contains(PoolSlot::at(i)))
-            .then(|| slot.desc.bytes())
+            (slot.lifetime() == TargetLifetime::Transient && !pins.contains(PoolSlot::at(i)))
+                .then(|| slot.desc.bytes())
         }))
     }
 
@@ -777,6 +784,15 @@ impl<Q: Quota> PoolBook<Q> {
             self.retire_in_use(t);
             self.trim(&FramePins::EMPTY);
         }
+        debug_assert_eq!(
+            self.idle_slots,
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| matches!(slot.state, SlotState::Idle { .. }))
+                .count(),
+            "bộ đếm ô rảnh lệch"
+        );
         // Bước 4: chỉ ở đây (không còn ô nào được trao trong khung) mới dồn ô.
         self.slots.retain(Option::is_some);
         self.shadow.compact();
@@ -997,6 +1013,7 @@ impl<Q: Quota> PoolBook<Q> {
                 "thả ô đang bị pin (I-L4)"
             );
             self.msaa_slots -= usize::from(slot.desc.samples > 1);
+            self.idle_slots -= usize::from(matches!(slot.state, SlotState::Idle { .. }));
             *self.live_bytes.of_mut(slot.lifetime()) -= u128::from(slot.desc.bytes());
             self.shadow.release(i);
             self.check_ledger();
@@ -1075,6 +1092,7 @@ impl<Q: Quota> PoolBook<Q> {
             };
             match kept {
                 Some(reserved) => {
+                    self.idle_slots += 1;
                     self.slots[i] = Some(Slot {
                         state: SlotState::Idle {
                             idle: 0,

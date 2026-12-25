@@ -443,7 +443,8 @@ Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test 
 - **I-6** Cùng ngân sách: khung mà `Off` vẽ đủ thì `X4` vẽ đủ; khung mà `Off` bỏ bớt thì `X4` không bỏ primitive, glyph hay
   viewport nào đứng trước primitive đầu tiên mà `Off` bỏ (PM chốt phương án (a), 2026-12-17, mục 10: khi thiếu chỗ cho một
   hình, `X4` thả texture viewport rảnh còn `Off` bỏ hình, nên `X4` có thể bỏ một glyph cuối mà `Off` vẽ được; đã đo 1 ca
-  trong 516 ca trần ngân sách; sản phẩm chưa chạm tới vì số mẫu luôn 1 tới b6).
+  trong 516 ca trần ngân sách; sản phẩm chưa chạm tới vì số mẫu luôn 1 tới b6). **Ngoại lệ này đã hết (2026-12-25):** `Off` nay
+  cũng thả texture viewport rảnh trước khi bỏ nội dung, nên `X4` bỏ đúng những gì `Off` bỏ.
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
   vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
@@ -2146,7 +2147,8 @@ Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
   3. `PostMultiplied` (3.6): khung resolve vào đích trung gian (màu nhân trước), pass chia alpha vẫn 1 mẫu; mã vẽ không đổi, chỉ số mẫu của bộ
      vẽ. `staging_bytes` không còn `unwrap_or(4)` (nợ b1): byte mỗi pixel lấy MỘT lần ở `PostMultipliedOutput::new` qua `output_format`, cùng hàm
      với mọi target; định dạng không có số byte ⇒ `Error::Surface` nêu tên, `Renderer::new` trả lỗi đó. `staging()` không vừa trần cứng mà pool có
-     attachment nhiều mẫu rảnh ⇒ thả chúng (`release_idle_attachments`) rồi kiểm lại; texture viewport rảnh và các ô khác giữ nguyên, như `Off`.
+     attachment nhiều mẫu rảnh ⇒ thả chúng (`release_idle_attachments`) rồi kiểm lại; texture viewport rảnh và các ô khác giữ nguyên, như `Off`
+     (từ 2026-12-25: ở mọi mức MSAA, còn thiếu thì texture viewport rảnh cũng nhường trước khi từ chối).
      Ở `Off` pool không có ô nhiều mẫu nên lời gọi trả 0 ngay (b4 fix1 mục 4): hành vi `Off` không đổi.
   4. `held_over_budget` của cửa sổ (`surface.rs`, 3.7 liệt kê) **không đổi**, đọc mã: sau khung, attachment chỉ còn nếu khung đã được cấp nó ở nhánh
      N1–N3, tức phần giữ cộng attachment đã ≤ trần lúc cấp và trần không đổi giữa khung; nhánh N4 đã thả attachment rảnh trước khi vẽ. Nên

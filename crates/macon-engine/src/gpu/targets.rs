@@ -408,23 +408,26 @@ impl TargetPool {
     /// Trả số byte đã thả.
     pub(crate) fn release_idle(&mut self, pins: &FramePins) -> u64 {
         let freed = self.book.release_idle(pins);
-        self.sync();
+        if freed > 0 {
+            self.sync();
+        }
         freed
     }
 
-    /// Thả bậc ô rảnh kế tiếp khi một bước không cần texture (hình, chữ) thiếu chỗ GPU (WP-MSAA 3.5): attachment nhiều mẫu
-    /// rảnh; không có, và bộ vẽ xin nhiều mẫu (`samples > 1`), thì mọi ô rảnh. Trả số byte đã thả, 0 khi hết bậc. `Off`
-    /// không bao giờ thả gì ở đây, nên texture viewport rảnh của nó được giữ như trước.
-    pub(crate) fn release_next_idle(&mut self, samples: u32, pins: &FramePins) -> u64 {
+    /// Thả bậc ô rảnh kế tiếp khi một bước bất kỳ thiếu chỗ GPU, ở mọi mức MSAA. Thứ tự nhường: (1) attachment nhiều mẫu
+    /// rảnh, (2) mọi ô rảnh khác (texture viewport của khung trước), rồi mới tới (3) `R`, do người gọi thả
+    /// (`gpu/admit.rs`), và cuối cùng mới bỏ nội dung. Không bao giờ thả ô trong `pins`. Trả số byte đã thả, 0 khi hết bậc
+    /// (khi đó O(1)).
+    pub(crate) fn release_next_idle(&mut self, pins: &FramePins) -> u64 {
         match self.release_idle_msaa(pins) {
-            0 if samples > 1 => self.release_idle(pins),
+            0 => self.release_idle(pins),
             freed => freed,
         }
     }
 
     /// Tổng byte mà các lần [`TargetPool::release_next_idle`] liên tiếp sẽ thả, không thả gì (`PoolBook::idle_reclaimable`).
-    pub(crate) fn idle_reclaimable(&self, samples: u32, pins: &FramePins) -> u64 {
-        self.book.idle_reclaimable(samples, pins)
+    pub(crate) fn idle_reclaimable(&self, pins: &FramePins) -> u64 {
+        self.book.idle_reclaimable(pins)
     }
 
     /// Bậc 0 của thang (WP-MSAA 3.5): thả attachment nhiều mẫu rảnh, trả số byte đã thả (0: không có, không làm gì thêm).

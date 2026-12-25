@@ -557,6 +557,9 @@ impl Gpu {
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) vào encoder của
     /// khung, luôn theo đường D (bộ vẽ cửa sổ: không có `R`); người gọi submit (`Gpu::submit_frame`). Trả về
     /// `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
+    ///
+    /// Phần giữ đã vượt trần từ trước khung (trần giảm, bề mặt to ra) thì ô rảnh của pool nhường ngay, như lần kiểm đích của
+    /// offscreen: khung không xin thêm gì (list rỗng) cũng không bị báo vượt ngân sách vì texture thừa.
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -566,6 +569,7 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
+        while self.acct.gpu_over_budget(self.gpu_bytes_held()) && self.release_next_idle() > 0 {}
         self.draw_frame(target, None, color, list, text_system, scale, physical)
     }
 
@@ -1681,7 +1685,6 @@ impl Gpu {
                                 targets: &mut self.targets,
                                 pins: &self.frame_pins,
                             },
-                            samples: self.samples,
                         };
                         let mut admit = if live {
                             Admit::new(&self.acct, &mut scene, held, here)
@@ -1997,7 +2000,6 @@ impl Gpu {
     /// Có chỗ cho `bytes` byte instance mới ở lớp `build` (đã dựng `here` byte) không: phép nhận chỗ đầy đủ
     /// khi `R` sống (có thể thả `R`), phép kiểm trước E-D3 khi `R` vắng (không đọc `R`). Thiếu chỗ GPU thì ô rảnh
     /// của pool được thả từng bậc rồi xét lại (WP-MSAA I-6, `TargetPool::release_next_idle`; nhánh `R` sống: trong `Admit`).
-    /// `Off` không có gì để thả ở đây.
     #[inline]
     fn instance_fits(&mut self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
         if build.live() {
@@ -2009,12 +2011,7 @@ impl Gpu {
                 if self.acct.headroom(held, here) >= bytes {
                     return true;
                 }
-                if !self.acct.gpu_short(held, 0, here, demand)
-                    || self
-                        .targets
-                        .release_next_idle(self.samples, &self.frame_pins)
-                        == 0
-                {
+                if !self.acct.gpu_short(held, 0, here, demand) || self.release_next_idle() == 0 {
                     return false;
                 }
             }
@@ -2028,10 +2025,9 @@ impl Gpu {
     /// nên không tính: "chỉ vừa khi thả `R`" (`Admission::FitsAfterShed`) là vừa, như phép nhận chỗ. Nhánh `R` sống so như
     /// `Admit` (`Accounting::fits`), nhánh `R` vắng so như phép trước E-D3 (`Accounting::headroom`).
     fn instance_room(&self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
-        let held = self.held_without_scene().saturating_sub(
-            self.targets
-                .idle_reclaimable(self.samples, &self.frame_pins),
-        );
+        let held = self
+            .held_without_scene()
+            .saturating_sub(self.targets.idle_reclaimable(&self.frame_pins));
         if build.live() {
             self.acct.fits(held, here, Demand::instance(bytes))
         } else {
