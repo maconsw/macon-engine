@@ -21,6 +21,23 @@ Driver báo `DEVICE_REMOVED`, `DEVICE_RESET` hay `VK_ERROR_DEVICE_LOST` là `Los
 
 Các con số là số tạm, chưa đo trên driver thật.
 
+## Test với cửa sổ thật
+
+`platform/window_loss_tests.rs` chạy vòng lặp `Runner` thật và `Renderer::new` thật trên một cửa sổ thật, trong tiến trình con. Chỉ việc mất device là giả lập (`device.destroy()`). GPU mất hai lần: lúc rảnh, rồi giữa khung (ảnh bề mặt đã lấy, lệnh chưa gửi). Mỗi lần kiểm:
+
+- bộ vẽ mới ở đúng cửa sổ cũ, và device cũ đã được thả hết;
+- ứng dụng nhận đúng `DeviceLost`, `GpuRestored`, rồi `Ready` của ảnh nó nạp lại; tay cầm texture cũ là `InvalidHandle`;
+- một khung có ảnh nạp lại được present. Test không đọc pixel trên màn hình.
+
+Lần lúc rảnh còn giữ khoá GPU để luồng thả kẹt lại, và đòi vòng lặp vẫn chạy: thả trên luồng giao diện thì tiến trình con đứng, hết hạn 100 s và test đỏ.
+
+| Nơi | Chạy thật không |
+|---|---|
+| Windows (máy dev, CI) | Mở cửa sổ thật, D3D12; không mở được cửa sổ là test đỏ |
+| Linux có sẵn `Xvfb` hoặc có màn hình | Mở cửa sổ thật, Vulkan; test tự bật và tắt `Xvfb` |
+| Linux không có cả hai, hoặc thiếu thư viện X11 | Không: in `SKIPPED-CAPABILITY:` |
+| macOS, di động, web | Không có test này |
+
 ## Còn hở
 
 - Driver trả lời tốt ở bước 1 rồi mới trả lỗi lạ đúng lúc thả: vẫn abort. `Unexpected` cũng không phân biệt được, vì wgpu-core đổi nó thành "device is lost" (`DeviceError::from_hal`). Hết hẳn phải sửa ở wgpu.
