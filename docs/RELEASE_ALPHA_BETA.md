@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
 Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; với `0.1.0-beta.1` đã bump version, chưa tạo tag, chưa tạo release. Không có workflow phát hành.
-Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `fe7ee82e` (2026-12-25). Chạy lại trên commit phát hành. Việc còn lại theo thứ tự: mục 4.
+Đường phụ thuộc ở mục 3 đo trên `main` = `fe7ee82e` (2026-12-25). Chạy lại trên commit phát hành. Việc còn lại theo thứ tự: mục 4.
 
 ## 0. Hai mốc
 
@@ -18,7 +18,7 @@ Số liệu mục 1 và đường phụ thuộc ở mục 3 đo trên `main` = `
 
 ### 0.1 Đối chiếu điều kiện Beta (2026-12-25)
 
-Mã: `main` = `fe7ee82e`. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là đủ "Done when" của issue theo dõi, hoặc có bằng chứng trong mã hay CI. Kiểm tay ngày 2026-12-23 (bản build từ `main`) và 2026-12-24 (`4d8ff350`, một phần `0ff74dc1`) không phải trên commit phát hành. Từ `0ff74dc1` tới `fe7ee82e`, `src/platform` và `src/gpu` đổi 95 tệp (tính cả test), nên phải kiểm lại thật.
+Mã: `main` = `fe7ee82e`. Sau đó `main` chỉ thêm #449 (`f4a10942`): đổi `src/gpu` và `src/offscreen`, đã có ở mục "Thay đổi hành vi" của ghi chú phát hành, không đổi kết luận nào trong bảng. CI của `f4a10942` chưa chạy xong lúc viết. Issue, PR và CI đọc ngày 2026-12-25. ĐẠT là đủ "Done when" của issue theo dõi, hoặc có bằng chứng trong mã hay CI. Kiểm tay ngày 2026-12-23 (bản build từ `main`) và 2026-12-24 (`4d8ff350`, một phần `0ff74dc1`) không phải trên commit phát hành. Từ `0ff74dc1` tới `f4a10942`, `src/platform` và `src/gpu` đổi 95 tệp (tính cả test), nên phải kiểm lại thật.
 
 | Điều kiện | Kết quả | Bằng chứng |
 |---|---|---|
@@ -65,13 +65,13 @@ Hạn của bước đã nâng lên 30 phút (2026-12-25); hạn 45 phút của 
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
-Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Verify, không dùng `--no-verify`); danh sách tệp bằng `--list`. Đo trên Linux, bản chép cây không có `.git`.
+Lệnh: `cargo package -p macon-engine --locked --allow-dirty` (có bước Verify, không dùng `--no-verify`); danh sách tệp bằng `--list`. Đo trên Linux ngày 2026-12-25, mã của `main` = `f4a10942`, bản chép cây không có `.git`.
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 307 tệp, 1,9 MiB nén (1.990.492 byte); khoảng 7,4 MiB khi giải nén (cộng cỡ tệp trong git). Đóng gói từ cây git có thêm `.cargo_vcs_info.json` (308 tệp). Bước Verify biên dịch thành công |
-| `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
-| Nội dung | `src/` (266 tệp, gồm cả module test), `examples/` (38 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
+| Đóng gói | 304 tệp, 1,9 MiB nén (1.995.307 byte); khoảng 7,4 MiB khi giải nén (cộng cỡ tệp trong git). Đóng gói từ cây git có thêm `.cargo_vcs_info.json` (305 tệp). Bước Verify biên dịch thành công |
+| `tests/` | 0 tệp (`exclude = ["tests/"]`, loại cả 4 tệp trong các thư mục `src/**/tests/`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
+| Nội dung | `src/` (263 tệp, gồm cả module test), `examples/` (38 tệp), `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, và `.cargo_vcs_info.json` khi đóng gói từ cây git |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
 | README | **không có trong gói**: `README.md` ở gốc repo, ngoài thư mục crate; `Cargo.toml` không khai báo `readme` |
 | Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
@@ -100,15 +100,15 @@ Với macon-ui (chưa làm): `version` của workspace, `rev` của `macon-engin
 
 Làm đúng thứ tự. Không có workflow phát hành; không chạy `cargo publish`. Lệnh viết cho Git Bash, chạy ở gốc repo.
 
-Nội dung của commit được tag không cần sửa vào phút chót: `README.md`, `docs/SDK.md` và `docs/RELEASE_NOTES.md` đã viết để đúng cả trước lẫn sau khi tag. Kết quả kiểm trên commit đóng băng ghi vào #116 và #289, KHÔNG commit, để commit được kiểm và commit được tag là một.
+Nội dung của commit được tag không cần sửa vào phút chót: `README.md`, `docs/SDK.md` và `docs/RELEASE_NOTES.md` đã viết để đúng cả trước lẫn sau khi tag: mức kiểm trong đó ghi theo mốc 2026-12-25 và trỏ tới #116. Kết quả kiểm trên commit đóng băng ghi vào #116 và #289, KHÔNG commit, để commit được kiểm và commit được tag là một.
 
 ### Trước khi đóng băng
 
 | # | Việc | Ai làm |
 |---|---|---|
 | 1 | Xem thời gian bước WARP ở lượt CI gần nhất, hạn 30 phút (mục 0.2) | PM |
-| 2 | Chốt PR nào vào Beta, rồi ngừng merge. Đang mở ngày 2026-12-25: #449, #453, #454; bản nháp: #280, #379, #437, #446 | PM |
-| 3 | Có gì merge sau `fe7ee82e` thì rà lại "Giới hạn đã biết" trong `docs/RELEASE_NOTES.md` | PM |
+| 2 | Chốt PR nào vào Beta, rồi ngừng merge. Xem danh sách đang mở: `gh pr list --repo maconsw/macon-engine --state open` | PM |
+| 3 | Có gì merge sau `f4a10942` thì rà lại "Giới hạn đã biết" trong `docs/RELEASE_NOTES.md` | PM |
 | 4 | Duyệt `README.md` (phần Status và Platforms) và `docs/RELEASE_NOTES.md` | Chủ dự án |
 
 ### Trên commit đóng băng
