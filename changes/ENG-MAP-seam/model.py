@@ -1,4 +1,4 @@
-"""Mô hình CPU so các cách vẽ tứ giác chung cạnh không lộ nền (ADR 0023, mục "Đề nghị").
+"""Mô hình CPU so các cách vẽ tứ giác chung cạnh không lộ nền (ADR 0023, mục 6).
 
     python changes/ENG-MAP-seam/model.py          # in bảng
     python changes/ENG-MAP-seam/model.py --check  # và kiểm các kết luận mà ADR dựa vào

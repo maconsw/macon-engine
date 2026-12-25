@@ -98,7 +98,7 @@ Hiện mỗi lệnh vẽ gửi cả nhóm: 100.000 hình là 600.000 đỉnh, k�
 - Tốc độ trên card thật; cửa sổ thật; trình duyệt (mới `cargo check` cho `wasm32`).
 - Android, iOS, DirectX 12, Metal.
 
-## 7. Khe giữa các hình chung cạnh (đề nghị, ADR 0023 mục 6)
+## 7. Khe giữa các hình chung cạnh (ADR 0023 mục 6)
 
 Mô hình CPU (cần numpy, khoảng 15 giây), màu tuyến tính 0–1, đục đen trên nền trắng:
 
@@ -128,7 +128,9 @@ python changes/ENG-MAP-seam/model.py --check
 - **Nhiều màu:** lưới bước 0,3 px, xoay 0,13 rad, lô 0,3 px (kín) hay 0,24 px (hở). "Lệch": RMS so với trung bình màu theo diện tích;
   "đổi": RMS giữa hai ảnh khi dịch 0,21 px mỗi trục. Ảnh lý tưởng tự đổi 0,047 (kín) và 0,038 (hở).
 - **Alpha 0,5:** lệch lớn nhất khỏi 0,5 ở 6 lô chung cạnh. **Đè sai:** màu hình dưới lọt qua hình trên.
-- `c*: dải theo cỡ` là cách đã làm thử (`QuadGroupPrimitive::seamless`).
+- `c*: dải theo cỡ` là cách đã chọn (`QuadGroupPrimitive::seamless`).
+- **Chấm ở mép ngoài** (ngoài bảng; `Scene.draw`, 6 lô 5 × 12 px so với một hình liền 30 × 12 px, 5 góc × 12 vị trí): đầu mỗi cạnh chung
+  đậm hơn hình liền tới 0,25 khi bật, nhạt hơn tới 0,25 khi tắt.
 
 Nền lộ nhiều nhất, đo trên llvmpipe qua `OffscreenRenderer` (test `survey_of_seamless_ways`; nền trắng, 12 cảnh mỗi cột). Cách (a) vẽ bằng
 path ở `Msaa::X4`; (c), (d) vẽ bằng hình đã nới sẵn; (b) chỉ có số của mô hình vì cần pipeline riêng.
@@ -148,3 +150,6 @@ Chi phí của `seamless`:
   1.671.611 (thêm 6 %), xoay 0,3 rad 1.779.609 thành 1.675.096 (bớt 6 %). Mỗi fragment ở mép tính ít hơn vì không cắt đa giác.
 - (b), để so, ở canvas 1.148 × 566: đích riêng 2,6 MB (8 bit) hay 5,2 MB (`float16`), thêm một pass và 649.768 fragment ghép.
 - Chưa đo thời gian. Chưa xem trên card thật và trình duyệt.
+- `quad_tests/seamless.rs` đòi đúng từng byte màu lô. Màu test khi giải mã rồi trộn lại vẫn là đúng một mã 8 bit, nên chỉ lệch khi card làm
+  tròn sai quá nửa mã; llvmpipe sai tối đa 0,4 mã (`changes/WP-PATH.md`, `ε_q`). Card thật chưa đo, nên chưa thêm dung sai. Nếu test đỏ
+  ở đó, đo `ε_q` của card trước khi nới.

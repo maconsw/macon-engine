@@ -670,7 +670,10 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 - Nhóm rỗng, số không hữu hạn, cỡ âm, đoạn vượt nhóm ⇒ `Error::InvalidSize`; thiếu ngân sách ⇒ `Error::Budget`; tay cầm đã huỷ hay của bộ vẽ khác ⇒ `Error::InvalidHandle`; mất device ⇒ `Error::DeviceLost`. Lệnh vẽ nhóm không vẽ được thì bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`.
 - Mất GPU: tạo lại nhóm khi nhận `PlatformEvent::GpuRestored`, như texture.
 - Chưa có: viền, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì bật `.with_seamless(true)` (dưới đây) hoặc cho hai hình chồng lên nhau khoảng 1 px. Chưa đo tốc độ trên card thật, chưa chạy trên trình duyệt.
-- `QuadGroupPrimitive::with_seamless(true)` (đề nghị, chưa chốt): hình **đục** chung cạnh không lộ nền, ở mọi góc xoay và mức phóng; không thêm pass, bộ nhớ hay byte tải. Đổi lại mỗi cạnh to thêm khoảng 0,3 px, cạnh dưới 2 px to thêm tới khoảng 0,6 px, nên các lô nhỏ có khoảng hở sẽ dính vào nhau: khi thu nhỏ tới mức đó thì tắt. Hình bán trong suốt không đổi (vẫn có vạch ở cạnh chung). Không chữa vân moiré của lô dưới 1 px.
+- `QuadGroupPrimitive::with_seamless(true)` (Experimental, mặc định tắt): hình **đục** chung cạnh không lộ nền, ở mọi góc xoay và mức phóng trong giới hạn chính xác `f32` của nhóm (xa gốc nhóm và phóng rất lớn thì khe có thể hiện lại); không thêm pass, bộ nhớ hay byte tải. Đổi lại mỗi cạnh to thêm khoảng 0,3 px, cạnh dưới 2 px to thêm tới khoảng 0,6 px (bề rộng này có thể đổi ở bản sau); ở mép ngoài của dãy lô, đầu mỗi cạnh chung có thể có một chấm đậm mờ. Hình bán trong suốt không đổi (vẫn có vạch ở cạnh chung).
+  - **Bật** khi lô đục, thật sự chung cạnh và cạnh ngắn từ khoảng 2 px vật lý trở lên.
+  - **Tắt** khi lô nhỏ hơn mức đó mà có khe hở: các lô sẽ dính vào nhau. Bật tắt theo mức phóng được ở từng khung, không tải lại gì.
+  - Toàn cảnh có lô dưới 1 px: vẽ khối phố thay cho từng lô. Tuỳ chọn này không chữa vân moiré.
 
 Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn).
 
