@@ -175,7 +175,7 @@ struct LayerBuild<'a> {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
-    /// Lệnh vẽ nhóm tứ giác (ADR 0022).
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
     quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
@@ -427,7 +427,7 @@ struct BuiltLayer {
     path_indices: Vec<u8>,
     /// Instance ảnh (pipeline `image`, 64 B mỗi ảnh).
     image_bytes: Vec<u8>,
-    /// Lệnh vẽ nhóm tứ giác (ADR 0022).
+    /// Lệnh vẽ nhóm tứ giác (ADR 0023).
     quads: quads::QuadDraws,
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,

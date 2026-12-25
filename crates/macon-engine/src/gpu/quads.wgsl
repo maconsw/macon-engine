@@ -1,4 +1,4 @@
-// Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0022, `gpu/quads.rs`). Kết quả ở pixel vật lý.
+// Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0023, `gpu/quads.rs`). Kết quả ở pixel vật lý.
 
 struct QuadCamera {
     // Tâm camera so với gốc nhóm (đơn vị bản đồ), tách hai phần để trừ không mất chính xác.

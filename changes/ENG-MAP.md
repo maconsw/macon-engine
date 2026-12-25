@@ -1,6 +1,6 @@
 # ENG-MAP: nhóm tứ giác giữ trên GPU và camera 2D
 
-Issue #459, mục E2 và E3. Thiết kế và API: ADR 0022. API là Experimental.
+Issue #459, mục E2 và E3. Thiết kế và API: ADR 0023. API là Experimental.
 
 ## 1. Kết quả trên home1 (card phần mềm)
 

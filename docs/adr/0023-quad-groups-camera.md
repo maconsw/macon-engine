@@ -1,4 +1,4 @@
-# ADR 0022 — Nhóm tứ giác giữ trên GPU và camera 2D
+# ADR 0023 — Nhóm tứ giác giữ trên GPU và camera 2D
 
 - **Trạng thái: Chấp nhận, API Experimental — 2026-12-25.** Opus quyết thiết kế và chữ ký theo ủy quyền của chủ dự án (issue #459);
   đây không phải lời của chủ dự án. Chữ ký còn đổi được tới khi bỏ nhãn Experimental.

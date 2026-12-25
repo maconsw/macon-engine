@@ -87,7 +87,7 @@ pub(crate) struct Gpu {
     pub(super) path: PathState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
-    /// Nhóm tứ giác của ứng dụng (ADR 0022).
+    /// Nhóm tứ giác của ứng dụng (ADR 0023).
     pub(crate) quads: super::quads::QuadState,
     /// Kho lưới 3D (chỉ test tới khi mở API, WP-3D bước 8): byte vào `fixed_bytes`.
     #[cfg(test)]

@@ -1,4 +1,4 @@
-//! Lệnh vẽ nhóm tứ giác (`Primitive::Quads`, ADR 0022): mỗi lệnh góp một bản ghi camera vào lớp, tứ giác nằm sẵn trong kho
+//! Lệnh vẽ nhóm tứ giác (`Primitive::Quads`, ADR 0023): mỗi lệnh góp một bản ghi camera vào lớp, tứ giác nằm sẵn trong kho
 //! (`gpu/quads.rs`). Lượt vẽ `BatchKind::QuadGroup` thứ `k` của lớp vẽ nhóm thứ `k` bằng bản ghi thứ `k`.
 
 use crate::damage::PixelBox;

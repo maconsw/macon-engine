@@ -52,7 +52,7 @@ pub(crate) fn texture_turn<T>(
     turns(target).is_some_and(|t| t.has_work(until))
 }
 
-/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3) và bốn lời gọi nhóm tứ giác (ADR 0022) của `Context`.
+/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3) và bốn lời gọi nhóm tứ giác (ADR 0023) của `Context`.
 pub(crate) trait ResourceService: Shareable {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 

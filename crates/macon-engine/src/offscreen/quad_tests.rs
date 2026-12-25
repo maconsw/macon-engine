@@ -1,4 +1,4 @@
-//! Nhóm tứ giác và camera (`Primitive::Quads`, ADR 0022) trên adapter thật: ảnh so với tham chiếu CPU, thứ tự vẽ, clip, byte
+//! Nhóm tứ giác và camera (`Primitive::Quads`, ADR 0023) trên adapter thật: ảnh so với tham chiếu CPU, thứ tự vẽ, clip, byte
 //! tải lên, damage và đường vẽ lại một phần, ngân sách, tay cầm chết, mất device.
 
 use super::*;

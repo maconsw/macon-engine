@@ -1,4 +1,4 @@
-//! Kho nhóm tứ giác của ứng dụng (ADR 0022): hai buffer mỗi nhóm (hình học, màu) sống qua khung, byte qua sổ
+//! Kho nhóm tứ giác của ứng dụng (ADR 0023): hai buffer mỗi nhóm (hình học, màu) sống qua khung, byte qua sổ
 //! `ResourceLedger` của chính kho, cùng vòng đời với kho lưới 3D (`meshes`). Khác kho lưới: nhóm sửa được từng đoạn, và lỗi
 //! GPU lúc tạo hay ghi là lỗi của chính lời gọi (trên web nó tới sau, ở khung kế tiếp; xem `scope`).
 //!
