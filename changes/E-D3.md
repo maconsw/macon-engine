@@ -917,7 +917,8 @@ chạm `draw.rs` gồm `culled_children`, `plan_path`, `choose_path`, `keeps_sam
 | Kế hoạch bị từ chối | D, vẽ lại cả viewport ngoài vùng hỏng |
 | Khung trước lỗi, bỏ primitive hay bỏ viewport | F |
 
-Lớp (`Primitive::Layer`), pass 3D và backdrop chưa có khung thật nào dùng, nên chưa kiểm với P/C.
+Ô 3D đã kiểm với P/C (mục 10.8), chỉ trong test vì API 3D chưa mở. Lớp (`Primitive::Layer`) và backdrop chưa có khung thật nào dùng,
+nên chưa kiểm; việc của lớp ở mục 10.9.
 
 ### 10.4 Kiểm chứng
 
@@ -968,3 +969,40 @@ Khôi phục khi mất surface, đổi cỡ và ẩn cửa sổ là E-D5; bướ
 **Cỡ việc**: bước 1 khoảng 500–700 dòng gồm test, bước 2 khoảng 150–200, bước 3 là một example đo cộng bảng số, bước 4 khoảng 100.
 ADR 0017 ước lượng E-D4 là 1,5 ngày-agent. Bước 1 nên vào sau #379. Bước 3 cần máy có RTX 5060 và lúc máy rảnh, nên là phần khó hẹn nhất.
 **Rủi ro lớn nhất**: chép thêm cả khung mỗi lần present có thể nuốt phần tiết kiệm ở cảnh nhẹ; chỉ bước 3 trả lời được.
+
+### 10.8 Gộp với ô 3D (PR #436, 2026-12-25)
+
+Ba chỗ hỏng mà không báo lỗi biên dịch, mỗi chỗ có test riêng trong `scene3d_tests/damage_tests.rs`:
+
+| Chỗ | Làm sai thì | Cách làm | Test |
+|---|---|---|---|
+| `ClearState::degraded` | Ô 3D ở 1 mẫu lẫn vào đáp án của phần 2D: mất P/C, hoặc dùng lại `R` cũ khi phần 2D hạ mẫu thật (ảnh sai) | Đọc `effects_degraded` trước `count_scene3d`. Số mẫu của ô nằm trong damage của ô | `a_degraded_cell_does_not_hide_a_change_of_the_2d_samples` |
+| `lost` | Nút ngoài vùng hỏng bị coi là mất: khung sau P là F | `skipped != culled`; khung lùi về D thì `culled` rỗng | `a_partial_frame_leaves_the_cells_outside_the_damage_alone`, `a_partial_plan_that_loses_a_node_is_followed_by_a_full_frame` |
+| `count_scene3d` | Ô không vẽ lại bị đếm là bị bỏ | Bỏ qua nút trong `culled` | `a_partial_frame_leaves_the_cells_outside_the_damage_alone` |
+
+Thêm hai điều:
+
+- `keeps_samples` đếm mọi target mà ô khai (`NodeKind::targets`: ảnh, depth, attachment), không chỉ một target mỗi nút.
+- Oracle P/C có thêm hai loại phần tử: ô 3D ở lớp chính, và viewport chứa ô 3D. Chuỗi ngẫu nhiên của ô (`random_cell_frames_match_a_full_redraw`)
+  nay chạy đường P thật.
+
+**Ngân sách chật**: `partial_and_copied_frames_equal_direct_frames_on_a_tight_budget` đổi ngân sách chung của hai bộ vẽ giữa chuỗi.
+1.200 khung: P 372, C 215, F 176, D 390 (388 vì `R` không có chỗ), 47 khung bộ vẽ thẳng trả lỗi ngân sách. Mọi khung có ảnh ở cả hai
+bên bằng nhau từng byte, và không khung nào mà bộ vẽ có `R` lỗi trong khi bộ vẽ thẳng vẽ được. Có 1 khung ngược lại: bộ vẽ thẳng bỏ 14 hình
+và glyph, bộ vẽ có `R` vẽ đủ vì đã thả `R` lúc xin ảnh đích. Đó là đường D không có `R`, không đi qua mã của P/C; chưa tìm nguyên nhân sâu hơn.
+
+### 10.9 Việc PR #379 (lớp) phải làm khi gộp
+
+Đã đối chiếu với `feat/wp-layer-b4-reopen` ở `79c0a75a`. Xung đột văn bản nằm ở `draw.rs`; các điểm dưới đây thì trình biên dịch không báo.
+
+1. **Số thứ tự con.** `partial::prepare` đánh số theo lượt `BatchKind::Viewport`, `culled_children` đánh số theo nút con trực tiếp của lớp
+   chính. Hai dãy phải khớp từng phần tử. Ở `79c0a75a` lớp cũng ghép bằng một lượt `Viewport` nên khớp; nếu lớp có loại lượt riêng,
+   không ghép (vd. opacity 0) hay ghép nhiều lượt thì P vẽ nhầm nút. `debug_assert_eq!` trong `culled_children` bắt ca lệch số lượng,
+   chỉ ở bản debug. Loại lượt mới còn cần nhánh trong `Quads::edges`, và phải được đếm ở `prepare` và `encode_plan`.
+2. **`lost` và bộ đếm.** Giữ `lost = skipped != culled`. Bộ đếm lớp nào đọc `skipped` cũng phải bỏ qua nút trong `culled`, như
+   `count_scene3d`. Buffer instance chung của các lớp (`layer_quads`) bỏ lớp theo `skipped` là đúng, vì `skipped` đã gồm `culled`.
+3. **Lớp lùi vì ngân sách.** Lớp vẽ thẳng thay cho target riêng thì ảnh đổi mà danh sách không đổi. Kết quả đó phải vào damage của
+   lớp (như số mẫu của ô 3D), hoặc làm khung thành toàn khung. Không được góp vào `effects_degraded` trước chỗ đọc `degraded`.
+4. **Damage là khối nguyên**: biên `paint` cũ ∪ mới của lớp, gồm cả phần tràn của hiệu ứng.
+5. **Test**: thêm lớp (có opacity, lồng ô 3D và viewport nếu được phép) vào `Extra` của `partial_tests.rs`; một ca như
+   `a_partial_frame_leaves_the_cells_outside_the_damage_alone`, và một ca lớp lùi vì ngân sách ở ngoài vùng hỏng.
