@@ -8,7 +8,10 @@ use crate::text::TextStyle;
 
 const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1Paint.ttf");
 const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
+const MONO: &[u8] = include_bytes!("../../tests/fonts/MaconTestMono.ttf");
 const EMOJI: &str = "\u{E000}";
+/// Paint không có biên trong font [`COLR_V1`]: bị từ chối ở mọi cỡ.
+const UNSUPPORTED: &str = "\u{E008}";
 /// Tên của cache trong sổ bộ nhớ.
 const NAME: &str = "macon.glyph_image";
 
@@ -23,14 +26,24 @@ fn renderer() -> Option<OffscreenRenderer> {
     }
 }
 
-/// Vẽ `count` emoji khác nhau (cỡ từ 200 px, mỗi cỡ là một khoá glyph). Trả số lần gọi `colr::render`, số lần rasterize
+/// Vẽ `count` emoji khác nhau. Trả số lần gọi `colr::render`, số lần rasterize
 /// (mọi loại glyph) và số glyph bị bỏ của lượt này.
 fn draw(r: &mut OffscreenRenderer, system: &mut TextSystem, count: u16) -> (u64, u64, u64) {
+    draw_text(r, system, EMOJI, count)
+}
+
+/// Vẽ `text` ở `count` cỡ từ 200 px, mỗi cỡ là một khoá glyph; trả như [`draw`].
+fn draw_text(
+    r: &mut OffscreenRenderer,
+    system: &mut TextSystem,
+    text: &str,
+    count: u16,
+) -> (u64, u64, u64) {
     let mut list = DisplayList::new();
     for i in 0..count {
         list.push_text(TextPrimitive::new(
             Point::new(4.0, 4.0),
-            EMOJI,
+            text,
             Color::BLACK,
             TextStyle::new(200.0 + f32::from(i) / 4.0),
         ));
@@ -78,6 +91,56 @@ fn a_full_colour_atlas_does_not_render_colr_v1_glyphs_every_frame() {
             "khung {frame}: vẽ {rendered} glyph"
         );
     }
+}
+
+/// Glyph bị từ chối không có ảnh để giữ, nhưng việc từ chối phải được nhớ qua lần xoá atlas.
+#[test]
+fn a_full_colour_atlas_does_not_read_unsupported_glyphs_every_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut system = TextSystem::with_font_data(COLR_V1.to_vec()).unwrap();
+    let text = format!("{EMOJI}{UNSUPPORTED}");
+    for frame in 1..=5 {
+        let before = r.resource_stats().diagnostics.glyphs_unsupported;
+        let (rendered, _, dropped) = draw_text(&mut r, &mut system, &text, 40);
+        assert!(dropped > 0, "cảnh phải làm atlas màu đầy");
+        assert!(
+            frame < 3 || rendered == 0,
+            "khung {frame}: đọc {rendered} glyph"
+        );
+        let counted = r.resource_stats().diagnostics.glyphs_unsupported - before;
+        assert!(
+            counted >= 40,
+            "khung {frame}: vẫn đếm mỗi lần gặp: {counted}"
+        );
+    }
+}
+
+/// Cùng khoá ở bộ font khác là glyph khác: điều đã nhớ về font này không được dùng cho font kia.
+#[test]
+fn an_unsupported_glyph_of_one_font_is_drawn_from_another() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut paint = TextSystem::with_font_data(COLR_V1.to_vec()).unwrap();
+    let mut mono = TextSystem::with_font_data(MONO.to_vec()).unwrap();
+    let style = TextStyle::new(200.0);
+    let glyph = paint.layout(UNSUPPORTED, &style, 1.0)[0].key.glyph_id;
+    let same = ('!'..='~').map(String::from).find(|c| {
+        let key = mono.layout(c, &style, 1.0)[0].key;
+        key.glyph_id == glyph
+    });
+    let same = same.expect("một ký tự cùng số glyph");
+    assert_eq!(
+        paint.layout(UNSUPPORTED, &style, 1.0)[0].key,
+        mono.layout(&same, &style, 1.0)[0].key
+    );
+    let mut unsupported = |system: &mut TextSystem, text: &str| {
+        let before = r.resource_stats().diagnostics.glyphs_unsupported;
+        draw_text(&mut r, system, text, 1);
+        r.resource_stats().diagnostics.glyphs_unsupported - before
+    };
+    assert_eq!(unsupported(&mut paint, UNSUPPORTED), 1);
+    assert_eq!(unsupported(&mut mono, &same), 0);
 }
 
 #[test]

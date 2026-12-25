@@ -169,8 +169,11 @@ pub(crate) struct TextRenderer {
     uploaded_bytes: u64,
     /// Glyph màu gặp phải (chưa hỗ trợ), tính mỗi lần xuất hiện.
     glyphs_unsupported: u64,
-    /// Khoá glyph màu đã biết (để khỏi rasterize lại); xoá cùng `slots`.
+    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font, không ở atlas, và
+    /// khi atlas đầy thì `slots` bị xoá ở mọi khung. Xoá khi đầy và khi chữ đến từ bộ font khác `unsupported_by`.
     unsupported: std::collections::HashSet<CacheKey>,
+    /// `TextSystem::identity` của các khoá trong `unsupported`.
+    unsupported_by: (u64, u64),
     /// Khoá glyph màu bị từ chối vì atlas màu không vừa ngân sách: khung sau hỏi lại ngân sách TRƯỚC khi rasterize. Xoá
     /// khi tạo được atlas màu, cùng `slots`, và khi chữ đến từ `TextSystem` khác `refused_by`.
     refused: std::collections::HashSet<CacheKey>,
@@ -233,6 +236,7 @@ impl TextRenderer {
             uploaded_bytes: 0,
             glyphs_unsupported: 0,
             unsupported: std::collections::HashSet::new(),
+            unsupported_by: (0, 0),
             refused: std::collections::HashSet::new(),
             refused_by: (0, 0),
             images: GlyphImages::new(),
@@ -331,7 +335,7 @@ impl TextRenderer {
         self.images.end_frame(self.atlas_full);
     }
 
-    /// Quên mọi glyph đã nạp; texture của atlas giữ nguyên.
+    /// Quên mọi glyph đã nạp; texture của atlas và `unsupported` giữ nguyên.
     fn reset(&mut self) {
         self.atlas_full = false;
         self.packer.reset();
@@ -339,7 +343,6 @@ impl TextRenderer {
             atlas.packer.reset();
         }
         self.slots.clear();
-        self.unsupported.clear();
         self.refused.clear();
     }
 
@@ -514,17 +517,17 @@ impl TextRenderer {
         if let Some(cached) = self.slots.get(&key) {
             return *cached;
         }
-        if self.unsupported.contains(&key) {
+        let fonts = system.identity();
+        if self.unsupported_by == fonts && self.unsupported.contains(&key) {
             self.glyphs_unsupported += 1;
             return None;
         }
-        if self.refused_by == system.identity()
+        if self.refused_by == fonts
             && self.refused.contains(&key)
             && !self.admit_color_atlas(device, admit, queued_bytes)
         {
             return None;
         }
-        let fonts = system.identity();
         let raster = match self.images.take(key, fonts) {
             Some(bitmap) => Raster::Color(bitmap),
             None => system.rasterize(key),
@@ -542,9 +545,11 @@ impl TextRenderer {
             }
             Raster::Unsupported => {
                 // Glyph màu không vẽ được (vd. SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
-                if self.unsupported.len() < MAX_CACHE_ENTRIES {
-                    self.unsupported.insert(key);
+                if self.unsupported_by != fonts || self.unsupported.len() >= MAX_CACHE_ENTRIES {
+                    self.unsupported.clear();
+                    self.unsupported_by = fonts;
                 }
+                self.unsupported.insert(key);
                 self.glyphs_unsupported += 1;
                 return None;
             }
