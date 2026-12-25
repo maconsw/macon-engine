@@ -21,6 +21,7 @@ use super::unpremultiply::{PostMultipliedOutput, software_device};
 use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::msaa::Msaa;
+use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::scene3d::MeshHandle;
 use crate::graphics::scene3d::tests::cube;
 use crate::graphics::texture::TextureHandle;
@@ -587,6 +588,92 @@ fn window_events_move_the_scene_as_the_adr_says() {
         step(Turn::Draw, wide, Some(Direct), SceneState::Absent);
         step(Turn::Draw, wide, Some(RetainedFull), valid);
         step(Turn::Draw, wide, Some(RetainedCopyOnly), valid);
+    }
+}
+
+/// Nhóm tứ giác trên cửa sổ có `R`: đổi camera, đổi màu, đổi hình và huỷ nhóm đều tới màn hình, ở cả bốn đường D, F, P, C.
+#[test]
+fn quad_groups_reach_the_window_on_every_path() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    type Change = fn(&mut Gpu, QuadGroupHandle);
+    let keep: Change = |_, _| {};
+    let recolor: Change = |gpu, group| {
+        let colors = [Color::WHITE; 3];
+        gpu.set_quad_colors(group, 5, &colors).expect("màu");
+    };
+    let reshape: Change = |gpu, group| {
+        let quads = [Quad::new([0.0, 0.0], [9.0, 5.0], Color::BLACK); 2];
+        gpu.update_quads(group, 5, &quads).expect("hình");
+    };
+    let destroy: Change = |gpu, group| gpu.destroy_quads(group).expect("huỷ");
+    // Ô nhỏ hơn `T_partial` của khung 64 × 48, và ô lớn bằng khung.
+    let (small, whole) = (rect(8.0, 8.0, 24.0, 16.0), rect(0.0, 0.0, 64.0, 48.0));
+    let quads: Vec<Quad> = (0..12)
+        .map(|i| {
+            let center = [f64::from(i % 4) * 7.0 - 10.0, f64::from(i / 4) * 6.0 - 6.0];
+            let color = Color::rgb(i as f32 / 12.0, 0.8, 0.3);
+            Quad::new(center, [6.0, 4.0], color).with_rotation(i as f32 * 0.4)
+        })
+        .collect();
+    for kind in KINDS {
+        for msaa in [Msaa::Off, Msaa::X4] {
+            // Vẽ một phần chỉ có ở 1 mẫu; nhiều mẫu thì vẽ đủ vào `R`.
+            let part = if msaa == Msaa::Off {
+                RetainedPartial
+            } else {
+                RetainedFull
+            };
+            // (ô, dịch camera, thay đổi, đường, ảnh có đổi so với khung trước).
+            let steps = [
+                (small, 0.0, keep, RetainedFull, true),
+                (small, 0.0, keep, RetainedCopyOnly, false),
+                (small, 0.0, recolor, part, true),
+                (small, 0.0, keep, RetainedCopyOnly, false),
+                (small, 3.0, keep, part, true),
+                (small, 3.0, reshape, part, true),
+                (small, 3.0, keep, RetainedCopyOnly, false),
+                // Bốn khung damage lớn liền nhau: khung thứ tư vẽ thẳng.
+                (whole, 0.0, keep, RetainedFull, true),
+                (whole, 2.0, keep, RetainedFull, true),
+                (whole, 4.0, keep, RetainedFull, true),
+                (whole, 6.0, keep, Direct, true),
+                (whole, 6.0, recolor, Direct, true),
+                // `R` đã cũ: vẽ đủ lại dù danh sách không đổi.
+                (whole, 6.0, keep, RetainedFull, false),
+                (whole, 6.0, keep, RetainedCopyOnly, false),
+                (small, 6.0, keep, RetainedFull, true),
+                (small, 6.0, keep, RetainedCopyOnly, false),
+                (small, 6.0, destroy, part, true),
+                (small, 6.0, keep, RetainedCopyOnly, false),
+            ];
+            let mut sides = Pair::new(&gpu, kind, FORMATS[0]).sides.map(|mut side| {
+                side.gpu.set_msaa(msaa);
+                let group = side.gpu.create_quads(&quads).expect("nhóm");
+                (side, group)
+            });
+            let mut before: Option<Vec<u8>> = None;
+            for (i, (view, shift, change, path, moved)) in steps.into_iter().enumerate() {
+                let [on, off] = sides.each_mut().map(|(side, group)| {
+                    change(&mut side.gpu, *group);
+                    let camera = Camera2d::new([shift, 0.0], 1.0).with_rotation(0.2);
+                    let mut list = mark(20.0);
+                    list.push_quads(QuadGroupPrimitive::new(*group, view, camera));
+                    side.frame(Turn::Draw, shot(&list), None)
+                });
+                let at = format!("{kind:?} {msaa:?} bước {i}");
+                assert_eq!((&on.error, &off.error), (&None, &None), "{at}");
+                assert_eq!(on.work.render_path, Some(path), "{at}");
+                assert!(
+                    on.image.is_some() && on.image == off.image,
+                    "{at}: khác ảnh vẽ thẳng"
+                );
+                assert_eq!(on.image != before, moved, "{at}: ảnh đổi");
+                before = on.image;
+            }
+        }
     }
 }
 
