@@ -67,7 +67,7 @@ viền và không tự tránh nhau: thu nhỏ hết cỡ thì chúng chồng lê
 ## Gỡ và mở lại
 
 `stopMap` dừng ứng dụng, gỡ mọi hàm nghe và huỷ thiết bị GPU. Nó trả về ngay; canvas mang `data-macon-state="stopped"` khi xong, và chỉ
-từ đó `startMap` mới chạy lại được (gọi sớm thì ném `Error`). Mỗi module wasm chạy một bản đồ tại một thời điểm.
+từ đó `startMap` mới chạy lại được (gọi sớm thì ném `Error` nói phải đợi `stopped`). Mỗi module wasm chạy một bản đồ tại một thời điểm.
 
 ```js
 // Kết thúc cả khi canvas `failed`: từ đó nó không bao giờ thành `stopped`.
@@ -92,9 +92,10 @@ canvas.remove();
   chạy đầu.
 - Mở lại là một ứng dụng mới: gửi lại dữ liệu và font. Dữ liệu gửi lúc bản đồ đang gỡ nằm chờ lần mở sau.
 - Gỡ lúc trạng thái còn `starting` thì engine đợi trình duyệt trả lời yêu cầu GPU (nhiều nhất 30 giây) rồi mới `stopped`.
-- **Canvas bị bỏ khỏi trang mà không gọi `stopMap`** thì ứng dụng tự dừng sau 5 tới 10 giây. Muốn gắn lại đúng canvas đó (như
-  `keep-alive` của Vue) thì phải đợi `stopped` rồi gọi `startMap` lại. Canvas chỉ bị ẩn (`display: none`) thì vẫn chạy, và
-  ứng dụng thức dậy mỗi 5 giây để kiểm xem canvas còn trong trang không; canvas đang hiện thì không có nhịp này.
+- **Canvas bị bỏ khỏi trang mà không gọi `stopMap`** thì ứng dụng tự dừng sau 5 tới 10 giây. Khi kiểm tay hoặc viết test
+  đợi theo giờ thì đợi 12 giây. Muốn gắn lại đúng canvas đó (như `keep-alive` của Vue) thì phải đợi `stopped` rồi gọi
+  `startMap` lại. Canvas chỉ bị ẩn (`display: none`) thì vẫn chạy, và ứng dụng thức dậy mỗi 5 giây để
+  kiểm xem canvas còn trong trang không; canvas đang hiện thì không có nhịp này.
 - Sau một lần panic, `stopMap` trả `false` và module không chạy lại được: phải tải lại trang.
 - Bộ nhớ wasm được lần mở sau dùng lại nhưng không bao giờ thu nhỏ. Đạt nghĩa là nó đi ngang sau vài vòng.
 
@@ -154,14 +155,23 @@ Làm trên cả hai trình duyệt, cửa sổ thường (không ẩn), mở F12
 |---|---|---|
 | 16 | Bấm "Gỡ bản đồ" (thử cả ngay sau khi vừa kéo) | "Đã gỡ.", khung trống, trang cuộn bình thường, Console không có lỗi |
 | 17 | "Mở lại" | "Đang chạy.", bản đồ và nhãn hiện lại; bấm trúng lô, cuộn phóng đúng con trỏ |
-| 18 | Mở Trình quản lý tác vụ của trình duyệt (Chrome: menu ⋮ → Công cụ khác → Trình quản lý tác vụ; Edge: Shift + Esc). Ghi "Dung lượng bộ nhớ" của dòng "Quy trình GPU" (GPU Process) và của thẻ này. Bấm "Thử 20 lần"; ghi hai số đó ở vòng 5 và khi xong vòng 20 | Khung dưới trang ghi `"pass": true`: 20 thiết bị tạo, 20 huỷ, không còn hàm nghe, observer hay `requestAnimationFrame`, bộ nhớ wasm vòng 20 bằng vòng 5, không lỗi Console. Bộ nhớ GPU sau vòng 20 không cao hơn vòng 5 quá mức dao động giữa hai vòng liền nhau |
+| 18 | Mở Trình quản lý tác vụ của trình duyệt (Chrome: menu ⋮ → Công cụ khác → Trình quản lý tác vụ; Edge: Shift + Esc). Ghi "Dung lượng bộ nhớ" của dòng "Quy trình GPU" (GPU Process) và của thẻ này. Bấm "Thử 20 lần"; ghi lại hai số đó khi xong vòng 20 và một phút sau | Khung dưới trang ghi `"pass": true`: 20 thiết bị tạo, 20 huỷ, không còn hàm nghe, observer hay `requestAnimationFrame`, bộ nhớ wasm vòng 20 bằng vòng 5, không lỗi Console. Bộ nhớ của quy trình GPU một phút sau vòng 20 về quanh mức trước khi bấm (đọc số thế nào: xem dưới bảng) |
 | 19 | Bấm "Mở lại" sau bước 18, rồi "Gỡ" và đợi một phút | Bộ nhớ GPU về gần mức lúc bản đồ chưa mở |
 | 20 | Tải lại trang, bấm "Gỡ bản đồ" ngay khi còn "Đang xin GPU…" (khó kịp thì dùng Console: `macon.stopMap("macon")` ngay sau khi trang mở) | Thành "Đã gỡ.", không qua "Đang chạy." |
-| 21 | Bản đồ đang chạy, gõ trong Console: `c = document.getElementById("macon"); c.remove()`; đợi 10 giây rồi gõ `c.dataset.maconState` | `"stopped"` |
+| 21 | Bản đồ đang chạy, gõ trong Console: `c = document.getElementById("macon"); c.remove()`; đợi 12 giây rồi gõ `c.dataset.maconState` | `"stopped"` |
 | 22 | Console: `document.getElementById("frame").style.display = "none"`, đợi 30 giây, đặt lại `""` | Bản đồ vẫn chạy, không phải mở lại |
 | 23 | Console: `document.body.append(document.getElementById("macon"))`, đợi 15 giây | Bản đồ vẫn chạy ở chỗ mới (cỡ có thể khác) |
-| 24 | Console: `macon.stopMap("macon"); macon.startMap("macon")` trên cùng một dòng | Ném `Error`; trạng thái vẫn tới `stopped` |
+| 24 | Console: `macon.stopMap("macon"); macon.startMap("macon")` trên cùng một dòng | Ném `Error` nói phải đợi `data-macon-state="stopped"`; trạng thái vẫn tới `stopped` |
 | 25 | Tải lại trang. Console: `macon.stopMap("macon")`, đợi "Đã gỡ.", rồi `macon.startMap("macon")` trên chính canvas cũ; bấm "Gửi 60 lô" | Vẽ được trên canvas cũ. Không có nhãn, vì font chưa được gửi lại |
+
+**Đọc số bộ nhớ ở bước 18.** Nút "Thử 20 lần" không nghỉ giữa hai vòng, còn quy trình GPU trả bộ nhớ trễ. Số ở vòng 20 cao hơn vòng 5 vì vậy
+chưa phải là rò. Nhóm làm game đo ba lượt trên Edge 159 (chạy ẩn) với RTX 5060: bộ nhớ riêng của quy trình GPU tăng 22 tới 59 MB từ vòng 5 tới
+vòng 20, rồi một phút sau lần gỡ cuối thì thấp hơn mức đầu. Muốn kết luận thì chọn một trong hai cách:
+
+- Đợi một phút sau vòng 20 rồi mới đọc, và so với số ghi trước khi bấm.
+- Tự gỡ và mở lại bằng hai nút, nghỉ ít nhất 1,5 giây giữa hai vòng. Bản đồ thật của game đo theo nhịp này qua 20 vòng thì bộ nhớ không tăng.
+
+Chỉ coi là rò khi số vẫn cao sau một phút, và cao thêm sau mỗi lần bấm. Chưa biết phần trễ nằm ở engine hay ở trình duyệt.
 
 ### Chữ Việt
 
