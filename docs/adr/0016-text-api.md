@@ -1,6 +1,6 @@
 # ADR 0016 — Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng
 
-- **Trạng thái:** Chấp nhận — 2026-12-13 (chủ dự án duyệt toàn bộ; xem mục 9.1). Riêng mục 10 (canh lề, hướng đoạn; sửa đổi 2026-12-24): **Đề xuất, chờ chủ dự án duyệt**
+- **Trạng thái:** Chấp nhận — 2026-12-13 (chủ dự án duyệt toàn bộ; xem mục 9.1). Riêng mục 10 (canh lề, hướng đoạn; sửa đổi 2026-12-24): **Chấp nhận — 2026-12-25 (chủ dự án duyệt)**
 - **Ngày:** 2026-12-12
 - **Phạm vi:**
   - Quyết định kiến trúc cho API chữ mà lớp UI (macon-ui) và ứng dụng terminal (macon-term) cần từ engine: dàn chữ qua `Context`, font tuỳ ứng dụng và font hệ thống ở đường cửa sổ, clipboard văn bản, chữ đậm và nghiêng, bật/tắt IME. Mục 3.
@@ -493,9 +493,9 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 12. **Q12** QĐ-6: `HeadlessRunner::with_text_system` — có/không.
 13. **Q13** (PM) Số hiệu: ADR này dùng 0016 trong khi 0015 (G3) chưa có văn bản; xác nhận cách đánh số (xem `docs/adr/README.md`).
 
-## 10. Sửa đổi 2026-12-24 — canh lề và hướng đoạn [Đề xuất, chờ chủ dự án duyệt]
+## 10. Sửa đổi 2026-12-24 — canh lề và hướng đoạn [Chấp nhận 2026-12-25]
 
-**Trạng thái: Đề xuất, chờ chủ dự án duyệt.** Chưa có mã. Hình dạng hai API đã được một lượt soát độc lập chốt (issue #396, `changes/ISSUE-396.md` trong PR #404); đó không phải lời duyệt của chủ dự án. Mã đối chiếu: `46224794` của `main`; cosmic-text 0.19.0 đọc từ mã nguồn, chưa chạy thử.
+**Trạng thái: Chấp nhận (chủ dự án duyệt 2026-12-25).** Chưa có mã. Hình dạng hai API đã được một lượt soát độc lập chốt (issue #396, `changes/ISSUE-396.md` trong PR #404); đó không phải lời duyệt của chủ dự án. Mã đối chiếu: `46224794` của `main`; cosmic-text 0.19.0 đọc từ mã nguồn, chưa chạy thử.
 
 **Trái quyết định cũ.** Mục 2 từng xếp "căn lề" và "hướng BiDi tường minh" vào phi mục tiêu. Sửa đổi này bỏ hai mục đó, vì:
 - Canh giữa và canh phải là nhu cầu thường gặp của UI. Ứng dụng tự dời `origin` thì chỉ đúng với chữ một dòng; chữ nhiều dòng phải tự tách và đo từng dòng.
@@ -540,7 +540,7 @@ Giá trị nằm ở trường mới `TextStyle::align`, `pub` như các trườ
 | Con trỏ, `hit_test`, vùng chọn | Dòng có glyph: tự đúng, vì toạ độ lấy từ glyph đã dàn. **Dòng trống: phải thêm mã.** `RunIndex::x_at` trả 0 khi dòng không có glyph; con trỏ phải nằm ở mép canh (`Right`: mép phải, `Center`: giữa). |
 | Dòng trống với `Start`/`End` | Không có ký tự để dò hướng nên là LTR: `Start` ở mép trái (như hiện nay), `End` ở mép phải. |
 | Bộ nhớ đệm bố cục | `align` phải vào `LayoutKey`, `Entry`, `hash_all` và `Entry::matches`. Thiếu ở phép so sánh thì trả nhầm bố cục của giá trị khác. Đổi canh lề là một mục mới và một lần shaping. |
-| Biên chữ của lớp (`gpu/layer_bounds.rs`) | Trên `main`, `text_bounds` lấy `ox..ox + size.width` nới 1 em, không phủ chữ canh giữa/phải trong `max_width`. PR #404 đổi sang mép thật của glyph. **Phải merge PR #404 trước QĐ-14.** |
+| Biên chữ của lớp (`gpu/layer_bounds.rs`) | Trên `main`, `text_bounds` lấy `ox..ox + size.width` nới 1 em, không phủ chữ canh giữa/phải trong `max_width`. PR #404 đổi sang mép thật của glyph. **PR #404 đã merge; điều kiện trước QĐ-14 đã đủ.** |
 
 **Hành vi mặc định không đổi:** `Start` truyền `None` xuống cosmic-text, nên bố cục và ảnh golden của mã không gọi `with_align` giữ nguyên. Việc PR #404 dời dòng RTL ngắn khi không có `max_width` là sửa lỗi riêng, không thuộc sửa đổi này.
 
@@ -596,4 +596,4 @@ impl TextStyle { pub const fn with_direction(self, direction: TextDirection) -> 
 - 2026-12-12: Đề xuất, nâng từ [nháp] (soạn trên `18ffc30`, số dòng đã cập nhật theo `1f6d193`) và bổ sung từ [kế hoạch]: `system_font`/`is_monospace` (QĐ-3), generic theo nền tảng (QĐ-5), nghiêng (QĐ-11), phương án giấy phép clipboard (QĐ-9), đặt deprecate sau bước chuyển người gọi (QĐ-12), headless rỗng trả `NotText` và `set_clipboard_text` trả `Result` cho `TooLarge` (QĐ-8).
 - 2026-12-23: Làm QĐ-10 và QĐ-11 (issue #294, PR-T3c), nhãn Experimental. Khác bản duyệt: (1) có thêm độ đậm và kiểu nghiêng theo span, vì issue #294 đòi; (2) `family()`/`wrapped()` CHƯA `#[deprecated]` (bước T3b ở macon-ui chưa xác nhận); (3) không truyền thẳng độ đậm đã xin xuống cosmic-text mà tìm face gần nhất trong họ trước, vì cosmic-text 0.19 bỏ qua cả họ khi không face nào có đúng độ đậm đó; (4) `NORMAL`/`Normal` nghĩa là giữ face mà `FontFamily` đã chọn; (5) chưa có golden GPU riêng cho đậm/nghiêng, thay bằng test pixel ở `tests/text_spans_render.rs`.
 - 2026-12-23: Làm Q9: `GlyphReport` và `TextStats` là `#[non_exhaustive]`. Hàm dựng là `Default` có sẵn, không thêm `new`. Mục 1.3 và QĐ-10 mô tả trạng thái trước đó. Chưa thêm bộ đếm "weight bị thay". Trong repo có một literal ngoài crate (`tests/font_resolution.rs`), đã sửa.
-- 2026-12-24: Đề xuất sửa đổi mục 10 (issue #396): `TextAlign` (QĐ-14), `TextDirection` (QĐ-15); bỏ hai mục tương ứng khỏi phi mục tiêu. Chờ chủ dự án duyệt, chưa có mã.
+- 2026-12-24: Đề xuất sửa đổi mục 10 (issue #396): `TextAlign` (QĐ-14), `TextDirection` (QĐ-15); bỏ hai mục tương ứng khỏi phi mục tiêu. Chủ dự án duyệt 2026-12-25, chưa có mã.
