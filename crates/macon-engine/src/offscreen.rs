@@ -1325,6 +1325,8 @@ mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+mod glyph_budget_tests;
+#[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
 mod image_tests;

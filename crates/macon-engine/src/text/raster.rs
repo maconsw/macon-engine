@@ -83,6 +83,10 @@ impl TextSystem {
     /// Rasterize một glyph: ảnh mặt nạ, ảnh màu RGBA, rỗng (khoảng trắng...), hoặc glyph màu mà
     /// engine KHÔNG vẽ được (xem [`Raster::Unsupported`]). Glyph có cả lớp COLR v0 và paint v1 dùng lớp v0.
     pub(crate) fn rasterize(&mut self, key: CacheKey) -> Raster {
+        #[cfg(test)]
+        {
+            self.rasterized += 1;
+        }
         let image = self.swash.get_image_uncached(&mut self.fonts, key);
         let colored = image
             .as_ref()

@@ -62,6 +62,9 @@ pub struct TextSystem {
     layout_cache_hits: u64,
     /// Thế hệ chữ: tăng đơn điệu mỗi khi bộ font/generic/dự phòng đổi (xem `bump_generation`).
     generation: u64,
+    /// Số lần gọi `rasterize` (chỉ test: kiểm glyph không bị rasterize lại).
+    #[cfg(test)]
+    pub(crate) rasterized: u64,
 }
 
 #[cfg(test)]
@@ -90,6 +93,8 @@ impl TextSystem {
             has_system_fonts: false,
             layout_cache_hits: 0,
             generation: 0,
+            #[cfg(test)]
+            rasterized: 0,
         }
     }
 

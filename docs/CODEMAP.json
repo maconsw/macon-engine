@@ -6558,95 +6558,95 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 175,
+          "line": 180,
           "methods": [
             {
               "class": "production",
-              "line": 176,
+              "line": 181,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 232,
+              "line": 239,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 263,
+              "line": 270,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 271,
+              "line": 278,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 275,
+              "line": 282,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 279,
+              "line": 286,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 283,
+              "line": 290,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 295,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 292,
+              "line": 299,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 305,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 303,
+              "line": 310,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 334,
               "name": "distrust",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 333,
+              "line": 341,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 340,
+              "line": 348,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 352,
+              "line": 360,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -9577,6 +9577,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Glyph màu bị từ chối vì atlas màu không vừa ngân sách: hỏi ngân sách trước khi rasterize lại, và quên khoá đúng lúc (issue #396).",
+          "doc_items": [],
+          "path": "src/offscreen/glyph_budget_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Chính sách mục rảnh của pool target trên GPU (WP-RT1 b5, 3.2, 7.2): `N_IDLE = 2`, `T_IDLE = 1 s`, tuổi đo bằng nguồn thời gian của host (`render_attempt` nhận `now`), ở đây là đồng hồ giả. Bảng 2.3 (c) trên GPU phải bằng dòng \"Mô hình\" của kế hoạch (cũng là số của mô hình CPU, `gpu::targets::tests`); T-idle-first: ô rảnh quá `T_IDLE` bị thả ở khung kế dù `idle ≤ N_IDLE`. Sau mỗi khung phần pool giữ ≤ hạn mức (P-1). Mỗi ca in một dòng `MEASURED rt1 b5` cho `changes/WP-RT1.md` mục 11.",
           "doc_items": [],
           "path": "src/offscreen/idle_tests.rs"
@@ -10065,7 +10072,7 @@
             "tests": 4
           }
         ],
-        "unit": 293
+        "unit": 296
       },
       "used_by": [
         "headless"
@@ -13761,6 +13768,27 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Test giới hạn của `colr.rs` trên cây paint dựng tay: bộ đi thử phải đi như `skrifa`, và công phải bị chặn. Kiểm bằng số bước và số đơn vị công, không bằng thời gian.",
+          "doc_items": [],
+          "path": "src/text/colr/graph_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Dựng bảng COLR v1 tuỳ ý cho test, rồi ghép vào `MaconTestColrV1Paint.ttf`. Mọi offset trong bảng paint tính từ đầu paint chứa nó, nên một cây paint là một dãy byte ghép được; hai nhánh trỏ cùng một chỗ cho cây lớn theo cấp số nhân.",
+          "doc_items": [],
+          "path": "src/text/colr/test_font.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Đi thử cây paint COLR v1 để đếm số bước mà `skrifa` 0.40 sẽ đi, TRƯỚC khi giao cây cho nó.",
+          "doc_items": [],
+          "path": "src/text/colr/walk.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Test glyph COLR v1 không có bản ghi v0 (cấu trúc của bản COLRv1 của Noto Color Emoji), vẽ bằng `colr.rs`. Font thử: `tests/fonts/synth_color_fonts.py`, mỗi ký tự một tính năng của cây paint.",
           "doc_items": [],
           "path": "src/text/colr_tests.rs"
@@ -14058,23 +14086,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 76,
+          "line": 79,
           "methods": [
             {
               "class": "production",
-              "line": 105,
+              "line": 110,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 135,
+              "line": 140,
               "name": "deterministic",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 151,
+              "line": 156,
               "name": "with_font_data",
               "vis": "pub"
             }
@@ -14272,53 +14300,53 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 347,
+          "line": 422,
           "methods": [
             {
               "class": "production",
-              "line": 348,
+              "line": 423,
               "name": "push_transform",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 352,
+              "line": 430,
               "name": "pop_transform",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 356,
+              "line": 437,
               "name": "push_clip_glyph",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 366,
+              "line": 450,
               "name": "push_clip_box",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 376,
+              "line": 463,
               "name": "pop_clip",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 381,
+              "line": 471,
               "name": "fill",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 393,
+              "line": 486,
               "name": "push_layer",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 399,
+              "line": 500,
               "name": "pop_layer",
               "vis": ""
             }
@@ -14330,35 +14358,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 449,
+          "line": 566,
           "methods": [
             {
               "class": "production",
-              "line": 450,
+              "line": 567,
               "name": "move_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 455,
+              "line": 576,
               "name": "line_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 460,
+              "line": 581,
               "name": "quad_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 466,
+              "line": 587,
               "name": "curve_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 473,
+              "line": 594,
               "name": "close",
               "vis": ""
             }
@@ -14552,7 +14580,7 @@
             "tests": 4
           }
         ],
-        "unit": 142
+        "unit": 151
       },
       "used_by": [
         "display_list",
@@ -15377,7 +15405,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 244,
+          "line": 251,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -15423,7 +15451,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 255,
+          "line": 262,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -15469,7 +15497,7 @@
       ]
     }
   ],
-  "src_tests": 2096,
+  "src_tests": 2108,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
