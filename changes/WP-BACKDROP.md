@@ -60,7 +60,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 - Test GPU mới là unit test của crate trong `src/offscreen/backdrop*_tests.rs` (cùng lý do WP-LAYER mục 0); không thêm
   dòng `GPU_TESTS`, không chạm `.github`.
 - Không đổi shader có sẵn ngoài phần WP-BLUR đã định (`gpu/effect.wgsl`, thêm cờ đọc gốc, 3.6). Shader mới
-  `gpu/backdrop.wgsl` (ghép) chỉ từ `bk5`; hàm mặt nạ SDF dùng chung với `gpu/layer.wgsl` của `L-b5`.
+  `gpu/compose.wgsl` (ghép) chỉ từ `bk5`; hàm mặt nạ SDF dùng chung với `gpu/layer.wgsl` của `L-b5`.
 
 ## 1. Mâu thuẫn và chỗ nguồn không nói (nêu, không chặn)
 
@@ -82,7 +82,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | C-K14 | ADR 0019 4.4: `saturation`, `brightness` "1 = không đổi", không trần; QĐ-9 bảng 1: số ngoài miền thì kẹp | Không có miền ⇒ không kẹp được; `+∞` cho NaN trong shader | Q-K3: NaN ⇒ 1; âm ⇒ 0; trần `MAX_BACKDROP_GAIN = 4` (đề xuất) |
 | C-K15 | WP-BLUR Q-B10: lưới hạ mẫu neo theo **lớp** (nội dung đi cùng lớp) | Đầu vào của backdrop là **nền**, nằm trong toạ độ khung; neo theo lớp thì bảng di chuyển 1 px trên nền đứng yên đổi pha hạ mẫu ⇒ nền mờ "rung" | Q-K6: lưới vùng thu neo theo toạ độ khung (`8ℤ²`), 3.3 |
 | C-K16 | ADR 0019 X12 (c) (`0019:720`): `ColorMatrix::grayscale(1)` trong lớp có `Backdrop` | `ColorMatrix` thuộc WP-GLASS (Q-B14) | X12 (a), (b), (d) ở `bk7`; (c) ở WP-GLASS (`gl3`) |
-| C-K17 | `ENGINE-FX-PLAN.md:151` "mới `gpu/composite.wgsl`"; WP-BLUR 3.5 ghép bằng blit, không có pass `Composite` | Ghép của backdrop là một lệnh vẽ (tắt blend) trong đoạn tiếp theo của pass gốc, không phải pass riêng | Tệp `gpu/backdrop.wgsl`; không có `PassWork::Composite` (3.4) |
+| C-K17 | `ENGINE-FX-PLAN.md:151` "mới `gpu/composite.wgsl`"; WP-BLUR 3.5 ghép bằng blit, không có pass `Composite` | Ghép của backdrop là một lệnh vẽ (tắt blend) trong đoạn tiếp theo của pass gốc, không phải pass riêng | Tệp `gpu/compose.wgsl`; không có `PassWork::Composite` (3.4) |
 | C-K18 | `Lifetimes::peak_bytes` (`gpu/plan.rs:303-306`): đỉnh = max theo pass của tổng target **đang sống** | Target của bảng 1 chết trước khi target của bảng 2 sinh, nhưng không dùng chung ô (K12, C-B8 của WP-BLUR) nên texture vẫn cấp riêng, pin cả khung: byte thật = tổng | Tiêu chí bộ nhớ và `U_k` dùng **tổng byte cấp trong khung** (như bước 0 của `kiểm`, WP-LAYER 3.8); `transient_peak_bytes` chỉ báo (7.1) |
 | C-K19 | `offscreen.rs:729-734`: `COPY_DST` của đích chỉ khi cờ retained bật | Khung có backdrop muốn `R` dù cờ tắt (ADR 0017 `:515`), nhưng chép `R` sang đích cần `COPY_DST` (K8) | `bk5`: đích offscreen có `COPY_DST` khi cờ bật **hoặc** list có backdrop |
 | C-K20 | ADR 0017 QĐ-9.2 (`gpu/retained/policy.rs:454-461`): khung đổi cỡ đi D (không cấp `R` mới khi đang đổi cỡ) | Khung đổi cỡ có backdrop ⇒ mọi bảng kính lùi về màu đặc trong lúc kéo cửa sổ (nhấp nháy) | Q-K13 (chủ dự án quyết 2026-12-21): khung đổi cỡ có `scene_reads` thử cấp `R` cỡ mới, thiếu ngân sách lùi đúng F1, không chờ GPU (3.9). Nhìn thấy ở cửa sổ khi có `R` (WP-SCENE); offscreen mỗi `render` một cỡ, không gặp |
@@ -124,7 +124,7 @@ trong văn bản). "chưa đo: cần home1" = bước `bk0` hoặc bước ghi t
 | Pass 4 mẫu cắt hai đoạn (`Store` rồi `Load` attachment không `TRANSIENT`) bằng từng byte pass một đoạn | `bk0` (D-5) | C-K8, Q-K8 |
 | `size_of::<EffectEntry>()`, `size_of::<LayerPrimitive>()` khi danh sách có `Backdrop` (C-K26) | `bk0`, `bk2` | `BackdropFilter` 56 B (mô hình, khoá `backdrop_filter_bytes`: 5 `f32` 20 B + `tint` 16 B + `Option<Color>` 20 B; căn 4) |
 | `ε_q` kênh alpha | đọc từ `L-b0` | Như WP-BLUR 2.3 |
-| Sai số giải mã sRGB `δ` và `ε_q` kênh màu khi ghi không trộn của llvmpipe | Đã đo 2026-12-24 (#384, 11.3) | Mô hình dùng `δ = 0,35`, `ε_q = 0,16` (6.1) |
+| Sai số giải mã sRGB `δ` và `ε_q` kênh màu khi ghi không trộn của adapter phần mềm | Đã đo: llvmpipe 2026-12-24, WARP 2026-12-25 (#384, 11.3) | Mỗi adapter một cặp: llvmpipe `δ = 0,35`, `ε_q = 0,16`; WARP `δ = 0,001`, `ε_q = 0,35` (6.1) |
 | `encode_ns`, `render` của S-BD-thẳng (7.2) | `bk0` | Baseline và biến thiên |
 | ms GPU của S-BD4, S-GL1, S-BDFS | `bk14` | chưa đo: cần RTX (#116) |
 | OOM thật có backdrop (ĐO-OOM, X18) | `bk11`, `bk14` | chưa đo: cần RTX (#114) |
@@ -475,7 +475,7 @@ Hạ `k = 1` (`d = 8`): 8.744.320 B: **`B̂` chiếm 82–95 % byte và không g
   nằm ở offset 624 và 640 ⇒ raw 656, `SIZE` 656; stride ở alignment 256 vẫn `roundUp(256, 656) = 768` B (mô hình,
   khoá `effect_params_backdrop`, A.2). Đổi `SIZE` thì chạy lại `uniform_slots_do_not_overlap` và
   `effect_uniform_size_matches_wgsl` của WP-BLUR (R-B10). Không mặt nạ ở chuỗi backdrop (cờ bit 0 tắt).
-- **`gpu/backdrop.wgsl`** (mới, `bk5` biến thể lùi, `bk6` biến thể chạy): entry `fs_backdrop` và `fs_backdrop_solid`,
+- **`gpu/compose.wgsl`** (mới, `bk5` biến thể lùi, `bk6` biến thể chạy): entry `fs_backdrop` và `fs_backdrop_solid`,
   pipeline theo (entry, định dạng, số mẫu). Mỗi fragment tại tâm pixel `p` (toạ độ khung):
   1. `M` = mặt nạ SDF của hình (hàm dùng chung với `gpu/layer.wgsl`, `L-b5`).
   2. `B = textureLoad(B̂, p − Ŝ.min)`.
@@ -783,7 +783,7 @@ WP-LAYER mục 5 (lệnh CI trên home1 qua `remote-check.sh`, `cargo doc -D war
 | **bk2** | API `pub(crate)` (3.1): `EffectEntry` (`Effect(..)`, `Backdrop`), `with_effect_entries`, `effect_entries()`, `with_effects`/`effects()` qua `EffectEntry` (chữ ký công khai giữ nguyên), `BackdropFilter`, `kind()`, kẹp, kiểm màu, ép alpha `fallback`, `effective_fallback`, `MAX_BACKDROPS`, `MAX_BACKDROP_GAIN`, `FrameStats::backdrops` (trường `pub(crate)`), `DisplayList::backdrop_count`; đo `size_of` (3.1) đối chiếu D-2 của `bk0`; **không** thêm biến thể vào `Effect` (C-K26); doctest kiểm visibility ở `bk10` (cần API công khai của `bl9`, 3.1) | `effect_entry_projection`, `backdrop_ctor_clamps` (X1 phần backdrop, Q-K3), `backdrop_fallback_state` (X1 (i)–(iv) và ba đột biến của X1), `with_effect_entries_backdrop_errors` (X2: hai `Backdrop`; `Backdrop` không hình), `with_effect_entries_rejects_non_finite_backdrop_color` (Q-K2: 4 kênh `tint` × NaN/`±∞`, 3 kênh RGB `fallback` × NaN/`±∞` ⇒ `Err`; alpha `fallback` NaN ⇒ `Ok`, lưu 1), `with_effect_entries_forces_fallback_alpha`, `backdrop_count_tracks_push_and_limit` | bk0, `bl3` | S |
 | **bk3** | Hàm thuần `gpu/backdrop_plan.rs` (3.3, 3.5, 3.7, 3.8): `Ŝ`, `A`, `G_P`, `read_box`, hạng, byte P-K, D-K, H-K; lượt biên thấy `Ŝ` của lớp con backdrop | `backdrop_capture_region_cases` (A.1), `backdrop_bytes_fixed` (A.1, A.3), `backdrop_rank_preorder`, `backdrop_decision_table_exhaustive`, `backdrop_offscreen_shape_cases` (K-4, bảng `table:cull`), `backdrop_ladder_texture_limit_per_level` (3.8), `backdrop_ladder_matches_enumeration` (A.3, ≥ 20.000 ca), `content_bounds_includes_backdrop_shape`, `backdrop_plan_matches_model` (10.000 ca CPU, so 6.2 (d)) | `bl4`, `L-b3` | M |
 | **bk4** | Kế hoạch khung: `Draw { layer, batches }` (cắt đoạn), `Copy { src, rect, dst_origin }` và K8 hai hộp, encode chép theo hộp (đúng byte theo D-1 của `bk0`), ngoại lệ K13 `continuation`, `PassGroup::Backdrop`, `COPY_SRC` cho `TargetDesc::viewport` (D-4), mô tả `B̂` | `plan_split_segments_valid`, `plan_copy_dst_origin_k8`, `plan_k13_continuation_only_flagged`, `plan_single_segment_matches_old` (I-K1 trên kế hoạch), `copy_subrect_matches_cpu` (GPU, nhỏ), `backdrop_nested_reads_parent_not_r` (I-K14, kế hoạch) | bk3, `L-b4` | M |
-| **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/backdrop.wgsl` biến thể `fs_backdrop_solid`, móc `DENY_SCENE_R` (`#[cfg(test)]`, 3.8), F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_r_shed_rebuild_when_no_reader` (không còn backdrop đọc ⇒ đúng một lượt dựng lại, không bỏ primitive), `backdrop_r_shed_respects_rebuild_cap` (lượt đã dùng hoặc vẫn thiếu ⇒ bỏ primitive và đếm), `backdrop_r_no_realloc_until_budget_or_retry` (cảnh tĩnh sát ngân sách không dựng lại mỗi khung), `backdrop_resize_frame_allocates_r` (Q-K13), `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
+| **bk5** | `R` và lùi: `scene_reads`, `Retained::ensure_for_scene_reads`, không bỏ `R` trong khung có `scene_reads` (Q-K14), `COPY_DST` offscreen (C-K19), hạng, `gpu/compose.wgsl` biến thể `fs_backdrop_solid`, móc `DENY_SCENE_R` (`#[cfg(test)]`, 3.8), F1, F2, F4, F6 | `backdrop_allocates_r_when_damage_off`, `backdrop_r_not_shed_in_scene_read_frame`, `backdrop_r_shed_rebuild_when_no_reader` (không còn backdrop đọc ⇒ đúng một lượt dựng lại, không bỏ primitive), `backdrop_r_shed_respects_rebuild_cap` (lượt đã dùng hoặc vẫn thiếu ⇒ bỏ primitive và đếm), `backdrop_r_no_realloc_until_budget_or_retry` (cảnh tĩnh sát ngân sách không dựng lại mỗi khung), `backdrop_resize_frame_allocates_r` (Q-K13), `backdrop_root_no_r_falls_back`, `backdrop_rank_ninth_falls_back` (trước `bk6` chưa có đường chạy: backdrop đủ hạng cũng vẽ bằng `fs_backdrop_solid`, nội bộ; test chỉ kiểm hạng, `backdrop_rank_skipped == 1` và ảnh lùi của hạng 9), `backdrop_fallback_alpha_forced` (X4 F6), `backdrop_layer_fallback_counts` (F4), `offscreen_backdrop_without_retained_flag` | bk4, `L-b5`, `L-b7` | M |
 | **bk6** | Backdrop chạy ở gốc `R`, tấm trơn (`C' = 0`): pass 2–4 của 3.4, cờ đọc gốc trong `effect.wgsl`, `fs_backdrop`, bão hoà/độ sáng/`tint` | G-K2 `backdrop_gpu_in_interval_*` (6.1), ĐO-K3 báo số, `backdrop_identity_keeps_pixels` (X19 (c) gốc `R`), `backdrop_edge_clamp_at_destination`, `backdrop_static_background_panel_moves` (I-K5), `backdrop_clip_cut_matches_unclipped` (I-K4), `backdrop_over_backdrop_sees_lower`, `backdrop_passes_counted`, `backdrop_sigma_zero_reads_bhat`, `backdrop_large_sigma_scale2` (X13 phần backdrop), `backdrop_uniform_size_matches_wgsl` | bk5, `bl5` | M |
 | **bk7** | Lớp backdrop có nội dung: `C'` từ WP-LAYER/WP-BLUR, nhân `M` khi `E* = ∅`, dải tràn (entry `fs_backdrop_solid`, 3.4 pass 5), `opacity`; móc `FORCE_BACKDROP_SOLID` (`#[cfg(test)]`, 3.8; giao ở đây vì test của bước này và `bk8` dùng nó, review Codex r7) | `backdrop_with_content_in_interval`, `backdrop_content_mask_when_no_filter`, `backdrop_spill_strips_outside_shape` (pixel dải tràn khớp tham chiếu `(o · C') over B`, chạy và ép lùi `FORCE_BACKDROP_SOLID`), `backdrop_opacity_half`, X12 (a) `backdrop_content_blur_does_not_blur_backdrop`, X12 (b) `backdrop_x12_formula`, X12 (d) `backdrop_dropshadow_over_backdrop`, `backdrop_x12_counts` (X12: `targets_created`, `effect_passes` chính xác), `backdrop_offscreen_shape_shadow_drawn` (K-4, ca 6 và 7 của bảng `table:cull`: hình ngoài đích 5 px, `DropShadow` σ 0 dời 12 px vào đích ⇒ pixel bóng trong đích khớp tham chiếu `(o · C') over B` trong khoảng 8 bit, `backdrops == 0`, `backdrop_copies == 0`, `backdrop_bytes == 0`; dời ra xa ⇒ ảnh bằng ảnh không lớp từng byte, `passes` không tăng) | bk6, `bl6` | M |
 | **bk8** | Gốc lớp và viewport, lồng, MSAA cắt pass (Q-K8, D-5 của `bk0`) và hợp đồng MSAA của pass ghép (Q-K15, I-K17), F5 | X6 `backdrop_root_semantics_x6` (năm ca của X6), X19 (c) `backdrop_identity_nested_keeps_pixels`, `backdrop_in_viewport`, `backdrop_nested_root_outside_content_transparent` (`read_P` trả 0 trong `G_P` ngoài `T_P`), `backdrop_split_msaa_path_behind`, `backdrop_msaa_identity_between_aa_edges` (I-K17: gốc `Msaa::X4`, path biên lệch nửa pixel vẽ trước, lớp backdrop đồng nhất phủ, path biên bù vẽ sau; kỳ vọng pixel biên theo hợp đồng tính từ tham chiếu CPU "resolve rồi vẽ 1 mẫu", ngoài `Ŝ` bằng ảnh không lớp từng byte (I-K17 (a), lớp không nội dung tràn); PR đính kèm ảnh ca này cho chủ dự án xem theo Q-K15 (xem lại ở M-V3, WP-GLASS `gl7`, trước công khai `gl6`), viền không đạt ⇒ dừng, phương án (c) là việc riêng), `backdrop_msaa_spill_outside_shape` (I-K17 (b): gốc `Msaa::X4`, path biên khử răng cưa vẽ trước, lớp backdrop có hình và nội dung đục nhỏ, `DropShadow` offset (0, 12) dp σ 4 dp tràn ngoài hình; pixel dải tràn trong khoảng 8 bit của tham chiếu CPU `(o · C') over B₀` và khác ảnh không lớp, pixel ngoài `Ŝ` và ngoài dải tràn bằng ảnh không lớp từng byte; chạy cả backdrop chạy thật và ép lùi `FORCE_BACKDROP_SOLID`), `backdrop_parent_fallback_child_solid` (F5) | bk7, `L-b6`, `bl8` | M |
@@ -857,7 +857,7 @@ Tổng **15 bước**: 2 S (`bk0`, `bk2`), 13 M. Không bước L. Không bướ
 | `COPY_SRC` của `TargetDesc::viewport` | cờ target | `bk4` | — | `bk0` (D-4, bản vá tạm) |
 | `graphics/backdrop_ref.rs` | tệp thử | `bk1` | `bk3` (`backdrop_plan_matches_model`), `bk6` (`backdrop_gpu_in_interval_`), `gl1`, `rf3` | — |
 | `gpu/backdrop_plan.rs` | tệp | `bk3` | `rf3` | — |
-| `gpu/backdrop.wgsl` | tệp | `bk5` | `bk7` (`fs_backdrop_solid`) | — |
+| `gpu/compose.wgsl` | tệp | `bk5` | `bk7` (`fs_backdrop_solid`) | — |
 | bộ đo của `bk14` (7.2, 7.3) | bộ đo | `bk14` | `gl7` (`WP-BACKDROP 7.2, 7.3`) | — |
 | D-1 của `bk0` (chép hộp con có `dst_origin`, đúng byte) | kết quả đo | `bk0` | `bk4` | — |
 | D-2 của `bk0` (`size_of` với `Backdrop` bản tạm) | kết quả đo | `bk0` | `bk2` | — |
@@ -977,21 +977,22 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   (kiểm `read_P` trả 0); (f) **dải hẹp**: nền đục sáng biến thiên chậm, mã `(160 + x div 8, 176 + y div 8, 192, 255)` trên
   đích 128 × 96, `Ŝ` như cảnh (a). Cảnh (f) giữ G-K2 chặt khi các cảnh khác có khoảng rộng.
 - **Bề rộng khoảng** (mô hình, khoá `interval_rows`; cách chạy như `backdrop_ref/tests.rs`: σ ∈ {0, 4, 12, 24, 48, 128} px,
-  bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Cổng dùng số đo trên llvmpipe (11.3): `δ = 0,35`,
-  `ε_q = 0,16`, và `backdrop_ref` (Rust) dùng đúng hai số này (`Precision::GATE`). Hai cột còn lại chỉ báo số: tham số
-  trước khi đo, và khoảng khi thay `±δ` bằng độ lệch đo được của từng mã (đã bác làm cổng, xem 11.3).
-  Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c); năm cảnh
-  còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
+  bốn lọc của test đó, chấm nội dung, bo 8 px, opacity 0,75). Mỗi adapter đã đo có một cặp số riêng (11.3): llvmpipe
+  `δ = 0,35`, `ε_q = 0,16`; WARP `δ = 0,001`, `ε_q = 0,35`. `backdrop_ref` (Rust) dùng đúng hai cặp này (`SrgbErrors`), test
+  GPU chọn cặp theo adapter đang chạy, adapter chưa đo thì test đỏ. Hai cột đầu chỉ báo số: tham số trước khi đo, và
+  khoảng khi thay `±δ` bằng độ lệch đo được của từng mã trên llvmpipe (đã bác làm cổng, xem 11.3).
+  Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c) trên cả hai
+  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
 
 <!-- model:table interval -->
-| Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (cổng) | lọc (cổng) | pixel-kênh rộng hơn 24 mã (cổng) |
-|---|---|---|---|---|---|---|
-| a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 |
-| b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 |
-| c: sát mép đích | 30 | 22 | 53 | 12 | `s` 1,8 | 54 |
-| d: nền trong suốt một phần | 13 | 9 | 12 | 4 | `s` 1,8 | 0 |
-| e: gốc lớp có nội dung lệch | 20 | 12 | 19 | 12 | `s` 1,8 | 0 |
-| f: dải hẹp | 3 | 3 | 12 | 12 | `s` 1,8 | 0 |
+| Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (llvmpipe) | lọc (llvmpipe) | pixel-kênh rộng hơn 24 mã (llvmpipe) | cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã) | σ px (WARP) | lọc (WARP) | pixel-kênh rộng hơn 24 mã (WARP) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a: bàn cờ | 6 | 5 | 10 | 24 | `s` 1,8 | 0 | 6 | 4 | `s` 1,8 | 0 |
+| b: gradient tối | 6 | 3 | 12 | 12 | `s` 1,8 | 0 | 5 | 48 | `s` 1,8 | 0 |
+| c: sát mép đích | 30 | 22 | 53 | 12 | `s` 1,8 | 54 | 29 | 12 | `s` 1,8 | 1 |
+| d: nền trong suốt một phần | 13 | 9 | 12 | 4 | `s` 1,8 | 0 | 13 | 4 | `s` 1,8 | 0 |
+| e: gốc lớp có nội dung lệch | 20 | 12 | 19 | 12 | `s` 1,8 | 0 | 20 | 4 | không đổi | 0 |
+| f: dải hẹp | 3 | 3 | 12 | 12 | `s` 1,8 | 0 | 3 | 4 | `s` 1,8 | 0 |
 <!-- /model:table -->
 
 ### 6.2 Mô hình CPU tham chiếu độc lập (`graphics/backdrop_ref.rs`, `cfg(test)`)
@@ -1067,7 +1068,7 @@ Kỳ vọng "bắt bởi" là **dự đoán**, trừ PK-1..PK-3 và PK-8 có s�
 
 ### 6.6 Adapter
 
-llvmpipe trên home1 và CI ubuntu: mọi test GPU. CI windows: adapter của job `check` (chưa xác nhận là adapter nào).
+llvmpipe trên home1 và CI ubuntu: mọi test GPU. CI windows: WARP (D3D12, `Microsoft Basic Render Driver`), cả job `check` lẫn job `gpu`.
 RTX của chủ dự án qua `gpu-run` (#116): N-K1, N-K3, ĐO-OOM. Thiếu adapter cục bộ ⇒ `SKIPPED`, không phải qua.
 
 ### 6.7 Điều kiện nghiệm thu
@@ -1181,7 +1182,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 
 ### 8.3 Chưa kiểm
 
-- Sai số giải mã sRGB và `ε_q` (6.1, 11.3) mới đo trên llvmpipe của home1. WARP, lavapipe của CI và GPU thật: chưa đo.
+- Sai số giải mã sRGB và `ε_q` (6.1, 11.3) đã đo trên llvmpipe (home1, CI) và WARP (CI). GPU thật: chưa đo.
 - `copy_texture_to_texture` hộp con, `COPY_SRC` thêm vào mô tả viewport (ảnh hưởng nén khung đệm của driver), MSAA `Store`/
   `Load` qua đoạn: suy ra từ API wgpu, chưa chạy (D-1, D-4, D-5).
 - `size_of::<EffectEntry>()` khi có `BackdropFilter` (56 B tính, chưa căn theo trình biên dịch) và ảnh hưởng tới `LayerPrimitive`
@@ -1217,7 +1218,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 
 ## 9. WP sau cần gì từ WP-BACKDROP
 
-- **WP-GLASS:** `gpu/backdrop.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
+- **WP-GLASS:** `gpu/compose.wgsl` (thêm số hạng `noise`, `highlight` ở bước 5–6 của 3.6, cùng pass ghép, không thêm
   pass), `BackdropParams` (160 B; WP-GLASS thêm số hạng glass và đuôi bộ lọc có thẻ loại, raw 540, **544 B** ≤ `SIZE`
   656, WP-GLASS A.3.3), `ℓ` dùng chung, bộ đếm, thang H-K, kit đột biến. Công khai một đợt
   (Q-K1).
@@ -1248,6 +1249,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-24 | glass-pure | Làm `bk1`, `bk2`, `bk3` và phần thuần của lệnh ghép trước `L-b4`; thêm mục 11 (bảng bước làm được và bị chặn, kết quả, chỗ khác kế hoạch). Không đổi thiết kế |
 | 2026-12-24 | glass-model | Mô hình khoảng 8 bit có sai số giải mã sRGB và cảnh dải hẹp (6.1, bảng sinh `table:interval`, 11.3). Ngưỡng 24 giữ nguyên |
 | 2026-12-24 | glass-decode | Đo `δ` đủ 256 mã và `ε_q` khi ghi không trộn trên llvmpipe (#384); mô hình khoảng dùng số đo (6.1, `table:interval`, 11.3). Ngưỡng 24 giữ nguyên, cảnh (c) vẫn không đạt |
+| 2026-12-25 | warp-model | Mỗi adapter đã đo một cặp `δ`, `ε_q` (llvmpipe, WARP); thêm cột WARP ở 6.1; adapter chưa đo thì test đỏ (11.3). Ngưỡng 24 giữ nguyên, cảnh (c) không đạt trên cả hai |
 
 ## 11. Kết quả thực thi
 
@@ -1291,7 +1293,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   **Quyết định:** trước `bk6`, đưa sai số này vào mô hình khoảng, rồi mới dùng G-K2 làm cổng.
 - **Đã đưa vào mô hình (`model.py`, 6.1):** `δ = 0` tái hiện đúng hai số Rust đo (23 và 30 mã ở cảnh (c), khoá
   `interval_exact_decode_c`). Ngưỡng 24 mã không đạt (bảng ở 6.1); ngưỡng không đổi. Cảnh (f) dải hẹp đã đăng ký.
-  `backdrop_ref` (Rust) nay có cảnh (f) và cổng `Precision::GATE` theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
+  `backdrop_ref` (Rust) nay có cảnh (f) và cổng theo số đo của #384; bề rộng sáu cảnh khớp mô hình Python
   dùng cùng số đo. Test `backdrop_ref_scene_c_exceeds_the_interval_limit` ghi rõ cảnh (c) vượt ngưỡng.
 - **Quyết định trước `bk6`** (Opus quyết theo ủy quyền của chủ dự án, 2026-12-24): giữ ngưỡng 24 mã và cách vẽ 8 bit (chưa đủ bằng
   chứng Q10 cho `Rgba16Float`). Chỉ đo `δ` là không đủ vì `δ = 0` đã ra 30: phải đo trên llvmpipe cả `δ` (đủ 256 mã) lẫn `ε_q` lúc
@@ -1299,25 +1301,41 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
   `δ` 0,05 ra 25; bỏ làm tròn ở target trung gian còn 1 mã, tức bề rộng đến từ làm tròn 8 bit dồn qua các pass.
 - **Nếu đo xong vẫn > 24:** `bk6` không qua cổng bằng khoảng cộng dồn. Đọc lại target sau từng pass (`Down`, `H`, `V`, ghép) và kiểm
   từng pass với đầu vào GPU thật, vẫn ngưỡng 24 (cách này chưa chạy thử). Theo dõi ở #384.
-- **Đã đo (#384, 2026-12-24)** bằng `gpu::srgb_probe_tests::srgb_errors_of_the_software_adapter` (`#[ignore]`, in từng
-  mã). Điều kiện: home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test không tối ưu, `Rgba8UnormSrgb` và
+- **Đã đo (#384, 2026-12-24)** bằng `gpu::srgb_probe_tests::srgb_errors_of_the_software_adapter` (in từng
+  mã; từ 2026-12-25 chạy trong CI). Điều kiện: home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test không tối ưu, `Rgba8UnormSrgb` và
   `Bgra8UnormSrgb` (hai định dạng cho cùng số).
   - `δ` kênh màu: `textureLoad` đủ 256 mã, ghi ra `Rgba32Float`, so với công thức `f64`: từ −0,3424 (mã 30) tới +0,3206
     (mã 96). Cùng một mã ở tám vị trí và ba kênh cho cùng giá trị. Alpha: lệch dưới 0,0001 mã.
   - `ε_q` kênh màu khi ghi không trộn: 1.024 giá trị giữa mỗi hai mã kề, đọc từ texture `f32`: 0,1577; 7,3 % giá trị khác
     làm tròn đúng. Alpha: 0.
   - Đọc rồi ghi lại, không tính gì: không mã nào đổi.
-- **Mô hình dùng** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
+- **Mô hình dùng cho llvmpipe** `δ = 0,35`, `ε_q = 0,16` (làm tròn lên). `ε_q = 0,4` cũ là số của một lần **trộn** (WP-PATH mục 10); `Down`,
   `H`, `V` và `fs_backdrop` ghi không trộn nên không dùng số đó. `fs_backdrop_solid` có trộn: `ε_q` này không áp cho nó.
-  `layer_ref::EPS_Q` giữ 0,4. Cổng của `backdrop_ref` (Rust) dùng 0,35 và 0,16 (`SRGB_DECODE_DELTA`, `EPS_Q_UNBLENDED`); chỉ
+  `layer_ref::EPS_Q` giữ 0,4. Cổng của `backdrop_ref` (Rust) dùng 0,35 và 0,16 (`SrgbErrors::LLVMPIPE`); chỉ
   test `backdrop_ref_scene_c_width_before_the_measurement` còn dùng 0,4, để giữ hai số trước khi đo.
-- **Kết quả: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
+- **WARP: đỏ, đã báo, đã quyết (2026-12-25, PR #430).** Đỏ: trong CI Windows, `srgb_errors_of_the_software_adapter` và
+  `glass_gpu_in_interval` không qua khi WARP bị so với cặp của llvmpipe. Số đo (`Microsoft Basic Render Driver`, D3D12,
+  driver 10.0.26100.33648, hai định dạng cho cùng số): `δ` kênh màu 0,00004; `ε_q` kênh màu khi ghi không trộn 0,34326
+  (29.811/783.360 giá trị khác làm tròn đúng); `ε_q` alpha 0. Điểm ngoài khoảng đầu tiên lệch 1 mã (GPU 2, khoảng 1..1).
+  Đây là sai số ghi thật của WARP, không phải lỗi shader hay lỗi mô hình.
+  - **Đã quyết** (Opus độc lập theo ủy quyền của chủ dự án): mỗi adapter **đã đo** có một cặp riêng, WARP dùng `δ = 0,001`,
+    `ε_q = 0,35`. Lý do: hai adapter sai ở hai chỗ khác nhau (llvmpipe lúc đọc, WARP lúc ghi); một cặp chung phải lấy
+    0,35 cho cả hai, tức nới cổng của cả hai quá sai số thật. Ngưỡng 24 mã, Q4 = 3 và dung sai của các test không đổi.
+  - Nhận diện bằng backend, loại `Cpu` và tên (`srgb_errors` trong `gpu/srgb_probe_tests.rs`): Vulkan và tên bắt đầu bằng
+    `llvmpipe`; D3D12 và đúng tên `Microsoft Basic Render Driver`. Adapter khác: panic "chưa đo", kể cả khi không đặt
+    `MACON_REQUIRE_GPU`. Phép dò so số đo với cặp của chính adapter đang chạy.
+  - Cảnh (c) trên WARP rộng 29 mã (một pixel-kênh vượt), vẫn > 24: `bk6` kiểm từng pass trên cả hai adapter.
+  - lavapipe của CI (Mesa 26.2.4, LLVM 22.1.2): `δ` 0,3424, `ε_q` 0,1587, nằm trong cặp của llvmpipe.
+- **Ghi có trộn, đo cho `bl5` (#325):** `blended_store_errors_of_the_software_adapter` trộn src-over premultiplied lên target
+  phẳng mã 0, 30, 96, 188 và in `MEASURED blend`; **chưa so trần nào**. Số màu gộp cả sai số giải mã target. llvmpipe Mesa
+  25.2.8: 0,1577 khi target là 0, lớn nhất 0,3795 (target mã 96); alpha dưới 0,0001. WARP: chưa có số, chờ CI Windows.
+- **Kết quả trên llvmpipe: cảnh (c) còn 53 mã, vẫn > 24** (cảnh (e) từ 28 xuống 19). Theo quyết định trên, `bk6` kiểm từng pass với đầu
   vào GPU thật, ngưỡng vẫn 24.
 - **Đã bác, chỉ báo số (2026-12-24, review độc lập theo ủy quyền của chủ dự án):** phép giải mã của llvmpipe lệch công thức nhưng tất định theo mã, nên có thể thay
   `±δ` bằng độ lệch đo được của từng mã (`SRGB_DECODE_MEASURED`). Khi đó cảnh (c) rộng 22 mã và mọi cảnh ≤ 24, G-K2 cộng dồn dùng
   được mà không nới ngưỡng. Đổi lại, cổng gắn với đúng phiên bản Mesa đã đo: adapter khác phải đo lại bảng trước khi so.
-  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24; WARP và lavapipe của
-  CI chưa đo. Số 0,16 ở đây là số đo riêng của llvmpipe.
+  Lý do bác: với `ε_q` = 0,2 (mức #325 nhận cho `bl5`, chừa chỗ cho adapter khác) cảnh (c) rộng 25 mã, vượt 24. Số 0,16 ở đây là số đo
+  riêng của llvmpipe; WARP đo sau đó ra 0,34 (trên).
 - `FrameStats::backdrops` dời tới bước có bộ vẽ ghi nó. `MAX_BACKDROPS` đã có ở `bk3`.
 - `backdrop_cpu_images_pinned` ghim FNV-1a thay sha256: repo không có hàm băm mật mã và việc này không thêm phụ thuộc.
 - Kế hoạch và tham chiếu do cùng một người viết (5.2 muốn hai người). Bù lại, ca số cố định được ghim ở test của cả hai phía.

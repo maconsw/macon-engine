@@ -647,7 +647,7 @@ FLOW_ITEMS = (
     ("`graphics/backdrop_ref.rs`", "tệp thử", "backdrop_ref", "bk1",
      {"bk3": "backdrop_plan_matches_model", "bk6": "backdrop_gpu_in_interval_", "gl1": None, "rf3": None}, {}),
     ("`gpu/backdrop_plan.rs`", "tệp", "gpu/backdrop_plan.rs", "bk3", {"rf3": None}, {}),
-    ("`gpu/backdrop.wgsl`", "tệp", "gpu/backdrop.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
+    ("`gpu/compose.wgsl`", "tệp", "gpu/compose.wgsl", "bk5", {"bk7": "fs_backdrop_solid"}, {}),
     ("bộ đo của `bk14` (7.2, 7.3)", "bộ đo", None, "bk14", {"gl7": "WP-BACKDROP 7.2, 7.3"}, {}),
     # Kết quả đo/dò của bước đo (review Codex r9): bước dùng phải là hậu duệ của bước đo.
     ("D-1 của `bk0` (chép hộp con có `dst_origin`, đúng byte)", "kết quả đo", "D-1", "bk0", {"bk4": None}, {}),
@@ -1790,12 +1790,16 @@ X17_ADR = {"1": 16, "2": 24, "3": 20, "4": 64, "5": 64, "6": 0}
 # ---------------------------------------------------------------------------------------------
 # Khoảng 8 bit của G-K2 (WP-BACKDROP 6.1, 6.2 (c)) có sai số giải mã sRGB. Bản `δ = 0` làm lại đúng `backdrop_ref`
 # (Rust: `blurred`, `composite`, `Tone::apply_interval`, năm cảnh và bốn lọc của `backdrop_ref/tests.rs`).
-# Số đo của `gpu::srgb_probe_tests` (Rust, `#[ignore]`) trên llvmpipe Mesa 25.2.8, LLVM 20.1.2 (#384), làm tròn lên:
+# Số đo của `gpu::srgb_probe_tests` (Rust, chạy trong CI; #384), làm tròn lên. Mỗi adapter đã đo có một cặp `δ`, `ε_q`
+# riêng (`SrgbErrors` của `backdrop_ref`). llvmpipe Mesa 25.2.8, LLVM 20.1.2:
 INTERVAL_EPS_Q = 0.16  # chỗ làm tròn khi ghi target `*Srgb` không trộn; đo 0,1577 (alpha 0)
 INTERVAL_EPS_Q_REF = 0.4  # `layer_ref::EPS_Q` (ghi có trộn); cổng của `backdrop_ref` dùng nó trước #384
 # Sai số giải mã tính theo mã sRGB: texel mã `c` được đọc ra một giá trị trong `[decode(c − δ), decode(c + δ)]`. Đo đủ 256
 # mã: từ −0,3424 (mã 30) tới +0,3206 (mã 96).
 SRGB_DECODE_DELTA = 0.35
+# WARP (D3D12, `Microsoft Basic Render Driver`), đo trong CI của PR #430: `δ` 0,00004; `ε_q` 0,34326 (alpha 0).
+WARP_DECODE_DELTA = 0.001
+WARP_EPS_Q = 0.35
 # Độ lệch có dấu đo được của từng mã: mã `c` được đọc ra `decode(c + SRGB_DECODE_MEASURED[c])`. Chỉ dùng cho cột đề xuất
 # của bảng (11.3), không phải cổng.
 SRGB_DECODE_MEASURED = (
@@ -1991,25 +1995,32 @@ def interval_case(name, sigma, delta, eps):
 
 
 def interval_rows():
-    """Mỗi cảnh: (tên, rộng nhất trước khi đo (`δ` = 0, `INTERVAL_EPS_Q_REF`), với bảng giải mã đo từng mã, ở cổng
-    (`SRGB_DECODE_DELTA`); σ, lọc của ca rộng nhất và số pixel-kênh vượt ngưỡng ở cổng)."""
+    """Mỗi cảnh: (tên, rộng nhất trước khi đo (`δ` = 0, `INTERVAL_EPS_Q_REF`), với bảng giải mã đo từng mã, rồi cho cặp
+    của llvmpipe và cặp của WARP: rộng nhất, σ, lọc của ca đó và số pixel-kênh vượt ngưỡng)."""
     rows = []
     for name in INTERVAL_SCENES:
         ref, table = (max(w for s in INTERVAL_SIGMAS for w, _n in interval_case(name, s, d, e))
                       for d, e in ((0.0, INTERVAL_EPS_Q_REF), (SRGB_DECODE_MEASURED, INTERVAL_EPS_Q)))
-        cases = [(w, n, s, t) for s in INTERVAL_SIGMAS
-                 for (w, n), (t, *_rest) in zip(interval_case(name, s, SRGB_DECODE_DELTA, INTERVAL_EPS_Q), INTERVAL_TONES)]
-        worst = max(cases, key=lambda c: c[0])
-        rows.append((name, ref, table, worst[0], int(worst[2]), worst[3], sum(c[1] for c in cases)))
+        row = (name, ref, table)
+        for delta, eps in ((SRGB_DECODE_DELTA, INTERVAL_EPS_Q), (WARP_DECODE_DELTA, WARP_EPS_Q)):
+            cases = [(w, n, s, t) for s in INTERVAL_SIGMAS
+                     for (w, n), (t, *_rest) in zip(interval_case(name, s, delta, eps), INTERVAL_TONES)]
+            worst = max(cases, key=lambda c: c[0])
+            row += (worst[0], int(worst[2]), worst[3], sum(c[1] for c in cases))
+        rows.append(row)
     return tuple(rows)
 
 
 def interval_table(r):
     """Bề rộng khoảng 8 bit (WP-BACKDROP 6.1, khoá `interval_rows`)."""
     return md_table(["Cảnh", "trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã)",
-                     "đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã)", "cổng: `δ` = 0,35, `ε_q` = 0,16 (mã)", "σ px (cổng)",
-                     "lọc (cổng)", "pixel-kênh rộng hơn 24 mã (cổng)"],
-                    [[n, str(a), str(b), str(c), str(s), t, vi_int(k)] for n, a, b, c, s, t, k in r["interval_rows"]])
+                     "đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã)",
+                     "cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã)", "σ px (llvmpipe)", "lọc (llvmpipe)",
+                     "pixel-kênh rộng hơn 24 mã (llvmpipe)",
+                     "cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã)", "σ px (WARP)", "lọc (WARP)",
+                     "pixel-kênh rộng hơn 24 mã (WARP)"],
+                    [[n, str(a), str(b), str(c), str(s), t, vi_int(k), str(c2), str(s2), t2, vi_int(k2)]
+                     for n, a, b, c, s, t, k, c2, s2, t2, k2 in r["interval_rows"]])
 
 
 def compute():
@@ -2293,12 +2304,12 @@ PINNED = {
     # Cảnh (c), lọc bão hoà 1,8, giải mã chính xác: phải tái hiện số mà `backdrop_ref` (Rust) đo (11.3).
     "interval_exact_decode_c": (23, 30),
     "interval_rows": (
-        ("a: bàn cờ", 6, 5, 10, 24, "`s` 1,8", 0),
-        ("b: gradient tối", 6, 3, 12, 12, "`s` 1,8", 0),
-        ("c: sát mép đích", 30, 22, 53, 12, "`s` 1,8", 54),
-        ("d: nền trong suốt một phần", 13, 9, 12, 4, "`s` 1,8", 0),
-        ("e: gốc lớp có nội dung lệch", 20, 12, 19, 12, "`s` 1,8", 0),
-        ("f: dải hẹp", 3, 3, 12, 12, "`s` 1,8", 0),
+        ("a: bàn cờ", 6, 5, 10, 24, "`s` 1,8", 0, 6, 4, "`s` 1,8", 0),
+        ("b: gradient tối", 6, 3, 12, 12, "`s` 1,8", 0, 5, 48, "`s` 1,8", 0),
+        ("c: sát mép đích", 30, 22, 53, 12, "`s` 1,8", 54, 29, 12, "`s` 1,8", 1),
+        ("d: nền trong suốt một phần", 13, 9, 12, 4, "`s` 1,8", 0, 13, 4, "`s` 1,8", 0),
+        ("e: gốc lớp có nội dung lệch", 20, 12, 19, 12, "`s` 1,8", 0, 20, 4, "không đổi", 0),
+        ("f: dải hẹp", 3, 3, 12, 12, "`s` 1,8", 0, 3, 4, "`s` 1,8", 0),
     ),
     "sbd4_1080_k0_total": 10094080, "sbd4_1080_k1_total": 8744320, "sbd4_1080_k2_total": 8744320,
     "sbd4_1080_k3_total": 8744320, "sbd4_1080_k0_reads": 36013440, "sbd4_1080_k1_reads": 16779360,
@@ -3013,7 +3024,7 @@ def doc_spec(r):
         (b, "| Q-K15 |"): ["+" + i(r["sbd4_1080_bhat_per_sample_extra"]) + " B",
                            "lệch " + vi_float(r["msaa_with_backdrop"] - r["msaa_resolve_before"], 2)],
         (b, "- `size_of::<EffectEntry>()` khi có `BackdropFilter`"): [f"{r['backdrop_filter_bytes']} B"],
-        (b, "- **WP-GLASS:** `gpu/backdrop.wgsl`"): [
+        (b, "- **WP-GLASS:** `gpu/compose.wgsl`"): [
             f"`BackdropParams` ({r['backdrop_params'][1]} B", f"raw {r['backdrop_params_glass'][0]}",
             f"**{r['backdrop_params_glass'][1]} B**", f"`SIZE` {r['effect_params_backdrop'][1]}"],
         (b, "9. **Đột biến** trong bộ nhớ"): [i(r["sbd4_1080_k0_total"]), mib],
@@ -3341,6 +3352,9 @@ def _swap(fields, a, b):
 MODEL_MUTANTS = [
     ("khoảng", "bỏ sai số giải mã sRGB (bản trước glass-model)", {"SRGB_DECODE_DELTA": 0.0}),
     ("khoảng", "`ε_q` 0,4 thay số đo khi ghi không trộn", {"INTERVAL_EPS_Q": INTERVAL_EPS_Q_REF}),
+    ("khoảng", "cặp số của llvmpipe cho WARP",
+     {"WARP_DECODE_DELTA": SRGB_DECODE_DELTA, "WARP_EPS_Q": INTERVAL_EPS_Q}),
+    ("khoảng", "tham số trước khi đo cho WARP", {"WARP_DECODE_DELTA": 0.0, "WARP_EPS_Q": INTERVAL_EPS_Q_REF}),
     ("khoảng", "bảng giải mã từng mã bằng 0", {"SRGB_DECODE_MEASURED": (0.0,) * 256}),
     ("offset", "trường không căn theo align", {"_field_offset": lambda off, al: off}),
     ("offset", "BackdropParamsGlass: đổi chỗ anchor/count (cỡ 544 giữ)",
