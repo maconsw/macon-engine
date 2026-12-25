@@ -4,31 +4,31 @@
 > 2. Thiết kế đã chấp nhận ở `docs/adr/0021-accessibility-tree.md`. Tệp này chia nó thành bước nhỏ, mỗi bước có test tự động.
 > 3. Bước đầu là **A0**, một bản thử bỏ đi. Hỏng ở đây thì dừng, chưa mất gì.
 > 4. Hai chỗ bắt buộc có người ngồi nghe: cuối A0 và A6. Bảng "bấm gì, nghe thấy gì" ở mục 3 và mục 7.
-> 5. **Chưa có dòng mã nào.** Trước khi bắt đầu cần câu trả lời ở mục 1.
+> 5. **Chưa có dòng mã nào.** Phần tự động (A0.1–A0.3) được làm trước, sau việc Beta. Từ A0.4 trở đi chờ người nghe (mục 1).
 
-**Trạng thái (2026-12-25): ĐỀ NGHỊ.** Mã bẫy F1–F18 và quyết định QĐ-n là của ADR 0021.
+**Trạng thái: Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận** (mục 9 của ADR, và việc làm A0.1–A0.3 trước). A0.4 và API công khai (A1 trở đi) chờ người nghe. Mã bẫy F1–F18 và quyết định QĐ-n là của ADR 0021.
 
-## 1. Câu hỏi cho chủ dự án
+## 1. Việc còn chờ
 
-| # | Câu hỏi | Đề nghị |
-|---|---|---|
-| C1 | Ai ngồi nghe Narrator và NVDA, trên máy Windows nào? (Q5 của ADR, còn mở) | Một người bất kỳ nghe được và làm theo bảng là đủ cho A0. Ở A6 nên mời thêm một người dùng trình đọc hằng ngày |
-| C2 | Cho làm phần **tự động** của A0 (A0.1–A0.3) trước khi có người kiểm không? ADR đang bắt chờ người | Nên cho. Phần này trả lời được câu "có sập không" mà không cần ai nghe. API công khai vẫn chờ A0.4 |
-| C3 | Duyệt mục 9 của ADR (tám loại widget mới, bẫy F10–F18)? | Duyệt |
-
-Việc của PM: A0 cần một bản chạy trên Windows, mà quy tắc hiện tại cấm build trên máy dev và home1 không phải Windows. Phải chọn nơi build
-trước A0.1.
+| Ai trả lời | Câu hỏi | Chặn bước nào | Đề nghị |
+|---|---|---|---|
+| Chủ dự án | Ai ngồi nghe Narrator và NVDA, trên máy Windows nào? (Q5 của ADR) | A0.4 | Một người bất kỳ nghe được và làm theo bảng là đủ cho A0. Ở A6 nên mời thêm một người dùng trình đọc hằng ngày |
+| PM | Build bản Windows ở đâu? Quy tắc hiện tại cấm build trên máy dev, và home1 không phải Windows | A0.1 | Chưa có |
 
 ## 2. A0 — thử trên nhánh bỏ đi
 
 Không merge, không thêm API. Chương trình thử là một cửa sổ engine thật có ba thứ: nhãn "Xin chào", nút "Bấm thử", ô nhập "Họ tên" chứa
 "Nguyễn Văn A". Bấm nút thì nhãn thành "Đã bấm 1 lần". Tab chuyển focus giữa nút và ô nhập. Có cờ `--custom-frame` để chạy với thanh tiêu đề tự vẽ,
-khi đó có thêm nút "Đóng".
+khi đó có thêm nút "Đóng". Có cờ `--traps` để thêm các node thử bẫy F14–F18: danh sách có mục đang chọn, `MenuItem`, `RadioButton`, vùng cuộn có con nằm ngoài khung.
+
+**Khi nào, ở đâu:** sau việc Beta. Không chạy trên máy RTX khi máy đó đang kiểm tay hoặc đang chạy soak 8 giờ.
+
+**F10–F18 mới chỉ là đọc mã.** A0.1 và A0.2 phải thử từng bẫy và ghi "đúng" hay "sai" kèm điều quan sát được. Bẫy nào sai thì sửa mục 9.1 của ADR trước A1.
 
 | Bước | Làm | Kiểm tự động | Đạt khi |
 |---|---|---|---|
-| A0.1 | Gắn bộ nối ngay sau `create_window`, trả lời `WM_GETOBJECT`, nhận hành động | `uia_check.ps1` (`System.Windows.Automation`): tìm cửa sổ, in cây, bấm nút, đọc lại nhãn, đọc chữ trong ô nhập | Thấy đủ ba node đúng tên và loại; sau khi bấm, nhãn là "Đã bấm 1 lần". Script trả mã 0 |
-| A0.2 | Đổi cây liên tục (60 lần mỗi giây) trong lúc script khác hỏi cây không ngừng | `uia_stress.ps1`: chuyển focus qua lại, đổi cỡ, thu nhỏ, mở và đóng menu hệ thống, tắt đột ngột tiến trình đang hỏi, đóng cửa sổ giữa lúc đang hỏi | Chương trình thoát với mã 0, không panic, không treo (F2, F10, F11) |
+| A0.1 | Gắn bộ nối ngay sau `create_window`, trả lời `WM_GETOBJECT`, nhận hành động | `uia_check.ps1` (`System.Windows.Automation`): tìm cửa sổ, in cây, bấm nút, đọc lại nhãn, đọc chữ trong ô nhập | Thấy đủ ba node đúng tên và loại; sau khi bấm, nhãn là "Đã bấm 1 lần" (F12, F13). Script trả mã 0. Chạy lại với `--traps`: có kết quả cho từng bẫy F14–F18 |
+| A0.2 | Đổi cây liên tục (60 lần mỗi giây) trong lúc script khác hỏi cây không ngừng | `uia_stress.ps1`: chuyển focus qua lại, đổi cỡ, thu nhỏ, mở và đóng menu hệ thống, tắt đột ngột tiến trình đang hỏi, đóng cửa sổ giữa lúc đang hỏi | Chương trình thoát với mã 0, không panic, không treo (F2, F11). Một lượt riêng cố ý đưa cây sai để xem tiến trình có sập như F10 nói không; lượt này không tính vào điều kiện mã 0 |
 | A0.3 | Đo cỡ bản phát hành và thời gian mở cửa sổ, có và không có bộ nối | Lệnh đo giao PM chạy, không chạy trong phiên thường | Cỡ tăng không quá 1 MiB, thời gian mở thêm không quá 5 ms p95 (ADR mục 4). Vượt thì hỏi chủ dự án |
 | A0.4 | **Người nghe**, theo mục 3 | Không thay được bằng máy | Mọi dòng "bắt buộc" đạt với cả hai trình đọc |
 
