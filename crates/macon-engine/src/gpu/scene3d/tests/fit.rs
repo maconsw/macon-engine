@@ -3,9 +3,9 @@
 
 use super::*;
 use crate::gpu::targets::book::{Ensured, IdlePolicy, TargetFormat, TargetOwner};
-use crate::memory::CacheLink;
+use crate::resource::ledger::EngineCache;
 
-type Book = PoolBook<CacheLink>;
+type Book = PoolBook<EngineCache>;
 
 const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
 const CELL: (u32, u32) = (16, 9);

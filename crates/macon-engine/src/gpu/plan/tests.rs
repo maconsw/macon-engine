@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota, TargetFormat};
+use crate::resource::ledger::EngineCache;
 
 /// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
 struct NoQuota;
@@ -11,10 +12,9 @@ impl Quota for NoQuota {
     fn quota(&self) -> u64 {
         0
     }
-    fn try_reserve(&mut self, _: u64) -> bool {
-        false
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-    fn release(&mut self, _: u64) {}
     fn report(&mut self, _: u64, _: u64) {}
 }
 

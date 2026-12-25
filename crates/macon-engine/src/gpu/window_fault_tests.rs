@@ -499,16 +499,53 @@ fn timers_are_served_while_windows_runs_its_own_loop() {
         "&self.runner.menu",
         "self.runner.drain_proxy(self.event_loop);",
         "self.runner.fire_due_timers(self.event_loop);",
-        "self.runner.arm_alarm();",
+        "self.runner.maintain(self.event_loop.exiting());",
+        "self.runner.arm_alarm(self.event_loop.exiting());",
     ] {
         assert!(host.contains(call), "{call}");
     }
     let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
-    assert!(new_events.ends_with("self.arm_alarm();}"), "new_events");
+    assert!(
+        new_events.ends_with("self.arm_alarm(event_loop.exiting());}"),
+        "new_events"
+    );
     let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
     assert!(sleep.contains("self.alarm.set(None);"), "about_to_wait");
     let window = body(&platform, "fnwindow_event(", "fnime_event(");
-    assert!(window.ends_with("self.arm_alarm();}}"), "window_event");
+    assert!(
+        window.ends_with("self.arm_alarm(event_loop.exiting());}}"),
+        "window_event"
+    );
+}
+
+/// Q-P16, kiểm bằng quét nguồn: hẹn bảo trì của pool target vào mốc ngủ và chuông của Windows, chạy trước mốc "ẩn lâu", và
+/// chỉ web nối callback GPU xong vào `Proxy`. Hành vi của các hàm này có test ở `platform/maintenance`.
+#[test]
+fn the_window_loop_schedules_idle_maintenance() {
+    let platform = compact(include_str!("../platform/mod.rs"));
+    let new_events = body(&platform, "fnnew_events(", "fnabout_to_wait(");
+    let at = |code: &str, call: &str| code.find(call).unwrap_or_else(|| panic!("thiếu {call}"));
+    assert!(
+        at(new_events, "self.maintain(event_loop.exiting());")
+            < at(new_events, "self.update_pressure(")
+    );
+    let sleep = body(&platform, "fnabout_to_wait(", "fnwindow_event(");
+    assert!(
+        at(sleep, "self.maintenance_deadline(event_loop.exiting())")
+            < at(sleep, "event_loop.set_control_flow(")
+    );
+    let alarm = body(
+        &platform,
+        "fnarm_alarm(&mutself,exiting:bool)",
+        "fnnext_gpu_attempt(",
+    );
+    assert!(at(alarm, "self.maintenance_deadline(exiting)") < at(alarm, "self.alarm.set(next);"));
+    let attach = body(&platform, "fnattach(&self", "fnrenderer_mut(");
+    let web = at(attach, "ifcfg!(target_arch=\"wasm32\"){");
+    assert!(web < at(attach, "renderer.on_gpu_done("));
+    assert_eq!(platform.matches("on_gpu_done(").count(), 1);
+    let drain = body(&platform, "fndrain_proxy(", "fnfire_due_timers(");
+    assert!(drain.contains("requests.gpu_done&&!event_loop.exiting()"));
 }
 
 /// Issue #297 và #330, kiểm bằng quét nguồn: hàng chờ menu gắn móc và lời đánh thức TRƯỚC khi vòng lặp chạy, và cuối mỗi lượt
@@ -530,7 +567,7 @@ fn the_window_loop_drives_the_system_menu() {
     let finished = dispatch.find("finish_turn(&mutself.frame,&self.menu,&gfx.window,");
     let exited = dispatch.find("event_loop.exit();");
     assert!(finished.is_some() && finished < exited);
-    assert!(dispatch.contains("ifself.menu.is_pending(){self.arm_alarm();}"));
+    assert!(dispatch.contains("ifself.menu.is_pending(){self.arm_alarm(event_loop.exiting());}"));
 }
 
 #[test]

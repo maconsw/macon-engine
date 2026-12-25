@@ -3,15 +3,17 @@
 //! Sổ giữ mô tả, trạng thái và cờ đặt trước của từng ô; đối tượng GPU (texture, view, bind group) do `TargetPool`
 //! (RT1-b) giữ trong một mảng song song cùng chỉ số. Không `wgpu`, không đọc đồng hồ: thời điểm vào qua tham số
 //! `now` do host truyền (C-5), kiểu `crate::time::Instant` (ADR 0018 QĐ-2), và sổ gọi nó tối đa một lần mỗi
-//! `end_frame`/`fit_to_quota`, chỉ khi có ô tạm (P-11). Hạn mức đi qua trait [`Quota`] (cài cho `CacheLink`; test
-//! cài sổ giả).
+//! `end_frame`/`fit_to_quota`, chỉ khi có ô tạm (P-11). Hạn mức đọc qua trait [`Quota`] (cài cho `EngineCache`; test
+//! cài sổ giả); đặt trước và trả hạn mức chỉ đi qua sổ bóng của pool (`shadow`), chủ duy nhất của chúng.
 
 use std::cmp::Reverse;
 use std::time::Duration;
 
 use crate::graphics::msaa::Msaa;
-use crate::memory::CacheLink;
+use crate::resource::ledger::{EngineCache, ResourceLedger};
 use crate::time::Instant;
+
+use super::shadow::PoolLedger;
 
 /// Số `end_frame` liên tiếp tối đa một ô rảnh được giữ mà không dùng (C-4: giữ khi `idle ≤ N_IDLE`).
 /// Đề xuất ADR 0015 QĐ-5, chốt bằng số đo WP-RT1.
@@ -272,33 +274,28 @@ impl FramePins {
     }
 }
 
-/// Hạn mức của cache giữ ô rảnh (`macon.viewport_pool`). Cài cho `CacheLink`; test cài sổ giả.
+/// Hạn mức của cache giữ ô rảnh (`macon.viewport_pool`), chỉ đọc và đối chiếu: đặt trước là việc của sổ bóng, trên chính
+/// [`Quota::cache`]. Cài cho `EngineCache`; test cài sổ giả.
 pub(crate) trait Quota {
     /// Hạn mức hiện hành (byte).
     fn quota(&self) -> u64;
-    /// Đặt trước `bytes`; `true` nếu được cấp (byte đã cộng vào phần giữ).
-    fn try_reserve(&mut self, bytes: u64) -> bool;
-    /// Trả `bytes` đã đặt trước.
-    fn release(&mut self, bytes: u64);
+    /// Cache mà sổ bóng đặt trước vào.
+    fn cache(&self) -> &EngineCache;
     /// Đối chiếu số thật (byte và số mục đang giữ) với sổ.
     fn report(&mut self, held: u64, entries: u64);
 }
 
-impl Quota for CacheLink {
+impl Quota for EngineCache {
     fn quota(&self) -> u64 {
-        CacheLink::quota(self)
+        EngineCache::quota(self)
     }
 
-    fn try_reserve(&mut self, bytes: u64) -> bool {
-        CacheLink::try_reserve(self, bytes).is_granted()
-    }
-
-    fn release(&mut self, bytes: u64) {
-        CacheLink::release(self, bytes);
+    fn cache(&self) -> &EngineCache {
+        self
     }
 
     fn report(&mut self, held: u64, entries: u64) {
-        CacheLink::report(self, held, entries);
+        EngineCache::report(self, held, entries);
     }
 }
 
@@ -360,7 +357,7 @@ impl Slot {
     }
 
     /// Byte của ô đang được đặt trước ở cache của pool.
-    fn reserved_bytes(&self) -> u64 {
+    pub(super) fn reserved_bytes(&self) -> u64 {
         match self.state {
             SlotState::InUse { reserved: true } | SlotState::Idle { reserved: true, .. } => {
                 self.desc.bytes()
@@ -494,6 +491,8 @@ pub(crate) struct PoolBook<Q> {
     slots: Vec<Option<Slot>>,
     /// Cache giữ ô rảnh; `None` khi chưa gắn (ô dùng trong khung luôn được giữ, `reserved = false`).
     memory: Option<Q>,
+    /// Sổ bóng: một mục cho mỗi ô, cùng chỉ số (WP-LAYER-POOL 3.3.3).
+    shadow: PoolLedger,
     policy: IdlePolicy,
     /// Texture tạo (tạm và bền): `targets_created`.
     created: u64,
@@ -527,6 +526,7 @@ impl<Q: Quota> PoolBook<Q> {
         Self {
             slots: Vec::new(),
             memory: None,
+            shadow: PoolLedger::new(),
             policy,
             created: 0,
             viewport_created: 0,
@@ -785,14 +785,40 @@ impl<Q: Quota> PoolBook<Q> {
         if self.msaa_slots == 0 {
             return;
         }
-        for slot in self.slots.iter_mut().flatten() {
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(slot) = slot else { continue };
             if slot.desc.samples > 1 && slot.state == (SlotState::InUse { reserved: true }) {
                 slot.state = SlotState::InUse { reserved: false };
-                if let Some(memory) = self.memory.as_mut() {
-                    memory.release(slot.desc.bytes());
-                }
+                self.shadow.unretain(i);
             }
         }
+        self.check_ledger();
+    }
+
+    /// Submit `mark` vừa gửi: mọi ô trong `pins` (và `R` nếu bị pin) được submit đó dùng. Gọi một lần mỗi submit của
+    /// khung, trước `end_frame`.
+    pub(crate) fn note_submit(&mut self, mark: u64, pins: &FramePins) {
+        let scene = self
+            .find_persistent(TargetOwner::Scene)
+            .filter(|_| pins.scene());
+        self.shadow
+            .note_submit(mark, |i| pins.contains(PoolSlot::at(i)) || scene == Some(i));
+    }
+
+    /// Sổ bóng của pool (byte theo loại, byte chờ GPU).
+    pub(crate) fn ledger(&self) -> &ResourceLedger {
+        self.shadow.ledger()
+    }
+
+    /// Sổ bóng, cho việc báo tiến độ GPU và mất device.
+    pub(crate) fn ledger_mut(&mut self) -> &mut ResourceLedger {
+        self.shadow.ledger_mut()
+    }
+
+    /// I-L1, I-L2 (chỉ bản debug).
+    fn check_ledger(&self) {
+        self.shadow
+            .assert_matches(&self.slots, self.memory.as_ref().map(Quota::cache));
     }
 
     /// Tổng byte mà các lần `TargetPool::release_next_idle(samples, pins)` liên tiếp sẽ thả, KHÔNG thả gì (phép kiểm chỉ
@@ -848,6 +874,8 @@ impl<Q: Quota> PoolBook<Q> {
         // Bước 0: nợ đo khi pin còn hiệu lực (ô `InUse` là ô bị pin).
         let debt = self.pinned_debt();
         drop(pins);
+        // Trước mọi việc giữ hay thả ô: ô vừa tạo thành mục sống của sổ, kể cả khi khung bị bỏ.
+        self.shadow.commit_created();
         if self.has_transient() {
             let t = now();
             self.age_idle(t);
@@ -856,6 +884,7 @@ impl<Q: Quota> PoolBook<Q> {
         }
         // Bước 4: chỉ ở đây (không còn ô nào được trao trong khung) mới dồn ô.
         self.slots.retain(Option::is_some);
+        self.shadow.compact();
         debug_assert!(
             !self
                 .slots
@@ -1052,28 +1081,35 @@ impl<Q: Quota> PoolBook<Q> {
         self.next_serial += 1;
         self.msaa_slots += usize::from(slot.desc.samples > 1);
         *self.live_bytes.of_mut(slot.lifetime()) += u128::from(slot.desc.bytes());
-        if let Some(free) = self.slots.iter().position(Option::is_none) {
-            self.slots[free] = Some(slot);
-            PoolSlot::at(free)
-        } else {
-            self.slots.push(Some(slot));
-            PoolSlot::at(self.slots.len() - 1)
-        }
+        let i = match self.slots.iter().position(Option::is_none) {
+            Some(free) => {
+                self.slots[free] = Some(slot);
+                free
+            }
+            None => {
+                self.slots.push(Some(slot));
+                self.slots.len() - 1
+            }
+        };
+        self.shadow.create(i, slot.kind, slot.desc.bytes());
+        self.check_ledger();
+        PoolSlot::at(i)
     }
 
-    /// Thả ô `i`; trả byte về cache nếu đã đặt trước. Nơi duy nhất bỏ một ô khỏi sổ.
+    /// Thả ô `i`; sổ bóng trả hạn mức nếu đã đặt trước và giữ byte tới khi GPU xong. Nơi duy nhất bỏ một ô khỏi sổ.
     fn free(&mut self, i: usize) {
         if let Some(slot) = self.slots[i].take() {
+            // I-L4: ô `InUse` trong khung là ô bị pin.
+            debug_assert!(
+                !(self.in_frame && matches!(slot.state, SlotState::InUse { .. })),
+                "thả ô đang bị pin (I-L4)"
+            );
             #[cfg(test)]
             self.move_hold(i, slot.desc.size);
             self.msaa_slots -= usize::from(slot.desc.samples > 1);
             *self.live_bytes.of_mut(slot.lifetime()) -= u128::from(slot.desc.bytes());
-            let bytes = slot.reserved_bytes();
-            if bytes > 0
-                && let Some(memory) = self.memory.as_mut()
-            {
-                memory.release(bytes);
-            }
+            self.shadow.release(i);
+            self.check_ledger();
         }
     }
 
@@ -1142,9 +1178,9 @@ impl<Q: Quota> PoolBook<Q> {
             let SlotState::InUse { reserved } = slot.state else {
                 continue;
             };
-            let kept = match (&mut self.memory, reserved) {
+            let kept = match (&self.memory, reserved) {
                 (_, true) => Some(true),
-                (Some(memory), false) => memory.try_reserve(slot.desc.bytes()).then_some(true),
+                (Some(memory), false) => self.shadow.retain(i, memory.cache()).then_some(true),
                 (None, false) => Some(false),
             };
             match kept {
@@ -1202,6 +1238,8 @@ impl<Q: Quota> PoolBook<Q> {
 
     /// Đối chiếu số thật với cache.
     fn report(&mut self) {
+        // Trước khi báo: `report` ghi đè phần giữ của `MemoryLedger`, che lệch nếu có.
+        self.check_ledger();
         let held = self.held();
         let entries = self
             .slots

@@ -498,6 +498,17 @@ mod tests {
             let waits = code.iter().filter(|l| l.contains("wait_submitted("));
             assert_eq!(waits.count(), expected, "{name}: số chỗ chờ GPU không hạn");
         }
+        // Ngoại lệ duy nhất của đường cửa sổ: hẹn bảo trì của pool target (Q-P16) hỏi một lần, không chờ, qua `poll_checked`.
+        let progress = crate::gpu::non_test_lines(include_str!("targets/progress.rs")).join("\n");
+        let (before, maintain) = progress
+            .split_once("fn maintain_idle(")
+            .expect("hàm bảo trì");
+        for word in ["poll_checked(", ".poll(", "PollType::"] {
+            assert!(!before.contains(word), "progress.rs gọi {word} ngoài hẹn");
+        }
+        assert_eq!(maintain.matches("poll_checked(").count(), 1);
+        assert_eq!(maintain.matches("PollType::").count(), 1);
+        assert!(maintain.contains("PollType::Poll)"), "bảo trì chờ GPU");
         let mut polling = std::collections::BTreeSet::new();
         let mut function = "";
         for line in crate::gpu::non_test_lines(include_str!("textures.rs")) {

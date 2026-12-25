@@ -365,6 +365,43 @@ fn a_failed_window_frame_releases_its_new_attachment() {
     assert_eq!(samples, want, "số mẫu các khung sau khung lỗi");
 }
 
+/// Khung hết bộ nhớ lúc tạo attachment (lỗi tiêm): ô tạo trong khung vẫn là mục sống của sổ pool, attachment bị thả sau
+/// error scope thì byte của nó chờ GPU xong submit của khung rồi mới về.
+#[test]
+fn pool_ledger_oom_attempt() {
+    use super::frame_fault::{FrameFault, Stage, arm, disarm};
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let (mut gpu, mut post) = post_multiplied_gpu(&device, &queue, 4);
+    gpu.begin_attempt(1, ProfileLevel::Counters);
+    arm(Stage::Attachment, FrameFault::OutOfMemory, Arc::default());
+    let (_, errors, _) = frame(&device, &mut gpu, &mut post, (128, 96), false);
+    let unused = disarm();
+    gpu.end_attempt();
+    assert!(!unused, "lỗi tiêm không được dùng");
+    assert!(
+        errors.out_of_memory || errors.validation.is_some(),
+        "{errors:?}"
+    );
+    assert!(gpu.msaa_targets().is_empty());
+    let snapshot = gpu.targets.book().ledger().snapshot();
+    assert_eq!((snapshot.open_grants, snapshot.reserved), (0, 0));
+    assert_eq!(snapshot.held_total, gpu.targets.bytes());
+    assert_eq!(snapshot.pending_release, 128 * 96 * 4 * 4);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the GPU finishes");
+    // Lần thả sau submit chưa có callback: khung kế tiếp nhờ GPU báo, rồi lần thử sau nữa rút.
+    frame(&device, &mut gpu, &mut post, (128, 96), false);
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("the GPU finishes");
+    gpu.open_texture_attempt();
+    assert_eq!(gpu.targets.book().ledger().pending_release(), 0);
+}
+
 /// Hai pixel của bề mặt `PostMultiplied` (alpha thẳng, sau pass chia) có thể đến từ hai texel nhân trước của đích trung
 /// gian lệch nhau tối đa một mã mỗi kênh không (quy tắc nền trong suốt của 6.3, như `one_texel_code_apart` của
 /// `offscreen/msaa_tests.rs`). Phép chia là bảng `table` của chính pass trên adapter này (`pass_table`), không phải mô

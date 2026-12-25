@@ -1098,13 +1098,14 @@ class Shaders(unittest.TestCase):
         for path, s in shaders.items():
             stages = {e["stage"] for e in s["entry_points"]}
             # clip.wgsl được ghép sau shader khác (`clipped_source`): vertex là của shader đó. filter.wgsl chỉ có hàm, ghép
-            # trước compose.wgsl và effect.wgsl.
+            # trước compose.wgsl, effect.wgsl và layer.wgsl.
             want = {"src/gpu/clip.wgsl": {"fragment"}, "src/gpu/filter.wgsl": set()}.get(path, {"vertex", "fragment"})
             self.assertEqual(stages, want, path)
             self.assertTrue(all(e["name"].startswith(("vs_", "fs_")) for e in s["entry_points"]), path)
-            # Pass 3D chỉ biên dịch trong test tới khi mở API (ADR 0020 bước 8); khi đó bỏ ngoại lệ này.
+            # Chỉ biên dịch trong test, bỏ ngoại lệ khi có chỗ dùng: pass 3D tới khi mở API (ADR 0020 bước 8), lượt ghép lớp có
+            # hình tới khi có bộ vẽ lớp (WP-LAYER b5).
             in_production = any(u["class"] == "production" for u in s["used_by"])
-            self.assertEqual(in_production, path != "src/gpu/scene3d.wgsl", path)
+            self.assertEqual(in_production, path not in ("src/gpu/scene3d.wgsl", "src/gpu/layer.wgsl"), path)
 
     def test_nested_block_comments_hide_entry_points(self):
         # review docarch r1 (4): WGSL cho phép comment khối lồng nhau; regex `/\*.*?\*/` dừng ở `*/` đầu tiên

@@ -30,7 +30,8 @@ fn coverage(distance: f32) -> f32 {
     return clamp(0.5 - distance, 0.0, 1.0);
 }
 
-// Mặt nạ tại tâm pixel `p` của hình `rect`.
+// Mặt nạ tại tâm pixel `p` của hình `rect`. Chưa đúng khi hình có cạnh dưới 1 px: không có nhánh `thin_cover` của
+// `rect.wgsl` (issue #263). Phải xử lý trước khi công khai lớp có hình (WP-LAYER b8).
 fn shape_mask(p: vec2<f32>, rect: vec4<f32>, radius: f32) -> f32 {
     return coverage(rect_distance(p, rect, radius));
 }
