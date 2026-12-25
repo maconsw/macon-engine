@@ -35,10 +35,10 @@ Preparing the Desktop Beta (`0.1.0-beta.1`): it has not been released, and some 
 
 Platforms checked so far, and how far:
 
-- Windows: the window path was only probed on one Windows 11 machine (NVIDIA RTX 5060 plus the WARP software adapter). Resizing a real window has been tried by hand on Windows 11 with a real GPU (example `msaa_window`) and has a known performance and quality bug: while the window edge is dragged the picture is blurry and stutters, and it is sharp again when the drag stops, the same with `Msaa::Off` and `Msaa::X4` (tracked in [#154](https://github.com/maconsw/macon-engine/issues/154), open). The other manual checks of a real window have **not** been done: closing, DPI other than 100%, and the items tracked in [#116](https://github.com/maconsw/macon-engine/issues/116) (IME, clipboard, physical keys, window title, GPU timestamps and surface errors when the window is covered or minimized on a real GPU).
-- Linux: only in CI, through lavapipe on the headless and offscreen paths. No real window has been opened on Linux.
+- Windows: one Windows 11 machine only (NVIDIA RTX 5060, Vulkan, plus the WARP software adapter). Checked by hand on real windows on 2026-12-23 and 2026-12-24: resizing, including dragging the edge ([#154](https://github.com/maconsw/macon-engine/issues/154), closed), minimizing, closing, DPI 100/125/150/200%, lock and sleep, the Windows Telex input method, clipboard, window title, one physical-key case (Shift+1 with Shift released first), GPU timestamps with the window covered and minimized, and one 8-hour run. With DirectX 12, `texture_window` was checked by hand and 21 examples were driven by a script (no keys, no mouse). **Not** checked: a real surface or device loss, turning the input method off during composition, and some system-menu cases ([#116](https://github.com/maconsw/macon-engine/issues/116)). None of this ran on a frozen release commit.
+- Linux: CI (lavapipe, headless and offscreen paths) and one 90-second window run on a virtual display (Xvfb). No window has been opened on a physical display.
 - macOS: **not** checked.
-- Intel and AMD GPUs: **not** checked (no hardware was available).
+- Intel and AMD GPUs: **not** checked on Windows (no hardware was available). One short test run on Linux used an Intel integrated GPU, without a window.
 
 Opening a real window is not exercised in CI.
 

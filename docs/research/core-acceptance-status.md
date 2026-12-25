@@ -56,4 +56,4 @@ Giới hạn của lượt này:
 
 ## Rủi ro đã biết
 - Tạo nhiều GPU device đồng thời (17 luồng) từng treo/quay 100% CPU/crash ngẫu nhiên. Đã tránh bằng khoá quanh `OffscreenRenderer::new`; nguyên nhân gốc chưa xác định. Chi tiết và số đo: `docs/research/gpu-concurrency.md`.
-- `ttf-parser` (qua `cosmic-text`/`fontdb`) có advisory RUSTSEC-2026-0192 (unmaintained, không có bản vá). Đã chấp nhận có điều kiện trong `deny.toml` (`ignore` kèm lý do, xem lại trước 2027-03-10; gỡ khi fontdb chuyển sang skrifa). Lý do cục bộ đỏ còn CI xanh: cargo-deny 0.22.0 đổi mặc định `unmaintained` sang phạm vi `workspace`; `deny.toml` nay đặt `unmaintained = "all"` tường minh nên mọi phiên bản cho cùng kết quả.
+- `ttf-parser` (qua `cosmic-text`/`fontdb`) có advisory RUSTSEC-2026-0192 (unmaintained, không có bản vá). Đã chấp nhận có điều kiện trong `deny.toml` (`ignore` kèm lý do, xem lại trước 2027-03-10; gỡ khi có bản cosmic-text dùng fontdb 0.24 trở lên). Lý do cục bộ đỏ còn CI xanh: cargo-deny 0.22.0 đổi mặc định `unmaintained` sang phạm vi `workspace`; `deny.toml` nay đặt `unmaintained = "all"` tường minh nên mọi phiên bản cho cùng kết quả.
