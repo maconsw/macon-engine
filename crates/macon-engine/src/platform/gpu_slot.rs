@@ -34,8 +34,9 @@ pub(super) trait WindowRenderer: Sized {
     fn take_over(&mut self, handover: &Handover);
     /// Bắt đầu thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
     fn close(self) -> Release;
-    /// `close` thả bộ vẽ này ở luồng khác, không chặn luồng gọi.
-    fn closes_elsewhere(&self) -> bool;
+    /// Đóng ứng dụng phải gọi `close` thay vì để bộ vẽ bị huỷ cùng `GpuSlot`: native vì `close` thả nó ở luồng khác, web vì
+    /// `Drop` ở đó không trả bộ nhớ GPU.
+    fn closes_explicitly(&self) -> bool;
     /// Thả bề mặt; từ đây tới `restore_surface` không được vẽ.
     fn release_surface(&mut self);
     /// Tạo lại bề mặt đã thả, cỡ vật lý `size`. `Some`: không được, kết quả này phải tới ứng dụng.
@@ -73,8 +74,8 @@ impl WindowRenderer for Renderer {
         Release::here(|| retired.release())
     }
 
-    fn closes_elsewhere(&self) -> bool {
-        self.may_leave_thread()
+    fn closes_explicitly(&self) -> bool {
+        cfg!(target_arch = "wasm32") || self.may_leave_thread()
     }
 
     fn release_surface(&mut self) {
@@ -103,6 +104,24 @@ impl WindowRenderer for Renderer {
 
     fn texture_turns(&mut self) -> &mut dyn TextureTurns {
         self.texture_turns()
+    }
+}
+
+/// Nối `renderer` vừa tạo vào vòng lặp bằng `connect`. Hỏng thì bộ vẽ bị bỏ, và trên web (`web`) phải đóng nó: huỷ tại chỗ sẽ để
+/// device sống tới lúc trình duyệt dọn rác.
+pub(super) fn connected<R: WindowRenderer, E>(
+    mut renderer: R,
+    web: bool,
+    connect: impl FnOnce(&mut R) -> Result<(), E>,
+) -> Result<R, E> {
+    match connect(&mut renderer) {
+        Ok(()) => Ok(renderer),
+        Err(error) => {
+            if web {
+                drop(renderer.close());
+            }
+            Err(error)
+        }
     }
 }
 
@@ -206,7 +225,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
 
     /// Ứng dụng đóng: ẩn cửa sổ bằng `hide`, rồi chờ luồng thả tối đa `limit` tính từ lúc nó bắt đầu. `Pending`: quá hạn.
     ///
-    /// Bộ vẽ phải thả trên luồng này (`closes_elsewhere`) thì được để nguyên, và bị huỷ cùng `self`.
+    /// Bộ vẽ native phải thả trên luồng này (`closes_explicitly` là `false`) thì được để nguyên, và bị huỷ cùng `self`.
     pub(super) fn close(
         &mut self,
         now: Instant,
@@ -218,7 +237,7 @@ impl<R: WindowRenderer> GpuSlot<R> {
             let waited = now.duration_since(releasing.since);
             return releasing.release.wait(limit.saturating_sub(waited));
         }
-        match self.renderer.take_if(|r| r.closes_elsewhere()) {
+        match self.renderer.take_if(|r| r.closes_explicitly()) {
             Some(renderer) => {
                 hide();
                 renderer.close().wait(limit)
@@ -412,6 +431,7 @@ pub(super) mod tests {
     use std::sync::mpsc::{Receiver, channel};
 
     use super::super::suspend::SuspendHost;
+    use super::super::teardown::{StopHost, serve_turn};
     use super::*;
     use crate::geometry::Size;
     use crate::graphics::texture::TextureStatus;
@@ -436,7 +456,7 @@ pub(super) mod tests {
         drop_panics: bool,
         /// Việc thả chạy ở luồng khác; kết quả tới ở đây.
         slow_release: Option<Receiver<Released>>,
-        /// Nền phải thả trên luồng giao diện (OpenGL, Metal, Android, web).
+        /// Nền phải thả trên luồng giao diện (OpenGL, Metal, Android).
         ui_thread_only: bool,
         /// Được thả qua `close`, tức là giữ khoá GPU.
         closed: bool,
@@ -488,7 +508,7 @@ pub(super) mod tests {
             }
         }
 
-        fn closes_elsewhere(&self) -> bool {
+        fn closes_explicitly(&self) -> bool {
             !self.ui_thread_only
         }
 
@@ -571,6 +591,8 @@ pub(super) mod tests {
         pub(in crate::platform) touching: bool,
         /// Các lúc hạn chờ GPU được đếm lại.
         pub(in crate::platform) wait_restarted: Vec<Instant>,
+        /// Trang đã xin dừng.
+        pub(in crate::platform) stop: bool,
     }
 
     impl Host {
@@ -608,6 +630,7 @@ pub(super) mod tests {
                 suspended: false,
                 touching: false,
                 wait_restarted: Vec::new(),
+                stop: false,
             };
             serve_gpu(&mut host);
             assert_eq!(host.take(), [""; 0], "GPU còn sống thì không làm gì");
@@ -691,6 +714,7 @@ pub(super) mod tests {
                 PlatformEvent::Resized { .. } => "Resized",
                 PlatformEvent::PointerLeft => "Touch",
                 PlatformEvent::GpuRestored => "GpuRestored",
+                PlatformEvent::CloseRequested => "Close",
                 PlatformEvent::TextureStatus { status, .. } => {
                     assert_ne!(status, TextureStatus::Pending);
                     "TextureStatus"
@@ -715,6 +739,32 @@ pub(super) mod tests {
 
         fn log(&mut self, message: &str) {
             self.messages.push(message.to_owned());
+        }
+    }
+
+    impl StopHost for Host {
+        fn stop_requested(&self) -> bool {
+            self.stop
+        }
+
+        fn opening(&self) -> bool {
+            self.slot.waiting
+        }
+
+        fn running(&self) -> bool {
+            true
+        }
+
+        fn ended(&self) -> bool {
+            self.exited
+        }
+
+        fn tell_app(&mut self) {
+            self.dispatch(PlatformEvent::CloseRequested);
+        }
+
+        fn leave(&mut self) {
+            self.exited = true;
         }
     }
 
@@ -1268,5 +1318,81 @@ pub(super) mod tests {
         let log = Rc::clone(&host.log);
         drop(host);
         assert_eq!(log.take(), ["unlocked drop 1"]);
+    }
+
+    /// Issue #459: bộ vẽ vừa tạo mà không nối được vào vòng lặp. Trên web nó phải qua `close`; native huỷ tại chỗ như trước.
+    #[test]
+    fn a_renderer_that_cannot_be_connected_is_closed_on_the_web() {
+        for (web, dropped) in [(true, "drop 1"), (false, "unlocked drop 1")] {
+            let mut host = Host::new(Next::Real);
+            let renderer = host.slot.renderer.take().expect("có GPU");
+            let renderer = connected(renderer, web, |_| Ok::<_, Error>(())).ok();
+            assert_eq!(host.take(), [""; 0], "nối được thì giữ");
+            let refused = connected(renderer.expect("đã nối"), web, |_| Err("budget"));
+            assert_eq!(refused.err(), Some("budget"));
+            assert_eq!(host.take(), [dropped]);
+        }
+    }
+
+    /// Issue #459, ca (b): trang xin dừng trong lúc engine đang xin lại GPU. Phải đợi câu trả lời, nếu không device tới muộn sẽ
+    /// không ai huỷ; có rồi thì ứng dụng nhận `CloseRequested` cuối cùng và bộ vẽ mới được đóng qua `close`.
+    #[test]
+    fn a_stop_during_recovery_waits_for_the_gpu_then_closes_it() {
+        let mut host = Host::new(Next::Waits);
+        host.lose();
+        serve_turn(&mut host);
+        assert_eq!(host.take(), ["Frame", "drop 1", "create"]);
+        host.stop = true;
+        for _ in 0..3 {
+            serve_turn(&mut host);
+            assert_eq!(host.take(), ["create"], "vẫn đợi, ứng dụng chưa biết");
+        }
+        host.next = Next::Real;
+        serve_turn(&mut host);
+        assert_eq!(host.take(), ["create", "GpuRestored", "frame", "Close"]);
+        serve_turn(&mut host);
+        assert_eq!(host.take(), [""; 0], "không gì sau `CloseRequested`");
+        assert_eq!(close(&mut host, WIDE), Poll::Ready(Ok(())));
+        assert_eq!(host.take(), ["hide", "drop 2"]);
+    }
+
+    /// Lần xin đó hỏng thì dừng ngay, không đợi tới lần thử sau.
+    #[test]
+    fn a_stop_during_recovery_leaves_when_the_attempt_fails() {
+        let mut host = Host::new(Next::Waits);
+        host.lose();
+        serve_turn(&mut host);
+        host.stop = true;
+        host.next = device_error();
+        host.take();
+        serve_turn(&mut host);
+        assert_eq!(host.take(), ["create", "Close"]);
+        assert_eq!(host.run(60), [""; 0]);
+    }
+
+    /// Đang nghỉ giữa hai lần thử: không có gì để đợi, kể cả khi lần thử kế tiếp cũng vừa tới hạn.
+    #[test]
+    fn a_stop_between_two_attempts_leaves_at_once() {
+        for waited in [10, 250] {
+            let mut host = Host::new(device_error());
+            host.lose();
+            serve_turn(&mut host);
+            assert_eq!(host.take(), ["Frame", "drop 1", "create"]);
+            host.clock.advance(Duration::from_millis(waited));
+            host.stop = true;
+            serve_turn(&mut host);
+            assert_eq!(host.take(), ["Close"], "sau {waited} ms");
+        }
+    }
+
+    /// GPU còn sống: dừng trong cùng lượt, bộ vẽ đang dùng được đóng qua `close`.
+    #[test]
+    fn a_stop_with_a_live_gpu_closes_it() {
+        let mut host = Host::new(Next::Real);
+        host.stop = true;
+        serve_turn(&mut host);
+        assert_eq!(host.take(), ["Close"]);
+        assert_eq!(close(&mut host, WIDE), Poll::Ready(Ok(())));
+        assert_eq!(host.take(), ["hide", "drop 1"]);
     }
 }

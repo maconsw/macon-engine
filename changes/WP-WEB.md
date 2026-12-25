@@ -13,11 +13,14 @@ Trạng thái: **bước w1 đã viết.** Bản build từ `main` đã chạy t
 |---|---|---|---|
 | w1 (bước này) | Tạo GPU bất đồng bộ trên `<canvas>` có sẵn, vòng vẽ, ví dụ `web_canvas` và trang HTML | — | Trang chạy trong Chrome: thẻ gradient có bóng, bóng tròn chạy, nhấn thì đổi nền, console không lỗi |
 | w2 | Error scope và xác nhận khung bất đồng bộ (QĐ-9), quy lỗi texture đúng thao tác, `read_pixels_async` (QĐ-13) | w1 chạy thật | Tiêm lỗi: đúng khung, đúng texture báo lỗi; ảnh đọc về khớp ảnh native trong ngưỡng |
-| w3 | `mount`/`unmount` và nhiều canvas trên một vòng lặp, dùng chung thiết bị (QĐ-12) | w2, duyệt A-2 | 100 lần gắn/gỡ không rò listener, byte GPU về mức đầu |
+| w3 | Nhiều canvas cùng lúc, `mount`/`unmount`, dùng chung thiết bị (A-2; QĐ-12 đã sửa 2026-12-25: hoãn tới khi winit sửa hoặc engine tự quản canvas) | w2, duyệt A-2 | 100 lần gắn/gỡ không rò listener, byte GPU về mức đầu |
 | w4 | Chữ: tải font theo byte, báo bằng sự kiện (QĐ-6); clipboard bất đồng bộ (QĐ-10) | w1, duyệt A-3 | Cảnh có chữ tiếng Việt khớp ảnh native |
 | w5 | Smoke test trình duyệt không đầu trên CI | w1, duyệt A-4 | Job xanh, có ảnh chụp khung đầu |
 
 IME (QĐ-11) là E-W3, ngoài WP này.
+
+Gỡ một canvas khỏi trang (E6 của #459) và ví dụ font (E4) có kế hoạch riêng, không đợi w3/w4: `changes/WEB-E6-E4.md`. Lưu ý cho w3: với
+`winit` 0.30.13, thả một `Window` khi vòng lặp còn chạy không gỡ hàm nghe nào của canvas (mục 1.1 của tệp đó).
 
 ## 2. API và việc duyệt
 
@@ -27,6 +30,7 @@ IME (QĐ-11) là E-W3, ngoài WP này.
 | A-1c | Hành vi thêm của A-1/A-1b (issue #320), không thêm mục API: yêu cầu GPU không được trả lời trong 30 s thì `failed`; lỗi `run_on_canvas` trả ngay cũng đặt `failed`; chạm đóng vai con trỏ | Đã duyệt (2026-12-23) |
 | A-1d | Hai hành vi thêm của A-1 (issue #320), không thêm mục API: canvas được đặt `touch-action: none` trừ khi `style` của nó đã khai; `run_on_canvas` đặt một móc panic (gọi tiếp móc đã có) để panic thành `failed` | Đã duyệt 2026-12-24 (review Opus, chủ dự án giao). Ghi đè được bằng `style` inline hoặc `!important` |
 | A-1b | Thuộc tính trên canvas mà trang đọc: `data-macon-state` (`starting`, `ready`, `failed`), `data-macon-error` | **Experimental, đã duyệt 2026-12-23** (Opus, theo uỷ quyền của chủ dự án) |
+| A-1e | `platform::stop_on_canvas(canvas_id: &str) -> bool`, chỉ có trên `wasm32`; giá trị `stopped` của `data-macon-state`; canvas rời trang mà không báo thì tự dừng sau 5–10 s (`changes/WEB-E6-E4.md`) | **Experimental**. Sửa 2026-12-25 sau soát độc lập, việc kỹ thuật chủ dự án đã giao |
 | A-2 | `mount(..) -> AppHandle`, `AppHandle::unmount()` (QĐ-12). ADR ghi tham số `HtmlCanvasElement`; dạng đó làm lộ kiểu `web-sys` ở API công khai. Đề xuất nhận id như A-1 | Chưa viết |
 | A-3 | `read_pixels_async`, sự kiện nạp font, clipboard bất đồng bộ (sửa ADR 0016 QĐ-9) | Chưa viết |
 | A-4 | Đổi workflow: job dựng trang và smoke test; phụ thuộc trực tiếp `web-sys`/`wasm-bindgen` nếu không muốn dùng bản mà `wgpu` re-export (mục 3.5) | Chưa làm |
@@ -166,6 +170,13 @@ Theo soát PR #463 (#459), trên home1, 2026-12-25:
 | Lượt | Lệnh | Kết quả |
 |---|---|---|
 | `webmap2-wasm` | Với `RUSTFLAGS=-D warnings`, đều kèm `--locked`: `cargo check -p macon-engine --target wasm32-unknown-unknown`, `cargo check -p macon-engine --tests --target wasm32-unknown-unknown`, `cargo clippy --lib --example web_map --example web_canvas`, `cargo build --example web_map --release` | Qua |
+
+Gỡ, mở lại và font (`WEB-E6-E4.md`), sau khi gộp phần sửa của PR #463, trên home1, 2026-12-26:
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `e6d-wasm-lint` | Với `RUSTFLAGS` và `RUSTDOCFLAGS` là `-D warnings`, target `wasm32-unknown-unknown`, `--locked`: `cargo check`, `cargo check --tests`, `cargo check --example web_map`, `cargo clippy --lib --example web_map --example web_canvas`, `cargo doc --no-deps` | Qua |
+| `e6d-wasm-build` | `cargo build --example web_map --example web_canvas --release`, `wasm-bindgen` 0.2.130 | Qua; sau `wasm-bindgen`: `web_map_bg.wasm` 4.532.878 byte, `web_canvas_bg.wasm` 4.414.426 byte; `web_map.js` có `startMap`, `stopMap`, `setLots`, `setFont`, `onLotClick` |
 
 Test mới của lần merge (native): `an_attempt_that_waits_for_the_gpu_does_not_spin_or_fail` (`platform/gpu_slot.rs`);
 `platform_passes_the_window_msaa_to_the_renderer` nay kiểm cả `Renderer::open`.

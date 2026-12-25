@@ -1,10 +1,12 @@
 //! Quyết định của `web.rs` về `<canvas>` của trang, tách ra để test được trên native (`web.rs` chỉ biên dịch cho `wasm32`).
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{PinchPhase, ScrollDelta};
+use crate::time::Instant;
 
 /// Giá trị `touch-action` phải đặt lên canvas, biết giá trị đang khai trong thuộc tính `style` của nó (rỗng: chưa khai).
 /// `None`: trang đã tự chọn.
@@ -12,9 +14,61 @@ pub(super) fn touch_action(inline: &str) -> Option<&'static str> {
     inline.is_empty().then_some("none")
 }
 
-/// Panic có ghi được lên canvas đang mang `data-macon-state` này không.
+/// Panic có ghi được lên canvas đang mang `data-macon-state` này không. `stopped`: ứng dụng đã bị thả, panic là của mã khác.
 pub(super) fn panic_may_report(state: Option<&str>) -> bool {
-    state != Some("failed")
+    !matches!(state, Some("failed" | "stopped"))
+}
+
+/// Trạng thái phải ghi khi ứng dụng đã bị thả, biết trạng thái canvas đang mang. `None`: giữ nguyên lỗi đã ghi.
+pub(super) fn end_state(state: Option<&str>) -> Option<&'static str> {
+    (state != Some("failed")).then_some("stopped")
+}
+
+/// Lỗi mà `run_on_canvas` trả ngay có ghi được lên canvas đang mang trạng thái này không. Không, khi trạng thái là của một
+/// lần chạy khác còn sống.
+pub(super) fn may_write_start_error(state: Option<&str>) -> bool {
+    !matches!(state, Some("starting" | "ready"))
+}
+
+/// Khoảng giữa hai lần hỏi canvas không có diện tích còn ở trong trang không.
+const DETACH_CHECK: Duration = Duration::from_secs(5);
+
+/// Phát hiện canvas bị gỡ khỏi trang mà trang không gọi `stop_on_canvas`. Canvas bị gỡ thì `ResizeObserver` báo cỡ 0, nhưng canvas
+/// bị ẩn cũng vậy: hỏi `isConnected` cách quãng, hai lần liền không còn trong trang mới dừng, để canvas đang được chuyển chỗ
+/// không bị dừng.
+#[derive(Default)]
+pub(super) struct DetachWatch {
+    check_at: Option<Instant>,
+    /// Lần hỏi trước canvas đã rời trang.
+    away: bool,
+}
+
+impl DetachWatch {
+    /// Cỡ canvas vừa đổi; có diện tích thì nó còn trong trang.
+    pub(super) fn resized(&mut self, has_area: bool, now: Instant) {
+        if has_area {
+            *self = Self::default();
+        } else if self.check_at.is_none() {
+            self.check_at = Some(now + DETACH_CHECK);
+        }
+    }
+
+    /// Lúc vòng lặp phải thức để gọi `check`.
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.check_at
+    }
+
+    /// `true`, đúng một lần: phải dừng ứng dụng. Chỉ gọi `connected` khi đã tới hạn.
+    pub(super) fn check(&mut self, now: Instant, connected: impl FnOnce() -> bool) -> bool {
+        if self.check_at.is_none_or(|at| now < at) {
+            return false;
+        }
+        let away = !connected();
+        let gone = away && self.away;
+        self.away = away;
+        self.check_at = (!gone).then(|| now + DETACH_CHECK);
+        gone
+    }
 }
 
 /// Chỗ con trỏ (dp) của một lần cuộn. `at` là `offsetX`, `offsetY` (pixel CSS, tức dp) mà chính sự kiện `wheel` mang;
@@ -96,6 +150,95 @@ mod tests {
             assert!(panic_may_report(state), "{state:?}");
         }
         assert!(!panic_may_report(Some("failed")));
+        assert!(!panic_may_report(Some("stopped")), "không còn ứng dụng");
+    }
+
+    #[test]
+    fn an_application_that_ends_is_stopped_unless_it_failed() {
+        for state in [None, Some("starting"), Some("ready")] {
+            assert_eq!(end_state(state), Some("stopped"), "{state:?}");
+        }
+        assert_eq!(end_state(Some("failed")), None);
+    }
+
+    /// Canvas thứ hai, hay lần chạy lại quá sớm, không được đè trạng thái của lần chạy còn sống; canvas đã dừng thì phải báo.
+    #[test]
+    fn a_start_error_never_overwrites_a_live_run() {
+        for state in [None, Some("stopped"), Some("failed")] {
+            assert!(may_write_start_error(state), "{state:?}");
+        }
+        for state in [Some("starting"), Some("ready")] {
+            assert!(!may_write_start_error(state), "{state:?}");
+        }
+    }
+
+    /// Đồng hồ giả của `DetachWatch`: hỏi mỗi giây trong `seconds` giây, trả giây mà nó đòi dừng và số lần đã hỏi trang.
+    fn watch(
+        watch: &mut DetachWatch,
+        start: Instant,
+        seconds: std::ops::Range<u64>,
+        connected: bool,
+    ) -> (Vec<u64>, u32) {
+        let mut asked = 0;
+        let stops = seconds
+            .filter(|second| {
+                watch.check(start + Duration::from_secs(*second), || {
+                    asked += 1;
+                    connected
+                })
+            })
+            .collect();
+        (stops, asked)
+    }
+
+    #[test]
+    fn a_hidden_canvas_is_never_stopped() {
+        let start = Instant::now();
+        let mut hidden = DetachWatch::default();
+        hidden.resized(false, start);
+        assert_eq!(watch(&mut hidden, start, 0..501, true), (vec![], 100));
+        assert!(hidden.deadline().is_some(), "ẩn rồi mới bị gỡ vẫn thấy");
+        assert_eq!(watch(&mut hidden, start, 501..520, false).0, [510]);
+    }
+
+    #[test]
+    fn a_canvas_away_for_two_checks_stops() {
+        let start = Instant::now();
+        let mut away = DetachWatch::default();
+        away.resized(false, start);
+        assert_eq!(away.deadline(), Some(start + DETACH_CHECK));
+        // Cỡ 0 báo lại không dời hạn.
+        away.resized(false, start + Duration::from_secs(4));
+        assert_eq!(watch(&mut away, start, 0..100, false), (vec![10], 2));
+        assert_eq!(away.deadline(), None, "đã đòi dừng thì thôi thức");
+    }
+
+    #[test]
+    fn a_canvas_that_comes_back_between_checks_stays() {
+        let start = Instant::now();
+        let mut moved = DetachWatch::default();
+        moved.resized(false, start);
+        assert_eq!(watch(&mut moved, start, 0..6, false), (vec![], 1));
+        assert_eq!(watch(&mut moved, start, 6..11, true), (vec![], 1));
+        assert_eq!(watch(&mut moved, start, 11..16, false), (vec![], 1));
+    }
+
+    #[test]
+    fn a_canvas_with_an_area_is_not_checked() {
+        let start = Instant::now();
+        let mut shown = DetachWatch::default();
+        assert_eq!(watch(&mut shown, start, 0..100, false), (vec![], 0));
+        shown.resized(false, start);
+        assert_eq!(watch(&mut shown, start, 0..6, false).1, 1);
+        shown.resized(true, start);
+        assert_eq!(shown.deadline(), None);
+        assert_eq!(watch(&mut shown, start, 6..100, false), (vec![], 0));
+        shown.resized(false, start);
+        assert_eq!(
+            watch(&mut shown, start, 0..6, false),
+            (vec![], 1),
+            "đếm lại"
+        );
     }
 
     #[test]

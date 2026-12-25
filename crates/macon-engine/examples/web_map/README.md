@@ -1,18 +1,18 @@
 # Ví dụ `web_map`: bản đồ 2D trong trang web
 
 Trang HTML gửi danh sách lô đất (JSON) vào ứng dụng; ứng dụng vẽ bằng Macon Engine trên một `<canvas>`. Kéo để dịch, cuộn hoặc chụm hai ngón để
-phóng, bấm một lô thì trang nhận mã của lô. Phần còn lại của trang là HTML thường. Dữ liệu do trang tự bịa.
+phóng, bấm một lô thì trang nhận mã của lô. Trang gỡ rồi mở lại bản đồ được, và nạp font cho nhãn tiếng Việt. Phần còn lại của trang là HTML thường. Dữ liệu do trang tự bịa.
 
-Chạy trên web là **Experimental**. Ví dụ này đã được biên dịch cho web và kiểm phần tính toán bằng test, **chưa mở trong trình
-duyệt nào**: danh sách kiểm tay ở dưới còn phải làm.
+Chạy trên web là **Experimental**. Ví dụ đã được biên dịch cho web và phần tính toán đã được kiểm bằng test trên native, nhưng
+**chưa mở trong trình duyệt nào**: danh sách kiểm tay ở dưới còn phải làm.
 
 ## Các tệp
 
 | Tệp | Nội dung |
 |---|---|
-| `map.rs` | Đọc JSON, dịch, phóng, bấm trúng, dựng cảnh, hộp thư `Inbox`. Không biết gì về trình duyệt; `tests/web_map.rs` kiểm tệp này |
-| `main.rs` | `App` nối `map.rs` với engine, và hai hàm cho trang gọi (`setLots`, `onLotClick`) |
-| `index.html` | Trang: nút gửi dữ liệu, chỗ hiện lô vừa bấm |
+| `map.rs` | Đọc JSON, dịch, phóng, bấm trúng, dựng cảnh và nhãn, hộp thư `Inbox`. Không biết gì về trình duyệt; `tests/web_map.rs` kiểm tệp này |
+| `main.rs` | `App` nối `map.rs` với engine, và các hàm cho trang gọi (`startMap`, `stopMap`, `setLots`, `setFont`, `onLotClick`) |
+| `index.html` | Trang: nút gửi dữ liệu, gỡ và mở lại bản đồ, tự thử 20 vòng, chỗ hiện lô vừa bấm |
 
 ## Dựng và chạy
 
@@ -23,21 +23,27 @@ Cần một lần: `rustup target add wasm32-unknown-unknown`, và `wasm-bindgen
 cargo build -p macon-engine --example web_map --target wasm32-unknown-unknown --release --locked
 wasm-bindgen --target web --no-typescript --out-dir target/web_map target/wasm32-unknown-unknown/release/examples/web_map.wasm
 cp crates/macon-engine/examples/web_map/index.html target/web_map/
+cp crates/macon-engine/tests/fonts/BeVietnamPro-Regular.ttf crates/macon-engine/tests/fonts/OFL.txt target/web_map/
 python -m http.server 8080 --bind 127.0.0.1 --directory target/web_map
 ```
 
 Mở `http://localhost:8080/`. WebGPU cần `https` hoặc `localhost`; mở tệp trực tiếp (`file://`) không chạy.
+
+`OFL.txt` là giấy phép của font Be Vietnam Pro; phát hành tệp font ở đâu thì giấy phép đi cùng ở đó.
 
 Bản cửa sổ, với năm lô dựng sẵn: `cargo run -p macon-engine --example web_map`.
 
 ## Trang và ứng dụng nói chuyện thế nào
 
 ```js
-import init, { setLots, onLotClick } from "./web_map.js";
-await init();
+import init, { startMap, stopMap, setLots, setFont, onLotClick } from "./web_map.js";
+await init();                          // một lần cho cả trang
+startMap("macon");                     // <canvas id="macon">
 onLotClick((id) => console.log(id));   // null khi bấm chỗ trống
 setLots(JSON.stringify({ lots: [
   { id: "A-1", x: 0, y: 0, w: 5.5, h: 17, state: "free" },   // mét, y hướng xuống; state: free | held | sold
+], labels: [                           // không bắt buộc
+  { text: "Bến Suối · Trạm y tế", x: 30, y: 39.5, size: 5 },  // x, y: tâm nhãn; size: cỡ chữ, cũng bằng mét
 ] }));
 ```
 
@@ -55,8 +61,60 @@ setLots(JSON.stringify({ lots: [
   <div style="border: 1px solid #b8b8c0; padding: 8px"><canvas id="macon" style="display: block"></canvas></div>
   ```
 
-Giới hạn: mỗi khung dựng lại toạ độ của mọi lô trên CPU, đủ cho vài nghìn lô. Lô chỉ là hình chữ nhật không xoay, và bản đồ không
-có chữ.
+Giới hạn: mỗi khung dựng lại toạ độ của mọi lô trên CPU, đủ cho vài nghìn lô. Lô chỉ là hình chữ nhật không xoay. Nhãn không có
+viền và không tự tránh nhau: thu nhỏ hết cỡ thì chúng chồng lên nhau.
+
+## Gỡ và mở lại
+
+`stopMap` dừng ứng dụng, gỡ mọi hàm nghe và huỷ thiết bị GPU. Nó trả về ngay; canvas mang `data-macon-state="stopped"` khi xong, và chỉ
+từ đó `startMap` mới chạy lại được (gọi sớm thì ném `Error`). Mỗi module wasm chạy một bản đồ tại một thời điểm.
+
+```js
+// Kết thúc cả khi canvas `failed`: từ đó nó không bao giờ thành `stopped`.
+const stopped = (canvas) => new Promise((done) => {
+  const check = () => {
+    if (!["stopped", "failed"].includes(canvas.dataset.maconState)) return;
+    watch.disconnect();
+    done();
+  };
+  const watch = new MutationObserver(check);
+  watch.observe(canvas, { attributes: true, attributeFilter: ["data-macon-state"] });
+  check();
+});
+
+if (stopMap("macon")) await stopped(canvas);   // false: không có bản đồ nào đang chạy
+canvas.remove();
+```
+
+- **Giữ tham chiếu tới chính phần tử canvas**, đừng tìm lại theo id sau khi gỡ: lúc đó id có thể đã thuộc canvas mới.
+- **React.** Giữ phần tử lấy từ `ref` trong một biến của effect. Hàm dọn dẹp của effect không đợi được, nên cất promise của `stopped(canvas)`
+  ra ngoài component và `await` nó trước `startMap` kế tiếp. StrictMode gỡ rồi mở lại ngay khi dựng, nên thiếu bước này là gặp lỗi ở lần
+  chạy đầu.
+- Mở lại là một ứng dụng mới: gửi lại dữ liệu và font. Dữ liệu gửi lúc bản đồ đang gỡ nằm chờ lần mở sau.
+- Gỡ lúc trạng thái còn `starting` thì engine đợi trình duyệt trả lời yêu cầu GPU (nhiều nhất 30 giây) rồi mới `stopped`.
+- **Canvas bị bỏ khỏi trang mà không gọi `stopMap`** thì ứng dụng tự dừng sau 5 tới 10 giây. Muốn gắn lại đúng canvas đó (như
+  `keep-alive` của Vue) thì phải đợi `stopped` rồi gọi `startMap` lại. Canvas chỉ bị ẩn (`display: none`) thì vẫn chạy, và
+  ứng dụng thức dậy mỗi 5 giây để kiểm xem canvas còn trong trang không; canvas đang hiện thì không có nhịp này.
+- Sau một lần panic, `stopMap` trả `false` và module không chạy lại được: phải tải lại trang.
+- Bộ nhớ wasm được lần mở sau dùng lại nhưng không bao giờ thu nhỏ. Đạt nghĩa là nó đi ngang sau vài vòng.
+
+## Font và chữ Việt
+
+Trình duyệt không cho đọc font hệ thống: chưa có font thì không có chữ. Trang tự tải tệp rồi đưa byte vào:
+
+```js
+const reply = await fetch("./BeVietnamPro-Regular.ttf");
+if (!reply.ok) throw new Error(`font: HTTP ${reply.status}`);
+const font = new Uint8Array(await reply.arrayBuffer());
+setFont(font);                         // gọi lại sau mỗi startMap
+```
+
+- Phải là TTF hoặc OTF; WOFF và WOFF2 bị từ chối. Tệp ở đây nặng 132.948 byte, còn khoảng 52 KB khi máy chủ nén gzip và 45 KB với
+  brotli. `python -m http.server` không nén.
+- Tải font song song với module, đừng bắt bản đồ đợi: lô hiện trước, nhãn hiện khi font tới. Tải hỏng thì bản đồ chạy không có nhãn.
+- Cỡ chữ đi theo bậc (12, 14, 16, 20, 24, 32, 48 dp), không trượt liên tục theo mức phóng. Engine dựng glyph đúng cỡ pixel nên chữ nét ở
+  mọi bậc, nhưng mỗi cỡ là một bộ glyph mới trong bộ nhớ glyph có hạn. Muốn mượt hơn thì thêm bậc.
+- Chữ đậm cần thêm tệp Bold; engine không làm đậm giả.
 
 ## Kiểm tay trên Chrome và Edge
 
@@ -88,3 +146,28 @@ Làm trên cả hai trình duyệt, cửa sổ thường (không ẩn), mở F12
 | C6 | Sau khi nhấc một ngón, đặt lại ngón đó ở chỗ khác rồi chụm tiếp | Tiếp tục từ chỗ đang đứng, không nhảy |
 | C7 | Đang chụm, đặt thêm ngón thứ ba, kéo nó, rồi nhấc một trong hai ngón đầu | Ngón thứ ba không làm gì; sau đó chụm tiếp bằng hai ngón còn lại, không nhảy |
 | C8 | Đang chụm thì kéo thanh thông báo xuống hoặc chuyển ứng dụng, rồi quay lại và kéo một ngón | Bản đồ không kẹt, kéo như C1 |
+
+### Gỡ, mở lại và bộ nhớ GPU
+
+| # | Làm | Phải thấy |
+|---|---|---|
+| 16 | Bấm "Gỡ bản đồ" (thử cả ngay sau khi vừa kéo) | "Đã gỡ.", khung trống, trang cuộn bình thường, Console không có lỗi |
+| 17 | "Mở lại" | "Đang chạy.", bản đồ và nhãn hiện lại; bấm trúng lô, cuộn phóng đúng con trỏ |
+| 18 | Mở Trình quản lý tác vụ của trình duyệt (Chrome: menu ⋮ → Công cụ khác → Trình quản lý tác vụ; Edge: Shift + Esc). Ghi "Dung lượng bộ nhớ" của dòng "Quy trình GPU" (GPU Process) và của thẻ này. Bấm "Thử 20 lần"; ghi hai số đó ở vòng 5 và khi xong vòng 20 | Khung dưới trang ghi `"pass": true`: 20 thiết bị tạo, 20 huỷ, không còn hàm nghe, observer hay `requestAnimationFrame`, bộ nhớ wasm vòng 20 bằng vòng 5, không lỗi Console. Bộ nhớ GPU sau vòng 20 không cao hơn vòng 5 quá mức dao động giữa hai vòng liền nhau |
+| 19 | Bấm "Mở lại" sau bước 18, rồi "Gỡ" và đợi một phút | Bộ nhớ GPU về gần mức lúc bản đồ chưa mở |
+| 20 | Tải lại trang, bấm "Gỡ bản đồ" ngay khi còn "Đang xin GPU…" (khó kịp thì dùng Console: `macon.stopMap("macon")` ngay sau khi trang mở) | Thành "Đã gỡ.", không qua "Đang chạy." |
+| 21 | Bản đồ đang chạy, gõ trong Console: `c = document.getElementById("macon"); c.remove()`; đợi 10 giây rồi gõ `c.dataset.maconState` | `"stopped"` |
+| 22 | Console: `document.getElementById("frame").style.display = "none"`, đợi 30 giây, đặt lại `""` | Bản đồ vẫn chạy, không phải mở lại |
+| 23 | Console: `document.body.append(document.getElementById("macon"))`, đợi 15 giây | Bản đồ vẫn chạy ở chỗ mới (cỡ có thể khác) |
+| 24 | Console: `macon.stopMap("macon"); macon.startMap("macon")` trên cùng một dòng | Ném `Error`; trạng thái vẫn tới `stopped` |
+| 25 | Tải lại trang. Console: `macon.stopMap("macon")`, đợi "Đã gỡ.", rồi `macon.startMap("macon")` trên chính canvas cũ; bấm "Gửi 60 lô" | Vẽ được trên canvas cũ. Không có nhãn, vì font chưa được gửi lại |
+
+### Chữ Việt
+
+| # | Làm | Phải thấy |
+|---|---|---|
+| 26 | Mở trang, xem tab Network | Lô hiện trước hoặc cùng lúc với nhãn; "Font" ghi 132.948 byte |
+| 27 | Phóng từ nhỏ nhất tới lớn nhất quanh nhãn "Bến Suối · Trạm y tế", ở tỷ lệ màn hình 100, 150 và 200 % | Đủ dấu (nhìn kỹ `ế`, `ố`, `ạ`) và nét ở mọi mức; chữ đổi cỡ theo bậc; không nháy, không mất chữ |
+| 28 | Đổi tên tệp font trong `target/web_map`, tải lại trang | Một lỗi font ở Console, "Font: không có…", bản đồ vẫn chạy |
+| 29 | Đặt lại tên; Network "Slow 3G", tắt cache, tải lại | Kéo và phóng được trong lúc chờ font |
+| 30 | Vẫn "Slow 3G": "Gỡ" khi font đang tải, đợi font tải xong, "Mở lại" | Nhãn hiện đúng |
