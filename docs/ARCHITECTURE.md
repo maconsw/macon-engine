@@ -244,7 +244,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Ngân sách tài nguyên, áp lực bộ nhớ | Hoạt động | Trần cứng `ResourceBudget`; `MemoryLedger` hợp tác | `tests/budget.rs`, `tests/resource_snapshot.rs`, `src/memory/tests.rs`; SDK mục 7, 7.1 |
 | Clipboard | Hoạt động (native) | Chỉ văn bản UTF-8; `wasm32` không có clipboard hệ thống | `tests/headless_clipboard.rs`; SDK "Clipboard" |
 | Bề mặt `PostMultiplied` | Một phần | Pass cuối `unpremultiply.wgsl`; mới kiểm trên texture đại diện, chưa xem trên cửa sổ thật | `src/gpu/window_msaa_tests.rs`, test trong `src/gpu/unpremultiply.rs`; `changes/WP-ALPHA.md` |
-| Web (`wasm32`, E-W0, WP-WEB) | Experimental, mới thử khởi tạo và cảnh đầu trong Chrome/Windows | `platform::run_on_canvas` (WebGPU trên canvas); CI chỉ `cargo check`; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; ví dụ `web_canvas`, `web_map`; `changes/E-W0.md`, `changes/WP-WEB.md` |
+| Web (`wasm32`, E-W0, WP-WEB) | Experimental, mới thử khởi tạo và cảnh đầu trong Chrome/Windows | `platform::run_on_canvas` (WebGPU trên canvas), `platform::stop_on_canvas` (gỡ, chưa mở trong trình duyệt); CI chỉ `cargo check`; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; ví dụ `web_canvas`, `web_map`; `changes/E-W0.md`, `changes/WP-WEB.md` |
 
 ## 7. Giữ tài liệu đúng
 

@@ -1,8 +1,8 @@
 # WEB-E6-E4: gỡ bản đồ khỏi trang, và chữ Việt trên web
 
 Kế hoạch cho issue #459, mục E6 và E4. Yêu cầu gốc: `docs/tech/macon-engine-requirements.md` của kho `city`, E4 và E6. Đọc mã ngày
-2026-12-25 trên `e64c296a`, `winit` 0.30.13, `wgpu` 31.0.1. **Chưa có mã, chưa chạy trên trình duyệt**: mọi kết luận dưới đây là đọc mã,
-trừ số đo font ở mục 3.2.
+2026-12-25 trên `e64c296a`, `winit` 0.30.13, `wgpu` 31.0.1. **Đã có mã (bước 1–9), chưa biên dịch cho `wasm32`, chưa chạy trên trình
+duyệt**: mọi kết luận về trình duyệt dưới đây là đọc mã. Chỗ mã khác kế hoạch: mục 6; mục đó đúng khi hai bên trái nhau.
 
 Đạt khi:
 
@@ -229,7 +229,7 @@ workflow (A-4), ngoài kế hoạch này.
 |---|---|---|
 | R-1 | Sau khi `App` panic, vòng lặp winit kẹt (`RefCell` còn bị mượn): không dừng hay dựng lại được | Ghi vào rustdoc: phải tải lại trang. Trạng thái giữ `failed` |
 | R-2 | `wgpu` để vài closure cho JS dọn (`forget` ở `webgpu.rs:2827`, `:2846`); trình duyệt không có weak reference thì rò một ít mỗi lần mở | Đo ở vòng 20 so với vòng 5. Chrome và Edge có weak reference |
-| R-3 | Dừng đúng lúc đang thay bộ vẽ mất GPU: device mới tới muộn không được `destroy()` | Chấp nhận: hiếm, trình duyệt tự dọn. Ghi vào "chưa làm" |
+| R-3 | Dừng đúng lúc đang thay bộ vẽ mất GPU: device mới tới muộn không được `destroy()` | Đã xử (soát 2026-12-25): cũng đợi câu trả lời như lần mở đầu |
 | R-4 | Khung cuối còn trên canvas sau `destroy()`, hoặc canvas trắng: chưa rõ trình duyệt làm gì | Kiểm tay 1; trang gỡ hay ẩn canvas nên không hứa gì |
 | R-5 | Canvas cũ dùng lại: `getContext("webgpu")` trả context cũ, còn cấu hình của device đã huỷ | wgpu cấu hình lại bằng device mới; kiểm tay 9 |
 | R-6 | React StrictMode gỡ rồi mở lại ngay lúc dựng | README nêu rõ: `await stopped(canvas)` trước khi mở |
@@ -337,10 +337,30 @@ const loadFont = async (signal) => {
 | Q-6 | Ví dụ dùng font test của repo, trang chép lúc dựng | Có, kèm `OFL.txt`; không thêm bản sao vào repo |
 | Q-7 | Sửa ADR 0018 QĐ-12 theo phát hiện 1.1 (gỡ từng cửa sổ trên một vòng lặp bị rò) | Có, khi làm A-2; bây giờ chỉ ghi ở `WP-WEB.md` |
 
-Q-1 tới Q-3 chặn bước 3 và 5 trở đi. Bước 1, 2, 4, 8 làm được ngay.
+Đã quyết sau soát độc lập 2026-12-25 (việc kỹ thuật chủ dự án đã giao): Q-1 tới Q-6 theo đề nghị, trong đó `stop_on_canvas` trả `false` sau
+panic và `stopped` chỉ được ghi khi `App` đã bị thả; Q-7 sửa ADR ngay trong PR này.
 
 ## 5. Còn nợ
 
-- Mọi cổng `wasm32` (`cargo check`, `clippy`, dựng `web_map`, `wasm-bindgen`): chưa chạy; đêm 2026-12-25 home1 đo độc quyền. Cần cho bước 4–7 và 9.
+- Mọi cổng `wasm32` (`cargo check`, `clippy`, `cargo doc`, dựng `web_map`, `wasm-bindgen`): chưa chạy; đêm 2026-12-25 home1 đo độc quyền. Cần cho
+  bước 4–7 và 9: `platform/web.rs`, phần `cfg(wasm32)` của `platform/mod.rs` và `mod page` của ví dụ chưa qua trình biên dịch.
 - Mọi kiểm trên trình duyệt ở 2.5 và 3.5.
 - Số đo: thời gian từ `stopMap` tới `stopped`, từ `startMap` tới `ready` lần hai, byte GPU sau 20 vòng, chi phí khung khi nhãn đổi bậc.
+
+## 6. Mã khác kế hoạch ở đâu
+
+| Chỗ | Kế hoạch | Mã, và lý do |
+|---|---|---|
+| Đang phục hồi GPU | Coi là `running`, dừng ngay | `StopStep::WaitForGpu` khi `opening` còn chờ, dù là bộ vẽ đầu hay bộ vẽ thay; có câu trả lời thì `CloseRequested` rồi đóng bộ vẽ. Đang nghỉ giữa hai lần thử thì dừng ngay (`teardown::serve_turn` hỏi trước và sau `serve_gpu`) |
+| Đang mở mà xin dừng | Dừng trước `start` | Quyết trước cả `web::opened` (`teardown::opened`): trang không thấy `ready`; GPU lỗi hay hết 30 s cũng ra `stopped` |
+| Ghi `stopped` | Trong `exiting` | Trường cuối của `Runner` (`web::Ended`), sau `App::drop` và sau khi huỷ device. `exiting` chỉ đóng `Proxy`; phần còn lại theo thứ tự trường như native (ứng dụng, GPU, cửa sổ) |
+| `end_state` | Nhận `failed: bool` | Nhận trạng thái canvas đang mang, nên lỗi do panic cũng được giữ |
+| `CloseRequested` là sự kiện cuối | `exit()` sau khi phát | `LoopState::leave`: `deliver_to_app` coi như ứng dụng gọi `exit` trong đó, nên phản hồi clipboard và hàng đợi còn lại của winit cũng không tới |
+| Device dựng bộ vẽ hỏng | Không nêu | `keep_or_destroy` (`gpu/surface.rs`) và `connected` (`gpu_slot.rs`) huỷ device trên web |
+| `DetachWatch` | Ở `teardown.rs` | Ở `page.rs`, vì chỉ web dùng |
+| Id của móc panic | `Mutex<String>` | `thread_local`: móc chạy trên chính luồng đó |
+| `Inbox::disconnect()` | Gọi trong `Drop` của `WebMap` | `Inbox::connect` trả `Connection`, thả nó là ngắt. `startMap` hỏng cũng thả một `WebMap`, và bản đó không được cắt thư của bản đồ đang chạy |
+| Đếm hàm nghe của `MediaQueryList` | `addEventListener` | Thêm `addListener`/`removeListener`: `winit` dùng hai hàm này |
+
+Chưa làm: device tới sau hạn 30 s không ai `destroy()` (future đã bị bỏ), và `App` tự gọi `exit()` đúng lúc đang xin lại GPU cũng vậy. Cả hai
+đợi trình duyệt dọn rác.
