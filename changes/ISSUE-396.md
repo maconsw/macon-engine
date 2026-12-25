@@ -21,8 +21,9 @@ emoji của Windows không rơi vào trường hợp để trống. Không cần
 phần gradient (thẳng, tròn, quét), biến đổi, vùng cắt và 28 chế độ trộn. Đường vẽ của glyph khác không đổi; glyph có cả v0 và v1 vẫn dùng v0.
 
 Giới hạn (đề nghị ADR: `docs/adr/0022-colr-v1-emoji.md`):
-- Chỉ kiểm bằng font tổng hợp. Chưa thử bản COLRv1 thật của Noto Color Emoji ở 160–200 px: ngày 2026-12-25, home1 không có font emoji nào trong
-  `/usr/share/fonts`, còn laptop chỉ có `NotoColorEmoji.ttf` bản CBDT (không có bảng `COLR`). Không cài và không tải thêm.
+- Test trong CI dùng font tổng hợp. Đã thử tay với hai bản Noto COLRv1 thật (để ngoài repo), 16–256 px: không emoji nào bị từ chối, hình gần như
+  trùng Chrome. Số đo: ADR 0022 mục 5; test `text::colr::real_font_tests` (`#[ignore]`, đọc `MACON_COLRV1_FONT`).
+- Lần thử đó tìm ra một lỗi, đã sửa: gradient có mốc trong suốt mất màu của mốc đó (`a_gradient_to_a_transparent_stop_passes_through_its_colour`).
 - "Màu chữ" trong bảng màu là xám cố định, vì atlas màu không nhuộm theo màu chữ (COLR v0 cũng vậy).
 - Glyph lớn hơn 1024 pixel, hỏng, không có biên, hoặc vượt trần: để trống và đếm.
 - Font độc: `skrifa` 0.40 không dừng giữa chừng được, nên `text/colr/walk.rs` đi thử cây trước và từ chối ở 16384 bước (mỗi mốc màu một bước, cây con
@@ -122,7 +123,7 @@ không tính, dấu cách thêm ở đó tính khi còn vừa khung.
 |---|---|---|
 | Canh lề (`TextAlign`) | Xong, trên `main` (#450) | — |
 | Hướng đoạn (`TextDirection`) | Nối vào `Buffer::set_direction` | cosmic-text phát hành bản sau 0.19.0, rồi duyệt nâng phụ thuộc |
-| COLR v1 | Thử với font Noto COLRv1 thật; merge #437 | Chủ dự án: ba câu ở ADR 0022, và cho phép tải font về máy build |
+| COLR v1 | Duyệt ADR 0022, merge #437 (đã thử với font Noto COLRv1 thật) | Chủ dự án: ba câu ở ADR 0022 mục 6 |
 | Atlas màu đầy, vẽ lại mỗi khung | Chưa sửa (mục 1) | PM xếp việc riêng |
 | Chi phí lần đầu | Bench có sẵn, chưa chạy (mục 3) | PM chạy khi máy rảnh (#290) |
 | `#[deprecated]` cho `family`, `wrapped` | Gắn và sửa chỗ gọi trong repo (mục 4) | macon-ui đổi `tabs.rs:983` |

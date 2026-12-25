@@ -56,7 +56,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 
 **Chữ và trợ năng**
 - **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
-- Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được. Emoji SVG để trống và được đếm; emoji chỉ có COLR v1 vẽ được trong giới hạn, mới kiểm bằng font tổng hợp (issue #396).
+- Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được. Emoji SVG để trống và được đếm; emoji chỉ có COLR v1 vẽ được trong giới hạn, đã kiểm với Noto COLRv1 (issue #396).
 - Atlas emoji màu cố định 1024x1024.
 - Chữ Thái không có từ điển ngắt từ; không có chữ dọc. Chưa kiểm: font CJK đầy đủ và của hệ thống, Hangul, font emoji hệ thống trên Linux và macOS (`docs/research/e6b-text.md`).
 - Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental); chưa đặt được ảnh con trỏ riêng.
@@ -69,7 +69,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 
 **Tính năng mới**
 - **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
-- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396). Không thêm phụ thuộc, không đổi API. Mới kiểm bằng font tổng hợp; emoji SVG vẫn để trống và được đếm.
+- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396). Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
 - **Experimental:** `headless::InputScript::with_gpu_loss(at)`: giả lập GPU mất rồi có lại trong lượt chạy headless, để kiểm việc nạp lại texture khi nhận `PlatformEvent::GpuRestored` (issue #299). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - **Experimental:** `headless::InputScript::with_texture_failure(at, failure)`: làm hỏng thao tác tạo hay cập nhật texture kế tiếp trong lượt chạy headless, để kiểm việc xử lý `TextureStatus::Failed` (macon-ui issue #110). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - Tự phục hồi GPU ở cửa sổ: wgpu panic lúc thả GPU cũ không còn làm sập ứng dụng mà thành `GpuUnavailable`, và driver treo lúc đó không còn làm đứng cửa sổ (Vulkan và DirectX 12 trên desktop), chưa kiểm với driver thật (issue #311); bề mặt `Lost` sau nhiều lần bị che hay hết giờ không còn làm thay cả bộ vẽ ngay (issue #312); trên di động, GPU mất vì chuyển ứng dụng không còn dùng hết số lần phục hồi (issue #316).
