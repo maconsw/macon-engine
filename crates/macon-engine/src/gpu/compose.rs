@@ -17,6 +17,8 @@ use super::pipeline::{BLEND, multisample};
 #[cfg(test)]
 pub(super) mod kit_tests;
 #[cfg(test)]
+mod layer_tests;
+#[cfg(test)]
 mod tests;
 
 /// Nguồn của các lệnh ghép: hàm bộ lọc dùng chung (`filter.wgsl`) rồi `compose.wgsl`.
@@ -100,6 +102,25 @@ pub(super) struct ShapeMask {
 }
 
 impl ShapeMask {
+    /// Mặt nạ của `shape` (dp) ở `scale` trong đích có gốc `origin` (pixel khung). Điểm duy nhất đổi hình của lớp sang tham
+    /// số của `shape_mask`; phép đổi sang pixel là của clip bo góc (`clip_px`). `None`: hình ngoài miền số của mặt nạ, chỉ
+    /// còn cắt theo hộp bao, như clip bo góc. Người gọi phải **tự** cắt theo hộp bao khi nhận `None`: lượt ghép của lớp
+    /// không hiệu ứng được cắt sẵn (target nằm trong hộp hình), pass hiệu ứng thì không (`bl6` của WP-BLUR). Chỉ test gọi
+    /// tới khi có bộ vẽ lớp.
+    #[cfg(test)]
+    pub(super) fn of(
+        shape: &crate::display_list::layer::LayerShape,
+        scale: f32,
+        origin: (i64, i64),
+    ) -> Option<Self> {
+        let crate::display_list::layer::LayerShape::RoundedRect { rect, radius } = shape;
+        let px = super::clip::rounded::clip_px(rect, *radius, scale);
+        px.in_domain().then_some(Self {
+            rect: [px.x - origin.0 as f32, px.y - origin.1 as f32, px.w, px.h],
+            radius: px.r,
+        })
+    }
+
     /// Các từ của `mask_rect`, `mask_radii` và cờ; không hình thì đều 0 (không nhân mặt nạ).
     fn words(mask: Option<Self>) -> (impl Iterator<Item = [u8; 4]>, u32) {
         let (rect, radius, flags) = mask.map_or(([0.0; 4], 0.0, 0), |m| {

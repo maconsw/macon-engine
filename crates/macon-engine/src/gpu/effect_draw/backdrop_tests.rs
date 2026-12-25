@@ -14,7 +14,7 @@ use crate::gpu::compose::FilterTail;
 use crate::gpu::compose::kit_tests::{Draw, Image};
 use crate::gpu::format_tests::software_device;
 use crate::gpu::lock::lock_gpu;
-use crate::gpu::srgb_probe_tests::{half_errors, srgb_errors};
+use crate::gpu::srgb_probe_tests::{adapter_errors, half_errors};
 use crate::graphics::backdrop_ref::scenes::{Scene, scenes, tones};
 use crate::graphics::backdrop_ref::{self, INTERVAL_LIMIT, Pane, Precision, Root, Tone};
 use crate::graphics::blur_ref::{self, Bounds, IRect};
@@ -368,7 +368,7 @@ fn outside(got: &[Code], want: &[(Code, Code)], slack: u8) -> usize {
 /// Khoảng `Wide` của adapter đang chạy.
 fn wide_precision(kit: &Kit) -> Precision {
     let info = kit.device.adapter_info();
-    srgb_errors(&info).wide(half_errors(&info))
+    adapter_errors(&info).backdrop.wide(half_errors(&info))
 }
 
 /// G-K2 của cả chuỗi khi target mờ là `Rgba16Float`: mọi cảnh, mọi pixel trong khoảng, khoảng không quá 24 mã, và ảnh thật
