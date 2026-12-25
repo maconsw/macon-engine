@@ -1,4 +1,4 @@
-//! Kiểm tay clipboard văn bản trên cửa sổ thật (ADR 0016 QĐ-8). Cần màn hình; CI chỉ biên dịch.
+//! Kiểm tay clipboard (văn bản, danh sách tệp), kéo thả tệp và mã ứng dụng trên cửa sổ thật (ADR 0016 QĐ-8, issue #467). Cần màn hình; CI chỉ biên dịch.
 //!
 //! Phím (khi cửa sổ có focus):
 //! - `C`: chép chuỗi Việt tổ hợp (NFD) vào clipboard; dán sang Notepad để xem.
@@ -7,12 +7,16 @@
 //!   so khớp từng byte với chuỗi NFD / chuỗi hẹn giờ / mẫu 10 MiB của probe (thời gian ghi riêng khỏi
 //!   dòng đối chiếu mẫu 10 MiB). KHÔNG in nội dung clipboard (nó có thể là
 //!   dữ liệu riêng tư không liên quan tới probe); xem phần "Quyền riêng tư" dưới.
+//! - `F`: xin danh sách tệp đã chép trong trình quản lý tệp; hiện số tệp, console in đường dẫn.
 //! - `T`: xin đọc từ hẹn giờ 1 s sau (không phải cử chỉ): phải in `NotAllowed`.
 //! - `W`: hẹn giờ 8 s rồi chép chuỗi `GHI-TU-HEN-GIO` (không phải cử chỉ, nhưng ghi không cần cử chỉ).
 //!   Nhấn `W`, chuyển sang cửa sổ khác trước 8 s, đến hạn thì probe in `ghi từ hẹn giờ khi focus=false`
 //!   và clipboard KHÔNG đổi (lệnh ghi lúc không focus bị bỏ); giữ focus thì clipboard thành
 //!   `GHI-TU-HEN-GIO`.
 //! - `Esc` hoặc đóng cửa sổ: thoát.
+//!
+//! Kéo tệp vào cửa sổ: mỗi sự kiện một dòng, console in đường dẫn. Mã ứng dụng trên Linux: `dev.macon.ClipboardProbe`. Các bước:
+//! `changes/ISSUE-467-DESKTOP.md`.
 //!
 //! Kết quả hiện ngay trong cửa sổ (và vẫn in ra console): dòng phím ở trên cùng, 12 dòng kết quả mới nhất
 //! (dòng mới ở dưới; xanh = đạt, đỏ = sai/lỗi, xám = thông tin) và chuỗi clipboard vừa đọc (tối đa 120 ký
@@ -21,7 +25,7 @@
 //!
 //! Quyền riêng tư: clipboard có thể chứa bất cứ thứ gì người dùng vừa chép. Probe chỉ hiện nội dung trong
 //! cửa sổ khi nó đúng là chuỗi mẫu của probe (NFD hoặc `GHI-TU-HEN-GIO`); nội dung khác chỉ hiện độ dài
-//! ("nội dung khác"). Console chỉ in độ dài, thời gian và kết quả so khớp. Hex 64 byte đầu chỉ được in khi
+//! ("nội dung khác"). Console chỉ in độ dài, thời gian và kết quả so khớp, trừ đường dẫn tệp của `F` và của lần kéo thả. Hex 64 byte đầu chỉ được in khi
 //! người chạy bật rõ ràng bằng đối số `--hex` hoặc biến môi trường `MACON_PROBE_HEX=1`: chế độ đó IN NỘI
 //! DUNG CLIPBOARD ra terminal, đừng dùng khi clipboard có dữ liệu riêng tư và đừng dán dòng đó vào tài liệu.
 //!
@@ -29,6 +33,7 @@
 //! `docs/research/clipboard-windows.md`.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use macon_engine::clipboard::ClipboardError;
@@ -294,6 +299,14 @@ impl Probe {
         ctx.request_redraw();
     }
 
+    /// Cửa sổ chỉ hiện số tệp; đường dẫn in ra console.
+    fn on_files(&mut self, ctx: &mut Context, what: &str, paths: &[PathBuf]) {
+        self.note(ctx, Tone::Info, format!("{what}: {} tệp", paths.len()));
+        for path in paths {
+            println!("  {}", path.display());
+        }
+    }
+
     fn build_list(&self) -> DisplayList {
         let mut list = DisplayList::new();
         let style = TextStyle::new(14.0);
@@ -302,7 +315,7 @@ impl Probe {
         let keys = [
             (
                 10.0,
-                "Phím: C chép chuỗi Việt NFD · L chép 10 MiB · V hoặc nhả chuột giữa: dán · T: đọc từ hẹn giờ 1 s (kỳ vọng NotAllowed)",
+                "Phím: C chép chuỗi Việt NFD · L chép 10 MiB · V hoặc nhả chuột giữa: dán · F: đọc tệp · T: đọc từ hẹn giờ 1 s (kỳ vọng NotAllowed)",
             ),
             (
                 30.0,
@@ -386,6 +399,7 @@ impl App for Probe {
                     "c" => self.copy(ctx, NFD.to_string(), Written::Nfd),
                     "l" => self.copy(ctx, "a".repeat(LARGE_BYTES), Written::Large),
                     "v" => self.request(ctx, false),
+                    "f" => ctx.request_clipboard_files(),
                     "t" => match ctx.set_timer_after(Duration::from_secs(1)) {
                         Ok(id) => {
                             self.read_timer = Some(id);
@@ -444,6 +458,13 @@ impl App for Probe {
                 self.request(ctx, true);
             }
             PlatformEvent::ClipboardText(result) => self.on_clipboard(ctx, result),
+            PlatformEvent::ClipboardFiles(Ok(paths)) => self.on_files(ctx, "clipboard", &paths),
+            PlatformEvent::ClipboardFiles(Err(error)) => {
+                self.note(ctx, Tone::Info, format!("không đọc được tệp: {error:?}"));
+            }
+            PlatformEvent::FilesHovered { paths, .. } => self.on_files(ctx, "rê vào", &paths),
+            PlatformEvent::FilesDropped { paths, .. } => self.on_files(ctx, "thả", &paths),
+            PlatformEvent::FilesHoverCancelled => self.note(ctx, Tone::Info, "rê ra".into()),
             _ => {}
         }
     }
@@ -460,7 +481,7 @@ fn main() -> Result<(), macon_engine::Error> {
         );
     }
     platform::run(
-        WindowConfig::new("Macon clipboard probe", WINDOW),
+        WindowConfig::new("Macon clipboard probe", WINDOW).with_app_id("dev.macon.ClipboardProbe"),
         Probe {
             hex,
             ..Probe::default()
