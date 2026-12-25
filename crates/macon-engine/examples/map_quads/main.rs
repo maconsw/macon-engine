@@ -1,6 +1,6 @@
 //! Bản đồ 100.000 lô đất xoay (`graphics::quads`), chạy được cả trong trình duyệt (WebGPU, `wasm32`) lẫn trong cửa sổ native.
 //!
-//! Kéo để dịch, lăn chuột để phóng quanh con trỏ, nhấn phải để xoay bản đồ, nhấn trái một lô để tô vàng. Chỉ phần đổi được
+//! Kéo để dịch, lăn chuột hoặc chụm hai ngón để phóng, nhấn phải để xoay bản đồ, nhấn trái một lô để tô vàng. Chỉ phần đổi được
 //! tải lên GPU: dịch và phóng không ghi lại lô nào.
 //!
 //! Native: `cargo run -p macon-engine --release --example map_quads`. Web: như `web_canvas` (`changes/WP-WEB.md` mục 4), thay
@@ -9,7 +9,7 @@
 use macon_engine::display_list::{DisplayList, RectPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
-use macon_engine::input::{ButtonState, PointerButton, ScrollDelta};
+use macon_engine::input::{ButtonState, PinchPhase, PointerButton, ScrollDelta};
 use macon_engine::platform::{App, Context, PlatformEvent, WindowConfig};
 
 const SIZE: Size = Size::new(960.0, 600.0);
@@ -31,6 +31,8 @@ struct Map {
     pointer: Point,
     /// Chỗ nhấn nút trái, và đã kéo đi chưa.
     pressed: Option<(Point, bool)>,
+    /// Mức phóng và điểm bản đồ giữa hai ngón lúc bắt đầu chụm.
+    pinch: Option<(f64, [f64; 2])>,
 }
 
 /// Lô thứ `i`: mỗi khu phố 20 × 10 lô nghiêng một góc riêng.
@@ -63,6 +65,7 @@ impl Map {
             size: SIZE,
             pointer: Point::new(0.0, 0.0),
             pressed: None,
+            pinch: None,
         }
     }
 
@@ -162,6 +165,31 @@ impl App for Map {
                 self.camera.zoom = zoom.clamp(0.02, 200.0);
                 self.keep_under_pointer(anchor);
             }
+            // Chạm bị huỷ, vd. khi ngón thứ hai chạm: lần nhả theo sau không phải là nhấn.
+            PlatformEvent::PointerLeft => {
+                self.pressed = None;
+                return;
+            }
+            PlatformEvent::Pinch {
+                phase,
+                center,
+                scale,
+            } => match (phase, self.pinch) {
+                (PinchPhase::Started, _) => {
+                    let held = self.camera.to_map(self.view(), center);
+                    self.pinch = Some((self.camera.zoom, held));
+                    return;
+                }
+                (PinchPhase::Moved, Some((zoom, held))) => {
+                    self.camera.zoom = (zoom * f64::from(scale)).clamp(0.02, 200.0);
+                    self.pointer = center;
+                    self.keep_under_pointer(held);
+                }
+                _ => {
+                    self.pinch = None;
+                    return;
+                }
+            },
             PlatformEvent::RedrawRequested => {
                 if self.group.is_none() {
                     match ctx.create_quads(&self.lots) {
@@ -180,7 +208,7 @@ impl App for Map {
 }
 
 fn main() -> Result<(), macon_engine::Error> {
-    let config = WindowConfig::new("Macon map_quads", SIZE);
+    let config = WindowConfig::new("Macon map_quads", SIZE).with_pinch(true);
     #[cfg(target_arch = "wasm32")]
     return macon_engine::platform::run_on_canvas("macon", config, Map::new());
     #[cfg(not(target_arch = "wasm32"))]

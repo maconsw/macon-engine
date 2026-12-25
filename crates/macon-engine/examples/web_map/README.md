@@ -78,4 +78,12 @@ Làm trên cả hai trình duyệt, cửa sổ thường (không ẩn), mở F12
 | 12 | "Gửi danh sách rỗng", rồi "Gửi 60 lô" | Bản đồ trống, rồi hiện lại ở khung nhìn cũ |
 | 13 | Kéo góc dưới bên phải của khung bản đồ; đổi cỡ cửa sổ trình duyệt | Lô không méo, điểm giữa giữ ở giữa; ở dòng "Canvas", hai cỡ khớp nhau (lệch nhiều nhất 1 pixel) |
 | 14 | Ctrl + và Ctrl − (con trỏ ngoài bản đồ) tới 125, 150, 200 %; rồi đổi tỷ lệ màn hình của Windows, hoặc kéo cửa sổ sang màn hình có tỷ lệ khác | Cạnh lô nét, hai cỡ ở dòng "Canvas" vẫn khớp, bấm vẫn trúng |
+| C1 | Các dòng C cần điện thoại, máy tính bảng hoặc màn cảm ứng (điện thoại cần trang qua `https`). Kéo một ngón; chạm nhanh một lô | Như chuột: bản đồ đi theo ngón; lô được chọn |
+| C2 | Đặt hai ngón lên hai góc của một lô, xoè ra rồi chụm lại | Hai góc bám theo hai ngón, phóng quanh điểm giữa hai ngón; trang không phóng hay cuộn; không lô nào được chọn |
+| C3 | Hai ngón cùng kéo, giữ nguyên khoảng cách | Bản đồ đi theo, tỷ lệ không đổi |
+| C4 | Phóng tới mức lớn nhất, rồi vẫn kéo hai ngón dọc theo đường nối chúng | Bản đồ đi theo và không nhỏ dần |
+| C5 | Đang chụm, nhấc một ngón, kéo ngón còn lại, rồi nhấc nó. Thử cả hai thứ tự nhấc | Bản đồ đứng yên từ lúc nhấc ngón đầu, không nhảy, không lô nào được chọn |
+| C6 | Sau khi nhấc một ngón, đặt lại ngón đó ở chỗ khác rồi chụm tiếp | Tiếp tục từ chỗ đang đứng, không nhảy |
+| C7 | Đang chụm, đặt thêm ngón thứ ba, kéo nó, rồi nhấc một trong hai ngón đầu | Ngón thứ ba không làm gì; sau đó chụm tiếp bằng hai ngón còn lại, không nhảy |
+| C8 | Đang chụm thì kéo thanh thông báo xuống hoặc chuyển ứng dụng, rồi quay lại và kéo một ngón | Bản đồ không kẹt, kéo như C1 |
 | 15 | Touchpad: cuộn hai ngón; chụm hai ngón (nếu có) | Cả hai đều phóng quanh con trỏ; trang không cuộn hay tự phóng |

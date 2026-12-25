@@ -10,7 +10,7 @@ use gltf::json::Value;
 use gltf::json::deserialize::from_str;
 use macon_engine::display_list::{DisplayList, RectPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::input::{ButtonState, PointerButton, ScrollDelta};
+use macon_engine::input::{ButtonState, PinchPhase, PointerButton, ScrollDelta};
 use macon_engine::platform::PlatformEvent;
 use macon_engine::scheduler::Proxy;
 
@@ -144,8 +144,12 @@ impl View {
 
     /// Phóng `factor` lần, giữ yên điểm bản đồ đang nằm dưới `at`.
     fn zoom(&mut self, at: Point, factor: f64) {
-        let (x, y) = self.to_map(at);
-        self.scale = (self.scale * factor).clamp(SCALES.0, SCALES.1);
+        self.place(self.to_map(at), at, self.scale * factor);
+    }
+
+    /// Đặt tỷ lệ (trong giới hạn) và đưa điểm bản đồ `(x, y)` về dưới `at`.
+    fn place(&mut self, (x, y): (f64, f64), at: Point, scale: f64) {
+        self.scale = scale.clamp(SCALES.0, SCALES.1);
         self.origin = (
             f64::from(at.x) - x * self.scale,
             f64::from(at.y) - y * self.scale,
@@ -203,6 +207,8 @@ pub struct Map {
     pub view: Option<View>,
     size: Size,
     press: Option<Press>,
+    /// Tỷ lệ và điểm bản đồ giữa hai ngón lúc bắt đầu chụm.
+    pinch: Option<(f64, (f64, f64))>,
 }
 
 impl Map {
@@ -213,6 +219,7 @@ impl Map {
             view: None,
             size,
             press: None,
+            pinch: None,
         }
     }
 
@@ -260,6 +267,12 @@ impl Map {
                 Outcome::Nothing
             }
             PlatformEvent::Scroll { delta, position } => self.wheel(delta, position),
+            // Engine đã huỷ lần nhấn trước khi báo chụm, nên ở đây không đụng `press`.
+            PlatformEvent::Pinch {
+                phase,
+                center,
+                scale,
+            } => self.pinch(phase, center, f64::from(scale)),
             _ => Outcome::Nothing,
         }
     }
@@ -301,6 +314,24 @@ impl Map {
                 Outcome::Clicked(self.selected.clone())
             }
             _ => Outcome::Nothing,
+        }
+    }
+
+    /// Tính từ lúc bắt đầu chụm, nên chạm giới hạn phóng rồi kéo tiếp cũng không trôi.
+    fn pinch(&mut self, phase: PinchPhase, center: Point, scale: f64) -> Outcome {
+        match (phase, &mut self.view, self.pinch) {
+            (PinchPhase::Started, Some(view), _) => {
+                self.pinch = Some((view.scale, view.to_map(center)));
+                Outcome::Nothing
+            }
+            (PinchPhase::Moved, Some(view), Some((start, held))) => {
+                view.place(held, center, start * scale);
+                Outcome::Redraw
+            }
+            _ => {
+                self.pinch = None;
+                Outcome::Nothing
+            }
         }
     }
 

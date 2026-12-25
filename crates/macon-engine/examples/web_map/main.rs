@@ -71,13 +71,13 @@ fn main() -> Result<(), macon_engine::Error> {
         eprintln!("{reason}");
     }
     let clicked = |id: Option<&str>| println!("bấm: {}", id.unwrap_or("(chỗ trống)"));
-    let config = WindowConfig::new("Macon web_map", SIZE);
+    let config = WindowConfig::new("Macon web_map", SIZE).with_pinch(true);
     macon_engine::platform::run(config, app(inbox, clicked))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn main() -> Result<(), macon_engine::Error> {
-    let config = WindowConfig::new("Bản đồ lô đất", SIZE);
+    let config = WindowConfig::new("Bản đồ lô đất", SIZE).with_pinch(true);
     let app = app(page::inbox(), page::clicked);
     macon_engine::platform::run_on_canvas("macon", config, app)
 }
