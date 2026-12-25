@@ -231,7 +231,7 @@ bản ghi camera 256 byte.
 - Màu viền phủ **lên** màu của hình, theo alpha của viền; alpha của hình giữ nguyên. Vậy hình ẩn vẫn ẩn, hình mờ có viền mờ.
 - `RectPrimitive` thì khác: viền ở đó thay màu nền. Vì vậy không dùng lại kiểu `Border`.
 - **Một màu mỗi lệnh vẽ là đủ cho game.** Mã của game lấy màu viền của nhà bằng cách làm sẫm màu nhà 35 %; viền đen mờ cho đúng kiểu đó từ
-  một màu chung. Chỉ cửa hàng trống cần màu và bề rộng khác: tách thành nhóm riêng.
+  một màu chung (alpha khoảng 0,6, vì engine trộn tuyến tính còn game trộn trong sRGB). Chỉ cửa hàng trống cần màu và bề rộng khác: tách thành nhóm riêng.
 
 | Phương án | Giá | Kết luận |
 |---|---|---|
