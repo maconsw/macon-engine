@@ -148,7 +148,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 
 | Tài nguyên | Chủ sở hữu | Cấp | Giải phóng | Sổ |
 |------------|------------|-----|------------|----|
-| Target tạm (viewport, attachment nhiều mẫu) | `TargetPool` (`gpu/targets.rs`), sổ thuần CPU `PoolBook` (`gpu/targets/book.rs`) | `acquire`: dùng lại ô rảnh cùng mô tả hoặc tạo mới, ghim cho khung | `end_frame` nhả pin; ô rảnh quá hạn hoặc thừa bị thả (`release_idle`, `fit_to_quota`) | cache `macon.viewport_pool` trong `MemoryLedger` |
+| Target tạm (viewport, attachment nhiều mẫu) | `TargetPool` (`gpu/targets.rs`), sổ thuần CPU `PoolBook` (`gpu/targets/book.rs`) | `acquire`: dùng lại ô rảnh cùng mô tả hoặc tạo mới, ghim cho khung | `end_frame` nhả pin; ô rảnh quá hạn hoặc thừa bị thả (`release_idle`, `fit_to_quota`) | cache `macon.viewport_pool` trong `MemoryLedger`, do `ResourceLedger` riêng của pool đặt trước (`gpu/targets/shadow.rs`); sổ đó còn giữ byte của ô đã thả tới khi GPU xong submit cuối, chưa tính vào ngân sách |
 | Render target bền vững `R` | `Retained` (`gpu/retained.rs`) với máy trạng thái `SceneMachine` (`gpu/retained/policy.rs`); texture là một ô bền của pool | `ensure_persistent`/`TargetPool::ensure_scene` khi chọn đường qua `R` | thả trước mọi tài nguyên khác khi thiếu chỗ (`Admit::admit`, `gpu/admit.rs`), `drop_persistent` | cache `macon.scene_target` |
 | Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong submit đầu tiên sau lần huỷ **và** kho xử lý tiến độ đó: `drain_progress` (chỉ đọc ô tiến độ, đầu mỗi lần thử vẽ và ở lượt phát), `poll_progress` (thêm một `poll` không chờ, khi `create` hay `update` thiếu chỗ) hoặc `gpu_idle` (sau khi đã chờ GPU) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
 | Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
@@ -172,6 +172,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Mất device: đường cửa sổ trả lỗi GPU ở khung đó (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
+- Hẹn bảo trì ở cửa sổ (`platform/maintenance.rs`): còn byte target đã thả chờ GPU thì vòng lặp thức tối đa một lần mỗi 500 ms để
+  hỏi GPU (không chờ) và trả byte; ứng dụng không nhận sự kiện nào, không khung nào được xin. Web dùng callback GPU xong thay hẹn.
 - Tự phục hồi ở cửa sổ: `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `suspend::resume`, phát nốt `TextureStatus`,
   thả cả `Renderer`, rồi tạo `Renderer` mới từ cùng cửa sổ. Lịch thử và giới hạn: `GpuRecovery` (`runtime/gpu_recovery.rs`). Bộ vẽ
   mới chỉ nhận ngân sách và bộ đếm cộng dồn (`Handover`); lúc chưa có nó, `LostGpu` trả lời các lời gọi texture. Bề mặt không
