@@ -6214,25 +6214,31 @@
           "methods": [
             {
               "class": "production",
-              "line": 43,
+              "line": 35,
+              "name": "pending_in_stores",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 48,
               "name": "wait_for_stores",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 52,
+              "line": 57,
               "name": "pending_elsewhere",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 62,
+              "line": 67,
               "name": "reclaim_for",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 81,
+              "line": 86,
               "name": "reclaim_for_texture",
               "vis": "pub(super)"
             }
@@ -8638,13 +8644,13 @@
             },
             {
               "class": "production",
-              "line": 262,
+              "line": 260,
               "name": "draw",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 296,
+              "line": 294,
               "name": "resolve",
               "vis": "pub(super)"
             }
@@ -9135,7 +9141,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 737
+        "unit": 741
       },
       "used_by": [
         "offscreen",
@@ -17913,7 +17919,7 @@
       ]
     }
   ],
-  "src_tests": 2327,
+  "src_tests": 2331,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

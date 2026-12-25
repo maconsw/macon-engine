@@ -501,7 +501,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `QuadGroup` (`src/gpu/quads.rs:46`): `origin` L65, `draw` L70
   - `QuadState` (`src/gpu/quads.rs:186`): `new` L188, `bytes` L209, `pending_release` L214, `drawable` L415, `note_submit` L423, `submit_release` L435, `poll_progress` L445, `drain_progress` L454, `gpu_idle` L463, `ensure_pipeline` L487, `distrust` L501, `pipeline` L507, `layout` L512
   - `Gpu` (`src/gpu/quads.rs:620`): `create_quads` L622, `update_quads` L642, `set_quad_colors` L654, `destroy_quads` L666, `quad_bytes_uploaded` L673 (test-only), `quad_pipeline_created` L679 (test-only)
-  - `Gpu` (`src/gpu/reclaim.rs:24`): `wait_for_stores` L43, `pending_elsewhere` L52, `reclaim_for` L62, `reclaim_for_texture` L81
+  - `Gpu` (`src/gpu/reclaim.rs:24`): `pending_in_stores` L35, `wait_for_stores` L48, `pending_elsewhere` L57, `reclaim_for` L67, `reclaim_for_texture` L86
   - `FrameFailures` (`src/gpu/recovery.rs:84`): `before` L86, `note` L94, `exhausted` L102
   - `Running` (`src/gpu/release.rs:101`): `start` L102
   - `Retired` (`src/gpu/release.rs:137`): `may_leave_thread` L141, `release` L146
@@ -540,7 +540,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextureStore` (`src/gpu/textures.rs:208`): `new` L210, `bytes` L229, `pending_release` L234, `live_bytes` L239, `max_dimension` L244, `device_lost` L249, `lost_message` L254, `simulate_device_lost` L259, `health` L265 (test-only), `swap_failures` L304, `create` L339, `create_blocking` L369, `note_submit` L419, `submit_release` L434, `poll_progress` L445, `drain_progress` L456, `reclaim` L467, `wait_gpu` L481, `helped_by_gpu_room` L495, `update` L545, `update_blocking` L607, `destroy` L641, `info` L665, `status` L673, `wait_submitted` L682, `settle` L689, `drawable` L726, `bind_layout` L735, `bind` L740, `withhold_results` L746 (test-only), `flush` L752, `take_damage` L766, `report_mark` L771, `has_turn_work` L776, `next_report` L781, `gpu_idle` L787, `upload_pending` L798 (test-only), `idle_count` L804 (test-only), `gpu_texture` L810 (test-only), `revision` L816 (test-only), `len` L821, `ledger` L827 (test-only), `observe` L833, `metadata_len` L849 (test-only)
   - `Observed` (`src/gpu/textures.rs:874`): `before_create` L876, `since` L883
   - `GpuTimer` (`src/gpu/timer.rs:72`): `new` L75, `reserve` L98, `distrust` L114, `next_pass` L121, `writes` L129, `rewind` L138, `resolve` L144, `collect` L169, `take_total_ns` L210
-  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L244, `draw` L262, `resolve` L296
+  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:67`): `new` L70, `held_bytes` L136, `resized` L150, `settle` L165, `staging` L185, `refusal` L244, `draw` L260, `resolve` L294
 - `impl Trait for Type`:
   - `FrameRoom for LayerRoom` (`src/gpu/draw.rs:304`): `fits`, `admit`
   - `SceneStore for SceneRoom` (`src/gpu/draw.rs:591`): `pool`
@@ -561,7 +561,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1259`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 737
+- Test đơn vị trong module (`#[test]`): 741
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

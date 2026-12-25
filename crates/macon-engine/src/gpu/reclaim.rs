@@ -31,6 +31,11 @@ impl Gpu {
         }
     }
 
+    /// Byte của tài nguyên đã huỷ trong mọi kho mà GPU có thể chưa xong.
+    pub(super) fn pending_in_stores(&self) -> u64 {
+        Store::ALL.map(|store| self.pending_in(store)).iter().sum()
+    }
+
     /// Hỏi tiến độ GPU cho mọi kho, không chờ.
     fn poll_stores(&mut self) {
         let device = &self.core.device;
@@ -68,7 +73,7 @@ impl Gpu {
             return Ok(());
         }
         self.poll_stores();
-        let total = Store::ALL.map(|store| self.pending_in(store)).iter().sum();
+        let total = self.pending_in_stores();
         let mine = self.pending_in(own);
         if mine == total || fits(self, mine) || !fits(self, total) {
             return Ok(());
