@@ -735,6 +735,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen.rs`: (gốc module, mô tả ở trên)
   - `src/offscreen/clip_tests.rs` (test-only): Clip bo góc (`ClipShape::RoundedRect`, WP-CLIP c2) trên adapter thật: mọi loại lệnh, mép so với hình bo góc, hình trên lưới, damage khi đổi bán kính, thiếu ngân sách và vòng đời buffer. Golden ở `tests/clip.rs`.
   - `src/offscreen/fault_tests.rs` (test-only): Lượt vẽ gặp lỗi GPU ở từng chặng (issue #202, bảng ở `changes/FIX-202.md`): `render` phải trả đúng loại `Err`, không panic, không trả ảnh; byte GPU đang giữ về giá trị trước lượt; lượt kế tiếp vẽ đúng (hoặc báo mất device, nếu lỗi là mất device). Lỗi tiêm bằng `gpu::frame_fault`, không cần GPU hết bộ nhớ thật. Mỗi chặng chạy ở hai trạng thái ([`Start`]): bộ vẽ mới, và bộ vẽ đã vẽ đúng một khung nên đang giữ viewport, atlas, `R`, attachment, timer.
+  - `src/offscreen/frame_cost_tests.rs` (test-only): Giá của một khung chỉ có 2D, bằng số cố định (ADR 0020 QĐ-8). Các số ghi từ `main` `d2c46b6f`, trước khi API 3D vào: đổi một số ở đây là khung 2D tốn thêm (hay bớt) pass, lượt vẽ, buffer, texture hoặc byte.
   - `src/offscreen/glyph_budget_tests.rs` (test-only): Glyph màu bị từ chối vì atlas màu không vừa ngân sách: hỏi ngân sách trước khi rasterize lại, và quên khoá đúng lúc (issue #396).
   - `src/offscreen/glyph_image_tests.rs` (test-only): Atlas màu đầy ở mọi khung: ảnh glyph COLR v1 được giữ ở CPU, không vẽ lại mỗi khung (issue #396, ADR 0022).
   - `src/offscreen/growth_tests.rs`: Vẽ offscreen lâu ở trạng thái ổn định thì không gì của engine lớn dần (issue #283). Cảnh, phép đếm và giới hạn của phép đếm: `gpu/growth_tests.rs`.
@@ -782,7 +783,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:115`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 383
+- Test đơn vị trong module (`#[test]`): 384
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

@@ -11515,6 +11515,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Giá của một khung chỉ có 2D, bằng số cố định (ADR 0020 QĐ-8). Các số ghi từ `main` `d2c46b6f`, trước khi API 3D vào: đổi một số ở đây là khung 2D tốn thêm (hay bớt) pass, lượt vẽ, buffer, texture hoặc byte.",
+          "doc_items": [],
+          "path": "src/offscreen/frame_cost_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Glyph màu bị từ chối vì atlas màu không vừa ngân sách: hỏi ngân sách trước khi rasterize lại, và quên khoá đúng lúc (issue #396).",
           "doc_items": [],
           "path": "src/offscreen/glyph_budget_tests.rs"
@@ -12122,7 +12129,7 @@
             "tests": 4
           }
         ],
-        "unit": 383
+        "unit": 384
       },
       "used_by": [
         "headless"
@@ -17926,7 +17933,7 @@
       ]
     }
   ],
-  "src_tests": 2337,
+  "src_tests": 2338,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

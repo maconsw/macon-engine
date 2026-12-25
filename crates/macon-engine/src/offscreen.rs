@@ -1438,6 +1438,8 @@ mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+mod frame_cost_tests;
+#[cfg(test)]
 mod glyph_budget_tests;
 #[cfg(test)]
 mod glyph_image_tests;
