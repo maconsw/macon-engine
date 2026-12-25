@@ -145,6 +145,8 @@ impl Gpu {
                 meshes: _,
             // Giữ: pipeline xoá vùng của đường P và đáp án số mẫu của khung đã ghi `R` (đặt sau phần dựng).
             partial: _,
+            // Giữ: pipeline blit `R` lên bề mặt và số lần đưa `R` ra (đều đổi sau phần dựng).
+            scene_output: _,
             // Giữ: pipeline 3D, bản ghi của test; bộ đếm ô 3D (ô trong lớp bị bỏ trước khi đếm, `DRAW_NESTING`).
             #[cfg(test)]
                 scene3d: _,
