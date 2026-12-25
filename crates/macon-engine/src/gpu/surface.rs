@@ -19,6 +19,7 @@ use super::frame::{
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
 use super::release::{Retired, Running, may_leave_thread};
+use super::scene_output::surface_usage;
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -357,6 +358,33 @@ impl Renderer {
         &mut self.gpu
     }
 
+    /// Bật `R` (cờ nội bộ `WindowConfig::damage_rendering`), ngay sau khi tạo bộ vẽ và gắn sổ. Bề mặt nhận bản chép thì được
+    /// cấu hình lại với `COPY_DST`; không thì `R` được blit lên nó.
+    pub(crate) fn enable_damage_rendering(&mut self) -> Result<(), crate::memory::CacheError> {
+        self.gpu.retained.set_enabled(true)?;
+        if let Some(surface) = &self.surface {
+            let supported = surface.get_capabilities(&self.adapter).usages;
+            let usage = surface_usage(supported, self.post.is_some());
+            if usage != self.config.usage {
+                self.config.usage = usage;
+                if let Some((width, height)) = self.configured.take() {
+                    self.resize(width, height);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Đường và trạng thái `R` có phải của một cửa sổ có `R` không (test với cửa sổ thật): (cờ, byte của `R`, số lần chép,
+    /// số lần blit).
+    #[cfg(test)]
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn scene_probe(&self) -> (bool, u64, u64, u64) {
+        let (copied, blitted) = self.gpu.scene_output.outputs;
+        let bytes = self.gpu.targets.scene_bytes();
+        (self.gpu.retained.enabled(), bytes, copied, blitted)
+    }
+
     /// Số liệu tài nguyên hiện tại.
     pub(crate) fn stats(&self) -> ResourceStats {
         self.gpu.stats()
@@ -446,6 +474,7 @@ impl Renderer {
     ) -> (FrameOutcome, FrameAttemptOutcome) {
         // Trước phép kiểm cỡ: khung cỡ 0 không bị từ chối (issue #329).
         self.refused = None;
+        self.gpu.begin_window_scene();
         if !is_drawable(physical) {
             return (
                 FrameOutcome::Success { presented: false },
@@ -627,9 +656,15 @@ impl Renderer {
         });
         let over_before = self.gpu.acct.diagnostics.over_budget;
         let overflowed = match &mut self.post {
-            None => self
-                .gpu
-                .draw(&view, color, list, Some(text_system), scale, physical),
+            None => self.gpu.draw_to_surface(
+                &view,
+                &frame.texture,
+                color,
+                list,
+                Some(text_system),
+                scale,
+                physical,
+            ),
             // `PostMultiplied`: vẽ premultiplied vào đích trung gian cỡ bề mặt, rồi pass cuối chia alpha.
             Some(post) => {
                 let drawn = post.draw(
@@ -911,7 +946,7 @@ fn build_error(errors: &ScopeErrors, uncaptured: u64, lost: Option<&str>) -> Opt
 
 /// Sau error scope của khung (`scope_failed`: scope báo lỗi): đích trung gian `PostMultiplied` tạo trong scope lỗi bị thả
 /// (`PostMultipliedOutput::settle`), và attachment nhiều mẫu vừa tạo trong scope lỗi bị thả rồi vài khung vẽ 1 mẫu
-/// (`Gpu::finish_attachments`, như offscreen). Mọi tài nguyên khác sống qua khung có thể hỏng cũng bị bỏ
+/// (`Gpu::finish_attachments`, như offscreen). `R` ghi trong khung lỗi thành Cũ (`Gpu::settle_window_scene`). Mọi tài nguyên khác sống qua khung có thể hỏng cũng bị bỏ
 /// (`Gpu::distrust_frame_resources`), nếu không các khung sau dùng lại chúng và lỗi mãi. Khung phải đã submit hoặc chưa
 /// mở. `Renderer::render` và test của đường cửa sổ cùng gọi hàm này.
 pub(super) fn settle_frame(
@@ -922,6 +957,7 @@ pub(super) fn settle_frame(
     if let Some(post) = post {
         post.settle(scope_failed, &mut gpu.acct);
     }
+    gpu.settle_window_scene(scope_failed);
     gpu.finish_attachments(scope_failed);
     if scope_failed {
         gpu.distrust_frame_resources();
@@ -1033,7 +1069,7 @@ fn create_matching(
 ) -> Result<wgpu::Surface<'static>, String> {
     let new = create()?;
     let caps = new.get_capabilities(adapter);
-    check_surface(&caps.formats, &caps.alpha_modes, config)?;
+    check_surface(&caps.formats, &caps.alpha_modes, caps.usages, config)?;
     Ok(new)
 }
 
@@ -1041,6 +1077,7 @@ fn create_matching(
 fn check_surface(
     formats: &[wgpu::TextureFormat],
     alpha_modes: &[wgpu::CompositeAlphaMode],
+    usages: wgpu::TextureUsages,
     config: &wgpu::SurfaceConfiguration,
 ) -> Result<(), String> {
     if !formats.contains(&config.format) {
@@ -1049,6 +1086,9 @@ fn check_surface(
     let auto = config.alpha_mode == wgpu::CompositeAlphaMode::Auto;
     if !auto && !alpha_modes.contains(&config.alpha_mode) {
         return Err(format!("it no longer supports {:?}", config.alpha_mode));
+    }
+    if !usages.contains(config.usage) {
+        return Err(format!("it no longer supports {:?}", config.usage));
     }
     Ok(())
 }
@@ -1262,12 +1302,19 @@ mod tests {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let same = [Rgba8UnormSrgb, Bgra8UnormSrgb];
-        assert_eq!(check_surface(&same, &[Opaque], &config(Opaque)), Ok(()));
+        let draw = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let check =
+            |formats: &[_], modes: &[_], config: &_| check_surface(formats, modes, draw, config);
+        assert_eq!(check(&same, &[Opaque], &config(Opaque)), Ok(()));
         // `Auto` chỉ được chọn khi bề mặt không liệt kê mode nào.
-        assert_eq!(check_surface(&same, &[], &config(Auto)), Ok(()));
-        assert!(check_surface(&[Rgba16Float], &[Opaque], &config(Opaque)).is_err());
-        assert!(check_surface(&same, &[PreMultiplied], &config(Opaque)).is_err());
-        assert!(check_surface(&[], &[], &config(Opaque)).is_err());
+        assert_eq!(check(&same, &[], &config(Auto)), Ok(()));
+        assert!(check(&[Rgba16Float], &[Opaque], &config(Opaque)).is_err());
+        assert!(check(&same, &[PreMultiplied], &config(Opaque)).is_err());
+        assert!(check(&[], &[], &config(Opaque)).is_err());
+        // Bộ vẽ có `R` chép vào bề mặt: bề mặt mới không nhận bản chép thì phải thay cả bộ vẽ.
+        let mut copied = config(Opaque);
+        copied.usage |= wgpu::TextureUsages::COPY_DST;
+        assert!(check(&same, &[Opaque], &copied).is_err());
     }
 
     #[test]

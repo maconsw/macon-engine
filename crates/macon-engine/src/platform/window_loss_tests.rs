@@ -170,7 +170,8 @@ impl Drill {
         let last = self.runner.profiler.last();
         self.runner.app.drawn == Some(last.frame_attempt_id)
             && last.outcome == FrameAttemptOutcome::Presented
-            && last.batches > 0
+            // Khung chỉ chép `R` có ảnh mà không vẽ lượt nào.
+            && (last.batches > 0 || self.runner.config.damage_rendering)
     }
 
     /// Làm mất device: ngay bây giờ, hoặc khi khung kế tiếp tới `stage`.
@@ -241,7 +242,20 @@ impl Drill {
                     self.lose(Some(Stage::Submit));
                     self.step = Step::Restoring { loss: 2 };
                 } else {
+                    let damage_rendering = self.runner.config.damage_rendering;
                     let renderer = self.runner.renderer_mut().expect("renderer");
+                    // Bộ vẽ thay thế cũng có `R`, và đã đưa nó lên bề mặt thật.
+                    let (enabled, bytes, copied, blitted) = renderer.scene_probe();
+                    assert_eq!(enabled, damage_rendering);
+                    if damage_rendering && bytes == 0 {
+                        // Khung vừa rồi đổi cỡ nên vẽ thẳng, không có `R`: xem khung sau. `R` không bao giờ tới thì hết hạn.
+                        return self.runner.request_frame();
+                    }
+                    assert_eq!(bytes > 0, damage_rendering);
+                    assert_eq!(copied + blitted > 0, damage_rendering);
+                    if damage_rendering {
+                        println!("SCENE: {copied} lần chép, {blitted} lần blit");
+                    }
                     println!("RESTORED TWICE on {}", renderer.card());
                     event_loop.exit();
                 }
@@ -294,7 +308,7 @@ fn config() -> WindowConfig {
 }
 
 /// Mở kịch bản trong tiến trình con, kèm hạn chạy của nó. `None`: máy không mở được cửa sổ.
-fn open(ending: Ending) -> Option<(EventLoop<()>, Drill)> {
+fn open(ending: Ending, config: WindowConfig) -> Option<(EventLoop<()>, Drill)> {
     std::thread::spawn(|| {
         std::thread::sleep(CHILD_LIMIT);
         eprintln!("HANG: kịch bản cửa sổ quá {CHILD_LIMIT:?}, abort");
@@ -310,7 +324,7 @@ fn open(ending: Ending) -> Option<(EventLoop<()>, Drill)> {
     // Không giành focus của người đang dùng máy.
     let attributes = Window::default_attributes().with_active(false);
     let text = TextSystem::new().expect("text system");
-    let runner = Runner::new(&event_loop, attributes, config(), Photo::default(), text);
+    let runner = Runner::new(&event_loop, attributes, config, Photo::default(), text);
     let drill = Drill {
         runner: runner.expect("runner"),
         step: Step::Open,
@@ -325,7 +339,20 @@ fn open(ending: Ending) -> Option<(EventLoop<()>, Drill)> {
 #[test]
 #[ignore = "chỉ chạy trong tiến trình con có màn hình"]
 fn child_loses_the_gpu_twice() {
-    let Some((event_loop, mut drill)) = open(Ending::TwoLosses) else {
+    lose_twice(config());
+}
+
+/// Nửa con của `a_lost_gpu_is_replaced_with_damage_rendering_on`.
+#[test]
+#[ignore = "chỉ chạy trong tiến trình con có màn hình"]
+fn child_loses_the_gpu_twice_with_damage_rendering() {
+    let mut config = config();
+    config.damage_rendering = true;
+    lose_twice(config);
+}
+
+fn lose_twice(config: WindowConfig) {
+    let Some((event_loop, mut drill)) = open(Ending::TwoLosses, config) else {
         return;
     };
     event_loop.run_app(&mut drill).expect("event loop");
@@ -339,7 +366,7 @@ fn child_loses_the_gpu_twice() {
 /// Đóng ứng dụng như `run_on`: `Runner` bị huỷ sau khi vòng lặp dừng, hoặc lúc panic của ứng dụng đi qua. `stuck`: driver
 /// treo trong lúc thả.
 fn close(ending: Ending, stuck: bool) {
-    let Some((event_loop, mut drill)) = open(ending) else {
+    let Some((event_loop, mut drill)) = open(ending, config()) else {
         return;
     };
     let at_close = Rc::clone(&drill.at_close);
@@ -498,6 +525,15 @@ fn run_child(name: &str, mark: &str) -> Option<String> {
 fn a_lost_gpu_is_replaced_on_the_same_window() {
     if let Some(card) = run_child("child_loses_the_gpu_twice", "RESTORED TWICE on") {
         println!("MEASURED: cửa sổ thật, phục hồi GPU hai lần trên {card}");
+    }
+}
+
+/// Như trên khi cờ nội bộ vẽ một phần bật (E-D4): `R` lên bề mặt thật, và bộ vẽ thay thế cũng có nó.
+#[test]
+fn a_lost_gpu_is_replaced_with_damage_rendering_on() {
+    let child = "child_loses_the_gpu_twice_with_damage_rendering";
+    if let Some(card) = run_child(child, "RESTORED TWICE on") {
+        println!("MEASURED: cửa sổ thật có `R`, phục hồi GPU hai lần trên {card}");
     }
 }
 

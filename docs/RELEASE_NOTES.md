@@ -1,71 +1,83 @@
-# Macon Engine `0.1.0-alpha.1`: Developer Preview
+# Macon Engine `0.1.0-beta.1`: Desktop Beta
 
-> **Đã phát hành dưới dạng pre-release.** Tag `v0.1.0-alpha.1` trỏ tới commit `218c7fc`; GitHub pre-release tạo ngày 2026-12-12. Các mục "Đã có", "Giới hạn đã biết" và "Chưa có" bên dưới mô tả bản alpha.1 tại tag đó. Mọi thay đổi trên `main` sau tag nằm riêng ở mục "Chưa phát hành" ngay dưới đây, KHÔNG sửa vào nội dung của alpha.1.
+Bản beta cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn: lấy từ git tag, không có trên crates.io.
 
-## Giới hạn đã biết của `0.1.0-beta.1` (bản nháp, chưa phát hành)
+- Nâng từ `0.1.0-alpha.1`: đọc "Thay đổi phá vỡ API" và "Thay đổi hành vi" trước.
+- Các câu "chưa thử", "chưa kiểm" trong tài liệu này tính tới 2026-12-25. Kết quả kiểm sau ngày đó: issue #116.
+- Cách dùng: `docs/SDK.md`. Ghi chú của alpha.1: xem tag `v0.1.0-alpha.1`.
 
-Chưa tag. Mục này mô tả `main` tại `fcda0a45` (2026-12-25) và các issue còn mở lúc đó; phải rà lại trên đúng commit sẽ tag. Vài mục vẫn là điều kiện của Desktop Beta (`docs/RELEASE_ALPHA_BETA.md` mục 0.1): liệt kê ở đây không có nghĩa là đã được chấp nhận.
+## Giới hạn đã biết
 
-**Đã thử ở đâu**
+### Nên đọc trước
 
-Chưa lượt nào chạy trên commit phát hành đóng băng.
+- **GPU AMD và Intel chưa thử trên Windows.** Mọi lượt cửa sổ thật trên Windows chạy trên một máy, NVIDIA RTX 5060.
+- **Bộ nhớ tăng khoảng 4 MiB mỗi giờ** khi vẽ liên tục 60 khung/giây trên Windows với Vulkan và NVIDIA. Ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan, không có engine, cũng tăng; nhiều khả năng do driver. Mới đo trên một GPU và một driver. Cách tránh có thể thử: đặt `WGPU_BACKEND=dx12`; phép thử không có engine trên DirectX 12 không tăng (issue #283).
+- **Mất GPU có thể để rò bộ nhớ.** Khi driver khởi động lại, engine tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`. Nếu driver cũ không trả lời, engine bỏ lại GPU cũ mà không giải phóng, báo `GpuUnavailable`, và phải mở lại ứng dụng. Trong ca hiếm, thư viện đồ hoạ vẫn có thể làm tiến trình dừng đột ngột. Mới kiểm bằng giả lập, chưa gây được mất GPU hay mất surface thật (issue #311).
+- **Cửa sổ rảnh giữ nhiều bộ nhớ hơn mức dùng.** Đo ở 1080p trên RTX 5060 (issue #452):
+
+  | Lúc rảnh | Bộ nhớ đồ hoạ | Bộ nhớ tiến trình |
+  |---|---|---|
+  | Vulkan | 154 MiB | 228 MiB |
+  | DirectX 12 | 243 MiB | 376 MiB |
+
+- **Chưa có 3D.** Phần 3D đang làm, chưa có API nào để dùng (issue #298).
+- **Chưa có trợ năng.** Trình đọc màn hình không đọc được ứng dụng Macon (issue #293).
+- **Web và di động là thử nghiệm.** Web chỉ chạy qua `platform::run_on_canvas`, mới mở một lần trong Chrome. Android mới chạy trên một điện thoại. iOS và macOS chưa chạy lần nào (issue #296).
+
+### Đã thử ở đâu
+
+Các lượt dưới đây chạy trên bản phát triển trước phát hành.
 
 | Máy | Đã thử |
 |---|---|
-| Windows 11, NVIDIA RTX 5060, Vulkan | Cửa sổ thật, kiểm tay ngày 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt chạy 8 giờ |
-| Cùng máy, DirectX 12 | `texture_window` kiểm tay; 21 ví dụ chạy bằng script (đổi cỡ, phóng to, thu nhỏ, đóng), không phím, không chuột |
-| Bộ vẽ phần mềm (WARP trên Windows, lavapipe trên Linux) | Test tự động trong CI, không có cửa sổ |
-| Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ (theo issue #292; repo không có log) |
-| Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm |
-| Điện thoại arm64, Android 13 | Mã trong repo, không vá (#410): khởi động, chữ sans và đơn cách, dấu tiếng Việt, chữ số. Lượt trước, có vá phông cục bộ (#296): hình, chữ, chạm, 5 lần về màn hình chính rồi quay lại, xoay ngang rồi trở lại |
-| Chrome trên Windows | Mở một lần (2026-12-23, bản cũ hơn), chưa thử tương tác |
+| Windows 11, RTX 5060, Vulkan | Kiểm tay 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt 8 giờ: bộ nhớ +3 MiB, không lỗi GPU |
+| Cùng máy, DirectX 12 | `texture_window` kiểm tay; 21 ví dụ chạy bằng script, không phím, không chuột |
+| Bộ vẽ phần mềm (WARP, lavapipe) | Test tự động trong CI |
+| Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ |
+| Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm. Chưa mở cửa sổ trên màn hình thật |
+| Điện thoại arm64, Android 13 | Khởi động, chữ sans và đơn cách, dấu tiếng Việt; với bản vá phông cục bộ: chạm, xoay, về màn hình chính rồi quay lại |
 
-**Phần cứng và nền tảng**
-- **GPU AMD và Intel trên Windows: chưa kiểm** (không có phần cứng). Desktop Beta không đòi kiểm hai hãng này (issue #116).
-- macOS và iOS chưa chạy lần nào; iOS mới qua `cargo check`. Linux chưa mở cửa sổ trên màn hình thật (issue #296).
-- Android và web là Experimental. Android: chưa xem chữ serif, bộ nhớ khi nạp phông và vùng an toàn trên máy thật (issue #116); chưa thử việc hệ thống huỷ rồi tạo lại ứng dụng (issue #296). Web: chỉ có `platform::run_on_canvas`; `platform::run` và `OffscreenRenderer::new` trả lỗi (issue #296).
-- Windows, màn cảm ứng và bút: chỉ ngón chạm đầu tiên (hoặc đầu bút) có tác dụng, như con trỏ và nút chính của chuột. Vuốt không cuộn; không có đa chạm hay lực bút; chạm không kéo hay đổi cỡ được cửa sổ có khung tự vẽ. Lần chạm bị Windows huỷ có thể thành một lần bấm. **Chưa thử trên máy có màn cảm ứng hay bút** (issue #242).
-- Windows, menu hệ thống: hẹn giờ và `exit` chạy đúng trên cửa sổ thật khi menu mở và khi đang kéo (2026-12-24). Chưa kết luận: lời xin mở menu trong lúc đang kéo cửa sổ. Chưa thử: từng mục của menu do ứng dụng mở (issue #116).
-- Tắt IME giữa lúc đang soạn chữ: chưa thử (issue #116).
-- Windows, một lần phím Shift xuống mà ứng dụng không nhận sự kiện nhả (chỉ có `ModifiersChanged` với shift tắt), lúc UniKey đang chạy (2026-12-24); lượt thử sau không tái hiện, chưa rõ nguyên nhân (issue #116).
-- Mỗi ứng dụng một cửa sổ. Ứng dụng không nhận được tệp kéo thả vào cửa sổ.
-- `WGPU_BACKEND` đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ; engine không tự lùi (`docs/SDK.md` mục 8).
+### Cửa sổ và nhập liệu
 
-**Ổn định**
-- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`; tạo lại không được thì ứng dụng nhận `GpuUnavailable`. **Mất GPU thật và mất surface thật chưa gây được trên máy thật** (đã thử Win+Ctrl+Shift+B): mới kiểm bằng lỗi giả lập (gồm một test cửa sổ thật dùng `device.destroy()`); bước kiểm tay mất surface thật được miễn cho Beta (2026-12-25). Trước khi thả bộ vẽ cũ, engine hỏi driver, hạn 5 giây; hết hạn hoặc driver báo hết bộ nhớ thì để rò device và báo `GpuUnavailable`. Trên Vulkan và DirectX 12 (desktop), việc thả chạy ở luồng riêng; quá 30 giây cũng báo `GpuUnavailable`, phải mở lại ứng dụng. Còn hở: wgpu vẫn có thể `abort()` tiến trình khi thả nếu driver trả lời tốt rồi mới lỗi; thả bộ vẽ lúc đóng ứng dụng không qua các bước đỡ này (`changes/ISSUE-311.md`). `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
-- **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA**: soak offscreen 8 giờ tăng 86 MiB (ngưỡng 32 MiB), khoảng 16 byte mỗi khung. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan cũng tăng, nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DirectX 12 không tăng: `WGPU_BACKEND=dx12` có thể tránh được; ảnh golden và tốc độ khung trên DirectX 12 với GPU thật chưa kiểm. Chủ dự án chấp nhận giới hạn này cho Desktop Beta (2026-12-23; issue #283).
-- Chạy cửa sổ dài giờ mới chứng minh một lần, trên một máy: 8 giờ, RSS +3 MiB, không lỗi GPU (mã `f6b504e1`; `docs/research/stress-long-run.md`). Lượt này không cho thấy mức tăng bộ nhớ ở trên đã hết.
-- Tạo nhiều GPU device đồng thời từng treo hoặc crash, chưa rõ nguyên nhân gốc. Khoá toàn tiến trình bảo vệ `OffscreenRenderer` và việc tạo bộ vẽ cửa sổ, không bảo vệ việc vẽ khung cửa sổ (`docs/research/gpu-concurrency.md`).
-- Khi khung bị từ chối hoặc bề mặt cửa sổ không cấp ảnh nhiều lần liên tiếp, engine giãn nhịp thử lại từ 8 tới 128 ms. Mới kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật (issue #116, `changes/ISSUE-329.md`).
-- Bề mặt `PostMultiplied` ở `Continuous`: ba khung liên tiếp bị từ chối vì không vừa ngân sách thì cửa sổ ngừng tự vẽ, ứng dụng phải tự xin khung. Khung chỉ chờ GPU trả byte thì không tính.
+- Mỗi ứng dụng một cửa sổ. Không nhận tệp kéo thả.
+- Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên có tác dụng, như chuột. Vuốt không cuộn; không có đa chạm hay lực bút. Chưa thử trên máy có màn cảm ứng (issue #242).
+- Cỡ nhỏ nhất, cửa sổ không đổi cỡ, biểu tượng và theme hệ thống: chưa thử trên cửa sổ thật.
+- Chưa thử (tính tới 2026-12-25): tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
+- Một lần, khi UniKey đang chạy, ứng dụng không nhận sự kiện nhả của phím Shift. Chưa tái hiện được (issue #116).
+- Con trỏ chuột chỉ có năm hình; chưa đặt được ảnh riêng.
+- Đóng ứng dụng khi driver treo: cửa sổ ẩn ngay, tiến trình chờ tối đa 5 giây. Chưa thử với driver treo thật.
+- `WGPU_BACKEND` sai tên, hoặc nêu backend mà máy không có, là lỗi; engine không tự chọn backend khác.
+- Android: chưa kiểm vùng an toàn, chữ serif và bộ nhớ khi nạp phông (issue #116). Hệ thống huỷ rồi tạo lại ứng dụng có thể gây treo (issue #296).
 
-**Vẽ 2D**
-- Chưa có: blur và hiệu ứng lớp, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo path, custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap. Chưa vẽ được mô hình 3D (issue #298).
-- Clip chữ nhật có cạnh không khử răng cưa. Clip bo góc lồng nhiều nhất 4; nhiều hình đục chồng nhau trong đó để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên cửa sổ thật hay trên DirectX 12 với GPU thật (issue #116).
-- Clip bo góc và bóng sắc (σ dưới 0,25 px) có cạnh rất mảnh (vd. rộng 0,01 px) vẫn vẽ đậm khoảng 50 % thay vì gần như không thấy. Hình chữ nhật đã sửa.
-- Cạnh path có răng cưa ở mặc định `Msaa::Off`; muốn mịn thì bật `Msaa::Auto` hoặc `Msaa::X4`. Path tô gradient chưa kiểm ở 4 mẫu.
-- Path tô bán trong suốt hiếm khi có chấm đậm do lưới phủ hai lần một mẫu (`docs/SDK.md` mục 4, "Path"). Nét kiểu `Round` có thể phủ thừa: tới 4,46 px với nét rộng 48 px; nét 1-4 px chưa đo (`docs/SDK.md` mục 9).
-- Path quá phức tạp bị từ chối, vd. tô biểu đồ 10.000 điểm hay tô 1.000 đường Bézier bậc ba (issue #175).
-- Mỗi khung vẽ lại toàn bộ cửa sổ; số liệu damage trong `FrameStats` chỉ để báo.
-- Giải mã ảnh chỉ có PNG. Texture chỉ vẽ được bằng chính bộ vẽ đã tạo ra nó.
+### Vẽ 2D
 
-**Hiệu năng**
-- Phần lớn ngân sách mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo có hệ thống trên card rời và GPU tích hợp với màn hình thật. Chưa đo thời gian GPU của khung có ảnh và khung có clip bo góc (issue #290). Hai ngân sách **P5 của clip** (thời gian GPU, cần GPU thật) và **P8 của texture** (thời gian `resource_stats` với 10.000 texture) **chưa đo**, được miễn cho Beta (chủ dự án, 2026-12-25).
-- Khung có path lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
-- Độ trễ từ nhập đến hiển thị chưa đo.
+- Chưa có: blur và hiệu ứng lớp; gradient cho chữ hay viền; bóng cho chữ hay path; clip theo path; render pass riêng; mipmap.
+- Cửa sổ vẽ lại toàn bộ ở mỗi khung, kể cả khi chỉ một phần nhỏ đổi (issue #444).
+- Cạnh path có răng cưa ở mặc định `Msaa::Off`. Muốn mịn thì bật `Msaa::Auto`.
+- Path quá phức tạp bị từ chối, vd. tô biểu đồ 10.000 điểm (issue #175).
+- Path tô bán trong suốt hiếm khi có chấm đậm. Nét kiểu `Round` có thể rộng hơn thiết kế vài pixel khi nét rất dày.
+- Clip chữ nhật có cạnh cứng. Clip bo góc lồng nhiều nhất 4 lớp, và có thể lộ màu bên dưới ở mép, dày khoảng 1 pixel; chưa thử trên cửa sổ thật.
+- Giải mã ảnh chỉ có PNG. Texture chỉ dùng được với bộ vẽ đã tạo ra nó.
+- Vài hệ thống Linux có bề mặt cửa sổ kiểu `PostMultiplied`: khi khung liên tiếp vượt ngân sách bộ nhớ, chế độ `Continuous` ngừng tự vẽ và ứng dụng phải tự xin khung. Chưa thử trên máy thật.
 
-**Chữ và trợ năng**
-- **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
-- Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được. Emoji chỉ có COLR v1 hoặc SVG để trống và được đếm (issue #396).
-- Atlas emoji màu cố định 1024x1024.
-- Chữ Thái không có từ điển ngắt từ; không có chữ dọc. Chưa kiểm: font CJK đầy đủ và của hệ thống, Hangul, font emoji hệ thống trên Linux và macOS (`docs/research/e6b-text.md`).
-- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental); chưa đặt được ảnh con trỏ riêng.
+### Chữ
 
-**Đóng gói và chuỗi cung ứng**
-- Chỉ phát hành mã nguồn (tag + GitHub pre-release), không lên crates.io. Lấy mã từ git tag: gói `.crate` không có `tests/`, `LICENSE-*` và README, nên không chạy được test từ đó (`docs/RELEASE_ALPHA_BETA.md` mục 1).
-- Advisory **RUSTSEC-2026-0192** (`ttf-parser` không còn được bảo trì, chưa có bản vá) được bỏ qua có điều kiện: engine nhận nó qua `cosmic-text`, và bản `cosmic-text` mới nhất vẫn cần nó. Xem lại trước 2027-03-10 (`docs/RELEASE_ALPHA_BETA.md` mục 3).
+- Hướng đoạn chỉ tự dò, chưa ép được. Không có đậm giả: phông không có mặt chữ đậm thì vẽ chữ thường.
+- Emoji chỉ có dữ liệu COLR v1 hoặc SVG thì để trống (issue #396).
+- Chữ Thái chưa ngắt dòng theo từ. Không có chữ dọc. Chưa kiểm Hangul và phông CJK đầy đủ.
 
-## Chưa phát hành (sau `v0.1.0-alpha.1`)
+### Hiệu năng
+
+- Phần lớn ngân sách mới đo trên bộ vẽ phần mềm. Chưa đo có hệ thống trên GPU thật, và chưa đo độ trễ từ nhập đến hiển thị (issue #290).
+- Khung có path rất lớn mất hơn 100 ms mỗi khung trên máy đo, kể cả khi path không đổi (issue #175).
+- Tạo nhiều GPU device cùng lúc từng treo hoặc sập, chưa rõ nguyên nhân. Engine khoá việc tạo và vẽ của `OffscreenRenderer`, nên nhiều bộ vẽ offscreen không chạy song song. Khoá này không bảo vệ việc vẽ khung của cửa sổ: chạy `OffscreenRenderer` ở luồng khác cùng lúc với cửa sổ là chưa kiểm.
+
+### Đóng gói
+
+- Gói `.crate` không có test, giấy phép và README. Hãy dùng git tag.
+- `cargo deny` bỏ qua một cảnh báo: RUSTSEC-2026-0192, `ttf-parser` không còn được bảo trì. Đó không phải lỗ hổng đã biết. Engine nhận nó qua `cosmic-text`; bản mới nhất vẫn cần nó. Xem lại trước 2027-03-10.
+
+## Thay đổi so với `v0.1.0-alpha.1`
 
 **Tính năng mới**
 - **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
@@ -84,6 +96,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
 - `GlyphReport` và `TextStats` (module `text`) là `#[non_exhaustive]`, để thêm bộ đếm sau này không phá mã. Ngoài crate, struct literal là lỗi `E0639` và pattern phải có `..`; đọc trường, `default()` và so sánh không đổi. Chuyển đổi: `default()` rồi gán trường, hoặc so từng trường. Hướng dẫn: `docs/SDK.md`, mục 1.
+- `TextStyle` và `Span` (module `text`) là `#[non_exhaustive]` và có thêm trường (`weight`, `style`; `TextStyle` còn có `align`). Ngoài crate, struct literal là lỗi `E0639`, kể cả `TextStyle { size, ..style }`, và pattern phải có `..`. Chuyển đổi: `TextStyle::new(size)` hoặc `Span::new(range)` cùng `with_*`; đọc và gán trường không đổi. Hướng dẫn: `docs/SDK.md`, mục 1.
 - `NamedKey`, `Key` và `CursorIcon` (module `input`) là `#[non_exhaustive]`: ngoài crate, `match` đầy đủ mà không có nhánh `_` thành lỗi `E0004`. Chuyển đổi: thêm nhánh `_ => {}`; dựng giá trị và so sánh không đổi. Bản cũ (tag `v0.1.0-alpha.1`, rev `1f6d193`) vẫn dùng được, không phải di chuyển nếu giữ ghim. Hướng dẫn: `docs/SDK.md`, mục 1.
 - `PlatformEvent::Key` có thêm trường `physical: PhysicalKey` (E-KEY-PHYS) và biến thể này là `#[non_exhaustive]`: ngoài crate, literal `PlatformEvent::Key { .. }` là lỗi `E0639`, pattern liệt kê trường mà thiếu `..` là lỗi biên dịch. Chuyển đổi: dựng bằng `PlatformEvent::key(..)` (chữ ký không đổi) hoặc `PlatformEvent::key_with_physical(..)`, thêm `..` vào pattern. Mã đã theo hướng dẫn trước (constructor, pattern có `..`) không phải sửa. Hướng dẫn: `docs/SDK.md`, mục 1.
 - `display_list::RectPrimitive` không còn `Copy` (chỉ `Clone`), vì có thêm trường `paint: Option<Arc<Paint>>` (gradient). Mã chép ngầm (`*r` từ `&RectPrimitive`, dùng lại một biến sau khi truyền theo giá trị, vd. `push_rect(one)` trong vòng lặp) thành lỗi biên dịch. Chuyển đổi: thêm `.clone()` ở chỗ đó; `clone` không cấp phát (gradient nằm sau `Arc`, chép hình chỉ tăng bộ đếm tham chiếu). Hình dựng tại chỗ bằng `RectPrimitive::new(..)` không phải sửa. Mã ghim rev cũ của engine (vd. macon-ui) phải sửa các chỗ chép `RectPrimitive` khi nâng rev. Hướng dẫn: `docs/SDK.md`, mục 1.
@@ -104,7 +117,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Pool texture viewport chỉ giữ texture qua khung khi đặt trước được trong loại `GpuLayer` của sổ cái (Balanced 64 MiB, LowMemory 16 MiB, Performance 128 MiB; `OffscreenRenderer` dùng độc lập có sổ riêng hồ sơ Balanced). Cảnh có tổng texture viewport giữ qua khung lớn hơn hạn mức này thì phần vượt được tạo lại mỗi khung (trước đây được giữ tới trần cứng `ResourceBudget`). Cách giữ hành vi cũ gần nhất: `Context::set_memory_profile(MemoryProfile::Performance)`.
 - Pool texture viewport giữ texture KHÔNG dùng tới 2 khung và tới 1 giây kể từ lúc nó thôi được dùng (`N_IDLE = 2`, `T_IDLE = 1 s`; WP-RT1), thay cho thả ngay ở khung đầu tiên không dùng. Viewport ẩn/hiện xen kẽ hay xoay vòng 2-3 cỡ không còn tạo lại texture mỗi khung (60 khung lúc 60 Hz: cỡ xoay vòng 2 cỡ tạo 2 texture thay vì 60, viewport vắng 1-2 khung xen kẽ tạo 1 thay vì 30/20); đổi lại `ResourceStats::gpu_bytes_held` và phần `macon.viewport_pool` giữ cao hơn tới 2 khung sau khi viewport biến mất (vẫn trong hạn mức `GpuLayer`). Tuổi đo bằng đồng hồ của host: headless `TimeMode::Virtual` dùng thời gian ảo. Engine không thêm lần đánh thức nào: app ngừng vẽ và không có sự kiện thì texture rảnh sống quá 1 giây tới khung hay sự kiện kế tiếp (vẫn trong hạn mức). Khi hạn mức thiếu, cuối khung đặt trước texture vừa dùng TRƯỚC rồi mới cắt (texture rảnh lâu nhất, cũ nhất trước), khác bản cũ (cắt trước, theo thứ tự tạo): chỉ đổi số texture được giữ hay tạo lại, ảnh không đổi (so từng byte với bản trước). Không có cách giữ hành vi cũ. Pool đọc đồng hồ một lần cuối khung khi đang giữ texture viewport, ở mọi mức đo (lời hứa "không gọi `Instant::now`" của `ProfileLevel::Off`/`Counters` là của profiler).
 - Mất thiết bị GPU nay có biến thể riêng `Error::DeviceLost(String)`, dùng ở mọi chỗ engine báo mất thiết bị: khung cửa sổ (`FrameOutcome::GpuError(Error::DeviceLost(..))`), `OffscreenRenderer::render`, thao tác texture, và lúc `OffscreenRenderer::new` hay `platform::run` tạo bộ vẽ. Trước đây là `Error::Device` với chuỗi khác nhau tuỳ đường. `Error::Device` còn lại cho lỗi tạo thiết bị và lỗi GPU lúc chạy như validation. Chuyển đổi: mã bắt `Error::Device(_)` hoặc so chuỗi ("GPU device lost", "thiết bị GPU đã mất") để nhận biết mất thiết bị vẫn biên dịch nhưng KHÔNG còn khớp; đổi sang `Error::DeviceLost(_)`. Chuỗi bên trong là lý do, chỉ để đọc. Không có cách giữ hành vi cũ.
-- Cửa sổ tự tạo lại GPU sau khi mất thiết bị; trước đây nó ngừng vẽ tới khi mở lại ứng dụng. Ứng dụng nhận thêm hai sự kiện: `PlatformEvent::GpuRestored` (mọi `TextureHandle` cũ thành `Error::InvalidHandle`: tạo lại texture ở đây; engine tự xin khung kế tiếp) và `PlatformEvent::GpuUnavailable(Error)` (engine đã thôi tự thử; cửa sổ còn sống nhưng không vẽ). Trong lúc chưa có GPU, `RedrawRequested` không phát. Bề mặt cửa sổ hỏng hẳn mà thiết bị còn sống cũng đi đường này. Luôn bật, không có công tắc; `OffscreenRenderer` không tự phục hồi (headless: mục kế). Phạm vi: đã kiểm bằng giả lập, chưa kiểm với mất GPU thật hay trên cửa sổ thật. Chi tiết: `docs/SDK.md` mục 8.
+- Cửa sổ tự tạo lại GPU sau khi mất thiết bị; trước đây nó ngừng vẽ tới khi mở lại ứng dụng. Ứng dụng nhận thêm hai sự kiện: `PlatformEvent::GpuRestored` (mọi `TextureHandle` cũ thành `Error::InvalidHandle`: tạo lại texture ở đây; engine tự xin khung kế tiếp) và `PlatformEvent::GpuUnavailable(Error)` (engine đã thôi tự thử; cửa sổ còn sống nhưng không vẽ). Trong lúc chưa có GPU, `RedrawRequested` không phát. Bề mặt cửa sổ hỏng hẳn mà thiết bị còn sống cũng đi đường này. Luôn bật, không có công tắc; `OffscreenRenderer` không tự phục hồi (headless: mục kế). Phạm vi: đã kiểm bằng giả lập, gồm một test huỷ thiết bị hai lần trên một cửa sổ thật (CI Windows, WARP); chưa kiểm với mất GPU thật. Chi tiết: `docs/SDK.md` mục 8.
 - Headless tự tạo lại GPU sau khi mất thiết bị thật, theo quy tắc và thứ tự sự kiện của cửa sổ (issue #291): `Frame(GpuError(Error::DeviceLost(..)))`, `TextureStatus` của các texture còn chờ, `GpuRestored`, rồi `RedrawRequested`. Trước đây khung đầu tiên sau khi mất làm `run` trả `Error::DeviceLost`, còn ứng dụng không vẽ thì không được báo. `run` nay chỉ trả lỗi khi engine thôi thử (ứng dụng nhận `GpuUnavailable` trước, rồi `run` trả chính lỗi đó) hoặc khi hết `duration` mà GPU chưa có lại (`Error::DeviceLost`); ứng dụng gọi `exit` thì vẫn `Ok`, trừ khi chính khung được vẽ trong lần gọi đó mất GPU (`Error::DeviceLost`). Ứng dụng dùng texture phải nạp lại trong `GpuRestored`. GPU hết bộ nhớ trong một khung vẫn kết thúc lần chạy bằng `Error::Budget`. Phạm vi: đã kiểm bằng giả lập, chưa kiểm với mất GPU thật. Không có cách giữ hành vi cũ. Chi tiết: `docs/SDK.md` mục 5.
 - `OffscreenRenderer::render` sau khi mất thiết bị GPU (driver reset, device bị huỷ) trả `Error::DeviceLost`, ở lần gọi đó và mọi lần sau, không vẽ, không submit, lần thử `Failed` (issue #128). Trước đây `render` không kiểm mất device: lần `render` hợp lệ sau khi device bị huỷ panic bên trong wgpu (`create_buffer_init`), kể cả khi `retained_target` tắt. Phát hiện qua callback mất device của wgpu, kiểm ở đầu mỗi lần `render` trước mọi việc chạm GPU (một lần đọc nguyên tử). Device mất giữa lần `render`: xem mục kế (issue #202). Engine không tạo lại device: tạo `OffscreenRenderer` mới. Texture của ứng dụng giữ hợp đồng cũ (tạo, cập nhật, `texture_info` lỗi; huỷ vẫn `Ok`), loại lỗi nay là `Error::DeviceLost`. Không có cách giữ hành vi cũ.
 - `OffscreenRenderer` mất thiết bị GPU lúc tạo hay lúc đang chờ GPU nay trả `Err` (issue #250). (1) `OffscreenRenderer::new` gặp thiết bị đã mất ngay khi vừa tạo thì trả `Error::DeviceLost`; trước đây nó không kiểm và trả một bộ vẽ không dùng được. (2) Thiết bị mất đúng lúc engine đang chờ GPU (đọc ảnh của `render`, timer của `set_gpu_timing`, thao tác texture) thành lỗi `Error::DeviceLost` (ở `render`, GPU hết bộ nhớ vẫn đứng trước: `Error::Budget`); trước đây wgpu panic và panic đó tới ứng dụng. Engine bắt panic của wgpu, nên panic hook của ứng dụng vẫn chạy, và ứng dụng build `panic = "abort"` vẫn sập ở đó. Panic khi thiết bị còn sống vẫn được ném tiếp. Phạm vi: đã kiểm bằng lỗi tiêm, chưa kiểm với driver báo mất thiết bị thật. Không có cách giữ hành vi cũ.
@@ -145,7 +158,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Phím mở rộng: `NamedKey::{Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock, F13..F24}`. CapsLock trước đây ra `Key::Unidentified`, nay ra `Key::Named(NamedKey::CapsLock)` (đổi hành vi nhỏ).
 - `PlatformEvent::key(key, state, repeat, modifiers)`: dựng sự kiện phím từ ngoài crate, thay cho literal biến thể.
 - Phím vật lý (E-KEY-PHYS): `input::PhysicalKey` (`Copy + Eq + Hash`, `#[non_exhaustive]`) là vị trí phím theo bàn phím US (chuẩn `KeyboardEvent.code` của W3C), không đổi theo Shift, bố cục hay IME: chữ, số, dấu câu (cả phím ISO/Nhật), `Space`/`Enter`/`Tab`/`Backspace`/`Escape`/`CapsLock`/`ContextMenu`, phím bổ trợ trái/phải, điều hướng, `PrintScreen`/`ScrollLock`/`Pause`, bàn số và `F1`..`F24`; phím có tên ở nền tảng mà engine chưa đặt tên (media, `F25`+, ...) là `Unnamed(thứ tự)` (thứ tự do engine cấp, khác `0`); phím nền tảng không đặt tên là `Unidentified(mã quét gốc)`, giữ nguyên mã (hai biến thể không bao giờ trùng nhau; `0` là mã dành cho "thiếu mã hoặc mã 0 của nguồn", nên `Unidentified(0)` gồm cả hệ điều hành không báo mã lẫn mã gốc đúng bằng `0`, vd. `Xkb(0)`); cả hai ổn định trong một lần chạy; `Unnamed` khác nhau giữa các phím, còn `Unidentified` chỉ phân biệt các phím có mã hữu dụng (khác `0`) trong cùng một nguồn. Có trong `PlatformEvent::Key::physical`, ánh xạ từ winit bằng một `match`, không cấp phát, không lộ kiểu winit. Ghép nhấn/nhả phím bằng `physical` thay cho phím logic: nhấn Shift+1 (`"!"`), thả Shift trước rồi nhả 1 (`"1"`) nay ghép được (trước đây ứng dụng ghép theo phím logic sẽ kẹt phím). `PlatformEvent::key_with_physical(key, physical, state, repeat, modifiers)` đặt phím vật lý tường minh; `PlatformEvent::key(..)` đoán theo bố cục US. Headless: `InputScript::type_text` sinh phím vật lý theo bố cục US (cùng giá trị ở nhấn và nhả), `InputScript::with_key(at, key, physical, state, modifiers)` đặt tường minh. Ca Shift+1 nhả lệch thứ tự đã kiểm tay trên cửa sổ thật (Windows 11, 2026-12-24); các ca khác chưa: `docs/SDK.md`, mục "Cần kiểm tay".
-- **Experimental, PHÁ TƯƠNG THÍCH:** chữ đậm và nghiêng (issue #294). Trường mới `TextStyle::weight`, `TextStyle::style`, `Span::weight`, `Span::style` và các hàm `with_weight`, `with_style` của cả hai. Đo, bố cục và vẽ đều dùng chúng; mặc định giữ nguyên hình cũ. Quy tắc khi thiếu face: `docs/SDK.md`, mục 6, "Chữ đậm và nghiêng". `TextStyle` và `Span` nay là `#[non_exhaustive]`: ngoài crate, đổi struct literal sang `TextStyle::new(..)`/`Span::new(..)` cùng `with_*`, và pattern phải có `..`. `wrapped`/`family` vẫn dùng được, chưa `#[deprecated]`.
+- **Experimental:** chữ đậm và nghiêng (issue #294). Trường mới `TextStyle::weight`, `TextStyle::style`, `Span::weight`, `Span::style` và các hàm `with_weight`, `with_style` của cả hai. Đo, bố cục và vẽ đều dùng chúng; mặc định giữ nguyên hình cũ. Quy tắc khi thiếu face: `docs/SDK.md`, mục 6, "Chữ đậm và nghiêng". `TextStyle` và `Span` nay là `#[non_exhaustive]`: xem "Thay đổi phá vỡ API". `wrapped`/`family` vẫn dùng được, chưa `#[deprecated]`.
 - **Experimental:** thanh tiêu đề do ứng dụng tự vẽ. `WindowConfig::with_frame(WindowFrame::Custom)` bỏ thanh tiêu đề của hệ điều hành (Windows giữ bóng và góc bo; macOS giữ ba nút gốc). `Context::window_command(WindowCommand)` kéo, thu nhỏ, phóng to, khôi phục cửa sổ và mở menu hệ thống. `PlatformEvent::MaximizedChanged(bool)` báo khi trạng thái phóng to đổi, với cả khung hệ thống. Engine tự lo đổi cỡ ở dải 4 dp sát mép (Windows, Linux). Mặc định `WindowFrame::System` giữ nguyên cửa sổ như trước; API có thể đổi ở bản sau. Lệnh gửi trước khi cửa sổ hiện (trước khung đầu) được giữ lại và chạy ngay khi hiện. Chưa có: bảng Snap Layouts khi rê lên nút phóng to. Đã kiểm bằng test logic với cửa sổ giả và kiểm tay trên cửa sổ thật (Windows 11, 2026-12-24): kéo, nhấp đúp, menu chuột phải, đổi cỡ, ba nút; Linux và macOS chưa kiểm. Hướng dẫn: `docs/SDK.md`, mục "Thanh tiêu đề tự vẽ"; ví dụ `custom_frame`.
 - `Context::set_title(title)`: đổi tiêu đề cửa sổ sau khi `event` trả về (lần gọi cuối thắng; chỉ gọi hệ điều hành khi đổi). Lọc ký tự điều khiển, ký tự định dạng hai chiều và cắt ở 1024 ký tự (chỉ duyệt 8192 ký tự đầu vào) vì tiêu đề có thể là dữ liệu không tin cậy; headless không làm gì. Tiêu đề tiếng Việt đã kiểm tay trên cửa sổ thật (Windows 11, 2026-12-24).
 - Kịch bản input cho headless: `headless::InputScript` (danh sách sự kiện theo mốc thời gian, có `type_text`) và `headless::HeadlessRunner` (`new`, `with_script`, `run`); `headless::run` giữ nguyên. Thêm `Error::InvalidEvent` (`Error` đã `#[non_exhaustive]`): `InputScript::push`/`with` trả lỗi này khi sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`, `ClipboardText`) bị đưa vào kịch bản, hoặc khi `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, giữa một ký tự UTF-8). Thứ tự phát của driver headless: mỗi bước phát đúng một việc đến hạn có (mốc, thứ tự tạo) nhỏ nhất trong sự kiện kịch bản, hẹn giờ, `Woken` và khung (ngoại lệ: `Key` nhấn có `text` và `TextInput` liền sau nó là một việc, phát cùng bước); hòa mốc thì kịch bản trước, rồi hẹn giờ và khung theo thứ tự tạo, nên hẹn tự đặt lại `0 ms` không bỏ đói khung; việc có mốc sau `duration` không được phát. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` = 1 000 000 sự kiện (bằng `DEFAULT_MAX_EVENTS`); `push`, `with` và `type_text` trả `Error::Budget` khi vượt, `type_text` tính trước số sự kiện nên chuỗi quá lớn bị từ chối trước khi cấp phát, và `type_text` trả `Result<InputScript, Error>`.
@@ -186,80 +199,3 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Bộ nhớ đệm bố cục chữ nay là bảng băm LRU (2048 mục, 32 MiB ước lượng, tính chung cả vùng thử) thay cho danh sách 64 mục, kèm vùng thử 64 mục / 4 MiB và bộ lọc bit "đã thấy" cố định 16 KiB: khi cache đã đầy, chuỗi thấy lần đầu chỉ vào vùng thử, nên chữ đổi mỗi khung (`churn`) chủ yếu xoay vòng ở vùng thử và không chậm hơn cache cũ (đo ở `docs/research/term-grid-bench.md`); vùng chính không được bảo đảm nguyên vẹn: vùng thử lớn lên lấy chỗ của tối đa 64 mục cũ nhất của nó một lần, và mỗi chuỗi mà bộ lọc báo nhầm "đã thấy" (khoảng 1,4-2,7%) hoặc đã thấy mà bị đẩy khỏi vùng thử loại thêm một mục cũ nhất của vùng chính (chi tiết ở `docs/SDK.md` mục 7); cái giá là khi đã đầy, màn hình mới có hơn 64 chuỗi khác nhau shape thêm một lần ở lần vẽ thứ hai. vách đá dời từ 64 mục lên sức chứa thật = min(2048, 32 MiB / chi phí một mục), chi phí một mục = 6 KiB + 192 B x độ dài chuỗi (byte) + `size_of::<Span>()` x số span: với chuỗi không span, khoảng 750 mục cho chuỗi 200 byte (hàng terminal), khoảng 10 mục cho chuỗi gần 16 KiB (chuỗi dài hơn thì ít mục hơn; mỗi span trừ thêm; mỗi tổ hợp chuỗi/span/cỡ/họ font/`max_width`/scale là một mục riêng). Màn hình có hơn 64 chuỗi nhưng nằm trong sức chứa đó vẽ lại không shape lại (benchmark 64/65 hàng không còn vách đá); tập làm việc duyệt tuần tự theo vòng mà vượt sức chứa thì không có bảo đảm trúng và về lâu dài có thể shape lại gần như mọi lần, xem `docs/SDK.md` mục 7. Tra cứu không cấp phát, vẽ lại cùng bố cục không dàn lại glyph. Không đổi API công khai. Số đo: `docs/research/term-grid-bench.md`; ví dụ đo: `term_grid_bench`.
 
 - Damage tính trong lượt dựng instance ở mức đo mặc định `Counters`: nhánh segment không đổi (giữ nguyên `Arc` nội dung, cùng clip, cùng vị trí) được dùng lại mà không ghi lại, mỗi segment ở gốc vẫn tốn khoảng 10 ns mỗi khung trên máy đo; khung có segment đổi tốn hơn (10 000 segment, đổi 1: khoảng 0,22 ms; đổi 10%: khoảng 0,56 ms). Bản ghi khoảng 180-370 byte mỗi segment. `ProfileLevel::Off` không ghi và không tính biên damage nào; chỉ còn xoá bản ghi rỗng mỗi khung (vài chục ns) và một phép kiểm cờ mỗi lệnh. Số đo: `changes/E-D1.md`.
-
-**Giới hạn đã biết của `main`:** xem mục "Giới hạn đã biết của `0.1.0-beta.1`" ở trên. Mục "Giới hạn đã biết" bên dưới mô tả alpha.1 tại tag.
-
-**Tài liệu**
-- Thiết kế quyền sở hữu GPU dùng chung (SharedGpu): mới ở mức thiết kế, chưa có mã.
-
-Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Dự kiến chỉ phát hành mã nguồn (tag + GitHub pre-release; việc tag/release chưa được duyệt), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
-
-Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài liệu `docs/research/`, lịch sử git); chỗ nào chưa ai kiểm thì ghi "chưa kiểm".
-
-## Đã có
-
-### Cửa sổ và vòng lặp sự kiện
-- Mở cửa sổ, khởi tạo GPU (wgpu), vòng lặp sự kiện (winit) theo kiểu của Macon: kiểu `winit` và `wgpu` không lộ ra API công khai.
-- Trait `App` và `Context`; chế độ vẽ `RedrawMode::OnDemand` (chỉ vẽ khi có yêu cầu) và `Continuous` (vẽ liên tục theo vsync, tạm dừng khi cửa sổ bị che theo thiết kế; chưa đo ở máy thật).
-- `Proxy` để đánh thức vòng lặp từ luồng khác; hẹn giờ và hẹn vẽ lại theo mốc thời gian (E3.1); đồng hồ giả (`ManualClock`) cho test.
-- Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
-- `PlatformEvent::Frame(FrameOutcome)` (`FrameOutcome`/`RetryReason` công khai) chỉ được phát khi khung KHÔNG phải `Success { presented: true }`: cần thử lại, bỏ phần vượt ngân sách, lỗi GPU, hoặc không present (cửa sổ bị che/kích thước 0); khung thành công bình thường không phát sự kiện; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo ở đường cửa sổ (E4.4); `OffscreenRenderer` chưa có cơ chế báo mất device riêng (E4.4). Từ sau alpha.1: `OffscreenRenderer::render` trả `Error::DeviceLost` khi mất device đã được ghi nhận trước lần gọi (xem mục "Chưa phát hành", "Thay đổi hành vi").
-- `PlatformEvent` là `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
-
-### Chạy không cửa sổ (headless)
-- `headless::run` chạy cùng trait `App`, cùng `Context`, cùng hẹn giờ/`Proxy` như đường cửa sổ, dùng cho test animation, screenshot và CI không có màn hình. Có test đối chiếu hai đường nhận cùng một chuỗi sự kiện.
-- Ba example theo mức độ: `runtime_window`, `runtime_headless`, `runtime_animation` (E3.3); `runtime_headless` chạy trong job `gpu-linux` của CI.
-
-### Vẽ 2D
-- `DisplayList` thuần dữ liệu, đơn vị dp: hình chữ nhật (bo góc, viền), đoạn chữ, viewport nhúng (nội dung là một `DisplayList`), và **nhóm clip hình chữ nhật** (E5.1; lồng nhau thì giao, áp cho hình, chữ và viewport; cạnh cứng theo pixel vật lý, không khử răng cưa).
-- Quy đổi DPI 100/125/150/200%: test pixel offscreen ở 1,0, 1,25, 1,5 và 2,0.
-- Ngân sách tài nguyên (`ResourceBudget`) và đếm phần bị bỏ (`Diagnostics`): vượt giới hạn thì phần vượt bị bỏ và được đếm, không im lặng.
-- `OffscreenRenderer` + `Image::write_png`: vẽ ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
-
-### Chữ
-- Đo và dàn chữ bằng cosmic-text: span, kiểu chữ, font nhúng và font hệ thống, danh sách font dự phòng, ngân sách byte font.
-- Caret, `hit_test`, vùng chọn theo grapheme; chỉ số chuỗi (byte/char/grapheme/UTF-16) trong `text_index`.
-- BiDi tự động (Hebrew, Arabic), Devanagari, Thai, CJK (Hán giản thể, kana, dấu câu), dấu phụ và ký tự điều khiển BiDi: hành vi thật được ghim bằng test (`tests/text_bidi*.rs`, `text_scripts.rs`, `text_cjk.rs`), golden RTL ở 100/125/150/200%.
-- Emoji màu: CBDT, sbix và COLR v0 (atlas RGBA8 tạo lười, 4 MiB, tính vào ngân sách GPU). COLR v1 và SVG **không** được vẽ: được nhận ra và đếm vào `glyphs_unsupported`, không vẽ hình đơn sắc sai.
-
-### Kiểm thử và CI
-- Test pixel và golden (hình đặc, bo góc, viền, viewport, RTL, emoji); CI chạy `check` (Ubuntu, Windows), `cargo-deny`, kiểm ranh giới module, kiểm CODEMAP và job `gpu-linux` (lavapipe, `MACON_REQUIRE_GPU=1`: test GPU bị bỏ qua thì job đỏ).
-- Kiến trúc đã tách: `resource`, `gpu/`, `runtime/`, `text/`, `graphics/` (A1-A4), có `docs/CODEMAP.md` sinh tự động và `tools/check_boundaries.py`.
-
-## Giới hạn đã biết
-
-**Phần cứng và nền tảng**
-- Số đo và kiểm tra chạy trên **một máy**: Windows 11, NVIDIA RTX 5060 + WARP (bộ vẽ phần mềm); CI thêm lavapipe trên một image Ubuntu. **GPU Intel/AMD: chưa kiểm** (không có phần cứng). macOS và Linux desktop thật: chưa kiểm.
-- Golden sinh từ WARP trên Windows; lavapipe đo được lệch tối đa 1/255 (`docs/research/offscreen-golden.md`).
-- Cửa sổ ở DPI khác 100% (máy đo chỉ có 1x), mất surface thật (đổi GPU, sleep/resume, đổi màn hình), minimize/khôi phục bằng tay: chưa kiểm tay (`docs/research/core-acceptance-status.md`).
-- Phục hồi khi mất device chưa có: engine chỉ báo mất device (E4.4), không tạo lại GPU, atlas và cache glyph. (Sau alpha.1, cửa sổ tự phục hồi; xem "Chưa phát hành".)
-- Tạo nhiều GPU device đồng thời (17 luồng) từng treo, quay 100% CPU hoặc crash ngẫu nhiên; nguyên nhân gốc **chưa xác định**. Chỉ giảm nhẹ bằng một khoá toàn tiến trình tuần tự hoá việc tạo, `render` và huỷ của `OffscreenRenderer` (`offscreen.rs`; `docs/research/gpu-concurrency.md`). Đường cửa sổ KHÔNG dùng khoá này, nên cửa sổ + offscreen hoặc nhiều cửa sổ cùng lúc chưa được bảo vệ; đây là cách tránh, không phải sửa nguyên nhân. Ứng dụng nên tránh tạo nhiều device cùng lúc.
-
-**Hiệu năng**
-- Chế độ `Continuous` đo được khoảng **32 fps** trên máy đo vì chỉ có phiên Remote Desktop (32 Hz) và không có màn hình vật lý 60/120/144 Hz; chưa đo ở phiên console, chưa đo độ trễ nhập → hiển thị, VRAM thật, cảnh lớn. Không có máy tham chiếu: số đo chỉ để ghi nhận.
-- Soak ngắn (60-322 s) trên cùng máy: RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên phẳng (`docs/research/stress-long-run.md`). Chưa chứng minh gì về chạy hàng giờ hay về GPU khác.
-
-**Vẽ 2D (E5) chưa hoàn tất**
-- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (sau alpha.1 cả ba đã vẽ được, xem "Chưa phát hành"; lúc alpha.1 chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
-- Clip mới có hình chữ nhật; clip bo góc/path chưa có.
-- **MSAA chưa có** (mọi pipeline dùng `sample_count = 1`); cạnh của clip và hình không khử răng cưa theo cách đó.
-- **Texture API công khai mới là spike**, chưa vào `main` (`docs/research/e4-texture-api-spike.md`: chỉ RGBA8, chỉ đường offscreen, chưa có đường cửa sổ). Chưa có `BufferHandle`, render target, mipmap.
-- Chưa có custom render pass hoặc wgpu thô (`raw`, cần ADR).
-
-**Chữ**
-- Hướng đoạn `Ltr`/`Rtl` tường minh chưa hỗ trợ (chỉ tự động).
-- COLR v1 và SVG emoji chưa vẽ; atlas emoji tĩnh 1024x1024, không tự lớn; font emoji hệ thống Linux/macOS/mobile chưa kiểm.
-- Thai không có từ điển ngắt từ; font CJK đầy đủ và font hệ thống CJK chưa kiểm; Hangul không có trong font test; không có chữ dọc.
-- Chưa có golden cho Devanagari/Thai. Chi tiết: `docs/research/e6b-text.md`.
-
-**Đóng gói và chuỗi cung ứng**
-- `cargo test` chạy **từ cây git (tag), không chạy từ `.crate`**: gói `.crate` loại thư mục `tests/` (font, golden) nên test đơn vị dùng `include_bytes!` không biên dịch được. `.crate` không được phát hành.
-- Gói `.crate` không chứa `LICENSE-MIT`/`LICENSE-APACHE` (nằm ở gốc workspace); người dùng lấy mã từ tag git. Chi tiết: `docs/RELEASE_ALPHA_BETA.md` mục 1.
-- Advisory **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá) được bỏ qua có điều kiện trong `deny.toml`. Đường duy nhất: `cosmic-text` → `fontdb` → `ttf-parser`. **Hạn xem lại: trước 2027-03-10.**
-- Không có workflow phát hành; tag và pre-release tạo thủ công.
-
-## Chưa có (dành cho `0.1.0-beta.1`)
-E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA, clip bo góc), Texture API công khai, Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
-
-## Kiểm lại trước khi cắt
-Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Khi cắt bản kế tiếp: viết lại tệp theo trạng thái thật của `main`, chuyển mục "Chưa phát hành" thành nội dung của bản đó, và gỡ mục này.
