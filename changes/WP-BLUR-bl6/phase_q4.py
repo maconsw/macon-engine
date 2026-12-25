@@ -176,6 +176,48 @@ def table(key):
     return out
 
 
+# Cách M (WP-BLUR 11.8): B từ σ 0,25 px; dưới đó vẫn hai texel như bóng sắc, chỉ đổi phần lẻ `r` thành `m'`.
+FINE = tuple(i / 32 for i in range(32))
+SIZES = (1, 2, 40)  # ba cỡ bóng, mọi cặp hai trục
+SWEEP = tuple(i / 64 for i in range(161)) + tuple(s for s in SIGMAS if s > 2.5)  # σ 0 tới 2,5 px mỗi 1/64 px
+
+
+def fraction(s, r):
+    """`m'`: phần lẻ dùng để dịch bóng `0 <= σ < 0,25`; σ = 0 cho `r`, σ -> 0,25 cho trọng số texel xa của B."""
+    m = min(r, 1 - r)
+    if m == 0:
+        return r
+    t = s / ID
+    q = 1 / (1 + math.exp(8 * (1 - 2 * m)))
+    v = ((1 - t) * m ** (1 / 2.4) + t * q ** (1 / 2.4)) ** 2.4
+    return v if r <= 0.5 else 1 - v
+
+
+def merged(s, r):
+    return tent(fraction(s, r)) if s < ID else gauss(s, r, 4.0)
+
+
+def apart(f, a, g, b):
+    """Như `gap` nhưng mọi pha 1/32, mọi cặp cỡ của `SIZES`, tính cả pixel dưới nội dung. `f(a, r)` so với `g(b, r)`."""
+    rows = [np.stack([np.convolve(scene(n), w, "same") for w in (f(a, r), g(b, r))]) for r in FINE for n in SIZES]
+    u, v = np.unique(np.concatenate(rows, axis=1).round(13), axis=1)
+    i, j = np.triu_indices(u.size)
+    u, v = u[i] * u[j], v[i] * v[j]
+    return int(max(np.abs(codes(u) - codes(v)).max(), np.abs(codes(1 - u) - codes(1 - v)).max()))
+
+
+def sweep(s):
+    """Cách M ở một σ: (lệch so Gauss rời rạc, lệch so hiện nay, bước tới σ + 1/32, sai tổng 1, sai đối xứng, offset
+    nguyên có đúng `Blur` hay bóng sắc không)."""
+    now = tent(0.0) if s < ID else gauss(s, 0.0, 4.0)
+    own = {r: merged(s, r) for r in FINE}
+    return (apart(merged, s, gauss, s), apart(merged, s, lambda x, r: tent(r) if x < ID else bilinear(x, r), s),
+            apart(merged, s, merged, s + 1 / 32) if s <= 2.5 else 0,
+            max(abs(w.sum() - 1) for w in own.values()),
+            max(np.abs(np.roll(merged(s, 1 - r)[::-1], 1) - w).max() for r, w in own.items()),
+            bool((own[0.0] == now).all()) and all((w >= 0).all() for w in own.values()))
+
+
 def ends():
     """Cách F theo σ kết thúc trộn: (bước lớn nhất mỗi 1/32 px, σ nhỏ nhất từ đó mọi lệch so Gauss rời rạc <= 3 mã)."""
     grid = [ID + i / 32 for i in range(41)]
@@ -221,12 +263,17 @@ PINNED = {
     "C": ([95, 85, 55, 29, 13, 7, 3, 2, 1, 1, 1, 1], 84, 22),
     "D": ([158, 141, 83, 52, 23, 12, 6, 3, 2, 2, 1, 1], 162, 11),
 }
+# Cách M: lệch lớn nhất từ σ 0,25 px; nhảy ở ngưỡng; bước mỗi 1/32 px khi đích ở dưới hoặc đúng 0,25 / khi vắt qua / khi
+# gốc từ 0,25; lệch lớn nhất so bóng sắc hiện nay (σ 15/64 px).
+PINNED_M = (1, 4, 17, 11, 27, 119)
 
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     with multiprocessing.Pool(4) as pool:
+        fine = pool.map_async(sweep, SWEEP, chunksize=4)
         t = {k: v for part in pool.map(table, [m[0] for m in METHODS], chunksize=1) for k, v in part.items()}
+        fine = dict(zip(SWEEP, fine.get()))
     head = "| Cách | " + " | ".join(f"{s}" for s in SIGMAS) + " |"
     for ideal, _g in IDEALS:
         print(f"\nLệch lớn nhất (mã) so Gauss {ideal}, theo σ px")
@@ -250,6 +297,15 @@ def main():
         print(f"| {end} | {step} | {first:g} |")
     low = {s: coarse(s, d) for s, d in ((9, 2), (12, 2), (17, 4), (24, 4), (33, 8), (48, 8))}
     print(f"\nBậc d > 1, offset lẻ, cách hiện nay (trần Q4 là 8 mã): {low}")
+    low_m = [s for s in SWEEP if s < ID]
+    got = (max(v[0] for s, v in fine.items() if s >= ID), apart(merged, ID - 1e-9, merged, ID),
+           max(fine[s][2] for s in SWEEP if s + 1 / 32 <= ID), max(fine[s][2] for s in SWEEP if s < ID < s + 1 / 32),
+           max(fine[s][2] for s in SWEEP if s >= ID), max(fine[s][1] for s in low_m))
+    print("\nCách M (σ mỗi 1/64 px, offset mỗi 1/32 px, cỡ 1, 2, 40 px): lệch lớn nhất từ 0,25 px; nhảy ở ngưỡng; bước mỗi "
+          "1/32 px dưới / vắt qua / trên ngưỡng; lệch so bóng sắc hiện nay")
+    print("| " + " | ".join(map(str, got)) + " |")
+    print("Lệch so bóng sắc hiện nay theo σ: " + ", ".join(f"{s:g}: {fine[s][1]}" for s in low_m))
+    print(f"Sai tổng 1: {max(v[3] for v in fine.values()):.1e}; sai đối xứng: {max(v[4] for v in fine.values()):.1e}")
     if "--check" not in sys.argv:
         return 0
     bad = [k for k in PINNED if PINNED[k] != (t[k, "rời rạc"], t[k, "ngưỡng"], t[k, "bước"][0])]
@@ -257,6 +313,11 @@ def main():
     f = t["F", "rời rạc"]
     if max(f[SIGMAS.index(0.5):]) > 3 or any(t["F", "Blur"]) or t["F", "ngưỡng"] > 4 or t["F", "bước"][0] > 25:
         bad.append("F")
+    # M: Q4 (3 mã) từ σ 0,25 px, không nhảy hơn hiện nay ở ngưỡng, tổng 1, đối xứng, offset nguyên không đổi
+    if got != PINNED_M or got[0] > 3 or got[1] > 4 or any(v[3] > 1e-12 or v[4] > 1e-12 or not v[5] for v in fine.values()):
+        bad.append("M")
+    if fine[0.0][1] != 0:
+        bad.append("M ở σ 0")
     if max(low.values()) > 8:
         bad.append("d > 1")
     print(f"CHECK FAIL: {bad}" if bad else "CHECK OK")
