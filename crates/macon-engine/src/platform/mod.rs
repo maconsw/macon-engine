@@ -18,6 +18,7 @@ mod alarm;
 #[cfg(target_os = "android")]
 pub mod android;
 mod clipboard;
+mod file_drop;
 mod gpu_slot;
 mod input;
 mod maintenance;
@@ -41,6 +42,7 @@ mod window_loss_tests;
 mod window_options;
 
 use self::alarm::Alarm;
+use self::file_drop::FileDrop;
 use self::gpu_slot::{GpuHost, GpuSlot, connected, serve_gpu};
 use self::menu::MenuQueue;
 use self::opening::{ANSWER_LIMIT, Opening};
@@ -55,7 +57,9 @@ use crate::gpu::{CreateError, Renderer, abandon_release};
 use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
-use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
+use crate::runtime::clipboard::{
+    ClipboardBackend, EventOrigin, apply_clipboard, read_clipboard_files,
+};
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
@@ -95,7 +99,7 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 }
 
 /// Đưa `event` cho `app` qua `ctx` rồi áp lệnh clipboard của nó (ghi, rồi đọc theo cổng cử chỉ + focus).
-/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
+/// Trả các lệnh còn lại và phản hồi `ClipboardText`, `ClipboardFiles` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
 /// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
 /// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
 ///
@@ -109,7 +113,7 @@ fn deliver_to_app(
     clipboard: &mut impl ClipboardBackend,
     focused: bool,
     loop_state: &LoopState,
-) -> Option<(Commands, Option<PlatformEvent>)> {
+) -> Option<(Commands, Vec<PlatformEvent>)> {
     if loop_state.has_exited() {
         return None;
     }
@@ -124,7 +128,13 @@ fn deliver_to_app(
         origin,
         focused,
     );
-    Some((commands, reply))
+    let files = read_clipboard_files(
+        clipboard,
+        commands.clipboard_files && !commands.exit,
+        origin,
+        focused,
+    );
+    Some((commands, reply.into_iter().chain(files).collect()))
 }
 
 /// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
@@ -211,13 +221,13 @@ fn dispatch_start<T>(
 /// không mang mã yêu cầu, nên thứ tự này là thứ duy nhất phân biệt các phản hồi. `dispatch` trả `true` khi
 /// ứng dụng đã thoát; khi đó dừng ngay, không phát gì thêm, và hàm trả `true`.
 fn dispatch_follow_ups(
-    clipboard_reply: Option<PlatformEvent>,
+    clipboard_replies: Vec<PlatformEvent>,
     frame: Option<FrameOutcome>,
     drag_release: Option<PlatformEvent>,
     dispatch: impl FnMut(PlatformEvent) -> bool,
 ) -> bool {
     dispatch_in_order(
-        clipboard_reply
+        clipboard_replies
             .into_iter()
             .chain(frame.map(PlatformEvent::Frame))
             .chain(drag_release),
@@ -334,7 +344,7 @@ fn run_refusal(web: bool, android: bool) -> Option<&'static str> {
 /// mất thiết bị, còn lại `Error::Device`.
 ///
 /// Trả `Error::InvalidSize` ngay nếu `config.min_size` có cạnh âm hoặc không hữu hạn, hoặc `config.icon` không vuông hay có cạnh
-/// ngoài khoảng 16 đến 256 pixel.
+/// ngoài khoảng 16 đến 256 pixel. Trả `Error::Window` ngay nếu `config.app_id` sai quy tắc (xem [`WindowConfig::with_app_id`]).
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 và Android nên không sinh cảnh báo mã
     // chết. Trên Android, `EventLoop::new()` của winit panic khi thiếu `AndroidApp`.
@@ -465,6 +475,8 @@ struct Runner<A: App> {
     frame: FrameState,
     /// Ngón đang đóng vai con trỏ (Windows, di động và web, xem `TOUCH_IS_POINTER`).
     touch: TouchPointer,
+    /// Tệp đang kéo từ hệ thống vào cửa sổ.
+    files: FileDrop,
     /// Vùng an toàn (chỉ di động khác 0) và giá trị đã báo ứng dụng.
     safe_area: SafeArea,
     /// Theme của hệ thống, cũng là giá trị ứng dụng đã biết; `None` là không biết.
@@ -520,6 +532,7 @@ impl<A: App> Runner<A> {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame, config.resizable),
             touch: TouchPointer::new(config.pinch),
+            files: FileDrop::default(),
             safe_area: SafeArea::default(),
             system_theme: None,
             config,
@@ -832,7 +845,7 @@ impl<A: App> Runner<A> {
         ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
-        let Some((mut commands, clipboard_reply)) = deliver_to_app(
+        let Some((mut commands, clipboard_replies)) = deliver_to_app(
             &mut self.app,
             event,
             ctx,
@@ -958,7 +971,7 @@ impl<A: App> Runner<A> {
         }
         let cancelled = self.touch.before_menu(self.menu.is_pending());
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
-        dispatch_follow_ups(clipboard_reply, frame_report, release, |event| {
+        dispatch_follow_ups(clipboard_replies, frame_report, release, |event| {
             self.dispatch_event(event_loop, event)
         }) || dispatch_in_order(cancelled, |event| self.dispatch_event(event_loop, event))
     }
@@ -1316,6 +1329,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
         self.poll_opening(event_loop);
         #[cfg(target_arch = "wasm32")]
         self.watch_canvas();
+        if let Some(event) = self.files.flush() {
+            self.dispatch(event_loop, event);
+        }
         // Trước lượt phát texture bên dưới: texture ứng dụng tạo khi nhận `GpuRestored` được báo ngay trong lượt này.
         serve_turn(&mut self.host(event_loop));
         // Trước mốc ngủ bên dưới: ứng dụng có thể hẹn giờ khi nhận `SafeAreaChanged`.
@@ -1362,6 +1378,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
             (WindowEvent::MouseWheel { .. }, Some(wheel)) => wheel.next(),
             _ => page::Wheel::default(),
         };
+        let files = self.files.window_event(&event);
+        if dispatch_in_order(files, |event| self.dispatch_event(event_loop, event)) {
+            return;
+        }
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
@@ -1903,6 +1923,8 @@ mod tests {
     /// sự kiện mà nó gọi `exit`. Ghi lại mọi sự kiện đã nhận.
     struct ClipApp {
         requests: &'static [&'static str],
+        /// Như `requests`, cho danh sách tệp.
+        file_requests: &'static [&'static str],
         exit_on: &'static [&'static str],
         /// Trang gọi `stop_on_canvas` từ trong hàm mà app gọi ra ở các sự kiện này.
         stop_on: &'static [&'static str],
@@ -1917,6 +1939,7 @@ mod tests {
         fn new(requests: &'static [&'static str], exit_on: &'static [&'static str]) -> Self {
             Self {
                 requests,
+                file_requests: &[],
                 exit_on,
                 stop_on: &[],
                 window_commands: Vec::new(),
@@ -1931,6 +1954,7 @@ mod tests {
             PlatformEvent::RedrawRequested => "Redraw",
             PlatformEvent::Frame(_) => "Frame",
             PlatformEvent::ClipboardText(_) => "Clipboard",
+            PlatformEvent::ClipboardFiles(_) => "Files",
             PlatformEvent::Key { .. } => "Key",
             PlatformEvent::PointerButton {
                 button: PointerButton::Primary,
@@ -1955,6 +1979,9 @@ mod tests {
             let name = kind(&event);
             if self.requests.contains(&name) {
                 ctx.request_clipboard_text();
+            }
+            if self.file_requests.contains(&name) {
+                ctx.request_clipboard_files();
             }
             if self.exit_on.contains(&name) {
                 ctx.exit();
@@ -2307,6 +2334,22 @@ mod tests {
             sim.clipboard.gets, 0,
             "không phải cử chỉ: không đọc clipboard"
         );
+    }
+
+    #[test]
+    fn text_then_files_answer_one_event_before_the_next() {
+        for (exit_on, seen) in [
+            (&[][..], &["Key", "Clipboard", "Files", "Text"][..]),
+            (&["Clipboard"], &["Key", "Clipboard"]),
+            (&["Files"], &["Key", "Clipboard", "Files"]),
+        ] {
+            let mut app = ClipApp::new(&["Key"], exit_on);
+            // Xin lại trong chính phản hồi thì bị bỏ qua, không thành vòng lặp.
+            app.file_requests = &["Key", "Clipboard", "Files"];
+            let mut sim = ClipboardSim::new(app, "dán");
+            sim.key_with_text(key_press(), "v");
+            assert_eq!(sim.kinds(), seen, "{exit_on:?}");
+        }
     }
 
     #[test]
@@ -2806,7 +2849,7 @@ mod tests {
             &running,
         )
         .expect("app chưa thoát");
-        assert!(reply.is_none());
+        assert_eq!(reply, []);
         assert_eq!(backend.gets, 0);
         assert_eq!(backend.text, "ghi");
     }
