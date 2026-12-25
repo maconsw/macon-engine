@@ -106,6 +106,15 @@ pub(super) fn gradient(format: u8, stops: u16) -> Vec<u8> {
     parent(format, &params, &line)
 }
 
+/// Gradient thẳng từ x = 0 tới x = 900: màu 0 đặc sang màu 1 trong suốt hẳn.
+pub(in crate::text) fn fade() -> Vec<u8> {
+    // p0 = (0, 0), p1 = (900, 0), p2 = (0, 900).
+    let points = [0_i16, 0, 900, 0, 0, 900].map(i16::to_be_bytes);
+    // Mỗi mốc: vị trí (F2DOT14), màu, alpha (F2DOT14).
+    let line = [0, 0, 2, 0, 0, 0, 0, 0x40, 0, 0x40, 0, 0, 1, 0, 0];
+    parent(4, points.as_flattened(), &line)
+}
+
 /// Lặp `wrap` quanh `paint` `depth` lần.
 pub(super) fn nest(depth: usize, paint: Vec<u8>, wrap: impl Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     (0..depth).fold(paint, |inner, _| wrap(&inner))

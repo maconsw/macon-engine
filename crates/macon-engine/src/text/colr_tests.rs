@@ -64,6 +64,16 @@ fn a_linear_gradient_runs_from_the_first_stop_to_the_last() {
     assert!(near(at(&bitmap, 455, 455), [127, 0, 128, 255], 3));
 }
 
+/// Mốc trong suốt vẫn góp màu của nó, như Chrome (Skia) vẽ Noto COLRv1: đỏ đặc sang xanh trong suốt có tím ở giữa. Nội
+/// suy màu đã nhân alpha thì giữa dải vẫn đỏ thuần, làm lệch bóng của mặt và cờ thật tới hơn 20/255.
+#[test]
+fn a_gradient_to_a_transparent_stop_passes_through_its_colour() {
+    let table = test_font::Table::root(test_font::glyph(test_font::BOX, &test_font::fade()));
+    let bitmap = colour(&table.font(), "\u{E000}");
+    let pixel = at(&bitmap, 455, 455);
+    assert!(near(pixel, [64, 0, 64, 128], 3), "{pixel:?}");
+}
+
 #[test]
 fn a_repeated_gradient_starts_again_after_its_last_stop() {
     let bitmap = colour(PAINT, "\u{E00A}");

@@ -14579,6 +14579,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Quét một font COLR v1 thật (không có trong repo). Đường dẫn font ở `MACON_COLRV1_FONT`. `MACON_COLRV1_OUT` (tuỳ chọn) là thư mục nhận ảnh PNG để so với một bộ vẽ khác. Chạy bản release, một luồng:",
+          "doc_items": [],
+          "path": "src/text/colr/real_font_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Dựng bảng COLR v1 tuỳ ý cho test, rồi ghép vào `MaconTestColrV1Paint.ttf`. Mọi offset trong bảng paint tính từ đầu paint chứa nó, nên một cây paint là một dãy byte ghép được; hai nhánh trỏ cùng một chỗ cho cây lớn theo cấp số nhân.",
           "doc_items": [],
           "path": "src/text/colr/test_font.rs"
@@ -15110,53 +15117,53 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 422,
+          "line": 424,
           "methods": [
             {
               "class": "production",
-              "line": 423,
+              "line": 425,
               "name": "push_transform",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 430,
+              "line": 432,
               "name": "pop_transform",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 437,
+              "line": 439,
               "name": "push_clip_glyph",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 450,
+              "line": 452,
               "name": "push_clip_box",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 463,
+              "line": 465,
               "name": "pop_clip",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 471,
+              "line": 473,
               "name": "fill",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 486,
+              "line": 488,
               "name": "push_layer",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 500,
+              "line": 502,
               "name": "pop_layer",
               "vis": ""
             }
@@ -15168,35 +15175,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 566,
+          "line": 568,
           "methods": [
             {
               "class": "production",
-              "line": 567,
+              "line": 569,
               "name": "move_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 576,
+              "line": 578,
               "name": "line_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 581,
+              "line": 583,
               "name": "quad_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 587,
+              "line": 589,
               "name": "curve_to",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 594,
+              "line": 596,
               "name": "close",
               "vis": ""
             }
@@ -15395,7 +15402,7 @@
             "tests": 4
           }
         ],
-        "unit": 162
+        "unit": 165
       },
       "used_by": [
         "display_list",
@@ -16369,7 +16376,7 @@
       ]
     }
   ],
-  "src_tests": 2228,
+  "src_tests": 2231,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

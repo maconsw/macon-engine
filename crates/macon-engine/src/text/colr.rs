@@ -3,7 +3,8 @@
 //!
 //! Ba bước: `walk.rs` đi thử cây và từ chối cây quá lớn, [`Recorder`] ghi lệnh vẽ theo toạ độ pixel (y hướng xuống, gốc
 //! ở bút), rồi [`draw`] chạy lệnh trên một khung vừa đúng vùng có thể có mực, mỗi lệnh chỉ trong vùng cắt của nó.
-//! Màu trộn và nội suy ở sRGB đã mã hoá, đã nhân alpha, cùng quy ước với atlas.
+//! Lớp trộn ở sRGB đã mã hoá, đã nhân alpha, cùng quy ước với atlas. Gradient nội suy ở sRGB đã mã hoá, alpha thẳng, như
+//! Chrome; đặc tả OpenType đòi ánh sáng tuyến tính đã nhân alpha, nhưng Noto vẽ như vậy thì khác Chrome (ADR 0022).
 
 use cosmic_text::skrifa::color::{
     Brush, ColorGlyphFormat, ColorPainter, ColorStop, CompositeMode, Extend, Transform,
@@ -230,6 +231,7 @@ enum Shader {
         /// Pixel về đơn vị font.
         inverse: Transform,
         geometry: Geometry,
+        /// Alpha thẳng.
         stops: Vec<(f32, Rgba)>,
         extend: Extend,
     },
@@ -278,8 +280,7 @@ fn invert(t: &Transform) -> Option<Transform> {
     })
 }
 
-fn premultiply([r, g, b, a]: Rgba, alpha: f32) -> Rgba {
-    let a = (a * alpha).clamp(0.0, 1.0);
+fn premultiply([r, g, b, a]: Rgba) -> Rgba {
     [r * a, g * a, b * a, a]
 }
 
@@ -337,13 +338,14 @@ impl Recorder<'_> {
         self.push(op, cost);
     }
 
-    /// Màu bảng `index` (alpha thẳng) nhân `alpha`; chỉ số lạ dùng màu chữ, như swash.
+    /// Màu bảng `index` với alpha nhân thêm `alpha`, alpha thẳng; chỉ số lạ dùng màu chữ, như swash.
     fn color(&self, index: u16, alpha: f32) -> Rgba {
         let color = match index {
             FOREGROUND => None,
             _ => self.palette.get(usize::from(index)).copied(),
         };
-        premultiply(color.unwrap_or(FOREGROUND_COLOR), alpha)
+        let [r, g, b, a] = color.unwrap_or(FOREGROUND_COLOR);
+        [r, g, b, (a * alpha).clamp(0.0, 1.0)]
     }
 
     fn gradient(&self, geometry: Geometry, stops: &[ColorStop], extend: Extend) -> Option<Shader> {
@@ -353,7 +355,7 @@ impl Recorder<'_> {
             .collect();
         Some(match stops[..] {
             [] => return None,
-            [(_, only)] => Shader::Solid(only),
+            [(_, only)] => Shader::Solid(premultiply(only)),
             _ => Shader::Gradient {
                 inverse: invert(&self.transform())?,
                 geometry,
@@ -369,7 +371,7 @@ impl Recorder<'_> {
             Brush::Solid {
                 palette_index,
                 alpha,
-            } => Some(Shader::Solid(self.color(palette_index, alpha))),
+            } => Some(Shader::Solid(premultiply(self.color(palette_index, alpha)))),
             Brush::LinearGradient {
                 p0,
                 p1,
@@ -762,9 +764,9 @@ impl Shader {
                 extend,
             } => {
                 let (x, y) = map(inverse, x, y);
-                geometry
-                    .position(x, y)
-                    .map_or([0.0; 4], |t| sample(stops, extended(t, *extend)))
+                geometry.position(x, y).map_or([0.0; 4], |t| {
+                    premultiply(sample(stops, extended(t, *extend)))
+                })
             }
         }
     }
@@ -965,6 +967,8 @@ fn with_luminosity(c: [f32; 3], target: f32) -> [f32; 3] {
 #[cfg(test)]
 mod graph_tests;
 #[cfg(test)]
+mod real_font_tests;
+#[cfg(test)]
 pub(super) mod test_font;
 
 #[cfg(test)]
@@ -1013,7 +1017,7 @@ mod tests {
         for alpha in levels {
             for r in levels {
                 for g in levels {
-                    colors.push(premultiply([r, g, 1.0 - r, alpha], 1.0));
+                    colors.push(premultiply([r, g, 1.0 - r, alpha]));
                 }
             }
         }
