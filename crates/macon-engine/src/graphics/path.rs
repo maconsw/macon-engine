@@ -42,6 +42,10 @@ use lyon_tessellation::path::iterator::PathIterator;
 use crate::error::Error;
 use crate::geometry::Point;
 
+mod dash;
+
+pub use dash::Dash;
+
 /// Số đoạn tối đa của một path (đề xuất ban đầu, chưa đo).
 pub const MAX_PATH_SEGMENTS: usize = 100_000;
 /// Độ lớn tối đa của một toạ độ (dp); lớn hơn bị từ chối để tessellation không bùng nổ.
@@ -135,6 +139,10 @@ pub(crate) mod weights {
     /// Mỗi đoạn khi hàn đỉnh ([`super::Path::weld`]): tra và ghi bảng băm. Ước lượng, CHƯA đo. Mỗi đỉnh gốc phải xét tính thêm
     /// [`TEST`].
     pub(crate) const WELD: u64 = 100;
+    /// Mỗi bước làm phẳng khi đo độ dài cung để cắt nét đứt (ước lượng, chưa đo).
+    pub(crate) const DASH_STEP: u64 = 60;
+    /// Mỗi nét của nét đứt: tìm hai đầu, cắt đường cong, một đường con nữa cho lyon (ước lượng, chưa đo).
+    pub(crate) const DASH: u64 = 300;
 }
 
 /// Số cạnh tối đa của một đường con toàn đoạn thẳng mà phép tìm đường phân cách còn thử ([`separated`]).
@@ -1407,10 +1415,12 @@ pub struct StrokeStyle {
     pub cap: LineCap,
     /// Tỉ lệ miter/nửa-độ-rộng tối đa trước khi chuyển sang `Bevel`; hữu hạn và `>= 1`.
     pub miter_limit: f32,
+    /// Dash pattern, `None` for a solid stroke (**Experimental**).
+    pub dash: Option<Dash>,
 }
 
 impl StrokeStyle {
-    /// Nét độ rộng `width` dp, nối `Miter`, đầu `Butt`, miter limit 4.
+    /// Nét liền độ rộng `width` dp, nối `Miter`, đầu `Butt`, miter limit 4.
     ///
     /// Lỗi ([`Error::InvalidPath`]) nếu `width` không hữu hạn hoặc `<= 0`.
     pub fn new(width: f32) -> Result<Self, Error> {
@@ -1424,7 +1434,15 @@ impl StrokeStyle {
             join: LineJoin::Miter,
             cap: LineCap::Butt,
             miter_limit: 4.0,
+            dash: None,
         })
+    }
+
+    /// Draws the stroke as dashes (**Experimental**).
+    #[must_use]
+    pub const fn with_dash(mut self, dash: Dash) -> Self {
+        self.dash = Some(dash);
+        self
     }
 
     /// Đặt kiểu nối.
@@ -1795,7 +1813,12 @@ impl Path {
                     .with_line_cap(cap)
                     .with_miter_limit(style.miter_limit);
                 meter.charge(stroke_front_units(segments))?;
-                let prepared = self.prepare(scale, tolerance)?;
+                let mut prepared = self.prepare(scale, tolerance)?;
+                if let Some(dash) = &style.dash {
+                    let dash = dash.pixels(scale, tolerance)?;
+                    prepared.check_work(tolerance, 0)?;
+                    prepared = prepared.dashed(&dash, tolerance, meter)?;
+                }
                 let extra = stroke_extra_steps(&prepared, style, width, tolerance);
                 prepared.check_work(tolerance, extra)?;
                 let units = stroke_lyon_units(prepared.steps, extra);
@@ -2362,6 +2385,8 @@ impl Collector {
     }
 }
 
+#[cfg(test)]
+mod dash_tests;
 #[cfg(test)]
 mod split_tests;
 

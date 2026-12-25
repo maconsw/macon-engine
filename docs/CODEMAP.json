@@ -5622,11 +5622,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 86,
+          "line": 87,
           "methods": [
             {
               "class": "production",
-              "line": 89,
+              "line": 90,
               "name": "new",
               "vis": "pub(crate)"
             }
@@ -5638,17 +5638,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 138,
+          "line": 141,
           "methods": [
             {
               "class": "test-only",
-              "line": 141,
+              "line": 144,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 178,
               "name": "conservative_box",
               "vis": "pub(crate)"
             }
@@ -5660,17 +5660,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 222,
+          "line": 228,
           "methods": [
             {
               "class": "production",
-              "line": 224,
+              "line": 230,
               "name": "mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 229,
+              "line": 235,
               "name": "bounds",
               "vis": "pub(crate)"
             }
@@ -5682,77 +5682,77 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 397,
+          "line": 403,
           "methods": [
             {
               "class": "production",
-              "line": 399,
+              "line": 405,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 404,
+              "line": 410,
               "name": "with_cap",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 424,
+              "line": 430,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 442,
+              "line": 448,
               "name": "screen",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 468,
+              "line": 474,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 481,
+              "line": 487,
               "name": "draw_screened",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 674,
+              "line": 680,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 735,
+              "line": 741,
               "name": "set_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 757,
+              "line": 763,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 762,
+              "line": 768,
               "name": "entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 768,
+              "line": 774,
               "name": "frame_keys",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 773,
+              "line": 779,
               "name": "counters",
               "vis": "pub(crate)"
             }
@@ -5764,17 +5764,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 862,
+          "line": 868,
           "methods": [
             {
               "class": "production",
-              "line": 865,
+              "line": 871,
               "name": "frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 898,
+              "line": 904,
               "name": "wants",
               "vis": "pub(crate)"
             }
@@ -5786,53 +5786,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 928,
+          "line": 934,
           "methods": [
             {
               "class": "production",
-              "line": 930,
+              "line": 936,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 945,
+              "line": 951,
               "name": "attach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 951,
+              "line": 957,
               "name": "detach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 958,
+              "line": 964,
               "name": "fit_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 983,
+              "line": 989,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 992,
+              "line": 998,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 1004,
+              "line": 1010,
               "name": "submitted",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 1011,
+              "line": 1017,
               "name": "discarded",
               "vis": "pub(crate)"
             }
@@ -9141,7 +9141,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 743
+        "unit": 745
       },
       "used_by": [
         "offscreen",
@@ -9420,6 +9420,20 @@
           "doc": "Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`) giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).",
           "doc_items": [],
           "path": "src/graphics/path.rs"
+        },
+        {
+          "class": "production",
+          "declared": true,
+          "doc": "Nét đứt (WP-PATH 3.16): mẫu nét/khoảng của [`StrokeStyle`](super::StrokeStyle) và phép cắt path thành từng nét ở pixel vật lý, trước khi lyon dựng lưới.",
+          "doc_items": [],
+          "path": "src/graphics/path/dash.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test nét đứt (WP-PATH 3.16). Đối chiếu: path tự cắt bằng tay từng nét rồi vẽ nét liền (so lưới bằng nhau từng số), và với đường cong là phép đi dọc đường bằng dây cung rất mịn, không dùng chung mã với phép cắt.",
+          "doc_items": [],
+          "path": "src/graphics/path/dash_tests.rs"
         },
         {
           "class": "test-only",
@@ -9858,47 +9872,47 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 176,
+          "line": 184,
           "methods": [
             {
               "class": "production",
-              "line": 178,
+              "line": 186,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 224,
+              "line": 232,
               "name": "move_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 250,
+              "line": 258,
               "name": "line_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 258,
+              "line": 266,
               "name": "quad_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 269,
+              "line": 277,
               "name": "cubic_to",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 280,
+              "line": 288,
               "name": "close",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 290,
+              "line": 298,
               "name": "finish",
               "vis": "pub"
             }
@@ -9910,11 +9924,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 431,
+          "line": 439,
           "methods": [
             {
               "class": "production",
-              "line": 433,
+              "line": 441,
               "name": "segment_count",
               "vis": "pub"
             }
@@ -9926,29 +9940,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 1412,
+          "line": 1422,
           "methods": [
             {
               "class": "production",
-              "line": 1416,
+              "line": 1426,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1432,
+              "line": 1443,
+              "name": "with_dash",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 1450,
               "name": "with_join",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1439,
+              "line": 1457,
               "name": "with_cap",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1445,
+              "line": 1463,
               "name": "with_miter_limit",
               "vis": "pub"
             }
@@ -9956,6 +9976,28 @@
           "path": "src/graphics/path.rs",
           "trait": null,
           "type": "StrokeStyle"
+        },
+        {
+          "class": "production",
+          "impl": "inherent",
+          "line": 51,
+          "methods": [
+            {
+              "class": "production",
+              "line": 56,
+              "name": "new",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 78,
+              "name": "with_offset",
+              "vis": "pub"
+            }
+          ],
+          "path": "src/graphics/path/dash.rs",
+          "trait": null,
+          "type": "Dash"
         },
         {
           "class": "production",
@@ -10290,11 +10332,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 396,
+          "line": 404,
           "methods": [
             {
               "class": "production",
-              "line": 399,
+              "line": 407,
               "name": "eq",
               "vis": ""
             }
@@ -10306,11 +10348,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 798,
+          "line": 806,
           "methods": [
             {
               "class": "production",
-              "line": 799,
+              "line": 807,
               "name": "default",
               "vis": ""
             }
@@ -10322,11 +10364,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1539,
+          "line": 1557,
           "methods": [
             {
               "class": "production",
-              "line": 1540,
+              "line": 1558,
               "name": "add_triangle",
               "vis": ""
             }
@@ -10338,11 +10380,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1552,
+          "line": 1570,
           "methods": [
             {
               "class": "production",
-              "line": 1553,
+              "line": 1571,
               "name": "add_fill_vertex",
               "vis": ""
             }
@@ -10354,11 +10396,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1561,
+          "line": 1579,
           "methods": [
             {
               "class": "production",
-              "line": 1562,
+              "line": 1580,
               "name": "add_stroke_vertex",
               "vis": ""
             }
@@ -10370,11 +10412,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 2076,
+          "line": 2099,
           "methods": [
             {
               "class": "production",
-              "line": 2077,
+              "line": 2100,
               "name": "from",
               "vis": ""
             }
@@ -10531,7 +10573,7 @@
             "tests": 5
           }
         ],
-        "unit": 390
+        "unit": 404
       },
       "used_by": [
         "damage",
@@ -12129,7 +12171,7 @@
             "tests": 4
           }
         ],
-        "unit": 384
+        "unit": 385
       },
       "used_by": [
         "headless"
@@ -18045,7 +18087,7 @@
       ]
     }
   ],
-  "src_tests": 2371,
+  "src_tests": 2388,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
