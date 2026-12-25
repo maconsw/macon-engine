@@ -922,7 +922,7 @@ fn changed_inside_damage(
 
 /// Codex shadow-r1 #3 (b): damage qua segment. Segment A đổi (chỉ bóng, cùng số hình; thêm/bớt hình có bóng;
 /// bóng ↔ không bóng), segment B giữ nguyên `Arc` (hình có bóng ngoài lớn nằm trên vùng của A); rồi lặp lại
-/// nguyên khung (không damage) và chỉ B đổi bóng. Mỗi khung: bộ vẽ có `R` (đường F, `R` Hợp lệ) cho ảnh bằng
+/// nguyên khung (không damage) và chỉ B đổi bóng. Mỗi khung: bộ vẽ có `R` (F ở khung đầu, C khi lặp lại, còn lại P) cho ảnh bằng
 /// từng byte bộ vẽ cờ tắt (vẽ lại cả list từ đầu), hai bộ vẽ báo cùng damage, damage là một phần khung và phủ
 /// mọi pixel đổi.
 #[test]
@@ -933,7 +933,7 @@ fn shadow_damage_through_segments_and_r_matches_direct() {
         return;
     };
     // Canvas rộng để damage mỗi khung dưới `T_PARTIAL_PCT` (25 %) của đích: chuỗi damage lớn sẽ chuyển sang
-    // đường D (`LargeDamageStreak`) và test không còn kiểm đường F.
+    // đường D (`LargeDamageStreak`) và test không còn kiểm đường P.
     let size = Size::new(320.0, 200.0);
     let outer = BoxShadow::new(Point::new(3.0, 4.0), 3.0, Color::new(0.0, 0.0, 0.0, 0.5));
     let inner = BoxShadow::new(Point::new(0.0, 1.0), 1.0, Color::new(0.0, 0.0, 0.0, 0.4));
@@ -983,14 +983,15 @@ fn shadow_damage_through_segments_and_r_matches_direct() {
             .render(&list, size, 1.0, BG, None)
             .unwrap_or_else(|e| panic!("{at}: {e}"));
         let stats = on.last_frame_stats();
+        let path = match at {
+            "đầu" => RenderPath::RetainedFull,
+            "lặp lại" => RenderPath::RetainedCopyOnly,
+            _ => RenderPath::RetainedPartial,
+        };
         assert_eq!(
             (stats.render_path, stats.direct_reason, stats.scene_target),
-            (
-                Some(RenderPath::RetainedFull),
-                None,
-                SceneTargetState::Valid
-            ),
-            "{at}: phải đi đường F với R Hợp lệ"
+            (Some(path), None, SceneTargetState::Valid),
+            "{at}: đường của khung, với R Hợp lệ"
         );
         let direct = off
             .render(&list, size, 1.0, BG, None)
@@ -998,7 +999,7 @@ fn shadow_damage_through_segments_and_r_matches_direct() {
         assert_eq!(
             image.max_channel_diff(&direct),
             Some(0),
-            "{at}: ảnh F khác ảnh vẽ lại từ đầu"
+            "{at}: ảnh khác ảnh vẽ lại từ đầu"
         );
         let damage = off.last_damage();
         assert_eq!(

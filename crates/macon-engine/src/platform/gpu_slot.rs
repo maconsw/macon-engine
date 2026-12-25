@@ -8,7 +8,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use crate::error::Error;
-use crate::gpu::{Card, CreateError, Renderer};
+use crate::gpu::{Card, CreateError, Released, Renderer};
 use crate::resource::{Handover, ResourceBudget, ResourceStats};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::frame::FrameOutcome;
@@ -34,6 +34,8 @@ pub(super) trait WindowRenderer: Sized {
     fn take_over(&mut self, handover: &Handover);
     /// Bắt đầu thả bộ vẽ, giữ khoá GPU suốt lúc huỷ device.
     fn close(self) -> Release;
+    /// `close` thả bộ vẽ này ở luồng khác, không chặn luồng gọi.
+    fn closes_elsewhere(&self) -> bool;
     /// Thả bề mặt; từ đây tới `restore_surface` không được vẽ.
     fn release_surface(&mut self);
     /// Tạo lại bề mặt đã thả, cỡ vật lý `size`. `Some`: không được, kết quả này phải tới ứng dụng.
@@ -69,6 +71,10 @@ impl WindowRenderer for Renderer {
             return Release::elsewhere(retired, |retired| retired.release());
         }
         Release::here(|| retired.release())
+    }
+
+    fn closes_elsewhere(&self) -> bool {
+        self.may_leave_thread()
     }
 
     fn release_surface(&mut self) {
@@ -196,6 +202,29 @@ impl<R: WindowRenderer> GpuSlot<R> {
     /// Ứng dụng chạy lại; người gọi gọi `serve_gpu` sau đó để thay bộ vẽ hỏng trong lúc treo.
     pub(super) fn resume(&mut self, now: Instant) {
         self.recovery.resume(now);
+    }
+
+    /// Ứng dụng đóng: ẩn cửa sổ bằng `hide`, rồi chờ luồng thả tối đa `limit` tính từ lúc nó bắt đầu. `Pending`: quá hạn.
+    ///
+    /// Bộ vẽ phải thả trên luồng này (`closes_elsewhere`) thì được để nguyên, và bị huỷ cùng `self`.
+    pub(super) fn close(
+        &mut self,
+        now: Instant,
+        limit: Duration,
+        hide: impl FnOnce(),
+    ) -> Poll<Released> {
+        if let Some(releasing) = self.releasing.take() {
+            hide();
+            let waited = now.duration_since(releasing.since);
+            return releasing.release.wait(limit.saturating_sub(waited));
+        }
+        match self.renderer.take_if(|r| r.closes_elsewhere()) {
+            Some(renderer) => {
+                hide();
+                renderer.close().wait(limit)
+            }
+            None => Poll::Ready(Ok(())),
+        }
     }
 
     /// Bắt đầu thả bộ vẽ đã hỏng vì `reason`; `finish_release` cho biết kết quả.
@@ -385,7 +414,6 @@ pub(super) mod tests {
     use super::super::suspend::SuspendHost;
     use super::*;
     use crate::geometry::Size;
-    use crate::gpu::Released;
     use crate::graphics::texture::TextureStatus;
     use crate::runtime::resources::tests::{CpuTextures, pixel};
     use crate::time::{Clock, ManualClock};
@@ -408,6 +436,8 @@ pub(super) mod tests {
         drop_panics: bool,
         /// Việc thả chạy ở luồng khác; kết quả tới ở đây.
         slow_release: Option<Receiver<Released>>,
+        /// Nền phải thả trên luồng giao diện (OpenGL, Metal, Android, web).
+        ui_thread_only: bool,
         /// Được thả qua `close`, tức là giữ khoá GPU.
         closed: bool,
         log: Log,
@@ -456,6 +486,10 @@ pub(super) mod tests {
                     Ok(())
                 }),
             }
+        }
+
+        fn closes_elsewhere(&self) -> bool {
+            !self.ui_thread_only
         }
 
         fn release_surface(&mut self) {
@@ -559,6 +593,7 @@ pub(super) mod tests {
                     textures: CpuTextures::new(),
                     drop_panics: false,
                     slow_release: None,
+                    ui_thread_only: false,
                     closed: false,
                     log: Rc::clone(&log),
                 }),
@@ -643,6 +678,7 @@ pub(super) mod tests {
                 textures: CpuTextures::new(),
                 drop_panics: false,
                 slow_release: None,
+                ui_thread_only: false,
                 closed: false,
                 log: Rc::clone(&self.log),
             }))
@@ -1171,5 +1207,66 @@ pub(super) mod tests {
         serve_gpu(&mut host);
         let next = host.slot.next_attempt();
         assert_eq!(next, Some(host.clock.now() + Duration::from_millis(250)));
+    }
+
+    /// Đóng ứng dụng như `Gfx::drop`; việc ẩn cửa sổ vào cùng nhật ký với việc thả.
+    fn close(host: &mut Host, limit: Duration) -> Poll<Released> {
+        let log = Rc::clone(&host.log);
+        host.slot.close(host.clock.now(), limit, || {
+            log.borrow_mut().push("hide".into());
+        })
+    }
+
+    /// Đủ dài để không bao giờ hết khi có kết quả.
+    const WIDE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn closing_hides_the_window_then_waits_for_the_release() {
+        let mut host = Host::new(Next::Real);
+        assert_eq!(close(&mut host, WIDE), Poll::Ready(Ok(())));
+        assert_eq!(host.take(), ["hide", "drop 1"]);
+
+        // Kết quả tới từ luồng khác sau khi việc chờ đã bắt đầu.
+        let mut host = Host::new(Next::Real);
+        let (done, result) = channel();
+        host.slot.renderer_mut().expect("có GPU").slow_release = Some(result);
+        let thread = std::thread::spawn(move || done.send(Err("refused".into())));
+        assert_eq!(close(&mut host, WIDE), Poll::Ready(Err("refused".into())));
+        thread.join().expect("luồng thả").expect("có người nhận");
+    }
+
+    #[test]
+    fn closing_gives_up_on_a_release_that_hangs() {
+        let mut host = Host::new(Next::Real);
+        let (_stuck, result) = channel();
+        host.slot.renderer_mut().expect("có GPU").slow_release = Some(result);
+        assert_eq!(close(&mut host, Duration::from_millis(1)), Poll::Pending);
+        assert_eq!(host.take(), ["hide", "drop 1"]);
+    }
+
+    /// GPU mất rồi ứng dụng đóng trong lúc bộ vẽ cũ còn kẹt: hạn tính từ lúc bắt đầu thả, không chờ thêm một hạn nữa.
+    #[test]
+    fn closing_counts_the_time_a_lost_gpu_was_already_stuck() {
+        let mut host = Host::new(Next::Real);
+        let (_stuck, result) = channel();
+        host.slot.renderer_mut().expect("có GPU").slow_release = Some(result);
+        host.lose();
+        host.run(10);
+        let start = std::time::Instant::now();
+        assert_eq!(close(&mut host, Duration::from_secs(10)), Poll::Pending);
+        assert!(start.elapsed() < Duration::from_secs(9), "đếm lại từ đầu");
+        assert_eq!(host.take(), ["hide"]);
+    }
+
+    /// Nền phải thả trên luồng giao diện: `close` không chạm gì, bộ vẽ bị huỷ tại chỗ cùng `GpuSlot` như trước.
+    #[test]
+    fn closing_leaves_a_renderer_bound_to_the_ui_thread_alone() {
+        let mut host = Host::new(Next::Real);
+        host.slot.renderer_mut().expect("có GPU").ui_thread_only = true;
+        assert_eq!(close(&mut host, WIDE), Poll::Ready(Ok(())));
+        assert_eq!(host.take(), [""; 0]);
+        let log = Rc::clone(&host.log);
+        drop(host);
+        assert_eq!(log.take(), ["unlocked drop 1"]);
     }
 }

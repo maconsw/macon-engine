@@ -32,6 +32,7 @@
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
+//! - `partial` (E-D3b): lượt vẽ của đường P (chỉ vùng hỏng của `R`: xoá rồi vẽ lại các lượt cắt vùng, `clear.wgsl`).
 //! - `plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
@@ -106,6 +107,7 @@ mod meshes;
 #[cfg(test)]
 pub(crate) mod msaa_probe_tests;
 mod paint;
+mod partial;
 mod path;
 mod pipeline;
 #[cfg(test)]
@@ -151,7 +153,7 @@ pub(crate) use admit::probe as admit_probe;
 pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
-pub(crate) use draw::{PlanFault, set_test_blit_tint};
+pub(crate) use draw::{PlanFault, SceneCounters, set_test_blit_tint};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
@@ -163,15 +165,23 @@ pub(crate) use lock::lock_gpu;
 pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 #[cfg(test)]
 pub(crate) use paint::PaintFallback;
+#[cfg(test)]
+pub(crate) use partial::{MUTATION as PARTIAL_MUTATION, Mutation as PartialMutation};
 pub(crate) use path::FRAME_TESSELLATION_UNITS;
 #[cfg(test)]
 pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, write_mesh};
+#[cfg(test)]
+pub(crate) use plan::{FramePlan, PassWork, TargetRef};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use release::REFUSE_DROP;
-pub(crate) use release::{Released, panic_text, safe_to_drop};
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(crate) use release::STUCK_DRIVER;
+pub(crate) use release::{
+    Released, abandon_release, lock_gpu_unless_stuck, panic_text, safe_to_drop,
+};
 #[cfg(test)]
 pub(crate) use retained::policy::{
     MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,
@@ -187,7 +197,7 @@ pub(crate) use shadow::model as shadow_model;
 pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
-pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
+pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetFormat, TargetUsage};
 pub(crate) use targets::require_msaa;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use textures::Observed;

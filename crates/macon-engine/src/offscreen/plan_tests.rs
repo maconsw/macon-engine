@@ -156,6 +156,8 @@ fn a_rejected_root_pass_falls_back_to_direct() {
     let Some(mut r) = renderer(true) else {
         return;
     };
+    // Khung không đổi phải có pass lớp chính để từ chối (C không có; P: `a_refused_partial_plan_draws_every_viewport`).
+    r.gpu.path_caps = crate::gpu::PathCaps::default();
     let list = scene(&[viewport(2.0, 2, Color::rgb(1.0, 0.0, 0.0))]);
     let (first, work) = attempt(&mut r, 1, &list, &Instant::now);
     let first = first.expect("khung F");
