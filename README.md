@@ -142,7 +142,7 @@ Run the headless example that CI runs (software adapter, compares each frame wit
 cargo run -p macon-engine --example runtime_headless -- --software --check
 ```
 
-Before you build on it, read the known limits in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) (in Vietnamese): among others, there is no accessibility tree, no 3D, and AMD and Intel GPUs have not been tried on Windows.
+Before you build on it, read the known limits in [`docs/RELEASE_NOTES.md`](docs/RELEASE_NOTES.md) (in Vietnamese): among others, there is no accessibility tree, 3D is experimental and not part of beta.1, and AMD and Intel GPUs have not been tried on Windows.
 
 ## Documentation
 

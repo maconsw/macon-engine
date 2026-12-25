@@ -583,6 +583,11 @@ mod tests {
             ],
             "quads.rs: hàm có thể chạm tới Device::poll"
         );
+        assert_eq!(
+            functions_with(include_str!("meshes.rs"), &words),
+            ["create", "create_mesh", "poll_progress", "try_create"],
+            "meshes.rs: hàm có thể chạm tới Device::poll"
+        );
     }
 
     /// Tên các hàm (không phải test) của `source` có một dòng mã chứa một trong `words`.

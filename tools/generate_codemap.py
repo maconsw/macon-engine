@@ -158,7 +158,7 @@ FILE_GROUPS = {
         ("Gradient và bóng", ("paint", "shadow")),
         ("Path", ("path",)),
         ("Nhóm tứ giác và camera 2D", ("quads",)),
-        ("Cảnh 3D (chỉ biên dịch trong test tới khi mở API)", ("meshes", "scene3d")),
+        ("Cảnh 3D", ("meshes", "scene3d")),
         ("Chữ (atlas glyph)", ("text_render", "glyph_images")),
         ("Pool target và MSAA", (
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",

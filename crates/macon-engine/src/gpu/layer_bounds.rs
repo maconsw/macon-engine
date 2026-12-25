@@ -175,7 +175,6 @@ fn add_list(
                 );
                 proven(out, b);
             }
-            #[cfg(test)]
             Primitive::Scene3d(scene) => {
                 let b = viewport_placement(&scene.rect, scale, u32::MAX).and_then(
                     |((x, y), (w, h))| {

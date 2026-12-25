@@ -21,6 +21,7 @@ use crate::gpu::{
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
 use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
 use crate::profile::{
@@ -646,7 +647,6 @@ impl OffscreenRenderer {
             self.gpu.textures.gpu_idle();
             self.gpu.quads.drain_progress();
             self.gpu.targets_gpu_idle();
-            #[cfg(test)]
             self.gpu.drain_meshes();
             if level.times() {
                 work.presented_at = Some(Instant::now());
@@ -774,26 +774,6 @@ impl OffscreenRenderer {
         FORCE_SCOPE_ERROR.with(|f| f.set(true));
     }
 
-    /// Tạo lưới 3D dưới khoá GPU, như [`create_texture`](Self::create_texture).
-    #[cfg(test)]
-    pub(crate) fn create_mesh(
-        &mut self,
-        mesh: &crate::graphics::scene3d::MeshData,
-    ) -> Result<crate::graphics::scene3d::MeshHandle, Error> {
-        let _gpu = lock_gpu();
-        self.gpu.create_mesh(mesh)
-    }
-
-    /// Huỷ lưới 3D dưới khoá GPU.
-    #[cfg(test)]
-    pub(crate) fn destroy_mesh(
-        &mut self,
-        mesh: crate::graphics::scene3d::MeshHandle,
-    ) -> Result<(), Error> {
-        let _gpu = lock_gpu();
-        self.gpu.destroy_mesh(mesh)
-    }
-
     /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
     pub(crate) fn simulate_device_lost(&self) {
         self.gpu.textures.simulate_device_lost();
@@ -878,6 +858,43 @@ impl OffscreenRenderer {
     pub fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
         let _gpu = lock_gpu();
         self.gpu.create_texture(image)
+    }
+
+    /// **Experimental.** Copies `mesh` to the GPU and returns its handle, to be used in an
+    /// [`Object3d`](crate::graphics::Object3d). The mesh can be drawn at once and lives until
+    /// [`destroy_mesh`](Self::destroy_mesh); its bytes count in `ResourceStats::gpu_bytes_held`. The answer of the GPU is in
+    /// [`mesh_status`](Self::mesh_status).
+    ///
+    /// When the budget is short but the bytes of destroyed meshes and textures would cover it, the call waits for the GPU, up
+    /// to 10 seconds.
+    ///
+    /// # Errors
+    /// `Error::Budget` when the mesh does not fit the [`ResourceBudget`], one of its buffers is larger than the device allows,
+    /// or the wait timed out; `Error::DeviceLost` when the GPU is lost. No mesh is created then.
+    ///
+    /// See [`Scene3dPrimitive`](crate::graphics::Scene3dPrimitive) for a complete example.
+    pub fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, Error> {
+        let _gpu = lock_gpu();
+        self.gpu.create_mesh(mesh)
+    }
+
+    /// **Experimental.** Destroys `mesh`, whatever its status and even after the GPU was lost. The handle dies at once; the
+    /// bytes leave `ResourceStats::gpu_bytes_held` when the GPU is done with the mesh, after the next `render`.
+    ///
+    /// # Errors
+    /// `Error::InvalidHandle` when the handle is dead or belongs to another renderer.
+    pub fn destroy_mesh(&mut self, mesh: MeshHandle) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.destroy_mesh(mesh)
+    }
+
+    /// **Experimental.** What the GPU said about `mesh`. Read-only.
+    ///
+    /// # Errors
+    /// `Error::InvalidHandle` when the handle is dead or belongs to another renderer; `Error::DeviceLost` when the GPU is
+    /// lost, for any handle.
+    pub fn mesh_status(&self, mesh: MeshHandle) -> Result<MeshStatus, Error> {
+        self.gpu.mesh_status(mesh)
     }
 
     /// Thay vùng kích thước `image` tại `origin` (pixel, góc trên-trái) của `texture`.
@@ -1421,6 +1438,8 @@ mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+mod frame_cost_tests;
+#[cfg(test)]
 mod glyph_budget_tests;
 #[cfg(test)]
 mod glyph_image_tests;
@@ -1457,7 +1476,7 @@ mod quad_tests;
 #[cfg(test)]
 mod retained_tests;
 #[cfg(test)]
-mod scene3d_tests;
+pub(crate) mod scene3d_tests;
 #[cfg(test)]
 mod scene_pool_tests;
 #[cfg(test)]

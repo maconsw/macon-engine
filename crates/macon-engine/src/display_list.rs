@@ -935,9 +935,8 @@ pub enum Primitive {
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
-    /// Ô 3D (ADR 0020), chỉ biên dịch trong test tới khi mở API (WP-3D bước 8).
-    #[cfg(test)]
-    Scene3d(Arc<crate::graphics::scene3d::Scene3dPrimitive>),
+    /// **Experimental.** A 3D scene in one cell of the frame.
+    Scene3d(crate::graphics::Scene3dPrimitive),
 }
 
 impl Primitive {
@@ -953,7 +952,6 @@ impl Primitive {
             | Primitive::Path(_)
             | Primitive::Image(_)
             | Primitive::Quads(_) => None,
-            #[cfg(test)]
             Primitive::Scene3d(_) => None,
         }
     }
@@ -1049,7 +1047,6 @@ impl Primitive {
             | Primitive::Path(_)
             | Primitive::Image(_)
             | Primitive::Quads(_) => {}
-            #[cfg(test)]
             Primitive::Scene3d(_) => {}
         }
     }
@@ -1103,7 +1100,6 @@ impl Drop for DisplayList {
                 | Primitive::Path(_)
                 | Primitive::Image(_)
                 | Primitive::Quads(_) => None,
-                #[cfg(test)]
                 Primitive::Scene3d(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
@@ -1133,7 +1129,6 @@ impl PartialEq for DisplayList {
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
                     Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
                     Primitive::Quads(a) => matches!(b, Primitive::Quads(b) if a == b),
-                    #[cfg(test)]
                     Primitive::Scene3d(a) => matches!(b, Primitive::Scene3d(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
@@ -2487,7 +2482,6 @@ pub(crate) mod deep {
             | Primitive::Path(_)
             | Primitive::Image(_)
             | Primitive::Quads(_) => None,
-            #[cfg(test)]
             Primitive::Scene3d(_) => None,
         }
     }

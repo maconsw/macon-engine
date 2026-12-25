@@ -7,7 +7,7 @@ use cosmic_text::CacheKey;
 
 use super::admit::{Admit, Item, SceneHolder};
 use super::glyph_images::GlyphImages;
-use super::instance::{linear_rgba, write_floats};
+use super::instance::{linear_rgba, write_quad};
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
@@ -544,10 +544,10 @@ impl TextRenderer {
                 0.0,
             ];
             if slot.color {
-                write_floats(&quad, color_out);
+                write_quad(&quad, color_out);
                 color_count += 1;
             } else {
-                write_floats(&quad, out);
+                write_quad(&quad, out);
                 count += 1;
             }
         }

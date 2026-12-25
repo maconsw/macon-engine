@@ -820,3 +820,15 @@ fn primitive_size_after_layer_report() {
         size_of::<LayerPrimitive>(),
     );
 }
+
+/// Ô 3D nằm thẳng trong `Primitive` (chữ ký đã duyệt, `changes/WP-3D.md` mục 9) nên cỡ của nó là cỡ của mọi lệnh 2D: 128 B
+/// trên 64 bit. Thêm trường cho cảnh mà vượt số này là đổi giá của mọi danh sách.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_3d_cell_keeps_every_command_within_128_bytes() {
+    let (scene, any) = (
+        std::mem::size_of::<crate::graphics::Scene3dPrimitive>(),
+        std::mem::size_of::<Primitive>(),
+    );
+    assert!(any <= 128, "Primitive {any} B, Scene3dPrimitive {scene} B");
+}

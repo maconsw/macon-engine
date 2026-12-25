@@ -446,19 +446,16 @@ impl TargetPool {
     }
 
     /// Xem [`PoolBook::hold_depth`].
-    #[cfg(test)]
     pub(crate) fn hold_depth(&mut self, size: (u32, u32)) {
         self.book.hold_depth(size);
     }
 
     /// Xem [`PoolBook::unhold_depth`].
-    #[cfg(test)]
     pub(crate) fn unhold_depth(&mut self, size: (u32, u32)) {
         self.book.unhold_depth(size);
     }
 
     /// Còn depth nào đang được giữ chỗ không.
-    #[cfg(test)]
     pub(crate) fn holds_depth(&self) -> bool {
         self.book.holds_depth()
     }

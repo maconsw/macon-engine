@@ -32,12 +32,12 @@ pollster = "1.0.3"
 wgpu = "31.0.1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
 lyon_tessellation = "1"
+# Toán 3D (`graphics/scene3d`, ADR 0020). Không kéo gói nào khác, và kiểu của nó không lộ ra API công khai
+# (`tools/check_boundaries.py` kiểm).
+glam = { version = "0.34.4", default-features = false, features = ["std", "f64"] }
 
 [dev-dependencies]
-# Toán 3D (`graphics/scene3d`, ADR 0020): module chỉ biên dịch trong test nên chưa vào `[dependencies]`. Không kéo gói
-# nào khác.
-glam = { version = "0.34.4", default-features = false, features = ["std", "f64"] }
-# Đọc mô hình `.glb` (`graphics/scene3d/gltf_load`), cùng lý do chỉ ở đây. Tắt `import`: nó kéo `image`, `base64`,
+# Đọc mô hình `.glb` của ví dụ `model_viewer`; engine không đọc tệp mô hình. Tắt `import`: nó kéo `image`, `base64`,
 # `urlencoding`; bộ đọc tự đọc dữ liệu từ khối BIN.
 gltf = { version = "1.4.1", default-features = false }
 

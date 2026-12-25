@@ -58,7 +58,7 @@ Theo đúng ADR 0020, không mở rộng thêm. Làm tuần tự.
   pixel; thay `OrbitCamera`, đã bỏ khỏi engine), `pick.rs` (hộp bao rồi tam giác, vật gần nhất), `redraw.rs` (đứng yên thì không xin khung). Test ở
   `tests/model_viewer.rs`. `pick` của engine ở lại: nó kiểm `scene3d_ref`. Bộ đọc `.glb` còn trong engine vì cần `MeshData` công khai (1.3).
   Đột biến: 28 trên 29 đỏ; cái còn lại tương đương (bỏ phép so `area == 0` thì 0/0 cho NaN, vẫn bị loại).
-- **1.4 còn:** `main.rs`, dời `gltf_load`, nối chuột với `Orbit`, golden 3D, xem ở cửa sổ thật.
+- **1.4 (2026-12-25):** `main.rs`, bộ đọc `.glb` (`glb.rs`), nối chuột và golden 3D đã xong. Còn: xem ở cửa sổ thật (`docs/SDK.md` mục 9).
 
 Đóng được issue #298 khi xong 1.4 và có golden 3D.
 

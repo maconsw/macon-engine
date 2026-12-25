@@ -269,9 +269,10 @@ pub struct FrameStats {
     /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,
     /// tính hiệu trong lần thử; lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau).
     pub effects_skipped: u64,
-    /// 1 nếu lần thử xin nhiều mẫu (`Msaa::X4`, hay `Msaa::Auto` ở khung có path) mà phải vẽ cả khung ở 1 mẫu (cùng
-    /// nghĩa với `Diagnostics::effects_degraded`, của riêng lần thử này; lần thử vẽ lại sau khi atlas glyph đầy vẫn chỉ
-    /// đếm một). Luôn 0 ở `Msaa::Off` và ở khung không path của `Msaa::Auto`.
+    /// 1 when the attempt asked for several samples (`Msaa::X4`, or `Msaa::Auto` in a frame with a path) but had to draw the
+    /// whole 2D part with 1 sample, plus 1 for each 3D cell drawn with fewer samples than it asked for. The same meaning as
+    /// `Diagnostics::effects_degraded`, for this attempt only; an attempt that draws again because the glyph atlas was full
+    /// counts only the last draw. Always 0 at `Msaa::Off`, and in frames with neither a path nor a 3D cell at `Msaa::Auto`.
     pub effects_degraded: u64,
     /// Số bóng giải tích (`RectPrimitive::shadow`, `inner_shadow`; ngoài + trong) đã vẽ trong lần thử. Bóng bị
     /// bỏ (alpha 0, hình bóng rỗng, bóng sắc không lệch; quad nằm ngoài clip) hay đi phương án lùi vì ngân
