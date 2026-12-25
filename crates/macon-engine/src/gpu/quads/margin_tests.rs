@@ -18,6 +18,10 @@ struct View {
     screen: [f64; 2],
     size: [u32; 2],
     seamless: bool,
+    /// Bề rộng viền (px); 0: không viền.
+    outline: f64,
+    /// Cỡ nhỏ nhất của mỗi cạnh (px); 0: tắt.
+    min_size: f64,
 }
 
 /// `v` quay theo `angle`.
@@ -54,6 +58,12 @@ impl Scene {
             height,
             view.scale,
             f64::from(view.seamless),
+            0.9,
+            0.1,
+            0.2,
+            0.7,
+            view.outline,
+            view.min_size / 2.0,
         ]
         .map(|v| v as f32);
         let mut bytes = Vec::new();
@@ -196,6 +206,9 @@ fn the_single_sample_margin_changes_no_byte() {
                     screen: [0, 1].map(|_| f64::from(rng.range(0.0, SIDE as f32))),
                     size: [SIDE; 2],
                     seamless: false,
+                    // Một phần ba lượt có viền, một phần ba có cỡ nhỏ nhất.
+                    outline: if round % 3 == 1 { 1.3 } else { 0.0 },
+                    min_size: if round % 3 == 2 { 4.7 } else { 0.0 },
                 };
                 let quads: Vec<_> = (0..40)
                     .map(|_| quad_on_target(&mut rng, view, low, high))
@@ -243,6 +256,8 @@ fn the_single_sample_margin_draws_fewer_fragments() {
         screen: [960.0, 540.0],
         size: [1920, 1080],
         seamless: false,
+        outline: 0.0,
+        min_size: 0.0,
     };
     let root = Image::new((1920, 1080), |_, _| [0; 4]);
     for rotation in [0.0, 0.3] {
