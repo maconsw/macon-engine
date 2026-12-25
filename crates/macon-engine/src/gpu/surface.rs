@@ -18,7 +18,7 @@ use super::frame::{
 };
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
-use super::release::Retired;
+use super::release::{Retired, Running, may_leave_thread};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -135,6 +135,11 @@ impl Renderer {
         pollster::block_on(Self::open(window, size, msaa, accept_software))
     }
 
+    /// `Retired` của bộ vẽ này thả được ở luồng khác không.
+    pub(crate) fn may_leave_thread(&self) -> bool {
+        may_leave_thread(&self.adapter)
+    }
+
     /// Bỏ bộ vẽ: phần còn lại giữ bề mặt và device, người gọi thả nó bằng [`Retired::release`].
     pub(crate) fn retire(self) -> Retired {
         Retired {
@@ -142,6 +147,7 @@ impl Renderer {
             post: self.post,
             adapter: self.adapter,
             gpu: self.gpu,
+            running: Running::start(),
         }
     }
 
@@ -295,6 +301,26 @@ impl Renderer {
         self.gpu.fit_memory(crate::time::Instant::now);
     }
 
+    /// Mốc vòng lặp phải gọi [`Renderer::maintain_idle`] (`Gpu::maintenance_deadline`); `None`: không cần thức.
+    pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.gpu.maintenance_deadline(now)
+    }
+
+    /// Chạy hẹn bảo trì nếu đã tới (`Gpu::maintain_idle`): không vẽ, không chờ GPU. Trả số byte vừa về.
+    pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.gpu.maintain_idle(now)
+    }
+
+    /// Rút tiến độ GPU sau tín hiệu của [`Renderer::on_gpu_done`].
+    pub(crate) fn drain_progress(&mut self) {
+        self.gpu.drain_target_progress();
+    }
+
+    /// `notify` chạy mỗi khi GPU xong một submit mà pool target theo dõi. Vòng lặp web dùng nó thay hẹn bảo trì.
+    pub(crate) fn on_gpu_done(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        self.gpu.set_gpu_done_hook(Arc::new(notify));
+    }
+
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
@@ -377,6 +403,13 @@ impl Renderer {
             Some(stage) => arm(stage, FrameFault::Lost, Arc::clone(&self.health)),
             None => lose(&self.gpu.core.device, &self.health),
         }
+        self.watch()
+    }
+
+    /// Móc test: tình trạng device, để biết lúc nó bị thả hết.
+    #[cfg(test)]
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(crate) fn watch(&self) -> std::sync::Weak<GpuHealth> {
         Arc::downgrade(&self.health)
     }
 

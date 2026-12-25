@@ -1043,6 +1043,20 @@ impl CacheLink {
                 .map_or(0, |e| e.held)
         })
     }
+
+    /// Ép hạn mức của cache và trần của loại nó (chỉ test; giữ tới lần chia hạn mức kế tiếp). Trần 0 từ chối mọi lần đặt
+    /// trước mà không đổi hạn mức.
+    #[cfg(test)]
+    pub(crate) fn force_quota(&self, quota: u64, kind_limit: u64) {
+        self.with((), |s, h| {
+            if let Some(i) = s.index(h)
+                && let Some(entry) = s.slots[i].entry.as_mut()
+            {
+                entry.quota = quota;
+                s.kinds[entry.kind.index()].limit = Some(kind_limit);
+            }
+        });
+    }
 }
 
 impl Drop for CacheLink {

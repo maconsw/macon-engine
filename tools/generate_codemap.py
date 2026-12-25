@@ -163,7 +163,7 @@ FILE_GROUPS = {
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
             "tests/common/scissor_probe.rs",
         )),
-        ("Render target bền vững `R` và phép nhận chỗ", ("retained", "admit")),
+        ("Render target bền vững `R`, vẽ một phần và phép nhận chỗ", ("retained", "partial", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", (
             "effect_budget", "layer_bounds", "layer_decide", "layer_plan_tests", "retry",
         )),
@@ -173,7 +173,7 @@ FILE_GROUPS = {
         )),
         ("Texture của ứng dụng", ("textures",)),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
-        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "limits_probe", "window_fault_tests", "window_recovery_tests", "window_texture_tests", "service_tests")),
+        ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "growth_tests", "limits_probe", "pool_harness", "window_fault_tests", "window_recovery_tests", "window_texture_tests", "service_tests")),
     ),
 }
 

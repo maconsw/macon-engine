@@ -15,7 +15,8 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
   nên mức đoạn luôn tự động; không dùng hack LRM/RLM. Cần vá upstream hoặc ADR (spec Q7); PM giữ
   Auto-only cho E6b tới khi người dùng quyết. Chữ ký đề xuất: `changes/ISSUE-396.md`.
 - **Canh lề RTL (issue #396):** hướng dò riêng cho từng dòng cứng. Không có `max_width`, cosmic-text canh mỗi
-  dòng RTL theo bề rộng của chính nó; engine dàn lại vị trí theo dòng dài nhất (`rtl_box_width`).
+  dòng RTL theo bề rộng của chính nó; engine dàn lại vị trí theo dòng dài nhất (`align_box_width`, dùng chung cho mọi giá trị `TextAlign`,
+  `tests/text_align.rs`).
 - **Chưa kiểm:** ảnh golden Devanagari/Thai (chỉ kiểm hình học caret/chọn và số glyph, không kiểm
   hình vẽ có đúng; golden RTL Hebrew/Arabic có từ F2, `tests/text_rtl_golden.rs`, duyệt bằng mắt, chống
   hồi quy chứ không chứng minh đúng chính tả); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.

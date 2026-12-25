@@ -526,6 +526,49 @@ fn caret_rects_in_dp_do_not_depend_on_scale() {
     }
 }
 
+/// Chữ canh lề: con trỏ (dp) và mép glyph vẽ (px) khớp giữa scale 1 và scale lẻ, có và không có `max_width`.
+#[test]
+fn aligned_text_matches_between_measure_and_draw_at_fractional_scales() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let text = "Việt Nam có nhiều dấu\n\nặ ữ ế";
+    let boundaries: Vec<usize> = crate::text_index::grapheme_to_byte_all(text);
+    for max_width in [None, Some(120.0)] {
+        for (align, share) in [
+            (TextAlign::Left, 0.0_f32),
+            (TextAlign::Center, 0.5),
+            (TextAlign::Right, 1.0),
+            (TextAlign::End, 1.0),
+        ] {
+            let mut style = TextStyle::new(14.0).with_align(align);
+            style.max_width = max_width;
+            let one = system.build_layout(text, &style, &[], 1.0).unwrap();
+            let outer = max_width.unwrap_or(one.size().width);
+            for scale in [1.25_f32, 1.5, 1.75, 2.0] {
+                let at = system.build_layout(text, &style, &[], scale).unwrap();
+                assert_eq!(at.line_count(), one.line_count(), "{align:?} @{scale}");
+                for &i in &boundaries {
+                    let a = one.caret_rect(i, Affinity::Downstream).unwrap().origin;
+                    let b = at.caret_rect(i, Affinity::Downstream).unwrap().origin;
+                    assert!(
+                        (a.x - b.x).abs() < 0.5,
+                        "{align:?} @{scale} {i}: {a:?} {b:?}"
+                    );
+                }
+                // Glyph đầu của dòng cuối: đúng chỗ mà bề rộng đo được suy ra.
+                let last = system.measure("ặ ữ ế", &TextStyle::new(14.0)).width;
+                let placed = system.layout(text, &style, scale);
+                let first = placed[placed.len() - 5].x as f32;
+                let expected = (outer - last) * share * scale;
+                assert!(
+                    (first - expected).abs() <= 2.0,
+                    "{align:?} {max_width:?} @{scale}: {first} {expected}"
+                );
+            }
+        }
+    }
+}
+
 mod color_glyphs {
     use super::*;
     use crate::text::Raster;

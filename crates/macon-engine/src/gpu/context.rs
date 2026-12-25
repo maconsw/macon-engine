@@ -33,7 +33,7 @@ use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
 #[cfg(test)]
 use super::targets::book::{PoolSlot, TargetDesc};
-use super::targets::{TargetPool, output_format};
+use super::targets::{GpuDoneHook, TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::TextureStore;
 
@@ -130,6 +130,8 @@ pub(crate) struct Gpu {
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
     /// `gpu_bytes_held` nhưng KHÔNG trong phần giữ dùng để dựng instance (`R` bị bỏ trước primitive).
     pub(crate) retained: Retained,
+    /// Đường P của `R` (E-D3b): pipeline xoá vùng, tạo lười.
+    pub(super) partial: super::partial::ClearState,
     /// Damage của lần vẽ gần nhất có ghi damage (mức đo khác `Off`): chỉ test đọc các hình chữ nhật ở
     /// đây (`FrameStats` chỉ có tổng).
     #[cfg(test)]
@@ -150,9 +152,12 @@ pub(crate) struct Gpu {
     /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
     #[cfg(test)]
     pub(crate) target_ids: Option<usize>,
-    /// Năng lực đường P, C mà bộ chọn nhận (chỉ test; mã sản phẩm luôn `PathCaps::default()`, E-D3a).
+    /// Năng lực đường P, C mà bộ chọn nhận (chỉ test: tắt P, C để ép F).
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
+    /// Việc GPU của lớp chính ở lần vẽ gần nhất (chỉ test): vẽ cả list, và thật sự vẽ theo đường đã đi.
+    #[cfg(test)]
+    pub(crate) draw_cost: [super::partial::Cost; 2],
     /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
     #[cfg(test)]
     pub(crate) scene_pinned_frames: u64,
@@ -176,6 +181,18 @@ pub(crate) struct Gpu {
     /// đếm 3.13). Cộng dồn qua mọi khung.
     #[cfg(test)]
     pub(crate) layers_not_drawn: u64,
+    /// Kế hoạch đã encode ở lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) last_plan: Option<super::plan::FramePlan>,
+    /// Pass 3D (ADR 0020); pipeline tạo ở ô 3D đầu tiên.
+    #[cfg(test)]
+    pub(super) scene3d: super::scene3d::ScenePass,
+    /// Bộ đếm ô 3D của lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) scene_counts: super::draw::SceneCounters,
+    /// Trần buffer bản ghi của ô 3D thay cho `max_buffer_size` của device, để test nhánh quá nhiều vật.
+    #[cfg(test)]
+    pub(crate) scene_record_limit: Option<u64>,
 }
 
 impl Gpu {
@@ -209,7 +226,7 @@ impl Gpu {
             create_rect_pipeline(&device, format, samples, false, None)
         });
         let text = TextRenderer::new(&device, format);
-        let targets = TargetPool::new(&device, format, output);
+        let targets = TargetPool::new(&device, format, output, Arc::clone(&health));
         let paint = PaintState::new(&device, format);
         #[cfg(test)]
         let meshes = super::meshes::MeshStore::new(&device, Arc::clone(&health));
@@ -256,6 +273,7 @@ impl Gpu {
             attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
             retained: Retained::new(output),
+            partial: super::partial::ClearState::new(format),
             #[cfg(test)]
             last_damage: Damage::default(),
             #[cfg(test)]
@@ -269,7 +287,9 @@ impl Gpu {
             #[cfg(test)]
             target_ids: None,
             #[cfg(test)]
-            path_caps: super::retained::policy::PathCaps::default(),
+            path_caps: super::retained::policy::PathCaps::ALL,
+            #[cfg(test)]
+            draw_cost: Default::default(),
             #[cfg(test)]
             scene_pinned_frames: 0,
             #[cfg(test)]
@@ -282,6 +302,14 @@ impl Gpu {
             attachment_fault: None,
             #[cfg(test)]
             layers_not_drawn: 0,
+            #[cfg(test)]
+            last_plan: None,
+            #[cfg(test)]
+            scene3d: super::scene3d::ScenePass::new(format),
+            #[cfg(test)]
+            scene_counts: super::draw::SceneCounters::default(),
+            #[cfg(test)]
+            scene_record_limit: None,
         })
     }
 
@@ -445,12 +473,14 @@ impl Gpu {
         self.textures.note_submit(&self.core.queue);
         #[cfg(test)]
         self.meshes.note_submit(&self.core.queue);
+        self.targets.note_submit(&self.frame_pins);
         self.advance(PlanStep::Submit);
         self.path.submitted();
         if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
             timer.after_submit(resolved);
         }
         self.end_targets(now);
+        self.targets.watch(&self.core.queue);
     }
 
     /// Bỏ khung đang mở mà không submit (vẽ lại vì atlas đầy, 3.4): encoder bị huỷ, vòng timestamp quay về vị
@@ -620,10 +650,39 @@ impl Gpu {
     /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin. Cache lưới path theo mức áp lực
     /// của sổ ([`Gpu::fit_path_memory`]).
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        self.targets.drain_progress();
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         self.fit_path_memory();
+    }
+
+    /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
+    /// (Q-P16). `None`: không cần thức.
+    pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.targets.maintenance_deadline(&self.core.queue, now)
+    }
+
+    /// Hẹn bảo trì đã tới: hỏi GPU một lần, không chờ, và trả byte của target đã thả mà GPU đã xong. Chưa tới thì không làm gì.
+    /// Không vẽ, không xin khung.
+    pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.targets
+            .maintain_idle(&self.core.device, &self.core.queue, now)
+    }
+
+    /// Người gọi vừa chờ GPU xong mọi việc đã gửi: byte của target đã thả về.
+    pub(crate) fn targets_gpu_idle(&mut self) {
+        self.targets.gpu_idle();
+    }
+
+    /// Rút tiến độ GPU mà callback đã ghi (vòng lặp web, sau tín hiệu của [`Gpu::set_gpu_done_hook`]); không chạm device.
+    pub(crate) fn drain_target_progress(&mut self) -> u64 {
+        self.targets.drain_progress()
+    }
+
+    /// `hook` chạy trong callback GPU xong của pool, ở luồng wgpu chọn.
+    pub(crate) fn set_gpu_done_hook(&mut self, hook: GpuDoneHook) {
+        self.targets.set_gpu_done_hook(hook);
     }
 
     /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng
@@ -752,6 +811,12 @@ impl Gpu {
     /// (WP-MSAA 3.5), trước texture viewport rảnh và trước `R`.
     pub(super) fn release_idle_attachments(&mut self) -> u64 {
         self.targets.release_idle_msaa(&self.frame_pins)
+    }
+
+    /// Lần vẽ kế tiếp còn vẽ 1 mẫu vì vừa cấp attachment lỗi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn attachments_wait(&self) -> bool {
+        self.attachment_retry.waits()
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
@@ -890,6 +955,7 @@ impl Gpu {
         self.textures.drain_progress();
         #[cfg(test)]
         self.meshes.drain_progress();
+        self.targets.drain_progress();
         self.take_texture_damage()
     }
 
@@ -1053,6 +1119,9 @@ impl Gpu {
     /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
     /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
+    ///
+    /// Không gồm ô 3D bị bỏ hay hạ mẫu vì thiếu chỗ: ô được thử lại ở mỗi khung, và damage so số mẫu của nó giữa hai khung
+    /// (`damage/cells.rs`).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget

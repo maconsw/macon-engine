@@ -25,7 +25,7 @@ use crate::display_list::{
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::path::{FillRule, PathBuilder, PathStyle, StrokeStyle, offset_pixels};
-use crate::text::{Span, TextStyle, TextSystem};
+use crate::text::{Span, TextAlign, TextStyle, TextSystem};
 
 use super::clip::PixelRect;
 use super::clip::rounded::clip_px;
@@ -36,6 +36,7 @@ use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, IdlePolicy, PoolBook, Quota, TargetDesc, TargetFormat, TargetKind, TargetUsage,
 };
+use crate::resource::ledger::EngineCache;
 
 /// Hạn mức không dùng: test không gắn cache cho sổ pool.
 struct NoQuota;
@@ -44,10 +45,9 @@ impl Quota for NoQuota {
     fn quota(&self) -> u64 {
         0
     }
-    fn try_reserve(&mut self, _: u64) -> bool {
-        false
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-    fn release(&mut self, _: u64) {}
     fn report(&mut self, _: u64, _: u64) {}
 }
 
@@ -418,8 +418,11 @@ impl Driver {
                 }
                 Primitive::Segment(s) => self.walk(s.content(), clip, target, in_viewport, build),
                 Primitive::Layer(layer) => self.layer(layer, clip, target, in_viewport, build),
-                Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                    unreachable!("cây kế hoạch không sinh chữ, path hay ảnh")
+                Primitive::Text(_)
+                | Primitive::Path(_)
+                | Primitive::Image(_)
+                | Primitive::Scene3d(_) => {
+                    unreachable!("cây kế hoạch không sinh chữ, path, ảnh hay ô 3D")
                 }
             }
         }
@@ -1192,6 +1195,7 @@ impl InkOracle {
                     }
                 }
                 Primitive::Image(_) => unreachable!("mô hình biên nội dung chưa sinh ảnh"),
+                Primitive::Scene3d(_) => unreachable!("mô hình biên nội dung chưa sinh ô 3D"),
                 Primitive::Text(t) => {
                     self.exact = false;
                     // Quad glyph như đường vẽ: gốc làm tròn, vị trí bút, lệch của ảnh glyph đã rasterize.
@@ -1286,6 +1290,38 @@ fn content_bounds_contains_right_aligned_rtl_ink() {
                 "scale {s}: mực {b:?} ngoài {:?}",
                 bounds.text_estimate
             );
+        }
+    }
+}
+
+/// Chữ canh giữa và canh phải trong `max_width`: biên phủ hết mực, và mực thật sự nằm ngoài hộp đo.
+#[test]
+fn content_bounds_contains_centered_and_right_aligned_ink() {
+    let mut system = test_text_system();
+    let clip = (0, 0, 4_000, 4_000);
+    for align in [TextAlign::Center, TextAlign::Right, TextAlign::End] {
+        for s in SCALES {
+            let mut list = DisplayList::new();
+            let style = TextStyle::new(16.0).with_max_width(400.0).with_align(align);
+            let measured = system.measure("Mg\nM", &style).width;
+            let origin = Point::new(10.0, 10.0);
+            list.push_text(TextPrimitive::new(origin, "Mg\nM", Color::BLACK, style));
+            let bounds =
+                content_bounds(&list, s, pixel_box(clip).expect("clip"), Some(&mut system));
+            let mut oracle = InkOracle::default();
+            oracle.walk(&list, s, clip, &mut system);
+            assert_eq!(oracle.text.len(), 3);
+            for b in &oracle.text {
+                assert!(
+                    b.0 as f32 > (10.0 + measured + 16.0) * s,
+                    "{align:?} scale {s}: {b:?} còn trong hộp đo"
+                );
+                assert!(
+                    contains(bounds.text_estimate, *b),
+                    "{align:?} scale {s}: mực {b:?} ngoài {:?}",
+                    bounds.text_estimate
+                );
+            }
         }
     }
 }

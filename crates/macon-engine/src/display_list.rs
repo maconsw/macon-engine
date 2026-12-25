@@ -705,8 +705,9 @@ pub struct SegmentKey(pub u64);
 /// segment con của cùng một segment (hoặc của gốc list), kể cả những segment nằm trong nhóm clip của mức
 /// đó. Còn khoá trùng trong một mức thì MỌI khung vẽ list đó là toàn khung, kể cả khi dãy khoá không đổi
 /// so với khung trước và khi khoá trùng nằm trong nhánh không đổi (số khoá trùng ở
-/// `FrameStats::duplicate_segment_keys`). Hiện engine CHỈ BÁO damage qua `FrameStats` (`full_redraw`,
-/// `damage_rects` sau gộp vùng, `damage_px`, `damage_px_merged`); mọi khung vẫn được vẽ toàn bộ.
+/// `FrameStats::duplicate_segment_keys`). Engine báo damage qua `FrameStats` (`full_redraw`,
+/// `damage_rects` sau gộp vùng, `damage_px`, `damage_px_merged`). Mọi khung vẫn được vẽ toàn bộ, trừ
+/// `OffscreenRenderer` bật `OffscreenConfig::with_retained_target`: nó có thể chỉ vẽ lại vùng damage.
 ///
 /// # So sánh
 /// Hai segment bằng nhau khi cùng khoá và cùng con trỏ `Arc` hoặc nội dung bằng nhau (`==`). Cùng con trỏ
@@ -931,6 +932,9 @@ pub enum Primitive {
     /// Lớp (WP-LAYER, chưa công khai: ngoài crate không dựng được; xem `display_list/layer.rs`).
     #[doc(hidden)]
     Layer(LayerPrimitive),
+    /// Ô 3D (ADR 0020), chỉ biên dịch trong test tới khi mở API (WP-3D bước 8).
+    #[cfg(test)]
+    Scene3d(Arc<crate::graphics::scene3d::Scene3dPrimitive>),
 }
 
 impl Primitive {
@@ -944,6 +948,8 @@ impl Primitive {
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
                 None
             }
+            #[cfg(test)]
+            Primitive::Scene3d(_) => None,
         }
     }
 
@@ -1034,6 +1040,8 @@ impl Primitive {
                 }
             }
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {}
+            #[cfg(test)]
+            Primitive::Scene3d(_) => {}
         }
     }
 }
@@ -1085,6 +1093,8 @@ impl Drop for DisplayList {
                 | Primitive::Text(_)
                 | Primitive::Path(_)
                 | Primitive::Image(_) => None,
+                #[cfg(test)]
+                Primitive::Scene3d(_) => None,
             };
             // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
             if let Some(mut inner) = inner {
@@ -1112,6 +1122,8 @@ impl PartialEq for DisplayList {
                     Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
                     Primitive::Path(a) => matches!(b, Primitive::Path(b) if a == b),
                     Primitive::Image(a) => matches!(b, Primitive::Image(b) if a == b),
+                    #[cfg(test)]
+                    Primitive::Scene3d(a) => matches!(b, Primitive::Scene3d(b) if a == b),
                     Primitive::Viewport(a) => match b {
                         Primitive::Viewport(b)
                             if a.rect == b.rect && a.background == b.background =>
@@ -2457,6 +2469,8 @@ pub(crate) mod deep {
             Primitive::Rect(_) | Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
                 None
             }
+            #[cfg(test)]
+            Primitive::Scene3d(_) => None,
         }
     }
 

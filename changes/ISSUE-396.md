@@ -1,7 +1,7 @@
 # ISSUE-396: phần còn lại của chữ (hướng đoạn, emoji màu, chi phí lần đầu)
 
 Tiếp theo #294. PR #331 chỉ làm chữ đậm và nghiêng; bốn mục dưới đây chưa có trên `main` tại `bdab9512`.
-Mục ghi **Đề xuất** đang chờ chủ dự án quyết, chưa có mã. Trạng thái từng mục: cuối tệp.
+Mục ghi **Đề xuất** đang chờ chủ dự án quyết, chưa có mã. Canh lề (`TextAlign`) đã duyệt và đã có mã: mục 5. Trạng thái từng mục: cuối tệp.
 
 ## 1. Emoji màu
 
@@ -69,7 +69,7 @@ impl TextStyle { pub const fn with_align(self, align: TextAlign) -> Self; }
 - `TextAlign` làm được ngay với cosmic-text 0.19 (`BufferLine::set_align`).
 - `TextDirection` cần cosmic-text nhận mức đoạn. Nên gửi bản vá lên cosmic-text; không chèn LRM/RLM vào chuỗi, vì làm lệch
   chỉ số byte của con trỏ và span.
-- Nên làm `TextAlign` trước.
+- `TextAlign` làm trước: đã có mã (mục 5). `TextDirection` chưa: ADR 0016 QĐ-15 cấm thêm API khi cosmic-text chưa nhận mức đoạn.
 
 ## 3. Chi phí lần đầu của từng độ đậm và kiểu
 
@@ -94,6 +94,19 @@ Chưa gắn. Kiểm lại ngày 2026-12-25:
 
 CI của macon-ui có `-D warnings`, nên gắn bây giờ thì lần nâng `rev` kế tiếp của họ đỏ. Cần đổi chỗ đó sang `.with_family(..)` trước, rồi gắn ở đây
 và sửa các chỗ gọi trong repo này (test, bench, ví dụ `clipboard_probe`, `frame_report`, `term_grid_bench`) (ADR 0016 QĐ-12).
+
+## 5. Canh lề (`TextAlign`, ADR 0016 QĐ-14, 2026-12-25)
+
+| Phần | Cách làm |
+|---|---|
+| Từng dòng | `BufferLine::set_align`; `Start` không gọi gì, nên đường mặc định như cũ |
+| Không có `max_width` | `align_box_width` dàn lại vị trí theo dòng dài nhất, không shaping lại; chỉ khi có dòng ngắn không nằm ở mép trái |
+| Con trỏ ở dòng trống | `TextLayout::empty_line_x` |
+| Bộ nhớ đệm | `align` trong khoá, trong phép so sánh và trong từ băm sẵn có của độ đậm (không thêm bước băm) |
+| Biên lớp, damage | Không sửa mã: cả hai lấy vị trí từ glyph đã dàn; có test giữ |
+
+Khoảng trắng cuối dòng (ADR ghi "chưa kiểm"): ở cuối dòng cứng thì tính vào bề rộng, như `measure`; dấu cách ở chỗ xuống dòng mềm
+không tính, dấu cách thêm ở đó tính khi còn vừa khung.
 
 ## Đã quyết (2026-12-24, review độc lập theo ủy quyền của chủ dự án)
 

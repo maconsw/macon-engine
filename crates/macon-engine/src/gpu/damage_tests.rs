@@ -35,7 +35,7 @@ use crate::display_list::{
 };
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::graphics::texture::TextureHandle;
-use crate::text::{Raster, TextStyle, TextSystem};
+use crate::text::{Raster, TextAlign, TextStyle, TextSystem};
 
 use super::clip::PixelRect;
 use super::image::{ImageQuad, clamp_source};
@@ -428,6 +428,7 @@ impl Walk<'_> {
                 Primitive::Path(_) => panic!("mô hình damage chưa có path"),
                 // Như `Gpu::add_list` ở WP-LAYER b2: lớp chưa vẽ, lá damage rỗng.
                 Primitive::Layer(_) => self.leaf(|| None),
+                Primitive::Scene3d(_) => panic!("mô hình damage chưa có ô 3D"),
             }
         }
     }
@@ -866,6 +867,29 @@ fn text_damage_is_the_glyph_ink() {
     let blank = |c| list(vec![seg(1, vec![text(10.0, 10.0, "   ", c)])]);
     let damage = two_frames(&blank(RED), &blank(GREEN), Some(&mut system)).expect("oracle");
     assert_eq!(damage.px, 0);
+}
+
+/// Chỉ đổi canh lề: damage phủ mực ở chỗ cũ lẫn chỗ mới, không lan sang khoảng giữa.
+#[test]
+fn changing_only_the_alignment_damages_the_old_and_the_new_ink() {
+    let mut system = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+    let scene = |align| {
+        let style = TextStyle::new(12.0).with_max_width(60.0).with_align(align);
+        let origin = Point::new(2.0, 2.0);
+        list(vec![Primitive::Text(TextPrimitive::new(
+            origin,
+            "l",
+            Color::BLACK,
+            style,
+        ))])
+    };
+    let (left, right) = (scene(TextAlign::Left), scene(TextAlign::Right));
+    let damage = two_frames(&left, &right, Some(&mut system)).expect("damage phủ mọi ô đổi");
+    assert_eq!(damage.full, None);
+    assert!(damage.raw.iter().any(|r| r.x0 < 10), "{:?}", damage.raw);
+    assert!(damage.raw.iter().any(|r| r.x1 > 55), "{:?}", damage.raw);
+    let same = two_frames(&right, &right, Some(&mut system)).expect("khung y hệt");
+    assert_eq!(same.px, 0);
 }
 
 /// Khoá trùng khi dãy khoá đổi: toàn khung, đếm khoá trùng của khung này.

@@ -92,6 +92,9 @@ pub(crate) enum PassWork {
     Copy { src: TargetRef, rect: PixelRect },
     /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
+    /// Vẽ cảnh của nút ô 3D vào `target` (render pass có depth, `gpu/scene3d.rs`). Chỉ số là chỉ số nút, như `Draw`.
+    #[cfg(test)]
+    Scene3d(LayerIndex),
 }
 
 /// Nhóm timestamp của pass (QĐ-12, 3.7). WP sau thêm `Blur`, `Composite`, ...
@@ -107,11 +110,14 @@ pub(crate) enum PassGroup {
     Layer,
     /// Pass hiệu ứng của lớp (WP-BLUR 3.5).
     Effect,
+    /// Pass 3D (ADR 0020), tách khỏi `Viewport` như nhóm `Layer`.
+    #[cfg(test)]
+    Scene3d,
 }
 
 impl PassGroup {
     /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = 4;
+    pub(crate) const COUNT: usize = if cfg!(test) { 5 } else { 4 };
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {
@@ -120,6 +126,8 @@ impl PassGroup {
             Self::Viewport => 1,
             Self::Layer => 2,
             Self::Effect => 3,
+            #[cfg(test)]
+            Self::Scene3d => 4,
         }
     }
 }
@@ -161,6 +169,8 @@ impl PassDesc {
         let copy = match self.work {
             PassWork::Copy { src, .. } => Some(src),
             PassWork::Draw(_) | PassWork::Effect(_) => None,
+            #[cfg(test)]
+            PassWork::Scene3d(_) => None,
         };
         self.reads.iter().copied().chain(copy)
     }
@@ -181,6 +191,18 @@ pub(crate) enum NodeKind {
     /// Bộ vẽ chưa dựng nút lớp (b4); chỉ test kế hoạch tạo.
     #[cfg_attr(not(test), allow(dead_code))]
     Layer,
+    /// Ô 3D (ADR 0020, `gpu/scene3d.rs`): luôn là lá, `TreeNode::slot` là ảnh kết quả 1 mẫu.
+    #[cfg(test)]
+    Scene3d(Scene3dSlots),
+}
+
+/// Ô của pool mà một ô 3D cần ngoài ảnh kết quả. Số mẫu của ô độc lập với phần 2D của khung (đề xuất sửa 20 của ADR 0015).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Scene3dSlots {
+    pub(crate) depth: PoolSlot,
+    /// Attachment `MSAA_SAMPLES` mẫu; `None`: ô vẽ thẳng vào ảnh kết quả, 1 mẫu.
+    pub(crate) attachment: Option<PoolSlot>,
 }
 
 impl NodeKind {
@@ -189,6 +211,8 @@ impl NodeKind {
         match self {
             Self::Viewport => TargetKind::Viewport,
             Self::Layer => TargetKind::Layer,
+            #[cfg(test)]
+            Self::Scene3d(_) => TargetKind::Viewport,
         }
     }
 
@@ -197,6 +221,27 @@ impl NodeKind {
         match self {
             Self::Viewport => PassGroup::Viewport,
             Self::Layer => PassGroup::Layer,
+            #[cfg(test)]
+            Self::Scene3d(_) => PassGroup::Scene3d,
+        }
+    }
+
+    /// Số target tạm mà nút khai trong kế hoạch, không kể attachment 2D dùng chung.
+    pub(crate) const fn targets(self) -> usize {
+        match self {
+            Self::Viewport | Self::Layer => 1,
+            // Ảnh kết quả, depth, và attachment riêng của ô.
+            #[cfg(test)]
+            Self::Scene3d(slots) => 2 + slots.attachment.is_some() as usize,
+        }
+    }
+
+    /// Nút vẽ bằng pipeline 2D, nên dùng chung số mẫu và attachment của khung. Ô 3D thì không.
+    pub(crate) const fn is_2d(self) -> bool {
+        match self {
+            Self::Viewport | Self::Layer => true,
+            #[cfg(test)]
+            Self::Scene3d(_) => false,
         }
     }
 }
@@ -300,8 +345,8 @@ pub(crate) enum PlanErrorKind {
     /// `Discard` hay không resolve. Chép từ/vào nó là K8; `Load` trên attachment tạm (không bao giờ có nội
     /// dung vì `Discard`) là K4.
     MultisampleMisuse,
-    /// K14 (ADR 0020 QĐ-3): depth trên pass không phải `Draw`; hoặc target depth không phải `Depth32Float`, khác cỡ hay
-    /// số mẫu của đích vẽ, hay có usage khác `ATTACHMENT`.
+    /// K14 (ADR 0020 QĐ-3): pass 3D (`PassWork::Scene3d`) thiếu depth, hay pass khác có depth; hoặc target depth không phải
+    /// `Depth32Float`, khác cỡ hay số mẫu của đích vẽ, hay có usage khác `ATTACHMENT`.
     DepthMismatch,
     /// K15 (WP-LAYER-POOL 3.2.2): hai `TargetId` cùng một ô vật lý mà khoảng sống chồng nhau. Nội dung theo id (K2, K4)
     /// chỉ đúng khi target sau bắt đầu sau pass dùng cuối của target trước. Thay luật K12 cũ (mỗi ô một id).
@@ -443,6 +488,11 @@ impl FramePlan {
         layer: LayerIndex,
         reads: Vec<TargetRef>,
     ) -> Result<TargetRef, DeclareError> {
+        #[cfg(test)]
+        if let NodeKind::Scene3d(slots) = node.kind {
+            debug_assert!(reads.is_empty(), "ô 3D là lá");
+            return self.scene3d(node, slots, layer);
+        }
         let id = self.declare(node.desc, node.kind.target(), node.slot)?;
         self.push(PassDesc {
             target: TargetRef::Transient(id),
@@ -456,6 +506,45 @@ impl FramePlan {
             group: node.kind.group(),
         });
         Ok(TargetRef::Transient(id))
+    }
+
+    /// Như [`FramePlan::node`] cho ô 3D: khai ảnh kết quả, depth và attachment nếu có, rồi thêm pass có depth (K14). Lỗi thì
+    /// các khai báo trước đó còn lại: [`FramePlan::tree`] xoá chúng cùng cây con, người gọi khác phải bỏ kế hoạch.
+    #[cfg(test)]
+    fn scene3d(
+        &mut self,
+        node: &TreeNode,
+        slots: Scene3dSlots,
+        layer: LayerIndex,
+    ) -> Result<TargetRef, DeclareError> {
+        let size = node.desc.size;
+        let samples = slots.attachment.map_or(1, |_| MSAA_SAMPLES);
+        let result = self.declare(node.desc, node.kind.target(), node.slot)?;
+        let depth = TargetDesc::depth(size, samples);
+        let depth = self.declare(depth, TargetKind::Depth, slots.depth)?;
+        let attachment = slots
+            .attachment
+            .map(|slot| {
+                let desc = TargetDesc::msaa(size, node.desc.format);
+                self.declare(desc, TargetKind::MsaaAttachment, slot)
+            })
+            .transpose()?;
+        let result = TargetRef::Transient(result);
+        self.push(
+            PassDesc {
+                target: result,
+                load: Load::Clear(node.clear),
+                store: Store::Store,
+                resolve_to: None,
+                depth: Some(TargetRef::Transient(depth)),
+                region: PixelRect::full(size),
+                reads: Vec::new(),
+                work: PassWork::Scene3d(layer),
+                group: node.kind.group(),
+            }
+            .through(attachment),
+        );
+        Ok(result)
     }
 
     /// Thêm pass của mọi nút có target của cây khung (WP-LAYER 3.5), theo đúng thứ tự hậu tố của `nodes`: nút `i` vẽ
@@ -511,7 +600,9 @@ impl FramePlan {
             let declared = self
                 .node(node, index, std::mem::take(&mut reads[i]))
                 .and_then(|target| {
-                    if let Some(id) = attach(self, i, node.desc.size)? {
+                    if node.kind.is_2d()
+                        && let Some(id) = attach(self, i, node.desc.size)?
+                    {
                         self.draw_last_through(id);
                     }
                     Ok(target)
@@ -758,14 +849,20 @@ impl FramePlan {
                 return fail(PlanErrorKind::MultisampleMisuse);
             }
             // K14
+            #[cfg(test)]
+            let is_3d = matches!(pass.work, PassWork::Scene3d(_));
+            #[cfg(not(test))]
+            let is_3d = false;
+            if pass.depth.is_some() != is_3d {
+                return fail(PlanErrorKind::DepthMismatch);
+            }
             if let Some(depth) = pass.depth {
-                let ok = matches!(pass.work, PassWork::Draw(_))
-                    && self.desc(depth, env).is_some_and(|d| {
-                        d.format == TargetFormat::Depth32Float
-                            && d.size == target.size
-                            && d.samples == target.samples
-                            && d.usage == TargetUsage::ATTACHMENT
-                    });
+                let ok = self.desc(depth, env).is_some_and(|d| {
+                    d.format == TargetFormat::Depth32Float
+                        && d.size == target.size
+                        && d.samples == target.samples
+                        && d.usage == TargetUsage::ATTACHMENT
+                });
                 if !ok {
                     return fail(PlanErrorKind::DepthMismatch);
                 }
@@ -807,6 +904,8 @@ impl FramePlan {
             // nó vẫn chưa có (đọc nó là lỗi K2).
             let stored = match pass.work {
                 PassWork::Draw(_) | PassWork::Effect(_) => pass.store == Store::Store,
+                #[cfg(test)]
+                PassWork::Scene3d(_) => pass.store == Store::Store,
                 PassWork::Copy { rect, .. } => {
                     rect == PixelRect::full(target.size) || content.has(pass.target)
                 }

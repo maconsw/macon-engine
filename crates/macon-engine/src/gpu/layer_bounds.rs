@@ -169,6 +169,16 @@ fn add_list(
                 );
                 proven(out, b);
             }
+            #[cfg(test)]
+            Primitive::Scene3d(scene) => {
+                let b = viewport_placement(&scene.rect, scale, u32::MAX).and_then(
+                    |((x, y), (w, h))| {
+                        let (x, y) = (i64::from(x), i64::from(y));
+                        PixelBox::new(x, y, x + i64::from(w), y + i64::from(h))
+                    },
+                );
+                proven(out, b);
+            }
             Primitive::Clip(group) => match group.shape() {
                 ClipShape::RoundedRect { rect, radius } => {
                     let outer = clip_px(rect, *radius, scale).outer_box();

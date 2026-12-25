@@ -495,7 +495,7 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 
 ## 10. Sửa đổi 2026-12-24 — canh lề và hướng đoạn [Chấp nhận 2026-12-25]
 
-**Trạng thái: Chấp nhận (chủ dự án duyệt 2026-12-25).** Chưa có mã. Hình dạng hai API đã được một lượt soát độc lập chốt (issue #396, `changes/ISSUE-396.md` trong PR #404); đó không phải lời duyệt của chủ dự án. Mã đối chiếu: `46224794` của `main`; cosmic-text 0.19.0 đọc từ mã nguồn, chưa chạy thử.
+**Trạng thái: Chấp nhận (chủ dự án duyệt 2026-12-25).** QĐ-14 đã có mã (2026-12-25); QĐ-15 chưa, còn chờ cosmic-text. Hình dạng hai API đã được một lượt soát độc lập chốt (issue #396, `changes/ISSUE-396.md` trong PR #404); đó không phải lời duyệt của chủ dự án. Mã đối chiếu: `46224794` của `main`; cosmic-text 0.19.0 đọc từ mã nguồn, chưa chạy thử.
 
 **Trái quyết định cũ.** Mục 2 từng xếp "căn lề" và "hướng BiDi tường minh" vào phi mục tiêu. Sửa đổi này bỏ hai mục đó, vì:
 - Canh giữa và canh phải là nhu cầu thường gặp của UI. Ứng dụng tự dời `origin` thì chỉ đúng với chữ một dòng; chữ nhiều dòng phải tự tách và đo từng dòng.
@@ -506,7 +506,7 @@ Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex)
 ### QĐ-14 — Canh lề: `TextAlign` (làm trước)
 
 ```rust
-// ĐỀ XUẤT, nhãn Experimental
+// Đã làm, nhãn Experimental
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum TextAlign { #[default] Start, Left, Center, Right, End }
@@ -529,7 +529,7 @@ Giá trị nằm ở trường mới `TextStyle::align`, `pub` như các trườ
 
 - `Left`/`Right` theo mép vật lý. `Start`/`End` theo hướng của dòng cứng chứa nó; các dòng mềm trong một dòng cứng cùng hướng.
 - **Bề rộng để canh:** có `max_width` hợp lệ thì canh trong `max_width` (kể cả phần nới 1/16384 của `wrap_limit`). Không có thì canh theo dòng dài nhất của cả đoạn.
-- cosmic-text không tự làm được vế sau: thiếu bề rộng, nó canh mỗi dòng cứng theo dòng dài nhất của riêng dòng cứng đó. Engine phải dàn lại vị trí với bề rộng chung. PR #404 làm việc này cho RTL (`rtl_box_width`); QĐ-14 mở rộng điều kiện cho mọi giá trị canh lề.
+- cosmic-text không tự làm được vế sau: thiếu bề rộng, nó canh mỗi dòng cứng theo dòng dài nhất của riêng dòng cứng đó. Engine phải dàn lại vị trí với bề rộng chung. PR #404 làm việc này cho RTL (`rtl_box_width`); QĐ-14 mở rộng điều kiện cho mọi giá trị canh lề (nay là `align_box_width`).
 - Dòng rộng hơn giới hạn không bị đẩy ra ngoài thêm: dòng LTR bám mép trái, dòng RTL bám mép phải, ở mọi giá trị.
 
 **Ảnh hưởng:**
@@ -552,7 +552,7 @@ Giá trị nằm ở trường mới `TextStyle::align`, `pub` như các trườ
 5. Hai kiểu chỉ khác `align` không dùng chung mục cache; thêm `align` vào test khoá trong `text/cache_tests.rs`.
 6. Biên lớp phủ hết mực của chữ canh giữa và phải trong `max_width`, ở nhiều scale.
 7. Một test pixel cho chữ canh giữa và phải; `measure` và vẽ khớp nhau ở scale khác 1.
-8. Dòng rộng hơn `max_width`, và khoảng trắng cuối dòng (có tính vào bề rộng canh hay không: **chưa kiểm**, ghi kết quả vào tài liệu của `TextAlign`).
+8. Dòng rộng hơn `max_width`, và khoảng trắng cuối dòng (đã kiểm: dấu cách cuối dòng cứng có tính, như `measure`; dấu cách ở chỗ xuống dòng mềm không tính, dấu cách thêm ở đó tính khi còn vừa khung; đã ghi vào tài liệu của `TextAlign`).
 
 ### QĐ-15 — Hướng đoạn: `TextDirection` (làm sau)
 
@@ -596,4 +596,5 @@ impl TextStyle { pub const fn with_direction(self, direction: TextDirection) -> 
 - 2026-12-12: Đề xuất, nâng từ [nháp] (soạn trên `18ffc30`, số dòng đã cập nhật theo `1f6d193`) và bổ sung từ [kế hoạch]: `system_font`/`is_monospace` (QĐ-3), generic theo nền tảng (QĐ-5), nghiêng (QĐ-11), phương án giấy phép clipboard (QĐ-9), đặt deprecate sau bước chuyển người gọi (QĐ-12), headless rỗng trả `NotText` và `set_clipboard_text` trả `Result` cho `TooLarge` (QĐ-8).
 - 2026-12-23: Làm QĐ-10 và QĐ-11 (issue #294, PR-T3c), nhãn Experimental. Khác bản duyệt: (1) có thêm độ đậm và kiểu nghiêng theo span, vì issue #294 đòi; (2) `family()`/`wrapped()` CHƯA `#[deprecated]` (bước T3b ở macon-ui chưa xác nhận); (3) không truyền thẳng độ đậm đã xin xuống cosmic-text mà tìm face gần nhất trong họ trước, vì cosmic-text 0.19 bỏ qua cả họ khi không face nào có đúng độ đậm đó; (4) `NORMAL`/`Normal` nghĩa là giữ face mà `FontFamily` đã chọn; (5) chưa có golden GPU riêng cho đậm/nghiêng, thay bằng test pixel ở `tests/text_spans_render.rs`.
 - 2026-12-23: Làm Q9: `GlyphReport` và `TextStats` là `#[non_exhaustive]`. Hàm dựng là `Default` có sẵn, không thêm `new`. Mục 1.3 và QĐ-10 mô tả trạng thái trước đó. Chưa thêm bộ đếm "weight bị thay". Trong repo có một literal ngoài crate (`tests/font_resolution.rs`), đã sửa.
-- 2026-12-24: Đề xuất sửa đổi mục 10 (issue #396): `TextAlign` (QĐ-14), `TextDirection` (QĐ-15); bỏ hai mục tương ứng khỏi phi mục tiêu. Chủ dự án duyệt 2026-12-25, chưa có mã.
+- 2026-12-24: Đề xuất sửa đổi mục 10 (issue #396): `TextAlign` (QĐ-14), `TextDirection` (QĐ-15); bỏ hai mục tương ứng khỏi phi mục tiêu. Chủ dự án duyệt 2026-12-25.
+- 2026-12-25: Làm QĐ-14 đúng chữ ký đã duyệt, nhãn Experimental. Test: `tests/text_align.rs`, `tests/text_spans_render.rs` (pixel), test khoá, tỷ lệ lẻ, biên lớp và damage trong crate. QĐ-15 chưa làm: cosmic-text trong `Cargo.lock` vẫn là 0.19.0, `BidiInfo::new(line, None)`.

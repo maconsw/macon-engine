@@ -396,29 +396,38 @@ mod tests {
         let both = group_ns(&data, 1.0, &[SCENE, SCENE]);
         assert_eq!(
             (both.ns, both.passes, both.total_ns()),
-            ([70, 0, 0, 0], [2, 0, 0, 0], 70)
+            ([70, 0, 0, 0, 0], [2, 0, 0, 0, 0], 70)
         );
         assert_eq!(group_ns(&data, 2.5, &[SCENE, SCENE]).total_ns(), 175);
         let split = group_ns(&data, 2.5, &[VIEWPORT, SCENE]);
-        assert_eq!((split.ns, split.passes), ([25, 150, 0, 0], [1, 1, 0, 0]));
+        assert_eq!(
+            (split.ns, split.passes),
+            ([25, 150, 0, 0, 0], [1, 1, 0, 0, 0])
+        );
         // Pass lớp (WP-LAYER 3.5) có nhóm riêng, không trộn vào `Viewport`.
         let layer = group_ns(&data, 2.5, &[LAYER, VIEWPORT]);
-        assert_eq!((layer.ns, layer.passes), ([0, 25, 150, 0], [0, 1, 1, 0]));
+        assert_eq!(
+            (layer.ns, layer.passes),
+            ([0, 25, 150, 0, 0], [0, 1, 1, 0, 0])
+        );
         // Pass hiệu ứng (WP-BLUR 3.5) cũng có nhóm riêng.
         let effect = group_ns(&data, 2.5, &[PassGroup::Effect, LAYER]);
-        assert_eq!((effect.ns, effect.passes), ([0, 0, 25, 150], [0, 0, 1, 1]));
+        assert_eq!(
+            (effect.ns, effect.passes),
+            ([0, 0, 25, 150, 0], [0, 0, 1, 1, 0])
+        );
         // Timestamp lùi (driver lỗi) không làm tràn số.
-        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0, 0, 0]);
+        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0, 0, 0, 0]);
         // Chỉ `used` cặp có nhóm được đếm.
-        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1, 0, 0]);
+        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1, 0, 0, 0]);
     }
 
     #[test]
     fn harvest_keeps_the_newest_sample_and_counts_the_rest() {
         let s = |attempt_id, ns| GpuSample { attempt_id, ns };
         let g = |ns: u64| GroupTimes {
-            ns: [ns, 0, 0, 0],
-            passes: [1, 0, 0, 0],
+            ns: [ns, 0, 0, 0, 0],
+            passes: [1, 0, 0, 0, 0],
         };
         assert_eq!(newest_sample(Vec::new(), 0), Harvest::default());
         let h = newest_sample(
@@ -489,6 +498,17 @@ mod tests {
             let waits = code.iter().filter(|l| l.contains("wait_submitted("));
             assert_eq!(waits.count(), expected, "{name}: số chỗ chờ GPU không hạn");
         }
+        // Ngoại lệ duy nhất của đường cửa sổ: hẹn bảo trì của pool target (Q-P16) hỏi một lần, không chờ, qua `poll_checked`.
+        let progress = crate::gpu::non_test_lines(include_str!("targets/progress.rs")).join("\n");
+        let (before, maintain) = progress
+            .split_once("fn maintain_idle(")
+            .expect("hàm bảo trì");
+        for word in ["poll_checked(", ".poll(", "PollType::"] {
+            assert!(!before.contains(word), "progress.rs gọi {word} ngoài hẹn");
+        }
+        assert_eq!(maintain.matches("poll_checked(").count(), 1);
+        assert_eq!(maintain.matches("PollType::").count(), 1);
+        assert!(maintain.contains("PollType::Poll)"), "bảo trì chờ GPU");
         let mut polling = std::collections::BTreeSet::new();
         let mut function = "";
         for line in crate::gpu::non_test_lines(include_str!("textures.rs")) {
