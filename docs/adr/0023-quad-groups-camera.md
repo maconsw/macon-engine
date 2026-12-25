@@ -198,7 +198,8 @@ Số của mô hình CPU `changes/ENG-MAP-seam/model.py`, màu tuyến tính 0�
 
 ## 7. Cỡ nhỏ nhất trên màn và viền
 
-- **Trạng thái: ĐỀ NGHỊ 2026-12-26 (issue #481), chờ soát.** API Experimental, mặc định tắt. Tên và công thức còn đổi được.
+- **Trạng thái: Chấp nhận 2026-12-26 sau soát độc lập (Opus, việc kỹ thuật chủ dự án đã giao); Experimental, mặc định tắt** (issue #481).
+  Tên và công thức còn đổi được.
 - **Vấn đề:** game phải vẽ thêm đường chính bằng path để đường không biến mất khi thu nhỏ, và phải lót thêm một tứ giác dưới mỗi lô để
   có viền.
 
@@ -219,7 +220,7 @@ bản ghi camera 256 byte.
 ### Cỡ nhỏ nhất
 
 - Mỗi cạnh của hình trên màn là `max(cạnh × zoom, min_size)`, tính riêng từng cạnh, tâm và góc giữ nguyên. Đường dài và mảnh chỉ dày lên.
-- Đơn vị là dp như `zoom` và độ dày nét của path, nên trông như nhau ở mọi tỷ lệ màn hình.
+- Đơn vị là dp như `zoom` và độ dày nét của path, nên trông như nhau ở mọi tỷ lệ màn hình. Chữ "pixels" trong issue #481 được hiểu là dp.
 - Hình có một cạnh bằng 0 vẫn ẩn (hợp đồng ở mục 4). Hình alpha 0 cũng vậy.
 - **Bấm trúng hình:** engine không dò hình. Ứng dụng dò theo cỡ thấy được thì so với `max(size, min_size / zoom)` theo đơn vị bản đồ.
 - **Cái giá:** hình to lên thì đè hàng xóm. Nhóm lô ở toàn cảnh sẽ dính thành mảng, nên tuỳ chọn này dành cho đường và điểm mốc; lô vẫn
@@ -231,7 +232,9 @@ bản ghi camera 256 byte.
 - Màu viền phủ **lên** màu của hình, theo alpha của viền; alpha của hình giữ nguyên. Vậy hình ẩn vẫn ẩn, hình mờ có viền mờ.
 - `RectPrimitive` thì khác: viền ở đó thay màu nền. Vì vậy không dùng lại kiểu `Border`.
 - **Một màu mỗi lệnh vẽ là đủ cho game.** Mã của game lấy màu viền của nhà bằng cách làm sẫm màu nhà 35 %; viền đen mờ cho đúng kiểu đó từ
-  một màu chung (alpha khoảng 0,6, vì engine trộn tuyến tính còn game trộn trong sRGB). Chỉ cửa hàng trống cần màu và bề rộng khác: tách thành nhóm riêng.
+  một màu chung (alpha khoảng 0,6, vì engine trộn tuyến tính còn game trộn trong sRGB).
+- **Game cần ít nhất ba nhóm,** vì kiểu viền khác nhau: nhà; lô trống cùng công trường; cửa hàng trống. Viền của lô trống và công trường lấy
+  màu đường, ở nền tối màu đó sáng hơn lô, nên lớp đen mờ không thay được.
 
 | Phương án | Giá | Kết luận |
 |---|---|---|
@@ -269,3 +272,4 @@ bản ghi camera 256 byte.
   dưới 1 px.
 - 2026-12-25: Chấp nhận mục 6 sau soát độc lập; ghi thêm giới hạn `f32`, chấm đậm ở mép ngoài, khi nào bật và tắt. Mã không đổi.
 - 2026-12-26: Thêm mục 7 (đề nghị, issue #481): `min_size` và viền trong nhóm, mặc định tắt; phân tích nét đứt.
+- 2026-12-26: Chấp nhận mục 7 sau soát độc lập; sửa số nhóm viền mà game cần, ghi rõ đơn vị dp. Mã không đổi.
