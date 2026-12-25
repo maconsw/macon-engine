@@ -80,7 +80,7 @@ fn cache(ledger: &MemoryLedger, name: &str) -> (u64, u64) {
 }
 
 /// RA-15: ở `Counters`, khung đầu đếm texture pool tạo (hai viewport và `R`) và đỉnh byte tạm của kế hoạch (hai
-/// viewport sống tới pass cha); khung sau dùng lại hết, không tạo gì; bộ vẽ không `R` chỉ tạo viewport. Không
+/// viewport sống tới pass cha); khung sau không tạo gì (có `R`: chỉ chép, không có target tạm); bộ vẽ không `R` chỉ tạo viewport. Không
 /// có hạn mức hạ: nợ 0.
 #[test]
 fn frame_stats_count_created_targets_and_the_transient_peak() {
@@ -102,7 +102,7 @@ fn frame_stats_count_created_targets_and_the_transient_peak() {
     );
     let peak = 2 * VIEWPORT_BYTES;
     assert_eq!(seen[0], ((3, peak, 0), (2, peak, 0)), "khung đầu");
-    assert_eq!(seen[1], ((0, peak, 0), (0, peak, 0)), "khung sau dùng lại");
+    assert_eq!(seen[1], ((0, 0, 0), (0, peak, 0)), "khung sau dùng lại");
     assert_eq!(empty, (0, 0, 0), "khung không viewport");
 }
 

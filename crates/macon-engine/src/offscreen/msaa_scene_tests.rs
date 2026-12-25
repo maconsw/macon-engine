@@ -439,8 +439,7 @@ fn an_attachment_sheds_the_scene_only_when_that_is_enough() {
     }
 }
 
-/// Hai hình đục, mép nguyên pixel: vẽ đè lên chính nó cho đúng ảnh cũ. Đường P hôm nay nạp `R` rồi vẽ lại cả danh sách mà
-/// không cắt vùng, không xoá nền vùng hỏng (việc của E-D3b), nên chỉ cảnh như vậy mới cho ảnh P giống ảnh vẽ từ đầu.
+/// Hai hình đục, mép nguyên pixel: vẽ đè lên chính nó cho đúng ảnh cũ. Damage của dấu nhỏ ở cảnh này dưới ngưỡng P.
 fn opaque_scene() -> DisplayList {
     let mut list = DisplayList::new();
     for (x, color) in [

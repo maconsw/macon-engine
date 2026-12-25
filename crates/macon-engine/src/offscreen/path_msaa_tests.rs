@@ -45,8 +45,12 @@ fn renderer_at(msaa: Msaa, retained: bool) -> Option<OffscreenRenderer> {
         .with_prefer_software(true)
         .with_retained_target(retained)
         .with_msaa(msaa);
+    // Các test dùng hàm này nói về đường F và ngân sách của nó; P và C có oracle riêng (`partial_tests`).
     match OffscreenRenderer::new(config) {
-        Ok(renderer) => Some(renderer),
+        Ok(mut renderer) => {
+            renderer.gpu.path_caps = crate::gpu::PathCaps::default();
+            Some(renderer)
+        }
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
             eprintln!("SKIPPED: {e}");
             None
@@ -764,7 +768,7 @@ fn layered(in_a: bool, in_root: bool, shade: f32) -> DisplayList {
 
 /// `Auto` chỉ cấp attachment cho CỠ của pass có path, và chỉ pass đó vẽ 4 mẫu: viewport B cùng cỡ với viewport A có path
 /// vẫn 1 mẫu. Khung không path không cấp attachment, không tạo pipeline 4 mẫu nào, và giống `Off` từng byte (I-P1, I-P7).
-/// Pass lớp chính không path vẽ 1 mẫu nên với năng lực P giả, khung damage nhỏ có path trong viewport đi P (số mẫu của
+/// Pass lớp chính không path vẽ 1 mẫu nên khung damage nhỏ có path trong viewport đi P (số mẫu của
 /// pass gốc quyết, WP-PATH 3.10; đột biến PA-42 ở `draw.rs` đỏ ở đây); path vào lớp chính thì `R` vẽ lại (F), và hết path
 /// thì vẽ lại lần nữa (I-10).
 #[test]
@@ -787,7 +791,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             false,
             false,
-            [1, 1, 1, 1],
+            vec![1, 1, 1, 1],
             vec![],
             0,
             RenderPath::RetainedFull,
@@ -795,7 +799,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             true,
             false,
-            [4, 1, 1, 1],
+            vec![4, 1],
             vec![view_a],
             1,
             RenderPath::RetainedPartial,
@@ -803,7 +807,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             true,
             false,
-            [4, 1, 1, 1],
+            vec![1],
             vec![view_a],
             0,
             RenderPath::RetainedPartial,
@@ -811,7 +815,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             true,
             true,
-            [4, 1, 1, 4],
+            vec![4, 1, 1, 4],
             vec![view_a, root],
             1,
             RenderPath::RetainedFull,
@@ -819,7 +823,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             false,
             false,
-            [1, 1, 1, 1],
+            vec![1, 1, 1, 1],
             vec![view_a, root],
             0,
             RenderPath::RetainedFull,
@@ -827,7 +831,7 @@ fn auto_gives_attachments_only_to_path_layers() {
         (
             false,
             false,
-            [1, 1, 1, 1],
+            vec![1],
             vec![view_a, root],
             0,
             RenderPath::RetainedPartial,
@@ -1580,8 +1584,7 @@ fn async_attachment_error_keeps_the_four_sample_pipelines() {
 /// I-10 có path (WP-PATH 3.10; WP-MSAA 6.5 `four_to_one_samples_redraws_everything`): `R` vẽ ở 4 mẫu, rồi ngân sách hạ tới
 /// N4 và khung sau chỉ đổi path nhỏ ở góc. Khung 1 mẫu phải vẽ lại toàn bộ (F, `scene_seeds` + 1): ảnh giống `Off` từng
 /// byte, kể cả mép path không đổi (path là primitive đầu tiên mà ảnh 4 mẫu khác ảnh 1 mẫu, nên dùng lại pixel nào của `R`
-/// cũng lộ ra ở đây). Với năng lực thật của sản phẩm (P, C tắt) mọi khung có `R` đi F nên ca đầu xanh ngay; ca thứ hai bật
-/// P và C giả: khung đổi số mẫu vẫn F, khung 1 mẫu kế tiếp mới đi P, và cũng giống `Off`. Chạy ở `X4` và ở `Auto`.
+/// cũng lộ ra ở đây). Ca đầu tắt P và C; ca thứ hai bật cả hai như sản phẩm: khung đổi số mẫu vẫn F, khung 1 mẫu kế tiếp mới đi P, và cũng giống `Off`. Chạy ở `X4` và ở `Auto`.
 #[test]
 fn degrading_to_one_sample_redraws_every_path() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1799,10 +1802,9 @@ fn chain_frames() -> Vec<(&'static str, ChainFrame)> {
 /// WP-PATH 3.12 (b6): `R` ở `X4` và `Auto` có path vẽ 4 mẫu. Qua chuỗi khung ([`chain_frames`]: thêm path, thêm nét, đổi
 /// `offset`, đổi màu, đổi path trong segment, xoá nét, path chỉ còn trong viewport, dấu nhỏ đổi, hết path; xen khung giữ
 /// nguyên), bộ vẽ có `R` cho ảnh giống từng byte bộ vẽ thẳng cùng cấu hình (không `R`), ở scale 1,25 (toạ độ lẻ), mọi khung
-/// đi qua `R` bằng đường F (năng lực thật của sản phẩm: P, C chưa có), và pass lớp chính có path vẽ 4 mẫu (`X4`: mọi khung;
-/// `Auto`: 1 mẫu khi path chỉ còn trong viewport, `R` vẽ lại theo I-10). Không dùng năng lực P/C giả: P giả (E-D3a) vẽ lại
-/// cả list lên `R` với `Load`, nên chỉ cho ảnh đúng với nội dung đục khớp biên pixel (mép khử răng cưa trộn hai lần); C giả
-/// ở khung có attachment 4 mẫu bị kế hoạch từ chối (`UnusedTransient`). Đường P theo số mẫu: test kế tiếp. Đồng hồ đứng yên.
+/// đi qua `R` (khung giữ nguyên chỉ chép; lớp chính 4 mẫu không bao giờ P), và pass lớp chính có path vẽ 4 mẫu (`X4`: mọi
+/// khung; `Auto`: 1 mẫu khi path chỉ còn trong viewport, `R` vẽ lại theo I-10). Đường P theo số mẫu: test kế tiếp. Đồng hồ
+/// đứng yên.
 #[test]
 fn retained_equals_direct_with_paths_x4() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1811,6 +1813,7 @@ fn retained_equals_direct_with_paths_x4() {
         let (Some(mut d), Some(mut f)) = (renderer_at(msaa, false), renderer_at(msaa, true)) else {
             return;
         };
+        f.gpu.path_caps = PathCaps::ALL;
         let mut samples = Vec::new();
         for (step, (name, frame)) in chain_frames().into_iter().enumerate() {
             let what = format!("{msaa:?}, bước {step} ({name})");
@@ -1823,13 +1826,23 @@ fn retained_equals_direct_with_paths_x4() {
             } else {
                 1
             };
-            assert_eq!(root_samples(&f), Some(want), "{what}: số mẫu pass gốc");
+            let quiet = step > 0 && !work.full_redraw && work.damage_px == 0;
+            assert_eq!(
+                root_samples(&f),
+                (!quiet).then_some(want),
+                "{what}: số mẫu pass gốc"
+            );
             assert_eq!(root_samples(&d), Some(want), "{what}: số mẫu pass gốc (D)");
             assert_eq!(degraded(&f, &work), (0, 0), "{what}");
+            let path = match work.render_path {
+                _ if quiet => RenderPath::RetainedCopyOnly,
+                Some(RenderPath::RetainedPartial) if want == 1 => RenderPath::RetainedPartial,
+                _ => RenderPath::RetainedFull,
+            };
             assert_eq!(
                 work.render_path,
-                Some(RenderPath::RetainedFull),
-                "{what}: F phải đi qua `R` ({:?}; damage toàn khung {}, a {}, px {})",
+                Some(path),
+                "{what}: phải đi qua `R` ({:?}; damage toàn khung {}, a {}, px {})",
                 work.direct_reason,
                 work.full_redraw,
                 work.damage_fraction,
@@ -1841,15 +1854,14 @@ fn retained_equals_direct_with_paths_x4() {
     }
 }
 
-/// WP-PATH 3.10, 3.12 (b6; I-9 của WP-MSAA): pass gốc vẽ 4 mẫu thì `R` KHÔNG BAO GIỜ đi đường một phần (P), kể cả khi bộ
-/// thực thi có năng lực P (giả) và damage nhỏ; đường của `R` theo số mẫu HIỆU LỰC của pass gốc, không theo cấu hình. Mỗi
+/// WP-PATH 3.10, 3.12 (b6; I-9 của WP-MSAA): pass gốc vẽ 4 mẫu thì `R` KHÔNG BAO GIỜ đi đường một phần (P), kể cả khi
+/// damage nhỏ; đường của `R` theo số mẫu HIỆU LỰC của pass gốc, không theo cấu hình. Mỗi
 /// khung (trừ khung 0, `R` mới) chỉ đổi màu dấu nhỏ ở góc, và có thể thêm hay bỏ path ở lớp chính (segment riêng): damage
-/// nhỏ. `Off` và `Auto` có path chỉ trong viewport (pass gốc 1 mẫu) đi P (đối chứng: năng lực giả có hiệu lực); `X4` và
+/// nhỏ. `Off` và `Auto` có path chỉ trong viewport (pass gốc 1 mẫu) đi P (đối chứng); `X4` và
 /// `Auto` có path ở lớp chính (pass gốc 4 mẫu) đi F ở mọi khung. Lịch "chuyển" của `Auto` thêm path vào lớp chính khi `R`
 /// đang ở 1 mẫu (khung 1 → 4 mẫu: F; chỉ ở khung này quy tắc số mẫu của bộ vẽ không được lớp bảo vệ I-10 che, vì nội dung
 /// `R` cũng ở 1 mẫu), rồi bỏ (4 → 1: F theo I-10), rồi P lại. Ảnh của bộ vẽ có `R` giống từng byte bộ vẽ thẳng cùng cấu
-/// hình: P giả (E-D3a) vẽ lại cả list lên `R` với `Load`, nên chỉ đúng với nội dung đục khớp biên pixel như cảnh
-/// [`layered`] ở scale 1 (hình ở toạ độ nguyên, path 1 mẫu đục, viewport có nền đục).
+/// hình.
 #[test]
 fn a_four_sample_root_pass_never_takes_the_partial_path() {
     let _watchdog = crate::gpu::test_watchdog();
