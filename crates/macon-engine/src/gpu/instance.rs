@@ -2,7 +2,7 @@
 
 use crate::display_list::RectPrimitive;
 use crate::geometry::{Color, Rect};
-use crate::resource::FLOATS_PER_QUAD;
+use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 
 /// Đổi một kênh sRGB sang tuyến tính.
 fn srgb_to_linear(c: f32) -> f32 {
@@ -110,6 +110,17 @@ pub(super) fn write_floats(values: &[f32], out: &mut Vec<u8>) {
     for value in values {
         out.extend_from_slice(&value.to_le_bytes());
     }
+}
+
+/// Như [`write_floats`] cho đúng một instance quad, thêm vào `out` một lần thay vì mười sáu lần: chạy cho mọi hình của mọi
+/// khung, mỗi lần thêm lại xét dung lượng của `out`.
+#[inline]
+pub(super) fn write_quad(quad: &[f32; FLOATS_PER_QUAD], out: &mut Vec<u8>) {
+    let mut bytes = [0; BYTES_PER_QUAD];
+    for (to, value) in bytes.as_chunks_mut().0.iter_mut().zip(quad) {
+        *to = value.to_le_bytes();
+    }
+    out.extend_from_slice(&bytes);
 }
 
 /// Màu xoá premultiplied tuyến tính (RGB tuyến tính nhân alpha, alpha giữ nguyên) cho đích định dạng
@@ -247,6 +258,15 @@ mod tests {
         let mut out = Vec::new();
         write_floats(&[1.0], &mut out);
         assert_eq!(out, 1.0_f32.to_le_bytes());
+    }
+
+    #[test]
+    fn write_quad_appends_the_same_bytes_as_write_floats() {
+        let quad = std::array::from_fn(|i| 0.1 + i as f32 * -3.7);
+        let (mut once, mut each) = (vec![7], vec![7]);
+        write_quad(&quad, &mut once);
+        write_floats(&quad, &mut each);
+        assert_eq!(once, each);
     }
 
     #[test]
