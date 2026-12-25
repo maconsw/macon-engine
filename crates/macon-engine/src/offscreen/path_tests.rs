@@ -21,7 +21,7 @@ use crate::gpu::{FRAME_TESSELLATION_UNITS, MAX_CHAIN_RESTARTS, effective_toleran
 use crate::graphics::golden_cpu;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::path::{
-    FillRule, Mesh, Path, PathBuilder, PathStyle, StrokeStyle, offset_pixels,
+    FillRule, MAX_CROSSING_PAIRS, Mesh, Path, PathBuilder, PathStyle, StrokeStyle, offset_pixels,
 };
 use crate::graphics::path_ref::{self, Comparison, Frame, Mode, Raster, Target};
 use crate::headless::{HeadlessConfig, TimeMode};
@@ -585,7 +585,7 @@ fn short_budget_drops_a_path_and_errs() {
     assert_eq!((d.paths_dropped, d.over_budget), (1, 1));
 }
 
-/// Issue #462: path gộp 1.600 tứ giác xoay chung cạnh vượt trần cặp khi tô chung mà vẫn vẽ, không bộ đếm nào tăng. Path
+/// Issue #462: path gộp 2.500 tứ giác xoay chung cạnh vượt trần cặp khi tô chung mà vẫn vẽ, không bộ đếm nào tăng. Path
 /// có quá nhiều cạnh cắt nhau thật thì bị bỏ, và ứng dụng biết: `paths_dropped`, `over_budget`, `Err(Budget)`.
 #[test]
 fn adjacent_quads_are_drawn_and_real_crossings_are_counted_as_dropped() {
@@ -604,13 +604,13 @@ fn adjacent_quads_are_drawn_and_real_crossings_are_counted_as_dropped() {
         }
         b.finish().expect("path")
     };
-    // Lưới 40 × 40, ô 4 dp, xoay quanh (80, 80), phủ kín tâm đích.
+    // Lưới 50 × 50, ô 4 dp, xoay quanh (80, 80), phủ kín tâm đích.
     let corner = |i: usize, j: usize| {
-        let (x, y) = (i as f32 * 4.0 - 80.0, j as f32 * 4.0 - 80.0);
+        let (x, y) = (i as f32 * 4.0 - 100.0, j as f32 * 4.0 - 100.0);
         [80.0 + 0.92 * x - 0.39 * y, 80.0 + 0.39 * x + 0.92 * y]
     };
-    let grid = merged(&mut (0..1_600).map(|k| {
-        let (i, j) = (k % 40, k / 40);
+    let grid = merged(&mut (0..2_500).map(|k| {
+        let (i, j) = (k % 50, k / 50);
         [
             corner(i, j),
             corner(i + 1, j),
@@ -618,7 +618,9 @@ fn adjacent_quads_are_drawn_and_real_crossings_are_counted_as_dropped() {
             corner(i, j + 1),
         ]
     }));
-    assert!(grid.pair_count_for_test(1.0).far > 3_000);
+    // Đường cũ (một lượt tô chung) phải từ chối path này, để test đi qua phép tách.
+    let far = grid.pair_count_for_test(1.0).far;
+    assert!(far > MAX_CROSSING_PAIRS, "{far}");
     let mut list = DisplayList::new();
     list.push_path(primitive(&grid, style, golden_cpu::PATH_INK));
     let image = r
