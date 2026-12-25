@@ -35,7 +35,7 @@ Chỉ đo nạp ảnh và bộ nhớ lúc rảnh. Thêm `MACON_BLOCKS_TESTS="res
 
 1. Dòng cuối phải là `CASES_FAILED=0`.
 2. Xem `performance-2` trước. Nó cùng cỡ khối với `performance`, nên nếu nó `TRƯỢT` thì ca đó nhiễu quá, không kết luận được. Khi chỉ max trượt, xem thêm "trung vị max mỗi vòng": một khung chậm đơn lẻ không làm đổi số này.
-3. `usage-ring` `ĐẠT` ở mọi ca `nạp-ảnh`: vòng đã bù được giá của khối nhỏ khi nạp ảnh. Đổi cỡ vẫn phải xét riêng.
+3. `usage-ring` `ĐẠT` ở mọi ca `nạp-ảnh`: vòng đã bù được giá của khối nhỏ khi nạp ảnh. Đổi cỡ vẫn phải xét riêng. Nếu `TRƯỢT` mà `BUFFERS` gần 0, xem cỡ khối ở `BLOCKS`: đó là khối của texture (bộ đo tạo lại texture mỗi khung) hoặc của attachment 4 mẫu.
 4. `performance-ring` có p95 âm rõ hơn nhiễu của `performance-2`: vòng có ích cả khi giữ cỡ khối hiện nay.
 5. "khung chờ GPU" phải gần 0. Khung phải chờ thì phần dọn khối trong lúc chờ không được tính vào thời gian.
 

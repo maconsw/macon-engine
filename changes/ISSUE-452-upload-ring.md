@@ -45,6 +45,18 @@ Cái giá: thêm một `queue.submit` cho mỗi lần nạp lớn, ngoài submit
 - Nó chỉ bỏ khối thừa khi gọi `discard_free_chunks`; `finish` và `recall` phải bọc đúng submit của người gọi, nên lệnh chép phải chờ khung. Khi đó một `write_texture` nhỏ gọi sau lại chạy trước.
 - Vòng của engine cần đúng một bộ đệm mỗi lần nạp, không cần chia nhỏ.
 
+## Đo khói trên lavapipe (2026-12-25, home1, 12 khung mỗi ca)
+
+| | Không vòng | Có vòng |
+|---|---|---|
+| Bộ đệm nạp tạo mới, 6 ca | 12 trong 12 khung | 0 trong 12 khung; một ca 1 (1440p, 4 mẫu, `performance-ring`) |
+| Ảnh | | giống từng byte ở cả 6 ca |
+
+**Vòng không bỏ hết khối mới.** `usage-ring` còn 6 khối 32 MiB trong 12 khung ở ba ca (1080p 1 và 4 mẫu, 4K 1 mẫu). Các khối này không
+phải của bộ đệm nạp, vốn không được tạo thêm. Bộ đo huỷ rồi tạo lại cả texture 2048² mỗi khung, nên nhiều khả năng đó là khối của
+texture. Log RTX cũng có dấu hiệu này ở Vulkan 1080p 1 mẫu (100 khối 32 MiB và 96 khối 64 MiB, ngoài 800 khối 16 MiB). Vì vậy `usage-ring`
+có thể vẫn trượt ở vài ca. Ứng dụng dùng `update_texture` thay cho huỷ rồi tạo thì không gặp phần này.
+
 ## Có ích ở cỡ khối hiện nay không
 
 Về số lần xin khối của driver: gần như không. `Performance` đã có 0 đến 4 khối mới trong ca nạp ảnh 1080p. Vòng chỉ bỏ việc tạo và huỷ một buffer mỗi lần nạp; phép đo RTX (`performance-ring`) sẽ cho biết có đáng kể không.
