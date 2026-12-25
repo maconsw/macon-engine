@@ -72,5 +72,5 @@ Attachment 4 mẫu theo đúng cỡ cửa sổ, nên mỗi bước kéo tạo c�
 
 ## Kiểm
 
-- Test: `gpu/uploads/tests.rs`. Đột biến: `python3 changes/ISSUE-452-upload-ring/mutate.py` (chạy trên một bản chép của cây).
+- Test: `gpu/uploads/tests.rs`. Đột biến: `python3 changes/ISSUE-452-upload-ring/mutate.py` (chạy trên một bản chép của cây; `--part 1/2` và `--part 2/2` chạy cùng lúc được trên hai bản chép).
 - Đo trên RTX: [`ISSUE-311-blocks/README.md`](ISSUE-311-blocks/README.md).

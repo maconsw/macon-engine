@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Đột biến của vòng bộ đệm nạp (issue #452): mỗi đột biến phải làm đỏ ít nhất một test `uploads::`.
 
-Dùng, từ gốc repo (sửa tệp nguồn rồi trả lại, nên chạy trên một bản chép):  python3 changes/ISSUE-452-upload-ring/mutate.py [tên ...]
+Dùng, từ gốc repo (sửa tệp nguồn rồi trả lại, nên chạy trên một bản chép):  python3 changes/ISSUE-452-upload-ring/mutate.py [--part I/N] [tên ...]
 `ring_off` là mã trước issue #452: test "không tạo bộ đệm" phải đỏ ở đó.
+`--part 1/2` và `--part 2/2` chạy cùng lúc trên hai bản chép: dịch song song, còn test GPU chạy lần lượt qua một khoá chung.
 """
 import re
 import subprocess
@@ -25,10 +26,14 @@ MUTATIONS = {
     "kept_after_loss": (STORE, "            self.uploads.clear();\n", ""),
     "frame_does_not_shrink": (CONTEXT, "        self.fit_uploads(now);\n        self.advance", "        self.advance"),
 }
-TEST = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked", "--", "uploads::"]
+BUILD = ["cargo", "test", "-p", "macon-engine", "--lib", "--locked"]
+TEST = ["flock", "/tmp/macon-452-mutate.lock", *BUILD, "--", "uploads::"]
 
 
 def run():
+    built = subprocess.run([*BUILD, "--no-run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if built.returncode:
+        return built.stdout, [], 0
     done = subprocess.run(TEST, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     failed = sorted(set(re.findall(r"^test (\S+) \.\.\. FAILED", done.stdout, re.M)))
     passed = re.search(r"^test result: ok\. (\d+) passed", done.stdout, re.M)
@@ -36,13 +41,18 @@ def run():
 
 
 def main(names):
+    part, parts = 1, 1
+    if names[:1] == ["--part"]:
+        part, parts = map(int, names[1].split("/"))
+        names = names[2:]
+        assert 1 <= part <= parts, "--part I/N"
     out, failed, passed = run()
     print(f"BASE passed={passed} failed={failed}", flush=True)
     if failed or not passed or "SKIPPED" in out:
         print(out[-6000:])
         return 1
     alive = 0
-    for name in names or MUTATIONS:
+    for name in list(names or MUTATIONS)[part - 1::parts]:
         path, old, new = MUTATIONS[name]
         source = path.read_text(encoding="utf-8")
         assert source.count(old) == 1, (name, source.count(old))
