@@ -17,7 +17,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 | Bộ vẽ phần mềm (WARP trên Windows, lavapipe trên Linux) | Test tự động trong CI, không có cửa sổ |
 | Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ (theo issue #292; repo không có log) |
 | Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm |
-| Điện thoại arm64, Android 13 | Khởi động, hình, chữ, chạm, về màn hình chính rồi quay lại, xoay ngang |
+| Điện thoại arm64, Android 13 | Mã trong repo, không vá (#410): khởi động, chữ sans và đơn cách, dấu tiếng Việt, chữ số. Lượt trước, có vá phông cục bộ (#296): hình, chữ, chạm, 5 lần về màn hình chính rồi quay lại, xoay ngang rồi trở lại |
 | Chrome trên Windows | Mở một lần (2026-12-23, bản cũ hơn), chưa thử tương tác |
 
 **Phần cứng và nền tảng**
@@ -27,15 +27,17 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Windows, màn cảm ứng và bút: chỉ ngón chạm đầu tiên (hoặc đầu bút) có tác dụng, như con trỏ và nút chính của chuột. Vuốt không cuộn; không có đa chạm hay lực bút; chạm không kéo hay đổi cỡ được cửa sổ có khung tự vẽ. Lần chạm bị Windows huỷ có thể thành một lần bấm. **Chưa thử trên máy có màn cảm ứng hay bút** (issue #242).
 - Windows, menu hệ thống: hẹn giờ và `exit` chạy đúng trên cửa sổ thật khi menu mở và khi đang kéo (2026-12-24). Chưa kết luận: lời xin mở menu trong lúc đang kéo cửa sổ. Chưa thử: từng mục của menu do ứng dụng mở (issue #116).
 - Tắt IME giữa lúc đang soạn chữ: chưa thử (issue #116).
+- Windows, một lần phím Shift xuống mà ứng dụng không nhận sự kiện nhả (chỉ có `ModifiersChanged` với shift tắt), lúc UniKey đang chạy (2026-12-24); lượt thử sau không tái hiện, chưa rõ nguyên nhân (issue #116).
 - Mỗi ứng dụng một cửa sổ. Ứng dụng không nhận được tệp kéo thả vào cửa sổ.
 - `WGPU_BACKEND` đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ; engine không tự lùi (`docs/SDK.md` mục 8).
 
 **Ổn định**
-- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`. Mới kiểm bằng lỗi giả lập, **chưa gây được mất GPU thật**. Driver hỏng nặng vẫn có thể làm sập tiến trình. `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
-- **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA**: soak offscreen 8 giờ tăng 86 MiB (ngưỡng 32 MiB), khoảng 16 byte mỗi khung. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan cũng tăng, nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DirectX 12 không tăng: `WGPU_BACKEND=dx12` có thể tránh được. Chủ dự án chấp nhận giới hạn này cho Desktop Beta (2026-12-23; issue #283).
+- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`; tạo lại không được thì ứng dụng nhận `GpuUnavailable`. Mới kiểm bằng lỗi giả lập, **chưa gây được mất GPU thật**. Driver hỏng nặng vẫn có thể làm sập tiến trình. `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
+- **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA**: soak offscreen 8 giờ tăng 86 MiB (ngưỡng 32 MiB), khoảng 16 byte mỗi khung. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan cũng tăng, nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DirectX 12 không tăng: `WGPU_BACKEND=dx12` có thể tránh được; ảnh golden và tốc độ khung trên DirectX 12 với GPU thật chưa kiểm. Chủ dự án chấp nhận giới hạn này cho Desktop Beta (2026-12-23; issue #283).
 - Chạy cửa sổ dài giờ mới chứng minh một lần, trên một máy: 8 giờ, RSS +3 MiB, không lỗi GPU (mã `f6b504e1`; `docs/research/stress-long-run.md`). Lượt này không cho thấy mức tăng bộ nhớ ở trên đã hết.
 - Tạo nhiều GPU device đồng thời từng treo hoặc crash, chưa rõ nguyên nhân gốc. Khoá toàn tiến trình bảo vệ `OffscreenRenderer` và việc tạo bộ vẽ cửa sổ, không bảo vệ việc vẽ khung cửa sổ (`docs/research/gpu-concurrency.md`).
 - Khi khung bị từ chối hoặc bề mặt cửa sổ không cấp ảnh nhiều lần liên tiếp, engine giãn nhịp thử lại từ 8 tới 128 ms. Mới kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật (issue #116, `changes/ISSUE-329.md`).
+- Bề mặt `PostMultiplied` ở `Continuous`: ba khung liên tiếp bị từ chối vì không vừa ngân sách thì cửa sổ ngừng tự vẽ, ứng dụng phải tự xin khung. Khung chỉ chờ GPU trả byte thì không tính.
 
 **Vẽ 2D**
 - Chưa có: blur và hiệu ứng lớp, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo path, custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap. Chưa vẽ được mô hình 3D (issue #298).
@@ -55,6 +57,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 **Chữ và trợ năng**
 - **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
 - Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được. Emoji chỉ có COLR v1 hoặc SVG để trống và được đếm (issue #396).
+- Atlas emoji màu cố định 1024x1024.
 - Chữ Thái không có từ điển ngắt từ; không có chữ dọc. Chưa kiểm: font CJK đầy đủ và của hệ thống, Hangul, font emoji hệ thống trên Linux và macOS (`docs/research/e6b-text.md`).
 - Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental); chưa đặt được ảnh con trỏ riêng.
 
