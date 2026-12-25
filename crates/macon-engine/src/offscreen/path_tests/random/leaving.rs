@@ -93,8 +93,50 @@ fn probe_seed(d: f64, m: usize) -> u64 {
     PROBE_SEED ^ d.to_bits() ^ ((m as u64) << 32)
 }
 
+/// Một ô (khoảng cách, chế độ) của phép dò cắt.
+pub(super) struct ProbeCell {
+    d: f64,
+    mode: Mode,
+    /// Tam giác phân biệt đầu tiên và tham chiếu `[Clipping::None, Clipping::Exact]` của nó; `None` nếu
+    /// [`PROBE_TRIES`] tam giác đều không phân biệt được.
+    found: Option<([[f64; 2]; 3], [Frame; 2])>,
+}
+
+/// Các ô của phép dò cắt, theo thứ tự [`PROBE_DISTANCES`] rồi chế độ (`Off`, `X4`). Chỉ CPU, tất định, không phụ thuộc
+/// scale hay device, nên cả tiến trình tìm một lần: ở `d = 1000` phép tìm mất cả phút, và khi mỗi test tự tìm lại thì nó
+/// chiếm hơn nửa hạn chạy của watchdog trên máy tải nặng. Test gọi hàm này TRƯỚC khi bật `test_watchdog`: hạn đó canh
+/// GPU treo, còn phép tìm không chạm GPU và có trần [`PROBE_TRIES`].
+pub(super) fn probe_cells() -> &'static [ProbeCell] {
+    static CELLS: LazyLock<Vec<ProbeCell>> = LazyLock::new(|| {
+        let target = Target::new(SIDE as u32, SIDE as u32);
+        let mut cells = Vec::new();
+        for d in PROBE_DISTANCES {
+            for (m, mode) in [Mode::Aliased, Mode::Msaa4].into_iter().enumerate() {
+                let mut rng = Rng::new(probe_seed(d, m));
+                let found = (0..PROBE_TRIES).find_map(|_| {
+                    let tri = leaving_triangle(&mut rng, d);
+                    let list = triangle_list(tri);
+                    let frames = [Clipping::None, Clipping::Exact]
+                        .map(|c| frame_of(&list, 1.0, target, mode, c));
+                    let (a, b) = (frames[0].image(), frames[1].image());
+                    let differs = (0..target.pixels()).any(|i| {
+                        let (x, y) = ((i as u32) % target.width, (i as u32) / target.width);
+                        max_diff(a[i], b[i]) > path_ref::PIXEL_TOLERANCE
+                            && !frames[0].pixel_uncertain(x, y)
+                            && !frames[1].pixel_uncertain(x, y)
+                    });
+                    differs.then_some((tri, frames))
+                });
+                cells.push(ProbeCell { d, mode, found });
+            }
+        }
+        cells
+    });
+    &CELLS
+}
+
 /// Tiền đề mới của 3.14 (b7 fix1), dò trên device của `renderers` (`[Off, X4, ..]`) trước mọi phép so: với mỗi khoảng
-/// cách của [`PROBE_DISTANCES`] và mỗi chế độ, tìm (CPU, tất định) tam giác đầu tiên có một pixel được so mà
+/// cách của [`PROBE_DISTANCES`] và mỗi chế độ, lấy ([`probe_cells`]: CPU, tất định) tam giác đầu tiên có một pixel được so mà
 /// `Clipping::None` và `Clipping::Exact` cho ảnh khác nhau, vẽ nó, và chọn mô hình khớp ảnh GPU (0 pixel ngoài dung sai)
 /// trong khi mô hình kia không khớp. Bốn phán quyết phải cùng một mô hình; không thì **đỏ** với lý do riêng (adapter cắt
 /// theo cách khác, vd. guard band hữu hạn): không so G-1/G-2 với mô hình sai, không ngoại lệ theo adapter.
@@ -104,48 +146,31 @@ fn probe_seed(d: f64, m: usize) -> u64 {
 /// chạy `cargo test` không `--nocapture` nên giữ lại `eprintln!` của test qua, còn dòng ghi thẳng vẫn có trong log CI.
 /// `unknown`: bốn phán quyết không cùng một mô hình (test đỏ ngay sau đó).
 pub(super) fn clipping_on(renderers: &mut [OffscreenRenderer]) -> Clipping {
-    let target = Target::new(SIDE as u32, SIDE as u32);
     let adapter = renderers[0].adapter_name().to_owned();
     let mut verdicts = Vec::new();
     let mut cells = Vec::new();
-    for d in PROBE_DISTANCES {
-        for (m, mode) in [Mode::Aliased, Mode::Msaa4].into_iter().enumerate() {
-            let mut rng = Rng::new(probe_seed(d, m));
-            let found = (0..PROBE_TRIES).find_map(|_| {
-                let tri = leaving_triangle(&mut rng, d);
-                let list = triangle_list(tri);
-                let frames = [Clipping::None, Clipping::Exact]
-                    .map(|c| frame_of(&list, 1.0, target, mode, c));
-                let (a, b) = (frames[0].image(), frames[1].image());
-                let differs = (0..target.pixels()).any(|i| {
-                    let (x, y) = ((i as u32) % target.width, (i as u32) / target.width);
-                    max_diff(a[i], b[i]) > path_ref::PIXEL_TOLERANCE
-                        && !frames[0].pixel_uncertain(x, y)
-                        && !frames[1].pixel_uncertain(x, y)
-                });
-                differs.then_some((tri, frames))
-            });
-            assert!(
-                found.is_some(),
-                "phép dò cắt: không tìm được tam giác phân biệt ở d={d} {}",
-                mode.name()
-            );
-            let (tri, frames) = found.expect("đã kiểm ở trên");
-            let gpu = gpu_pixels(&mut renderers[m], &triangle_list(tri));
-            let fails = frames.each_ref().map(|f| f.compare(&gpu).failures.len());
-            let verdict = match fails {
-                [0, f] if f > 0 => Some(Clipping::None),
-                [f, 0] if f > 0 => Some(Clipping::Exact),
-                _ => None,
-            };
-            eprintln!(
-                "MEASURED path-random-clipping adapter=\"{adapter}\" d={d} mode={} triangle={tri:?} \
-                 failures(none,exact)={fails:?} verdict={verdict:?}",
-                mode.name()
-            );
-            verdicts.push(verdict);
-            cells.push(format!("d={d}/{}:{fails:?}", mode.name()));
-        }
+    for ProbeCell { d, mode, found } in probe_cells() {
+        assert!(
+            found.is_some(),
+            "phép dò cắt: không tìm được tam giác phân biệt ở d={d} {}",
+            mode.name()
+        );
+        let (tri, frames) = found.as_ref().expect("đã kiểm ở trên");
+        let renderer = &mut renderers[usize::from(*mode == Mode::Msaa4)];
+        let gpu = gpu_pixels(renderer, &triangle_list(*tri));
+        let fails = frames.each_ref().map(|f| f.compare(&gpu).failures.len());
+        let verdict = match fails {
+            [0, f] if f > 0 => Some(Clipping::None),
+            [f, 0] if f > 0 => Some(Clipping::Exact),
+            _ => None,
+        };
+        eprintln!(
+            "MEASURED path-random-clipping adapter=\"{adapter}\" d={d} mode={} triangle={tri:?} \
+             failures(none,exact)={fails:?} verdict={verdict:?}",
+            mode.name()
+        );
+        verdicts.push(verdict);
+        cells.push(format!("d={d}/{}:{fails:?}", mode.name()));
     }
     let first = verdicts[0];
     let unique = first.is_some() && verdicts.iter().all(|v| *v == first);
@@ -207,6 +232,8 @@ fn vertex_chain(p: [f64; 2], target: Target) -> String {
 /// là bằng chứng thứ hai, độc lập với tam giác của phép dò: hai kết luận khác nhau là đỏ.
 #[test]
 fn leaving_edge_minimal_case() {
+    // Trước watchdog, như `run_scale`.
+    probe_cells();
     let _watchdog = crate::gpu::test_watchdog();
     let mut renderers = Vec::new();
     for msaa in [Msaa::Off, Msaa::X4] {
