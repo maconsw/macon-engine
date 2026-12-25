@@ -119,6 +119,10 @@ impl FrameDamage {
 
     /// `a ≥ T_partial`, so số nguyên chính xác (`px · 100 ≥ T · total`).
     fn large(self) -> bool {
+        #[cfg(test)]
+        if NEVER_LARGE.with(std::cell::Cell::get) && self.total > 0 {
+            return false;
+        }
         self.full
             || self.total == 0
             || u128::from(self.px) * 100 >= u128::from(T_PARTIAL_PCT) * u128::from(self.total)
@@ -659,6 +663,12 @@ impl SceneMachine {
             SceneState::Valid
         };
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bỏ ngưỡng `T_partial` và chuỗi `N` (chỉ cho phép đo của E-D4: đo P và F ở mọi mức damage).
+    pub(crate) static NEVER_LARGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Đột biến để chứng minh mô hình tham chiếu bắt lỗi (`gpu/retained/tests.rs`). Một giá trị mỗi luồng.
