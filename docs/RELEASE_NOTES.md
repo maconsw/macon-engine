@@ -32,7 +32,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - `WGPU_BACKEND` đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ; engine không tự lùi (`docs/SDK.md` mục 8).
 
 **Ổn định**
-- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`; tạo lại không được thì ứng dụng nhận `GpuUnavailable`. Mới kiểm bằng lỗi giả lập, **chưa gây được mất GPU thật**. Driver hỏng nặng vẫn có thể làm sập tiến trình. `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
+- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`; tạo lại không được thì ứng dụng nhận `GpuUnavailable`. **Mất GPU thật và mất surface thật chưa thử**: mới kiểm bằng lỗi giả lập (gồm một test cửa sổ thật dùng `device.destroy()`); bước kiểm tay mất surface thật được miễn cho Beta (2026-12-25). Trước khi thả bộ vẽ cũ, engine hỏi driver, hạn 5 giây; hết hạn hoặc driver báo hết bộ nhớ thì để rò device và báo `GpuUnavailable`. Trên Vulkan và DirectX 12 (desktop), việc thả chạy ở luồng riêng; quá 30 giây cũng báo `GpuUnavailable`, phải mở lại ứng dụng. Còn hở: wgpu vẫn có thể `abort()` tiến trình khi thả nếu driver trả lời tốt rồi mới lỗi; thả bộ vẽ lúc đóng ứng dụng không qua các bước đỡ này (`changes/ISSUE-311.md`). `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
 - **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA**: soak offscreen 8 giờ tăng 86 MiB (ngưỡng 32 MiB), khoảng 16 byte mỗi khung. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan cũng tăng, nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DirectX 12 không tăng: `WGPU_BACKEND=dx12` có thể tránh được; ảnh golden và tốc độ khung trên DirectX 12 với GPU thật chưa kiểm. Chủ dự án chấp nhận giới hạn này cho Desktop Beta (2026-12-23; issue #283).
 - Chạy cửa sổ dài giờ mới chứng minh một lần, trên một máy: 8 giờ, RSS +3 MiB, không lỗi GPU (mã `f6b504e1`; `docs/research/stress-long-run.md`). Lượt này không cho thấy mức tăng bộ nhớ ở trên đã hết.
 - Tạo nhiều GPU device đồng thời từng treo hoặc crash, chưa rõ nguyên nhân gốc. Khoá toàn tiến trình bảo vệ `OffscreenRenderer` và việc tạo bộ vẽ cửa sổ, không bảo vệ việc vẽ khung cửa sổ (`docs/research/gpu-concurrency.md`).
@@ -50,7 +50,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Giải mã ảnh chỉ có PNG. Texture chỉ vẽ được bằng chính bộ vẽ đã tạo ra nó.
 
 **Hiệu năng**
-- Phần lớn ngân sách mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo có hệ thống trên card rời và GPU tích hợp với màn hình thật. Chưa đo thời gian GPU của khung có ảnh và khung có clip bo góc (issue #290).
+- Phần lớn ngân sách mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo có hệ thống trên card rời và GPU tích hợp với màn hình thật. Chưa đo thời gian GPU của khung có ảnh và khung có clip bo góc (issue #290). Hai ngân sách **P5 của clip** (thời gian GPU, cần GPU thật) và **P8 của texture** (thời gian `resource_stats` với 10.000 texture) **chưa đo**, được miễn cho Beta (chủ dự án, 2026-12-25).
 - Khung có path lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
 - Độ trễ từ nhập đến hiển thị chưa đo.
 
