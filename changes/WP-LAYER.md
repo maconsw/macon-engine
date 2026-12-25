@@ -4639,10 +4639,10 @@ python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r3-n2" ddaf44dc
 
 ### Đăng ký N-1 (ghi TRƯỚC mọi số đo của cây này)
 
-- Hai cây đối chứng: `4d8ff350` (mốc đã đăng ký từ đầu, giữ nguyên) và `07ae06e3` (main hiện tại `53c3fd77`, thay `e387be5a`, cộng đúng
-  một commit chỉ đổi mã test; lý do ở mục "Bộ đếm chi phí của test"). Commit mã cuối của nhánh: `1a2df43f`.
-- Bản đăng ký đầu (`1685bf9c`) ghi `53c3fd77` trần. Đổi sang `07ae06e3` cũng trước mọi số đo, và làm mốc chặt hơn: bản test của nó ít lệnh
-  hơn `53c3fd77`, mã phát hành thì y hệt.
+- Hai cây đối chứng: `4d8ff350` (mốc đã đăng ký từ đầu, giữ nguyên) và `e373394c` (main hiện tại `f4a10942`, thay `e387be5a`, cộng đúng
+  một commit chỉ đổi mã test; lý do ở mục "Bộ đếm chi phí của test"). Commit mã cuối của nhánh: `3fb36b56`.
+- Hai bản đăng ký trước, đều chưa có số đo thời gian nào: `53c3fd77` trần (`1685bf9c`), rồi `07ae06e3` (`5302d2d3`). Main đi tiếp (#449,
+  #450, #451) nên mốc đổi theo. Mốc có commit test ở trên chặt hơn main trần: bản test của nó ít lệnh hơn, mã phát hành thì y hệt.
 - **Đạt chỉ khi cả tám số đo đạt với cả hai cây (16 trên 16).** Trần +2 %, cảnh, số vòng, điều kiện loại vòng và công cụ không đổi. Một lượt
   CHƯA ĐẠT thì dừng; lượt không kết luận được thì chạy lại đúng lượt đó, không gộp số giữa các lượt.
 - `53c3fd77` đã có `write_quad` (#447), nên tối ưu đó không còn là lợi thế riêng của nhánh khi so với main hiện tại. So với `4d8ff350` thì vẫn còn.
