@@ -33,7 +33,7 @@ use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
 #[cfg(test)]
 use super::targets::book::{PoolSlot, TargetDesc};
-use super::targets::{TargetPool, output_format};
+use super::targets::{GpuDoneHook, TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::TextureStore;
 
@@ -626,9 +626,32 @@ impl Gpu {
         self.fit_path_memory();
     }
 
+    /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
+    /// (Q-P16). `None`: không cần thức.
+    pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.targets.maintenance_deadline(&self.core.queue, now)
+    }
+
+    /// Hẹn bảo trì đã tới: hỏi GPU một lần, không chờ, và trả byte của target đã thả mà GPU đã xong. Chưa tới thì không làm gì.
+    /// Không vẽ, không xin khung.
+    pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.targets
+            .maintain_idle(&self.core.device, &self.core.queue, now)
+    }
+
     /// Người gọi vừa chờ GPU xong mọi việc đã gửi: byte của target đã thả về.
     pub(crate) fn targets_gpu_idle(&mut self) {
         self.targets.gpu_idle();
+    }
+
+    /// Rút tiến độ GPU mà callback đã ghi (vòng lặp web, sau tín hiệu của [`Gpu::set_gpu_done_hook`]); không chạm device.
+    pub(crate) fn drain_target_progress(&mut self) -> u64 {
+        self.targets.drain_progress()
+    }
+
+    /// `hook` chạy trong callback GPU xong của pool, ở luồng wgpu chọn.
+    pub(crate) fn set_gpu_done_hook(&mut self, hook: GpuDoneHook) {
+        self.targets.set_gpu_done_hook(hook);
     }
 
     /// Cache lưới path (`macon.path_mesh`, CPU) áp mức áp lực của sổ và báo byte cho sổ (WP-PATH 3.4). Không đụng

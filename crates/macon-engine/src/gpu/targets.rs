@@ -23,6 +23,8 @@ use crate::resource::ledger::EngineCache;
 use crate::time::Instant;
 use std::sync::Arc;
 
+pub(crate) use progress::GpuDoneHook;
+
 use book::{
     Acquired, DropOutcome, Ensured, FrameEnd, FramePins, IdlePolicy, PoolBook, PoolSlot,
     TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage, TooLarge,
@@ -107,7 +109,7 @@ pub(crate) struct TargetPool {
     gpu: Vec<Option<GpuTarget>>,
     /// Yêu cầu thả `R` khi `R` đang bị pin (3.8, QĐ-14): ô giữ nguyên tới khi pin nhả, `end_frame` thả nó.
     scene_release_pending: bool,
-    /// Tiến độ GPU của sổ bóng (`PoolBook::ledger`).
+    /// Tiến độ GPU của sổ bóng (`PoolBook::ledger`) và hẹn bảo trì nội bộ.
     progress: Progress,
 }
 
@@ -462,6 +464,31 @@ impl TargetPool {
         self.progress.gpu_idle(self.book.ledger_mut());
     }
 
+    /// Hẹn bảo trì nội bộ (Q-P16): mốc vòng lặp cửa sổ phải thức để trả byte chờ GPU khi không có khung nào.
+    pub(crate) fn maintenance_deadline(
+        &mut self,
+        queue: &wgpu::Queue,
+        now: Instant,
+    ) -> Option<Instant> {
+        self.progress.deadline(queue, self.book.ledger_mut(), now)
+    }
+
+    /// Chạy hẹn bảo trì nếu đã tới; trả số byte vừa về.
+    pub(crate) fn maintain_idle(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        now: Instant,
+    ) -> u64 {
+        self.progress
+            .maintain_idle(device, queue, self.book.ledger_mut(), now)
+    }
+
+    /// Việc gọi khi GPU xong submit được theo dõi (vòng lặp web).
+    pub(crate) fn set_gpu_done_hook(&mut self, hook: GpuDoneHook) {
+        self.progress.set_hook(hook);
+    }
+
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
     /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
     /// lần và chỉ khi pool có ô tạm (P-11). Trả nợ hạn mức của pool đo trước khi nhả pin (đã trả trong cùng
@@ -504,6 +531,24 @@ impl TargetPool {
     #[cfg(test)]
     pub(super) fn set_transient_attachments(&mut self, enabled: bool) {
         self.transient_attachments = enabled;
+    }
+
+    /// Coi như báo của GPU chưa tới (chỉ test).
+    #[cfg(test)]
+    pub(super) fn withhold_reports(&mut self, withheld: bool) {
+        self.progress.withheld = withheld;
+    }
+
+    /// Số lần hẹn bảo trì đã `poll` device, và số lần báo mất device cho sổ (chỉ test).
+    #[cfg(test)]
+    pub(super) fn progress_counts(&self) -> (u64, u64) {
+        (self.progress.polls, self.progress.losses)
+    }
+
+    /// Ô mà callback GPU xong của các submit hiện tại ghi vào (chỉ test).
+    #[cfg(test)]
+    pub(super) fn progress_cell(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.progress.cell()
     }
 
     /// Ô đang sở hữu `texture` (chỉ test): số thứ tự lần tạo và mô tả trong sổ; `None` nếu texture không của pool.

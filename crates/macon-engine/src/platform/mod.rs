@@ -17,6 +17,7 @@ pub mod android;
 mod clipboard;
 mod gpu_slot;
 mod input;
+mod maintenance;
 mod menu;
 mod opening;
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -575,6 +576,11 @@ impl<A: App> Runner<A> {
         // Mất device lúc rảnh: đánh thức vòng lặp để `drain_proxy` báo ngay. Vòng lặp đã đóng thì `Proxy` bỏ qua.
         let proxy = self.proxy.clone();
         renderer.on_device_lost(move || proxy.device_lost());
+        // Web không có hẹn bảo trì: callback GPU xong tự đánh thức vòng lặp. Nơi khác thì không, chỉ hẹn mới thức.
+        if cfg!(target_arch = "wasm32") {
+            let proxy = self.proxy.clone();
+            renderer.on_gpu_done(move || proxy.gpu_done());
+        }
         Ok(renderer)
     }
 
@@ -859,7 +865,7 @@ impl<A: App> Runner<A> {
         let release = dragged.then(|| drag_release(self.pointer));
         // Menu sắp mở: hẹn ứng dụng vừa đặt ở lần này phải có chuông.
         if self.menu.is_pending() {
-            self.arm_alarm();
+            self.arm_alarm(event_loop.exiting());
         }
         let cancelled = self.touch.before_menu(self.menu.is_pending());
         // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
@@ -919,6 +925,12 @@ impl<A: App> Runner<A> {
         if requests.redraw {
             self.request_frame();
         }
+        if requests.gpu_done
+            && !event_loop.exiting()
+            && let Some(renderer) = self.renderer_mut()
+        {
+            renderer.drain_progress();
+        }
         // Mất device mà chưa khung nào báo: phát đúng một `Frame`. App đang thoát thì không phát.
         if requests.device_lost
             && !event_loop.exiting()
@@ -949,9 +961,20 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Đặt chuông theo hẹn gần nhất hiện tại (hẹn giờ của app, mốc "ẩn lâu").
-    fn arm_alarm(&mut self) {
+    /// Lúc phải thức để trả byte target mà GPU đã xong (`maintenance`).
+    fn maintenance_deadline(&mut self, exiting: bool) -> Option<Instant> {
+        maintenance::deadline(self.renderer_mut(), exiting, SystemClock.now())
+    }
+
+    /// Chạy hẹn bảo trì nếu đã tới; ứng dụng không nhận sự kiện nào.
+    fn maintain(&mut self, exiting: bool) {
+        maintenance::serve(self.renderer_mut(), exiting, SystemClock.now());
+    }
+
+    /// Đặt chuông theo hẹn gần nhất hiện tại (hẹn giờ của app, mốc "ẩn lâu", bảo trì).
+    fn arm_alarm(&mut self, exiting: bool) {
         let timer = earliest(self.timers.next_deadline(), self.next_gpu_attempt());
+        let timer = earliest(timer, self.maintenance_deadline(exiting));
         let next = self
             .loop_state
             .alarm_deadline(timer, self.memory.memory_pressure());
@@ -1079,7 +1102,7 @@ impl<A: App> SuspendHost for WindowHost<'_, A> {
     }
 
     fn arm_alarm(&mut self) {
-        self.runner.arm_alarm();
+        self.runner.arm_alarm(self.event_loop.exiting());
     }
 }
 
@@ -1101,13 +1124,14 @@ impl<A: App> MessageHost for WindowHost<'_, A> {
 
     fn serve_deadlines(&mut self) {
         self.runner.fire_due_timers(self.event_loop);
+        self.runner.maintain(self.event_loop.exiting());
         self.runner
             .update_pressure(self.event_loop, SystemClock.now());
         self.runner.serve_gpu(self.event_loop);
     }
 
     fn set_alarm(&mut self) {
-        self.runner.arm_alarm();
+        self.runner.arm_alarm(self.event_loop.exiting());
     }
 }
 
@@ -1151,10 +1175,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         self.fire_due_timers(event_loop);
+        self.maintain(event_loop.exiting());
         // Cửa sổ vừa ẩn đủ `HIDDEN_LONG` (vòng lặp thức dậy ở mốc `hidden_wakeup`): áp `Hidden`.
         self.update_pressure(event_loop, SystemClock.now());
         // Một thông điệp của lượt này có thể mở vòng lặp riêng của Windows (issue #230).
-        self.arm_alarm();
+        self.arm_alarm(event_loop.exiting());
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1180,6 +1205,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
         let next = earliest(next, self.next_gpu_attempt());
         let next = earliest(next, self.opening_deadline());
         let next = earliest(next, self.loop_state.held_until());
+        let next = earliest(next, self.maintenance_deadline(event_loop.exiting()));
         event_loop.set_control_flow(control_flow(if again {
             Some(SystemClock.now())
         } else {
@@ -1364,7 +1390,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             _ => {}
         }
         // Ứng dụng có thể vừa hẹn giờ, và trong vòng lặp riêng của Windows không có `about_to_wait` để thấy hẹn đó.
-        self.arm_alarm();
+        self.arm_alarm(event_loop.exiting());
     }
 }
 
