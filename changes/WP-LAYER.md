@@ -4569,7 +4569,7 @@ N-2 đã đạt ở `370f43b2` (8,088 µs mỗi lớp, tỉ số 0,847), nhưng 
 
 ## Nhật ký eng-379-main (2026-12-25, PR #379)
 
-**Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `ddaf44dc`. Mục này chỉ đếm lệnh, không có số đo thời gian.
+(Cây đo đã đổi: xem nhật ký eng-379-main2 bên dưới.) **Trạng thái N-1: CHỜ ĐO LẠI** trên commit mã cuối `ddaf44dc`. Mục này chỉ đếm lệnh, không có số đo thời gian.
 
 ### Gộp `origin/main` `e387be5a` (`3aa0644f`)
 
@@ -4632,3 +4632,16 @@ python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r3-n1old" ddaf44dc 4d8ff350
 python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r3-n1" ddaf44dc e387be5a
 python changes/WP-LAYER-perf/prepare.py n2 "$TREES/b4r3-n2" ddaf44dc
 ```
+
+## Nhật ký eng-379-main2 (2026-12-25, PR #379)
+
+**Trạng thái N-1: CHỜ ĐO LẠI.** Mục này không có số đo thời gian.
+
+### Đăng ký N-1 (ghi TRƯỚC mọi số đo của cây này)
+
+- Hai cây đối chứng: `4d8ff350` (mốc đã đăng ký từ đầu, giữ nguyên) và `53c3fd77` (main hiện tại, thay `e387be5a`).
+- **Đạt chỉ khi cả tám số đo đạt với cả hai cây (16 trên 16).** Trần +2 %, cảnh, số vòng, điều kiện loại vòng và công cụ không đổi. Một lượt
+  CHƯA ĐẠT thì dừng; lượt không kết luận được thì chạy lại đúng lượt đó, không gộp số giữa các lượt.
+- `53c3fd77` đã có `write_quad` (#447), nên tối ưu đó không còn là lợi thế riêng của nhánh khi so với main hiện tại. So với `4d8ff350` thì vẫn còn.
+- **`BuildSpare` (giữ `Vec` instance của lớp chính giữa các khung) là tối ưu chung mà chỉ nhánh có.** Nó làm nhanh cả khung không lớp, nên có
+  thể che một phần chi phí của lớp. Kết quả đạt phải nêu điều này; số lệnh khi tắt `BuildSpare` ghi ở bảng bên dưới.
