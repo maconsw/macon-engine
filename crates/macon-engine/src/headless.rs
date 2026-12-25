@@ -34,6 +34,7 @@ use crate::runtime::input::{
 use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
 use crate::runtime::resources::TextureTurns;
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
+use crate::runtime::window::SystemTheme;
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, ManualClock, SystemClock};
 
@@ -418,6 +419,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         PlatformEvent::CloseRequested
         | PlatformEvent::Resized { .. }
         | PlatformEvent::SafeAreaChanged { .. }
+        | PlatformEvent::SystemThemeChanged { .. }
         | PlatformEvent::PointerMoved { .. }
         | PlatformEvent::PointerLeft
         | PlatformEvent::PointerButton { .. }
@@ -514,6 +516,8 @@ impl InputScript {
     /// đó vào sổ cái bộ nhớ và cho cache của engine đuổi trước khi phát cho app.
     /// `SafeAreaChanged` giả lập vùng an toàn của di động: từ sự kiện đó `Context::safe_area_insets` trả giá trị của nó (trước đó là
     /// 0). Phát nguyên văn, kể cả khi trùng giá trị cũ; lề âm hoặc không hữu hạn trả [`Error::InvalidEvent`].
+    /// `SystemThemeChanged` giả lập chế độ sáng/tối của hệ thống: từ sự kiện đó `Context::system_theme` trả giá trị của nó (trước đó
+    /// là `None`). Phát nguyên văn, kể cả khi trùng giá trị cũ.
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
@@ -1228,6 +1232,7 @@ fn drive_with_clipboard(
         size: config.size,
         scale_factor: config.scale_factor,
         safe_area: EdgeInsets::ZERO,
+        system_theme: None,
         script,
         app,
         on_frame,
@@ -1306,6 +1311,8 @@ struct Driver<'p, A, F, P, C> {
     scale_factor: f32,
     /// Vùng an toàn cho `Context`; đổi khi kịch bản phát `SafeAreaChanged`.
     safe_area: EdgeInsets,
+    /// Theme hệ thống cho `Context`; đổi khi kịch bản phát `SystemThemeChanged`.
+    system_theme: Option<SystemTheme>,
     /// Mục kịch bản chưa tới lượt, đã đổi sang mốc `Instant`, tăng dần.
     script: VecDeque<(Instant, ScriptStep)>,
     app: A,
@@ -1360,6 +1367,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         if let PlatformEvent::SafeAreaChanged { insets } = &event {
             self.safe_area = *insets;
         }
+        if let PlatformEvent::SystemThemeChanged { theme } = &event {
+            self.system_theme = Some(*theme);
+        }
         let origin = EventOrigin::of(&event);
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
@@ -1381,6 +1391,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         ctx.frame_stats = frame_stats;
         ctx.frame_attempt = attempt;
         ctx.safe_area = self.safe_area;
+        ctx.system_theme = self.system_theme;
         ctx.stats = self.resources.stats();
         self.resources.set_profile_level(self.profiler.level());
         ctx.resources = Some(&mut self.resources);

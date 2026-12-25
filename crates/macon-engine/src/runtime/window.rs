@@ -1,4 +1,4 @@
-//! Khung cửa sổ và lệnh cửa sổ do ứng dụng gửi (thanh tiêu đề tự vẽ). Không biết `winit`.
+//! Khung cửa sổ, lệnh cửa sổ do ứng dụng gửi (thanh tiêu đề tự vẽ) và theme của hệ thống. Không biết `winit`.
 
 use crate::geometry::Point;
 
@@ -25,6 +25,19 @@ pub enum WindowFrame {
     /// trong dải; thanh cuộn sát mép phải chừa lề 4 dp. Cửa sổ không đổi cỡ được
     /// ([`WindowConfig::with_resizable`](crate::platform::WindowConfig::with_resizable)) thì không có dải này.
     Custom,
+}
+
+/// Chế độ sáng hay tối mà người dùng đặt cho hệ điều hành, đọc bằng
+/// [`Context::system_theme`](crate::platform::Context::system_theme). **Experimental**: có thể đổi ở bản sau.
+///
+/// `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemTheme {
+    /// Nền sáng, chữ tối.
+    Light,
+    /// Nền tối, chữ sáng.
+    Dark,
 }
 
 /// Lệnh cho cửa sổ, gửi bằng [`Context::window_command`](crate::platform::Context::window_command).

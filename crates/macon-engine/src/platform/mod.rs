@@ -24,6 +24,7 @@ mod page;
 mod release;
 mod safe_area;
 mod suspend;
+mod theme;
 mod touch;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -54,7 +55,7 @@ use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::resources::texture_turn;
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::title::apply_title;
-pub use crate::runtime::window::{WindowCommand, WindowFrame};
+pub use crate::runtime::window::{SystemTheme, WindowCommand, WindowFrame};
 use crate::text::TextSystem;
 use crate::time::{Clock, Instant, SystemClock};
 use touch::{TOUCH_IS_POINTER, TOUCH_LOST_SILENTLY, TouchPointer};
@@ -414,6 +415,8 @@ struct Runner<A: App> {
     touch: TouchPointer,
     /// Vùng an toàn (chỉ di động khác 0) và giá trị đã báo ứng dụng.
     safe_area: SafeArea,
+    /// Theme của hệ thống, cũng là giá trị ứng dụng đã biết; `None` là không biết.
+    system_theme: Option<SystemTheme>,
     timers: Timers,
     /// Giữ hẹn giờ chạy khi Windows chạy vòng lặp riêng (người dùng giữ thanh tiêu đề, kéo mép cửa sổ).
     alarm: Alarm,
@@ -457,6 +460,7 @@ impl<A: App> Runner<A> {
             frame: FrameState::new(config.frame, config.resizable),
             touch: TouchPointer::default(),
             safe_area: SafeArea::default(),
+            system_theme: None,
             config,
             attributes,
             app,
@@ -644,6 +648,7 @@ impl<A: App> Runner<A> {
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
+                self.system_theme = theme::read(&gfx.window);
                 self.state = Some(gfx);
                 self.read_safe_area(scale);
                 // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`.
@@ -730,6 +735,7 @@ impl<A: App> Runner<A> {
         ctx.frame_stats = self.profiler.last();
         ctx.frame_attempt = attempt;
         ctx.safe_area = self.safe_area.current();
+        ctx.system_theme = self.system_theme;
         ctx.resources = self.state.as_mut().map(|gfx| gfx.gpu.resources());
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         // App đã thoát từ trước: dừng, không vẽ (lần thử khung vừa mở, nếu có, bị bỏ).
@@ -1319,6 +1325,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 }
                 let events = self.touch.focus_changed(focused, TOUCH_LOST_SILENTLY);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                if let Some(event) = theme::changed(&mut self.system_theme, theme) {
+                    self.dispatch(event_loop, event);
+                }
             }
             WindowEvent::KeyboardInput {
                 event,

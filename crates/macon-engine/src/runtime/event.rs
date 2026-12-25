@@ -11,7 +11,7 @@ use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
-use crate::runtime::window::WindowFrame;
+use crate::runtime::window::{SystemTheme, WindowFrame};
 
 /// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
 /// ở ranh giới ký tự): điều kiện hợp đồng của [`PlatformEvent::ImePreedit`].
@@ -322,6 +322,32 @@ pub enum PlatformEvent {
     SafeAreaChanged {
         /// Lề mới (dp).
         insets: EdgeInsets,
+    },
+    /// **Experimental.** Người dùng đổi chế độ sáng/tối của hệ điều hành. Cùng giá trị với [`Context::system_theme`], xem nền tảng
+    /// nào hỗ trợ ở đó.
+    ///
+    /// Chỉ phát khi giá trị khác giá trị đang có; giá trị lúc mở cửa sổ đọc từ `Context`, không có sự kiện riêng. Engine không tự
+    /// đổi màu và không tự gây khung mới: đổi bảng màu rồi gọi [`Context::request_redraw`]. Headless phát theo kịch bản.
+    ///
+    /// ```
+    /// use macon_engine::platform::{App, Context, PlatformEvent, SystemTheme};
+    ///
+    /// struct Page {
+    ///     dark: bool,
+    /// }
+    /// impl App for Page {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if let PlatformEvent::Resized { .. } | PlatformEvent::SystemThemeChanged { .. } = event {
+    ///             // `None`: hệ thống không cho biết, ứng dụng này chọn nền sáng.
+    ///             self.dark = ctx.system_theme() == Some(SystemTheme::Dark);
+    ///             ctx.request_redraw();
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    SystemThemeChanged {
+        /// Chế độ mới.
+        theme: SystemTheme,
     },
     /// Cần vẽ khung mới.
     RedrawRequested,
