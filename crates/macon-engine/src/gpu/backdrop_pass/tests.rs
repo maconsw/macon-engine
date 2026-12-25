@@ -14,6 +14,8 @@ use super::super::format_tests::software_device;
 use super::super::lock::lock_gpu;
 use super::super::scope::with_frame_scopes;
 
+mod glass;
+
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Đích 64 px rộng: hàng 256 byte, không cần đệm khi đọc ngược.
 const SIZE: (u32, u32) = (64, 48);
@@ -40,6 +42,7 @@ fn params() -> BackdropParams {
         opacity: 0.75,
         tail: FilterTail::default(),
         anchor: [9, 6],
+        scale: 2.0,
     }
 }
 
@@ -101,9 +104,24 @@ fn backdrop_params_layout() {
     }
     let ints = [112, 116, 120, 124, 128, 132, 140, 144].map(int);
     assert_eq!(ints, [8, 5, -8, -16, 20, 3, 4, 3]);
-    // Đệm tới 160, số hạng kính (`gl4`) và đuôi rỗng là 0; sau đó là gốc neo và số ô.
-    assert_eq!(&bytes[148..528], [0; 380]);
+    // Đệm tới 160; số hạng kính: hạt 0, viền 0, bề rộng viền 1 dp; đuôi rỗng; sau đó là gốc neo và số ô.
+    assert_eq!(&bytes[148..168], [0; 20]);
+    assert_eq!(float(168), 2.0);
+    assert_eq!(&bytes[172..528], [0; 356]);
     assert_eq!([528, 532, 536, 540].map(int), [9, 6, 0, 0]);
+
+    let glass = BackdropParams {
+        filter: filter().with_noise(0.25).with_highlight(0.5),
+        ..params()
+    };
+    let glass = glass.encode();
+    let want = [0.25f32, 0.5, 2.0, 0.0].map(f32::to_le_bytes).concat();
+    assert_eq!(glass[160..176], want);
+    assert_eq!(
+        (&glass[..160], &glass[176..]),
+        (&bytes[..160], &bytes[176..])
+    );
+    assert_eq!(f64::from(RIM_WIDTH_DP), glass_ref::RIM_WIDTH_DP);
 
     let bare = BackdropParams {
         blurred: None,
@@ -170,8 +188,8 @@ fn linear(c: Color) -> Lin {
     [r, g, b, a]
 }
 
-/// `N₀` của tham chiếu: song tuyến từ ảnh bậc `d`.
-fn reference_blur(image: &Image, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
+/// `N₀` của tham chiếu: song tuyến từ ảnh bậc `d` có texel `at(x, y)`.
+fn reference_blur(at: impl Fn(i64, i64) -> Lin, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
     let [(x, tx), (y, ty)] = [0, 1].map(|i| {
         let u = ((p[i] - i64::from(origin[i])) as f64 + 0.5) / f64::from(d) - 0.5;
         (u.floor() as i64, u - u.floor())
@@ -183,10 +201,22 @@ fn reference_blur(image: &Image, d: u32, origin: [i32; 2], p: [i64; 2]) -> Lin {
         (0, 1, (1.0 - tx) * ty),
         (1, 1, tx * ty),
     ] {
-        let v = image.at(x + dx, y + dy);
+        let v = at(x + dx, y + dy);
         sum = [0, 1, 2, 3].map(|c| sum[c] + w * v[c]);
     }
     sum
+}
+
+/// `B̂` phủ trọn đích và quá mép: phần ngoài `root` mang màu lạ.
+fn copy_of(root: &Image, origin: [i32; 2]) -> Image {
+    Image::new((SIZE.0 + 6, SIZE.1 + 5), |x, y| {
+        let (x, y) = (x as i32 + origin[0], y as i32 + origin[1]);
+        if x < 0 || y < 0 || x >= SIZE.0 as i32 || y >= SIZE.1 as i32 {
+            [255, 0, 255, 255]
+        } else {
+            root.codes[(y as u32 * SIZE.0 + x as u32) as usize]
+        }
+    })
 }
 
 /// Mọi pixel của hai entry lệch công thức `f64` tối đa 1 mã: có và không mờ, có và không nội dung, hai cách nhân mặt nạ,
@@ -209,14 +239,7 @@ fn backdrop_shader_matches_reference() {
     let tail_entries = tail();
     // `B̂` phủ trọn đích, gốc âm: mọi pixel của đích có nền trong bản chép.
     let copy_origin = [-3, -2];
-    let copy = Image::new((SIZE.0 + 6, SIZE.1 + 5), |x, y| {
-        let (x, y) = (x as i32 + copy_origin[0], y as i32 + copy_origin[1]);
-        if x < 0 || y < 0 || x >= SIZE.0 as i32 || y >= SIZE.1 as i32 {
-            [255, 0, 255, 255]
-        } else {
-            root.codes[(y as u32 * SIZE.0 + x as u32) as usize]
-        }
-    });
+    let copy = copy_of(&root, copy_origin);
     let blurred = Image::noisy((24, 22), 2);
     let content = Image::noisy((30, 34), 3);
     let shape = RoundedBox {
@@ -285,7 +308,9 @@ fn backdrop_shader_matches_reference() {
                             } else {
                                 tone.apply(match level {
                                     None => b,
-                                    Some((d, origin)) => reference_blur(&blurred, d, origin, p),
+                                    Some((d, origin)) => {
+                                        reference_blur(|x, y| blurred.at(x, y), d, origin, p)
+                                    }
                                 })
                             };
                             let c = match content_flags {

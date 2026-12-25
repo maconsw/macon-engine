@@ -20,7 +20,7 @@ use crate::runtime::loop_state::Commands;
 use crate::runtime::resources::ResourceService;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
 use crate::runtime::title::sanitize_title;
-use crate::runtime::window::WindowCommand;
+use crate::runtime::window::{SystemTheme, WindowCommand};
 use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 use crate::time::Instant;
 
@@ -43,6 +43,8 @@ pub struct Context<'a> {
     pub(crate) frame_attempt: Option<u64>,
     /// Vùng an toàn lúc sự kiện bắt đầu.
     pub(crate) safe_area: EdgeInsets,
+    /// Theme của hệ thống lúc sự kiện bắt đầu; `None` là không biết.
+    pub(crate) system_theme: Option<SystemTheme>,
     pub(crate) commands: Commands,
     /// Bộ vẽ giữ texture của ứng dụng; `None` khi `Context` không có bộ vẽ. `+ 'static` là bắt buộc: thiếu nó, giới hạn mặc
     /// định của `dyn` là `'a` và `Context<'a>` mất tính hiệp biến theo `'a`.
@@ -68,6 +70,7 @@ impl<'a> Context<'a> {
             frame_stats: FrameStats::default(),
             frame_attempt: None,
             safe_area: EdgeInsets::ZERO,
+            system_theme: None,
             commands: Commands::default(),
             resources: None,
         }
@@ -146,6 +149,19 @@ impl Context<'_> {
     /// thể là 0 dù thanh hệ thống vẫn che (chưa kiểm).
     pub fn safe_area_insets(&self) -> EdgeInsets {
         self.safe_area
+    }
+
+    /// **Experimental.** Chế độ sáng hay tối mà người dùng đặt cho hệ điều hành; `None` là hệ thống không cho biết (không phải
+    /// "sáng"), khi đó ứng dụng tự chọn.
+    ///
+    /// Có giá trị ngay từ sự kiện đầu tiên; đổi sau đó thì có
+    /// [`PlatformEvent::SystemThemeChanged`](crate::platform::PlatformEvent::SystemThemeChanged). Engine chỉ báo, không tự đổi màu
+    /// gì.
+    ///
+    /// Có trên Windows, macOS (chưa chạy) và web. Windows đang bật tương phản cao thì là [`SystemTheme::Light`]. Linux, Android và
+    /// iOS luôn là `None`. Headless theo kịch bản, trước đó là `None`.
+    pub fn system_theme(&self) -> Option<SystemTheme> {
+        self.system_theme
     }
 
     /// Số liệu tài nguyên GPU của bộ vẽ cửa sổ tại thời điểm bắt đầu sự kiện này (ảnh chụp, không cập

@@ -1580,6 +1580,9 @@ impl Gpu {
             self.image
                 .ensure_pipeline(&self.core.device, self.textures.bind_layout(), samples);
         }
+        if plan.batches.iter().any(|b| b.kind == BatchKind::ThinRect) {
+            self.ensure_thin_rect_pipeline(samples);
+        }
         if clips.bytes() > 0 {
             self.ensure_clip_pipelines(&plan, samples);
         }
@@ -1736,6 +1739,12 @@ impl Gpu {
                             buffers.draw(&mut pass, range);
                         }
                     }
+                    (BatchKind::ThinRect, Some(buffers), _) => {
+                        if let Some(pipeline) = choose(self.core.thin_rect_pipelines.get(samples)) {
+                            pass.set_pipeline(pipeline);
+                            buffers.draw(&mut pass, range);
+                        }
+                    }
                     (BatchKind::PaintRect, _, _) => {
                         if let (Some(buffers), Some(group), Some(paint)) = (
                             &paint_rect_buffer,
@@ -1794,7 +1803,7 @@ impl Gpu {
                         }
                     }
                     // Lớp không có buffer của loại đó. Không dùng `_`: loại lượt mới phải có nhánh ở trên.
-                    (BatchKind::Rect | BatchKind::Glyph, _, _) => {}
+                    (BatchKind::Rect | BatchKind::ThinRect | BatchKind::Glyph, _, _) => {}
                 }
             }
         }
@@ -2301,7 +2310,7 @@ impl Gpu {
         }
         let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
         write_floats(&instance, &mut build.rect_bytes);
-        build.plan.push(BatchKind::Rect, 1, clip);
+        build.plan.push_rect(instance[2], instance[3], clip);
         let quad = [instance[0], instance[1], instance[2], instance[3]];
         then(self, build, Some(quad))
     }
@@ -2552,7 +2561,7 @@ impl Gpu {
             self.acct.diagnostics.effects_skipped += 1;
             self.paint.record_fallback(reason);
             write_floats(&solid, &mut build.rect_bytes);
-            build.plan.push(BatchKind::Rect, 1, clip);
+            build.plan.push_rect(solid[2], solid[3], clip);
         } else {
             let header = match existing {
                 Some(header) => header,

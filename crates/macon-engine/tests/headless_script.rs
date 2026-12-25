@@ -15,7 +15,7 @@ use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMo
 use std::collections::HashSet;
 
 use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey, PointerButton};
-use macon_engine::platform::{App, Context, PlatformEvent, WindowCommand};
+use macon_engine::platform::{App, Context, PlatformEvent, SystemTheme, WindowCommand};
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -487,6 +487,45 @@ fn invalid_safe_area_insets_are_rejected_by_the_script() {
             assert!(script.is_empty());
         }
     }
+}
+
+/// Ghi sự kiện cùng giá trị `Context::system_theme` lúc nhận.
+struct Themes<'a>(&'a mut Vec<(PlatformEvent, Option<SystemTheme>)>);
+
+impl App for Themes<'_> {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        self.0.push((event, ctx.system_theme()));
+    }
+}
+
+#[test]
+fn scripted_system_theme_reaches_the_context_and_stays() {
+    let changed = |theme| PlatformEvent::SystemThemeChanged { theme };
+    let (dark, light) = (SystemTheme::Dark, SystemTheme::Light);
+    let script = InputScript::new()
+        .with(ms(0), changed(dark))
+        .and_then(|s| s.with(ms(1), PlatformEvent::PointerLeft))
+        .and_then(|s| s.with(ms(2), changed(dark)))
+        .and_then(|s| s.with(ms(3), changed(light)))
+        .and_then(|s| s.with(ms(4), PlatformEvent::PointerLeft))
+        .unwrap();
+    let mut seen = Vec::new();
+    let runner = HeadlessRunner::new(config(ms(10))).with_script(script);
+    if finish(runner.run(Themes(&mut seen), |_| {})).is_none() {
+        return;
+    }
+    assert!(matches!(seen[0].0, PlatformEvent::Resized { .. }));
+    assert_eq!(seen[0].1, None, "chưa có gì trong kịch bản: không biết");
+    assert_eq!(
+        seen[1..],
+        [
+            (changed(dark), Some(dark)),
+            (PlatformEvent::PointerLeft, Some(dark)),
+            (changed(dark), Some(dark)),
+            (changed(light), Some(light)),
+            (PlatformEvent::PointerLeft, Some(light)),
+        ]
+    );
 }
 
 /// `InputScript::with_texture_failure` (macon-ui#110). Không biên dịch cho `wasm32`: ở đó không có hai hàm `*_blocking`.
