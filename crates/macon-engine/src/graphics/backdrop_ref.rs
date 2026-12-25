@@ -97,11 +97,12 @@ impl HalfErrors {
         up: 0.02,
     };
 
-    /// WARP: đo trong CI Windows (`53c3fd77`): cắt về 0, như llvmpipe. Giữ ±1 ulp mỗi phía cho rộng vì mới một bản đo,
-    /// chưa siết theo số đo; phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
+    /// WARP: cắt về 0, như llvmpipe: −0,99708 tới −0,00098 trong CI Windows (driver 10.0.26100.33648), cộng cùng chỗ cho tổng
+    /// `f32`. Mới đo một bản, nhưng siết vẫn an toàn: trần hẹp chỉ làm cổng chặt hơn, và bản WARP ghi khác đi thì
+    /// `half_store_errors_of_the_software_adapter` đỏ ngay trên máy đó. Khi ấy đo lại, đừng nới sẵn.
     pub(crate) const WARP: Self = Self {
         down: 1.02,
-        up: 1.02,
+        up: 0.02,
     };
 
     /// Hai số đo có nằm trong trần này không.

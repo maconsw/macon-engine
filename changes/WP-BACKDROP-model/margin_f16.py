@@ -16,7 +16,7 @@ SIGMAS = (0.0, 4.0, 6.0, 8.0, 9.0, 12.0, 16.0, 20.0, 24.0, 48.0, 128.0)
 GATE = (0.0, 4.0, 12.0, 24.0, 48.0, 128.0)  # σ của bảng 6.1
 # (tên, opacity, có chấm nội dung?). Dòng đầu là cách ghép của bảng 6.1 và phải ra đúng `HALF_WIDTHS`.
 PANES = (("o 0,75, có nội dung (bảng 6.1)", 0.75, True), ("o 0,75, tấm trơn", 0.75, False), ("o 1, tấm trơn", 1.0, False), ("o 1, có nội dung", 1.0, True))
-CASES = (("llvmpipe", "cắt về 0", s.F_CUT), ("WARP", "±1 ulp (đang dùng)", s.F_ULP), ("WARP", "cắt về 0 (đo được)", s.F_CUT))
+CASES = (("llvmpipe", "cắt về 0", s.F_CUT), ("WARP", "±1 ulp (trần cũ)", s.F_ULP), ("WARP", "cắt về 0", s.F_CUT))
 
 
 def compose(scene, b, n, opacity, content):

@@ -494,12 +494,12 @@ fn backdrop_ref_half_float_widths_fit_the_interval_limit() {
         ("f", (3, 4.0, 1, 0)),
     ];
     let warp = [
-        ("a", (4, 12.0, 1, 0)),
+        ("a", (3, 12.0, 1, 0)),
         ("b", (1, 0.0, 0, 0)),
-        ("c", (24, 12.0, 1, 0)),
-        ("d", (3, 12.0, 1, 0)),
-        ("e", (5, 12.0, 1, 0)),
-        ("f", (3, 4.0, 1, 0)),
+        ("c", (14, 12.0, 1, 0)),
+        ("d", (2, 4.0, 0, 0)),
+        ("e", (3, 4.0, 1, 0)),
+        ("f", (2, 4.0, 0, 0)),
     ];
     for (errors, half, want) in [
         (SrgbErrors::LLVMPIPE, HalfErrors::LLVMPIPE, llvmpipe),
@@ -507,6 +507,18 @@ fn backdrop_ref_half_float_widths_fit_the_interval_limit() {
     ] {
         assert!(want.iter().all(|(_, row)| row.0 <= INTERVAL_LIMIT));
         assert_widths(errors.wide(half), want);
+    }
+}
+
+/// Trần ghi `Rgba16Float` chỉ nhận cách ghi đã đo (cắt về 0). Bản WARP khác mà làm tròn gần nhất hay lệch lên thì phép đo
+/// `half_store_errors_of_the_software_adapter` đỏ, chứ cổng không lặng lẽ dùng trần sai.
+#[test]
+fn half_errors_cover_only_the_measured_store() {
+    for limit in [HalfErrors::LLVMPIPE, HalfErrors::WARP] {
+        assert!(limit.cover(0.99708, -0.00098), "số đo, trần {limit:?}");
+        assert!(!limit.cover(0.5, 0.5), "làm tròn gần nhất, trần {limit:?}");
+        assert!(!limit.cover(0.0, 1.0), "làm tròn lên, trần {limit:?}");
+        assert!(!limit.cover(1.03, 0.0), "lệch xuống, trần {limit:?}");
     }
 }
 
@@ -560,17 +572,16 @@ fn backdrop_ref_scene_c_exceeds_the_interval_limit() {
     }
 }
 
-/// Target mờ `Rgba16Float` chỉ đưa cảnh (c) về 24 mã khi opacity 0,75. Tấm kính opacity 1 (ca của `bk6`) vẫn vượt trên cả hai
-/// cặp đang dùng; với sai số ghi đã đo của WARP (cắt về 0, như llvmpipe) thì cặp WARP đạt. Số bằng của
-/// `changes/WP-BACKDROP-model/margin_f16.py`; cách làm ở WP-BACKDROP 11.5 (#384), đừng nới [`INTERVAL_LIMIT`].
+/// Target mờ `Rgba16Float` chỉ đưa cảnh (c) về 24 mã khi opacity 0,75. Tấm kính opacity 1 (ca của `bk6`) vẫn vượt ở cặp của
+/// llvmpipe; cặp của WARP đạt từ khi trần ghi theo số đo. Số bằng của `changes/WP-BACKDROP-model/margin_f16.py`; cách
+/// làm ở WP-BACKDROP 11.5 (#384), đừng nới [`INTERVAL_LIMIT`].
 #[test]
 fn backdrop_ref_half_float_scene_c_opaque_exceeds_the_interval_limit() {
     let scene = &scenes()[2];
     assert_eq!(scene.name, "c: sát mép đích");
     for (errors, half, want) in [
         (SrgbErrors::LLVMPIPE, HalfErrors::LLVMPIPE, 28),
-        (SrgbErrors::WARP, HalfErrors::WARP, 29),
-        (SrgbErrors::WARP, HalfErrors::LLVMPIPE, 17),
+        (SrgbErrors::WARP, HalfErrors::WARP, 17),
     ] {
         let width = interval_width(scene, &[12.0], 1.0, errors.wide(half));
         assert_eq!(width.most, want, "{errors:?}, {half:?}: {width:?}");
