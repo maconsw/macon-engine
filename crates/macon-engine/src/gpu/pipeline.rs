@@ -137,10 +137,12 @@ pub(super) fn pipeline_layout(
     })
 }
 
+/// Pipeline hình màu đặc. `thin`: có nhánh cho hình có cạnh dưới 1 px (`thin_rects` của `rect.wgsl`, `BatchKind::ThinRect`).
 pub(super) fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     samples: u32,
+    thin: bool,
     clip: Option<&wgpu::BindGroupLayout>,
 ) -> wgpu::RenderPipeline {
     let (source, entry) = fragment_source(include_str!("rect.wgsl"), "fs_main", clip.is_some());
@@ -149,6 +151,7 @@ pub(super) fn create_rect_pipeline(
         source: wgpu::ShaderSource::Wgsl(source),
     });
     let layout = pipeline_layout(device, "rect", &[], clip);
+    let constants = [("thin_rects", f64::from(u8::from(thin)))];
     let attributes = wgpu::vertex_attr_array![
         0 => Float32x4,
         1 => Float32x4,
@@ -171,7 +174,10 @@ pub(super) fn create_rect_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: &shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &constants,
+                ..Default::default()
+            },
             targets: &[Some(wgpu::ColorTargetState {
                 format,
                 blend: Some(BLEND),
