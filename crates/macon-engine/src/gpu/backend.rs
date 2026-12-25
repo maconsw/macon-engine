@@ -3,6 +3,22 @@
 
 use crate::error::Error;
 
+#[cfg(test)]
+thread_local! {
+    /// Móc test: cỡ khối bộ nhớ của các device cửa sổ tạo trên luồng này, thay mặc định của wgpu (phép đo issue #311, #452).
+    pub(super) static HINTS: std::cell::RefCell<Option<wgpu::MemoryHints>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Cỡ khối bộ nhớ mà wgpu xin của driver: mặc định của wgpu.
+pub(super) fn memory_hints() -> wgpu::MemoryHints {
+    #[cfg(test)]
+    if let Some(hints) = HINTS.with_borrow(Clone::clone) {
+        return hints;
+    }
+    wgpu::MemoryHints::default()
+}
+
 /// Instance wgpu cho mã sản phẩm: các backend của `WGPU_BACKEND`, hoặc mặc định của wgpu khi biến không đặt.
 pub(crate) fn wgpu_instance() -> Result<wgpu::Instance, Error> {
     Ok(wgpu::Instance::new(descriptor(wgpu::Backends::from_env())?))

@@ -74,6 +74,8 @@ mod backend;
 mod batch;
 #[cfg(test)]
 pub(crate) use batch::MAPPED_BYTES;
+#[cfg(test)]
+mod block_measure_tests;
 mod blur_plan;
 mod clip;
 mod compose;

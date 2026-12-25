@@ -778,6 +778,7 @@ pub(super) async fn window_gpu_async(
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             required_features: timestamps,
+            memory_hints: super::backend::memory_hints(),
             // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport
             // giữ 8192 (`target::scene_texture_limit`).
             required_limits: wgpu::Limits {
