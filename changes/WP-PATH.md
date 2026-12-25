@@ -4193,6 +4193,40 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Đề xuất cho ứng dụng, không thêm API:** đọc `Diagnostics::paths_dropped` trước và sau khung; tìm đúng path bằng cách vẽ thử từng path
     qua `OffscreenRenderer::render`. Đã ghi ở `docs/SDK.md`, mục path.
 
+- 2026-12-25, **issue #474 và #476: hàn đỉnh gần trùng, và tách trước khi đếm cặp.** Thay hai điều ở mục trên: "path không vượt trần đi
+  đúng đường cũ" và "lỗi có sẵn, chưa sửa (issue #474)". Không trần nào đổi.
+  - **Gốc của #474 là lượt quét của lyon**, không phải bộ lọc tam giác hay phép snap. Khảo sát 150 góc, bốn cỡ lưới (4, 100, 225, 400 ô), góc
+    tính từ tâm, 4 mẫu mỗi pixel, tổng số mẫu sai (lượt `pf-red1`):
+
+    | Cách tô | `NonZero` | `EvenOdd` |
+    |---|---|---|
+    | lyon, lưới thô | 4.478 | 1.111 |
+    | như trước (có bộ lọc và tô lại biên) | 2.370 | 625 |
+    | lyon, đầu vào snap về 1/256 px | 29 | 36 |
+    | lyon, đỉnh gần trùng đã hàn | 31 | 31 |
+    | tô theo phần | 7 | 11 |
+
+    Đỉnh chung lệch nhau tối đa 6,1e-5 px. Lyon coi đỉnh cách cạnh không quá nửa tolerance (0,025 px) là nằm trên cạnh, nên cạnh gần
+    trùng khít bị xếp sai thứ tự; đây là đọc từ mã lyon 1.0.23, chưa lần theo từng sự kiện. Ở các ca còn sai được in ra, mỗi ca một tới ba mẫu; hình đối chiếu
+    của khảo sát dùng đỉnh chưa hàn nên tự nó cũng lệch một nút snap.
+  - **Sửa:** (1) `Path::weld`: khi tô path nhiều đường con, đầu mút cách một đầu mút trước đó không quá `2^-21` lần toạ độ lớn nhất, và không
+    quá 1/512 px, lấy đúng toạ độ của nó. (2) Path có từ hai đa giác lồi trở lên thử `Prepared::check_parts` trước; không vừa trần thì trả lại
+    công của path (công của khung vẫn tính) và đi đường cũ, nên path trước đây tô được vẫn tô được. Trường hợp xấu nhất, một path bị từ chối
+    sau khi tiêu tới hai lần `U_PATH`.
+  - **#476, đếm công của 5.000 ô:** lượt đếm cặp đầu, luôn kết thúc bằng từ chối, là phần thừa. Lưới giờ không qua đếm cặp và không qua lyon:
+
+    | Lưới | Đơn vị công trước | Sau | Phép so sau |
+    |---|---|---|---|
+    | hai ô chung đỉnh | 15,60 triệu | 11,38 triệu | 539.885 |
+    | góc tính từ tâm từng ô | 12,41 triệu | 11,38 triệu | 539.878 |
+    | có khe hở 1 px | 14,74 triệu | 11,03 triệu | 424.950 |
+
+    Phép hàn đỉnh không có trọng số riêng trong mô hình công (coi như nằm trong `SEGMENT_FILL`). **Còn nợ:** thời gian thật trên home1, chạy độc quyền, bằng
+    `measure_merged_quads` (lệnh ở chú thích của test); chưa biết hàng "≤ 16 ms" có đạt không.
+  - **Đổi thấy được:** lưới của ô kề nhau không còn chung đỉnh, 4 đỉnh mỗi ô thay vì khoảng 1.
+  - **Kiểm:** lưới tứ giác ở 30 góc và lưới ô lõm ở 30 góc, hai luật, khớp từng mẫu với tô riêng từng ô, không mẫu nào phủ hai lần; 2.000 path ngẫu nhiên so
+    với tô chung như trước. Bảy đột biến (`pf-m1`, `pf-mutall`, `pf-mutall2`) đều bị bắt; một cái (không tra ô bên cạnh khi hàn) chỉ bị bắt sau khi thêm ca đỉnh nằm hai bên biên ô.
+
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
 Mỗi khối chạy bằng `python - <<'EOF' … EOF` ở gốc repo (khối có chữ tiếng Việt trong `print` cần
