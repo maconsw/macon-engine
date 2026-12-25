@@ -10,8 +10,8 @@
 //!   `*Srgb` giải mã hai cận; lọc màu và công thức ghép tính bằng số học khoảng. Mặt nạ và kênh alpha lúc đọc coi là
 //!   chính xác.
 //!
-//! Lọc màu dùng `glass_ref` (cùng ma trận, không hạt không viền), công thức ghép dùng `layer_ref::compose`. Khoảng của
-//! kính đủ hạt và viền là [`glass_interval`] (WP-GLASS gl1); [`composite`] chưa dùng, vì hai số hạng này vào shader ở gl4.
+//! Lọc màu, hạt và viền dùng `glass_ref`, công thức ghép dùng `layer_ref::compose`. [`composite`] ở chế độ khoảng lấy
+//! khoảng của kính từ [`glass_interval`] (WP-GLASS gl1, nối ở gl4).
 //!
 //! # (d) Kế hoạch
 //! [`composite_box`], [`capture`], [`read_rule`], [`level`], [`ranks`], [`plan`]. Thang H-K viết theo thủ tục
@@ -30,13 +30,43 @@ mod tests;
 
 // ---------------------------------------------------------------- (a)–(c): ảnh
 
-/// `δ` của cổng G-K2: sai số giải mã sRGB khi đọc texel, tính theo mã. Đo trên llvmpipe đủ 256 mã (#384): từ −0,3424 tới
-/// +0,3206, làm tròn lên.
-pub(crate) const SRGB_DECODE_DELTA: f64 = 0.35;
+/// Trần sai số sRGB của một adapter **đã đo** (#384), đầu vào của cổng G-K2. Mỗi adapter có một cặp riêng: gộp hai cặp
+/// lấy số lớn hơn thì cổng rộng hơn sai số thật của cả hai. `gpu::srgb_probe_tests` đo và chọn cặp theo adapter đang chạy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SrgbErrors {
+    /// `δ`: sai số giải mã sRGB khi đọc texel, tính theo mã.
+    pub(crate) delta: f64,
+    /// `ε_q`: chỗ làm tròn khi ghi target `*Srgb` **không trộn** (`Down`, `H`, `V`, `fs_backdrop`).
+    /// [`layer_ref::EPS_Q`] là số của một lần ghi có trộn.
+    pub(crate) eps: f64,
+}
 
-/// `ε_q` của cổng G-K2: chỗ làm tròn khi ghi target `*Srgb` **không trộn** (`Down`, `H`, `V`, `fs_backdrop`). Đo trên
-/// llvmpipe (#384): 0,1577, làm tròn lên. [`layer_ref::EPS_Q`] là số của một lần ghi có trộn.
-pub(crate) const EPS_Q_UNBLENDED: f64 = 0.16;
+impl SrgbErrors {
+    /// llvmpipe (Vulkan). Đo đủ 256 mã: `δ` từ −0,3424 tới +0,3206; `ε_q` 0,1577 (Mesa 25.2.8), 0,1587 (Mesa 26.2.4).
+    pub(crate) const LLVMPIPE: Self = Self {
+        delta: 0.35,
+        eps: 0.16,
+    };
+
+    /// WARP (D3D12, `Microsoft Basic Render Driver`). Đo trong CI: `δ` 0,00004; `ε_q` 0,34326.
+    pub(crate) const WARP: Self = Self {
+        delta: 0.001,
+        eps: 0.35,
+    };
+
+    /// Khoảng của cổng G-K2 trên adapter này.
+    pub(crate) const fn precision(self) -> Precision {
+        Precision::Interval {
+            eps: self.eps,
+            delta: self.delta,
+        }
+    }
+
+    /// Hai số đo `delta`, `eps` có nằm trong trần này không.
+    pub(crate) fn cover(self, delta: f64, eps: f64) -> bool {
+        delta <= self.delta && eps <= self.eps
+    }
+}
 
 /// Ngưỡng bề rộng khoảng của 6.1 (mã). Cảnh nào vượt thì khoảng cộng dồn không dùng làm cổng cho cảnh đó được.
 pub(crate) const INTERVAL_LIMIT: u8 = 24;
@@ -63,12 +93,6 @@ impl Precision {
             Self::Interval { delta, .. } => delta,
         }
     }
-
-    /// Khoảng của cổng G-K2.
-    pub(crate) const GATE: Self = Self::Interval {
-        eps: EPS_Q_UNBLENDED,
-        delta: SRGB_DECODE_DELTA,
-    };
 }
 
 /// Gốc backdrop: nền đã vẽ xong trước lớp, trên target `T_P`.
@@ -92,7 +116,7 @@ impl Root {
 }
 
 /// Texel đã lưu, giải mã lệch `offset` mã.
-fn load(code: Code, offset: f64) -> Lin {
+pub(crate) fn load(code: Code, offset: f64) -> Lin {
     [0, 1, 2, 3].map(|c| from_code(code[c], c, offset))
 }
 
@@ -366,8 +390,10 @@ pub(crate) struct Pane<'a> {
     pub(crate) shape: RoundedBox,
     /// Opacity của lớp.
     pub(crate) opacity: f64,
-    /// Lọc màu.
-    pub(crate) tone: Tone,
+    /// Lọc màu, hạt và viền. Gốc neo hạt là [`glass_ref::anchor`] của `shape`.
+    pub(crate) glass: Glass,
+    /// Pixel vật lý mỗi dp (bề rộng viền).
+    pub(crate) scale: f64,
     /// `C'` tại pixel khung, hai cận; đã nhân mặt nạ và qua bộ lọc nội dung.
     pub(crate) content: &'a dyn Fn([i64; 2]) -> (Lin, Lin),
 }
@@ -381,10 +407,14 @@ pub(crate) fn composite(
     precision: Precision,
 ) -> Vec<(Code, Code)> {
     let mut out = Vec::new();
+    let anchor = glass_ref::anchor(&pane.shape);
     for y in shape.y0..shape.y1 {
         for x in shape.x0..shape.x1 {
             let (i, j) = ((x - shape.x0) as usize, (y - shape.y0) as usize);
-            let m = pane.shape.mask([x as f64 + 0.5, y as f64 + 0.5]);
+            let center = [x as f64 + 0.5, y as f64 + 0.5];
+            let m = pane.shape.mask(center);
+            let d_px = pane.shape.inside_distance(center);
+            let at = [x as i32 - anchor[0], y as i32 - anchor[1]];
             let code = root.code([x, y]);
             let (c_lo, c_hi) = (pane.content)([x, y]);
             let pick = |img: &Rgba| [0, 1, 2, 3].map(|c| img[c].at(i, j));
@@ -392,11 +422,20 @@ pub(crate) fn composite(
             let (lo, hi, eps) = match precision {
                 Precision::Exact => {
                     let b = load(code, 0.0);
-                    let v = layer_ref::compose(b, pane.tone.apply(pick(&n0.lo)), m, o, c_lo);
+                    let n =
+                        glass_ref::backdrop_term(pick(&n0.lo), &pane.glass, d_px, pane.scale, at);
+                    let v = layer_ref::compose(b, n, m, o, c_lo);
                     (v, v, 0.0)
                 }
                 Precision::Interval { eps, delta } => {
-                    let (n_lo, n_hi) = pane.tone.apply_interval(pick(&n0.lo), pick(&n0.hi));
+                    let (n_lo, n_hi) = glass_interval(
+                        pick(&n0.lo),
+                        pick(&n0.hi),
+                        &pane.glass,
+                        d_px,
+                        pane.scale,
+                        at,
+                    );
                     // Kênh màu giảm theo `a_C'` nên lấy alpha của cận kia; alpha tăng theo `a_C'`.
                     let ends = |b: Lin, n: Lin, c: Lin, other: f64| {
                         let [r, g, bl, _] =

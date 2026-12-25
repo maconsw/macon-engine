@@ -2365,6 +2365,7 @@
           "files": [
             "src/gpu/backdrop_pass.rs",
             "src/gpu/backdrop_pass/tests.rs",
+            "src/gpu/backdrop_pass/tests/glass.rs",
             "src/gpu/backdrop_plan.rs",
             "src/gpu/backdrop_plan/tests.rs",
             "src/gpu/blur_plan.rs",
@@ -2453,6 +2454,13 @@
           "doc": "Test của lệnh ghép backdrop: byte uniform theo bảng C.1 của WP-GLASS, wgpu nhận shader ở đúng cỡ uniform, và pixel của hai entry so với công thức `f64` của tham chiếu CPU. Texture vào dựng thẳng từ mã, không qua bộ vẽ.",
           "doc_items": [],
           "path": "src/gpu/backdrop_pass/tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Test của hai số hạng kính trong `fs_backdrop` (WP-GLASS `gl4`): hạt và viền sáng, với texture dựng sẵn. Tham chiếu là `glass_ref` (`f64`) và khoảng 8 bit của `backdrop_ref`.",
+          "doc_items": [],
+          "path": "src/gpu/backdrop_pass/tests/glass.rs"
         },
         {
           "class": "production",
@@ -3026,7 +3034,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit.",
+          "doc": "Đo sai số sRGB của adapter phần mềm bằng wgpu thuần (issue #384, WP-BACKDROP 11.3): `δ` khi `textureLoad` giải mã một texel `*Srgb` và `ε_q` khi ghi target `*Srgb` không trộn. Hai số này là đầu vào của mô hình khoảng 8 bit; test nào so ảnh GPU với mô hình đó lấy cặp số của adapter đang chạy ở [`srgb_errors`].",
           "doc_items": [],
           "path": "src/gpu/srgb_probe_tests.rs"
         },
@@ -3180,11 +3188,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 51,
+          "line": 56,
           "methods": [
             {
               "class": "production",
-              "line": 53,
+              "line": 58,
               "name": "encode",
               "vis": "pub(super)"
             }
@@ -3196,11 +3204,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 113,
+          "line": 119,
           "methods": [
             {
               "class": "production",
-              "line": 115,
+              "line": 121,
               "name": "new",
               "vis": "pub(super)"
             }
@@ -7527,7 +7535,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 646
+        "unit": 659
       },
       "used_by": [
         "offscreen",
@@ -8599,7 +8607,7 @@
             "tests": 5
           }
         ],
-        "unit": 372
+        "unit": 373
       },
       "used_by": [
         "damage",
@@ -14787,22 +14795,22 @@
       "doc": "Lệnh ghép của lớp có `Backdrop` (WP-BACKDROP 3.6, ADR 0019 QĐ-3 bước 4) và của lớp không `Backdrop` có đuôi bộ lọc (WP-GLASS A.3.3). Nối sau `filter.wgsl`. Mọi toạ độ là pixel vật lý trong đích của lệnh ghép; mọi màu tuyến tính premultiplied. Texture chỉ đọc bằng `textureLoad` có kiểm biên.",
       "entry_points": [
         {
-          "line": 32,
+          "line": 33,
           "name": "vs_backdrop",
           "stage": "vertex"
         },
         {
-          "line": 89,
+          "line": 99,
           "name": "fs_backdrop",
           "stage": "fragment"
         },
         {
-          "line": 101,
+          "line": 112,
           "name": "fs_backdrop_solid",
           "stage": "fragment"
         },
         {
-          "line": 122,
+          "line": 133,
           "name": "fs_compose",
           "stage": "fragment"
         }
@@ -15053,7 +15061,7 @@
         {
           "class": "test-only",
           "item": "backdrop_shape_distance_matches_rect",
-          "line": 143,
+          "line": 161,
           "module": "gpu",
           "path": "src/gpu/backdrop_pass/tests.rs"
         },
@@ -15255,7 +15263,7 @@
       ]
     }
   ],
-  "src_tests": 2052,
+  "src_tests": 2066,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
