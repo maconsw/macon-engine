@@ -693,10 +693,11 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
   - Toàn cảnh có lô dưới 1 px: vẽ khối phố thay cho từng lô. Tuỳ chọn này không chữa vân moiré.
 - `QuadGroupPrimitive::with_min_size(dp)` (Experimental, mặc định tắt): cạnh nào trên màn ngắn hơn số này thì vẽ dài đúng bằng nó, tính riêng từng cạnh, tâm và góc giữ nguyên. Dùng cho đường và điểm mốc, để thu nhỏ vẫn thấy: `with_min_size(3.0)` giữ đường dày ít nhất 3 dp. Hình cỡ 0 hay alpha 0 vẫn ẩn.
   - Hình to lên thì đè hàng xóm: nhóm lô dày đặc sẽ dính thành mảng, hãy vẽ khối phố thay cho lô. Khúc cong ghép từ nhiều thanh ngắn phình ra một chút, vì cạnh ngắn của mỗi thanh cũng được nới.
-  - **Bấm trúng hình:** engine không dò hình. Muốn bấm trúng phần đang thấy thì so với `max(size, min_size / zoom)` cho mỗi cạnh, theo đơn vị bản đồ; mã mẫu ở rustdoc của `with_min_size`.
+  - Số này áp cho cả lệnh vẽ: mọi hình trong nhóm dày ít nhất như nhau. Muốn đường chính dày hơn đường nhỏ khi thu nhỏ thì tách thành hai nhóm.
+  - **Bấm trúng hình:** engine không dò hình. Muốn bấm trúng phần đang thấy thì so với `max(size, min_size / zoom)` cho mỗi cạnh, theo đơn vị bản đồ; bỏ qua hình cỡ 0 hay alpha 0 vì chúng bị ẩn; mã mẫu ở rustdoc của `with_min_size`.
 - `QuadGroupPrimitive::with_outline(dp, màu)` (Experimental, mặc định tắt): viền nằm bên trong mép mỗi hình, bề rộng trên màn không đổi khi phóng (muốn tính theo mét thì truyền `mét * zoom`). Hình không to ra; hình hẹp hơn hai lần bề rộng thì toàn màu viền.
   - Màu viền phủ **lên** màu của hình và hình giữ alpha của nó. Vì vậy một màu mờ chung, vd. đen alpha 0,35, cho mỗi hình một viền sẫm theo màu của chính nó. Màu trộn ở không gian tuyến tính: muốn trông như nhân các kênh sRGB với 0,65 thì dùng đen alpha khoảng 0,6. Viền của `RectPrimitive` thì khác: nó thay màu nền.
-  - Mỗi lệnh vẽ một màu và một bề rộng. Hình cần viền khác thì đặt ở nhóm khác. Hai hình chung cạnh có hai viền nằm sát nhau, nên vạch ở giữa dày gấp đôi.
+  - Mỗi lệnh vẽ một màu và một bề rộng. Hình cần viền khác thì đặt ở nhóm khác. Hai hình chung cạnh có hai viền nằm sát nhau, nên vạch ở giữa dày gấp đôi. Vì vậy nhà ghép từ nhiều lô có vạch bên trong: muốn liền thì gộp thành một hình, hoặc không bật viền cho nhà đó mà lót dưới mỗi lô một hình lớn hơn, màu viền, và đặt mọi hình lót trước mọi lô.
 - Cả hai đổi được ở từng khung, dùng cùng `with_seamless`, không thêm pass, bộ nhớ hay byte tải. Số âm hay không hữu hạn thì lệnh vẽ bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`. Mới kiểm trên bộ vẽ phần mềm.
 
 Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn; phố có cỡ nhỏ nhất, lô có viền khi phóng lớn).
