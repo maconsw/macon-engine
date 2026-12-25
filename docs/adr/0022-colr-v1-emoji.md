@@ -125,14 +125,24 @@ Mỗi ô ghi hai bản font.
 | 256 px | 2,6 / 2,3 | 10,1 / 7,9 | 19,5 / 20,5 |
 
 Ngưỡng của review ở 40, 160 và 200 px: p99 không quá 8 ms, lớn nhất không quá 33 ms. **Mọi ô đạt, trừ một:** p99 ở 200 px của bản v2.051 là 8,8 ms.
-Lượt đo 25 phút trước đó, cùng mã vẽ và chỉ khác trần công, cho 5,1 / 5,7 ms (lớn nhất 13,2 / 14,1 ms). Nhiều khả năng do máy bận; cần đo lại khi máy rảnh.
+Lượt đo 25 phút trước đó, cùng mã vẽ và chỉ khác trần công, cho 5,1 / 5,7 ms (lớn nhất 13,2 / 14,1 ms). Đo lại ở 200 px sau khi gộp phép đếm của #460:
+
+| Bản font | Tải máy trước → sau lượt đo | p99 (ms) | Lớn nhất (ms) |
+|---|---|---|---|
+| v2.051 | 10,9 → 6,7 | 6,3 | 19,2 |
+| v2.051 | 2,98 → 3,69 | 7,0 | 14,1 |
+| v2026-09-24 | 5,8 → 4,2 | 6,4 | 17,2 |
+| v2026-09-24 | 2,77 → 7,04 | **12,8** | 31,9 |
+
+v2.051 đạt khi máy gần rảnh. v2026-09-24 **chưa có lượt nào ở máy rảnh**: lượt vượt ngưỡng bị việc khác chen vào giữa chừng; ba lượt khác của bản này
+đều dưới 8 ms.
 
 **Đúng hình:** so từng glyph với Chrome 159 (bộ vẽ Skia) trên cùng máy, ở 128 px. So trung bình từng khối 4×4 px để bỏ qua khác biệt khử răng cưa.
 Cả hai bản font cho cùng kết quả: lệch trung bình của một emoji có trung vị 0,25, p99 0,70, lớn nhất 1,24 (thang 255). Chỉ hai emoji có một khối
 lệch quá 32 (lớn nhất 54): hai lá cờ có huy hiệu rất nhỏ, nơi nhiều hình chồng nhau trong một pixel. Lưới 110 emoji không có khối nào lệch quá 32.
 Lần so đầu tiên lộ ra một lỗi, đã sửa: gradient có mốc trong suốt bị mất màu của mốc đó (bảng ở mục 2).
 
-**Chưa kiểm chứng:** máy thật trên màn hình; font COLR v1 khác Noto; thời gian trên máy rảnh.
+**Chưa kiểm chứng:** máy thật trên màn hình; font COLR v1 khác Noto; thời gian của bản v2026-09-24 trên máy rảnh.
 
 ## 6. Quyết định của review (2026-12-25)
 
