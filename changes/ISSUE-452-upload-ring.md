@@ -22,6 +22,23 @@ Mã wgpu đọc ở bản 31.0.1 (`wgpu-core`, `wgpu-hal`, `wgpu`) và `gpu-allo
 
 Hai ca log cho thấy còn nguồn khác: nạp ảnh 1440p và 4K, 4 mẫu. Ở đó attachment 4 mẫu cũng được cấp lại mỗi khung, cả ở `Performance` (800 khối 256 MiB). Vòng dưới đây không chữa phần đó.
 
+### 264 đến 272 khối 32 MiB ở Vulkan 4 mẫu, 1440p và 4K
+
+Đó là bộ đệm tạm của chính `write_texture`, trong lúc GPU chậm hơn nhịp nạp.
+
+- Trên Vulkan, wgpu để bộ đệm tạm ở một bể riêng (`wgpu-hal/src/vulkan/memory.rs:65`). Khối host nhỏ nhất của bể này bằng một phần tư bể
+  chung (`wgpu-hal/src/lib.rs`, `transient`): với `Performance` là 16 MiB, khối kế là 32 MiB. DirectX 12 không có bể này, khối 64 MiB
+  chứa được bốn lần nạp, nên log có 0 khối.
+- Vẽ xong trước lần nạp sau (1 mẫu): một khối 32 MiB được xin lúc đầu rồi giữ lại, đúng 4 khối trong 4 vòng.
+- 4 mẫu ở 1440p và 4K: GPU còn đọc hai bộ đệm cũ khi lần nạp thứ ba tới. Hai bộ đệm lấp đầy khối 32 MiB, nên lần thứ ba xin khối mới, rồi
+  khối cũ rỗng và bị trả. Cứ 3 khung một khối: mô phỏng thuật toán của `gpu-allocator` cho 66 khối trong 200 khung, tức 264 trong 4 vòng, và
+  64 MiB bể tạm. Log có 264 đến 272 khối, và đỉnh 448 MiB = 128 + 256 + 64.
+- Vòng bỏ được phần này, vì các bộ đệm của nó nằm ở bể chung và không bị trả giữa các khung. Khối 256 MiB trong cùng các ca là của attachment
+  4 mẫu, vòng không chữa.
+
+Bộ đo nay in tên chủ của mỗi khối mới (`BLOCKS`). Đo khói ngày 2026-12-25 trên lavapipe (4K, cảnh `thư-viện-ảnh`): mọi khối 32 MiB mới ở
+`performance` là `(wgpu internal) Staging`, và `performance-ring` không có khối 32 MiB nào. Tên chủ trên RTX thì chờ lượt đo kế.
+
 ## Vòng bộ đệm (`gpu/uploads.rs`)
 
 | Câu hỏi | Trả lời |
@@ -59,7 +76,13 @@ có thể vẫn trượt ở vài ca. Ứng dụng dùng `update_texture` thay c
 
 ## Có ích ở cỡ khối hiện nay không
 
-Về số lần xin khối của driver: gần như không. `Performance` đã có 0 đến 4 khối mới trong ca nạp ảnh 1080p. Vòng chỉ bỏ việc tạo và huỷ một buffer mỗi lần nạp; phép đo RTX (`performance-ring`) sẽ cho biết có đáng kể không.
+Về số lần xin khối của driver: gần như không. `Performance` đã có 0 đến 4 khối mới trong ca nạp ảnh 1080p. Vòng chỉ bỏ việc tạo và huỷ một buffer mỗi lần nạp; phép đo RTX (`performance-ring`, ba cảnh) sẽ cho biết có đáng kể không.
+
+## Lưới 3D (cho PR #458)
+
+`create_mesh` tính chỗ dư mà không trừ byte của vòng, nên vòng chỉ nhường ở cuối khung sau. Hiện kho lưới chỉ biên dịch trong test, nên chưa
+sửa. PR nào đưa `create_mesh` vào bản phát hành thì gọi `fit_uploads` ngay sau khi tạo lưới, kèm test như
+`the_ring_only_uses_the_spare_budget`.
 
 ## Đổi cỡ với 4 mẫu (đề xuất, chưa làm)
 
