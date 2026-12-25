@@ -29,12 +29,15 @@ Giới hạn (`docs/adr/0022-colr-v1-emoji.md`):
 - Font độc: `skrifa` 0.40 không dừng giữa chừng được, nên `text/colr/walk.rs` đi thử cây trước và từ chối ở 16384 bước (mỗi mốc màu một bước, cây con
   `skrifa` đi hai lần thì tính hai lần). Test: `an_exploding_tree_is_refused_within_the_step_limit`,
   `the_trial_walk_makes_the_same_calls_as_skrifa`.
+- Glyph ghép lồng nhau trong hình cắt: đếm trước khi `skrifa` đọc nét, bằng phép đếm của #460 với trần riêng cho emoji (ADR 0022 mục 2). Font có nét CFF
+  chưa đếm được (#466).
 - Công tô tính theo diện tích vùng cắt của từng lệnh, không theo cả khung, nên lá cờ nhiều hình nhỏ vẽ được
   (`thousands_of_small_shapes_are_drawn_at_200_px`).
 
 **Atlas màu đầy (sửa 2026-12-25).** Atlas màu là 1024×1024. Khi các glyph màu của một khung không vừa (khoảng 25 emoji cỡ 200 px), đầu khung sau cả
 atlas chữ lẫn atlas màu bị xoá và mọi glyph phải nạp lại. Nay ảnh COLR v1 được giữ ở CPU trong lúc đó (`gpu/glyph_images.rs`, ADR 0022 mục 2), nên từ
-khung 3 không còn lần vẽ COLR v1 nào (`a_full_colour_atlas_does_not_render_colr_v1_glyphs_every_frame`). Còn lại, có từ trước: glyph bitmap vẫn
+khung 3 không còn lần vẽ COLR v1 nào (`a_full_colour_atlas_does_not_render_colr_v1_glyphs_every_frame`). Emoji bị từ chối cũng được nhớ qua lần xoá atlas, không bị đọc lại mỗi khung
+(`a_full_colour_atlas_does_not_read_unsupported_glyphs_every_frame`). Còn lại, có từ trước: glyph bitmap vẫn
 rasterize lại mỗi khung, và các emoji không vừa atlas vẫn thiếu. Muốn hết hẳn thì atlas màu phải lớn dần.
 
 Trường hợp khác, đã sửa: atlas màu không vừa ngân sách GPU. Trước đây mỗi khung rasterize lại glyph rồi mới bị từ chối; nay khoá được nhớ và ngân
@@ -123,9 +126,9 @@ không tính, dấu cách thêm ở đó tính khi còn vừa khung.
 |---|---|---|
 | Canh lề (`TextAlign`) | Xong, trên `main` (#450) | — |
 | Hướng đoạn (`TextDirection`) | Nối vào `Buffer::set_direction` | cosmic-text phát hành bản sau 0.19.0, rồi duyệt nâng phụ thuộc |
-| COLR v1 | Merge #437. ADR 0022 đã chấp nhận | Review: màu gradient theo Chrome hay đặc tả (ADR 0022 mục 6) |
+| COLR v1 | Merge #437 sau khi đóng băng Beta. ADR 0022 đã chấp nhận; màu gradient theo Chrome (đã quyết) | PM |
 | Emoji không vừa atlas màu vẫn thiếu | Atlas màu lớn dần (mục 1) | PM xếp việc riêng |
-| Glyph ghép lồng nhau trong COLR v1 | Gọi phép đếm của #460 ở `push_clip_glyph` | Ghép với nhánh `fix/nested-glyph-limit` |
+| Glyph ghép lồng nhau trong COLR v1 | Xong (nhánh của #437, đã gộp `fix/nested-glyph-limit`) | — |
 | Chi phí lần đầu | Bench có sẵn, chưa chạy (mục 3) | PM chạy khi máy rảnh (#290) |
 | `#[deprecated]` cho `family`, `wrapped` | Gắn và sửa chỗ gọi trong repo (mục 4) | macon-ui đổi `tabs.rs:983` |
 | Emoji SVG | Không làm (đã quyết) | — |
