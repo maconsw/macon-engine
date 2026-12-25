@@ -405,7 +405,7 @@ impl Gpu {
     }
 
     /// Byte GPU mà kho lưới còn giữ, gồm cả lưới đã huỷ mà GPU chưa xong.
-    #[cfg(test)]
+    #[cfg(all(test, not(target_arch = "wasm32")))]
     pub(crate) fn mesh_bytes(&self) -> u64 {
         self.meshes.bytes()
     }

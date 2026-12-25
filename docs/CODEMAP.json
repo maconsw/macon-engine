@@ -5228,7 +5228,7 @@
               "vis": "pub(crate)"
             },
             {
-              "class": "test-only",
+              "class": "production",
               "line": 409,
               "name": "mesh_bytes",
               "vis": "pub(crate)"
