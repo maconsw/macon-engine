@@ -670,6 +670,158 @@ fn blur_ref_dropshadow_algorithm_meets_q4() {
     );
 }
 
+/// Giới hạn đang hở (#325): bóng `d = 1` có offset lẻ vượt Q4 khi σ dưới 2,5 px, vì ảnh đã mờ được dịch bằng song tuyến.
+/// Số bằng của `changes/WP-BLUR-bl6/offset_q4.py`. Test đỏ khi thuật toán đổi: khi đó sửa WP-BLUR 11.8, đừng nới Q4.
+#[test]
+fn blur_ref_dropshadow_fractional_offset_exceeds_q4() {
+    let worst = |sigma: f64, offset: [f64; 2]| {
+        let (src, _) = scene_axes(sigma, 40, 40, 0);
+        let blurred = conv_line(&src, &kernel(sigma, CUT_SIGMAS));
+        let [alg_x, alg_y] = offset.map(|off| resample_line(&blurred, 1, src.len(), off));
+        let [ide_x, ide_y] = offset.map(|off| ideal_shift_line(&src, sigma, off));
+        [([0; 3], 1.0), ([255; 3], 0.0)]
+            .map(|(rgb, bg)| q4_stats(rgb, bg, (&alg_x, &alg_y), (&ide_x, &ide_y)).0)
+            .into_iter()
+            .max()
+            .unwrap()
+    };
+    for (sigma, want) in [(0.5, 52), (1.0, 17), (1.5, 7), (2.0, 4)] {
+        let max = worst(sigma, [5.5, -3.25]);
+        assert_eq!(max, want, "σ {sigma}, offset lẻ");
+        assert!(!q4_ok(1, max, 0.0));
+    }
+    for sigma in [2.5, 3.0, 4.0, 8.0] {
+        assert!(
+            q4_ok(1, worst(sigma, [5.5, -3.25]), 0.0),
+            "σ {sigma}, offset lẻ"
+        );
+    }
+    for sigma in [0.25, 0.5, 1.0, 1.5, 2.0] {
+        assert!(
+            q4_ok(1, worst(sigma, [5.0, -3.0]), 0.0),
+            "σ {sigma}, offset nguyên"
+        );
+    }
+}
+
+/// Lệch mã lớn nhất giữa hai cách vẽ bóng một trục `f(nguồn, r)`, `g(nguồn, r)`: mọi pha `r = i/32`, mọi cặp cỡ 1, 2,
+/// 40 px của hai trục, bóng đen trên trắng và trắng trên đen. Nguồn đối xứng nên `r > 1/2` cho cùng giá trị khi hai
+/// cách đối xứng (test dưới kiểm riêng); `pad` là lề 0 mỗi phía.
+fn shadow_gap(
+    pad: usize,
+    f: impl Fn(&[f64], f64) -> Vec<f64>,
+    g: impl Fn(&[f64], f64) -> Vec<f64>,
+) -> u8 {
+    let mut cols: Vec<(f64, f64)> = Vec::new();
+    for len in [1, 2, 40] {
+        let src: Vec<f64> = (0..len + 2 * pad)
+            .map(|i| f64::from(u8::from((pad..pad + len).contains(&i))))
+            .collect();
+        for i in 0..=16 {
+            let r = f64::from(i) / 32.0;
+            let (a, b) = (f(&src, r), g(&src, r));
+            assert_same_len("shadow_gap", a.len(), b.len());
+            let round = |v: f64| (v * 1e13).round() / 1e13;
+            cols.extend(pairs(&a, &b).map(|(&a, &b)| (round(a), round(b))));
+        }
+    }
+    cols.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+    cols.dedup();
+    let code = |v: f64| layer_ref::round_exact(255.0 * layer_ref::encode(v));
+    let mut worst = 0;
+    for (i, x) in cols.iter().enumerate() {
+        for y in &cols[i..] {
+            let (u, v) = (x.0 * y.0, x.1 * y.1);
+            if (u - v).abs() > 1e-12 {
+                worst = worst
+                    .max(code(u).abs_diff(code(v)))
+                    .max(code(1.0 - u).abs_diff(code(1.0 - v)));
+            }
+        }
+    }
+    worst
+}
+
+/// Chập một trục với [`shadow_kernel`].
+fn shadow_line(src: &[f64], sigma: f64, r: f64) -> Vec<f64> {
+    let w = shadow_kernel(sigma, r);
+    let k = (w.len() / 2 - 1) as i64;
+    (0..src.len() as i64)
+        .map(|p| {
+            w.iter()
+                .enumerate()
+                .map(|(i, wj)| wj * at(src, p + k - i as i64))
+                .sum()
+        })
+        .collect()
+}
+
+/// Cách vẽ bóng của WP-BLUR 11.8 (#325), chưa nối bộ vẽ: đạt Q4 ngay từ σ 0,25 px với mọi offset lẻ mà không nhảy ở
+/// ngưỡng. Số ghim bằng `PINNED_M` của `changes/WP-BLUR-bl6/phase_q4.py` (bản đó quét σ mỗi 1/64 px tới 2,5 px).
+#[test]
+fn blur_ref_shadow_kernel_meets_q4_without_a_jump() {
+    for n in 0..=160 {
+        let sigma = f64::from(n) / 64.0;
+        for i in 0..32 {
+            let r = f64::from(i) / 32.0;
+            let w = shadow_kernel(sigma, r);
+            assert!(w.iter().all(|&v| v >= 0.0), "σ {sigma}, r {r}");
+            assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+            if i == 0 {
+                let whole = if n < 16 {
+                    vec![1.0]
+                } else {
+                    kernel(sigma, CUT_SIGMAS)
+                };
+                assert_eq!(w[..w.len() - 1], whole[..], "σ {sigma}, offset nguyên");
+                assert_eq!(w[w.len() - 1], 0.0);
+            } else {
+                let mut mirror = shadow_kernel(sigma, 1.0 - r);
+                mirror.reverse();
+                assert!(pairs(&w, &mirror).all(|(a, b)| (a - b).abs() < 1e-12));
+            }
+        }
+    }
+    let gap =
+        |a: f64, b: f64| shadow_gap(6, |s, r| shadow_line(s, a, r), |s, r| shadow_line(s, b, r));
+    let sharp = |sigma: f64| {
+        shadow_gap(
+            6,
+            |s, r| shadow_line(s, sigma, r),
+            |s, r| resample_line(s, 1, s.len(), r),
+        )
+    };
+    assert_eq!(sharp(0.0), 0, "σ 0 giữ bóng sắc");
+    assert_eq!(sharp(15.0 / 64.0), 119, "đổi so bóng sắc hiện nay");
+    assert_eq!(
+        gap(SIGMA_IDENTITY_PX - 1e-9, SIGMA_IDENTITY_PX),
+        4,
+        "ngưỡng"
+    );
+    let (mut below, mut across, mut above) = (0, 0, 0);
+    for n in 0..=32 {
+        let step = gap(f64::from(n) / 64.0, f64::from(n + 2) / 64.0);
+        let side = match n {
+            0..=14 => &mut below,
+            15 => &mut across,
+            _ => &mut above,
+        };
+        *side = step.max(*side);
+    }
+    assert_eq!([below, across, above], [17, 11, 27], "bước mỗi 1/32 px");
+    for n in (16..=32).chain((40..=160).step_by(8)) {
+        let sigma = f64::from(n) / 64.0;
+        let pad = kernel_radius(sigma, IDEAL_CUT_SIGMAS) + 2;
+        let max = shadow_gap(
+            pad,
+            |s, r| shadow_line(s, sigma, r),
+            |s, r| ideal_shift_line(s, sigma, r),
+        );
+        assert!(q4_ok(1, max, 0.0), "σ {sigma}: {max}");
+        assert!(max <= 1, "σ {sigma}: {max}, mô hình Python ra 1");
+    }
+}
+
 // ---------------------------------------------------------------- (b) tầm, số pass
 
 /// Tầm của [`reach_at`] bằng vết thật của [`blur_line`]: đáp ứng xung tại mọi pha khác 0 đúng trong `±tầm` và chạm

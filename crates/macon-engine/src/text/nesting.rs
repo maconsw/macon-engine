@@ -32,10 +32,15 @@ mod cff;
 pub(super) const MAX_STEPS: u32 = 4096;
 /// Trần tổng số điểm (và số đường viền) của một glyph được vẽ. `skrifa` từ chối quá số này, nhưng sau khi đã xin bộ đệm.
 const MAX_POINTS: usize = u16::MAX as usize;
+/// Trần số bước cho mọi nét của một emoji COLR v1 cộng lại; từng nét vẫn theo [`MAX_STEPS`]. Cao hơn chữ thường vì cây
+/// paint được cắt theo hàng nghìn nét.
+const MAX_PAINT_STEPS: u32 = 1 << 16;
+/// Trần tổng số điểm cho mọi nét của một emoji COLR v1; từng nét vẫn theo [`MAX_POINTS`].
+const MAX_PAINT_POINTS: usize = 1 << 19;
 /// Độ sâu mà `skrifa` còn nhận.
 const MAX_DEPTH: usize = 32;
 /// Giá của một glyph có mã hinting: `skrifa` cho mỗi chương trình chạy tới một triệu lệnh.
-const PROGRAM_STEPS: u32 = 32;
+const PROGRAM_STEPS: usize = 32;
 /// Mỗi bước trả cho ngần này byte `gvar`.
 const BYTES_PER_STEP: usize = 64;
 /// Trần số bước khi xét cả font cho hinting tự động.
@@ -55,6 +60,8 @@ pub(super) struct Work {
     steps: u32,
     points: usize,
     charstring: usize,
+    /// Giá của một chương trình hinting; 0 khi nét được lấy không hinting.
+    program: usize,
 }
 
 impl Work {
@@ -63,6 +70,7 @@ impl Work {
             steps: MAX_STEPS,
             points: MAX_POINTS,
             charstring: MAX_CHARSTRING,
+            program: PROGRAM_STEPS,
         }
     }
 
@@ -81,6 +89,40 @@ impl Work {
     fn charge(&mut self, count: usize) -> Result<(), Refused> {
         self.charstring = self.charstring.checked_sub(count).ok_or(Refused)?;
         Ok(())
+    }
+}
+
+/// Phần công còn lại của một emoji COLR v1. Nét của nó được lấy không hinting, mỗi lần cắt một nét.
+pub(super) struct PaintWork {
+    steps: u32,
+    points: usize,
+}
+
+impl PaintWork {
+    pub(super) fn new() -> Self {
+        Self {
+            steps: MAX_PAINT_STEPS,
+            points: MAX_PAINT_POINTS,
+        }
+    }
+
+    /// Trừ phần công của việc lấy nét glyph `id`; lỗi khi nét đó vượt trần của một nét, hoặc cả emoji hết phần.
+    pub(super) fn spend(&mut self, outlines: &Outlines<'_>, id: GlyphId) -> Result<(), Refused> {
+        let mut outline = Work {
+            program: 0,
+            ..Work::new()
+        };
+        outlines.spend(id, &mut outline)?;
+        let (steps, points) = (MAX_STEPS - outline.steps, MAX_POINTS - outline.points);
+        self.steps = self.steps.checked_sub(steps).ok_or(Refused)?;
+        self.points = self.points.checked_sub(points).ok_or(Refused)?;
+        Ok(())
+    }
+
+    /// `(bước, điểm)` đã dùng.
+    #[cfg(test)]
+    pub(super) fn used(&self) -> (u32, usize) {
+        (MAX_PAINT_STEPS - self.steps, MAX_PAINT_POINTS - self.points)
     }
 }
 
@@ -160,7 +202,7 @@ impl<'a> Outlines<'a> {
             };
             work.points(points.max(contours))?;
             if u16_at(data, last + 2).is_some_and(|len| len != 0) {
-                work.step(PROGRAM_STEPS as usize)?;
+                work.step(work.program)?;
             }
             return Ok(());
         }
@@ -171,7 +213,7 @@ impl<'a> Outlines<'a> {
         let (count, program) = glyph.count_and_instructions();
         work.step(count)?;
         if program.is_some_and(|code| !code.is_empty()) {
-            work.step(PROGRAM_STEPS as usize)?;
+            work.step(work.program)?;
         }
         for (component, _) in glyph.component_glyphs_and_flags() {
             self.glyf_glyph(component.into(), depth + 1, work)?;

@@ -78,6 +78,18 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Gói `.crate` không có test, giấy phép và README. Hãy dùng git tag.
 - `cargo deny` bỏ qua một cảnh báo: RUSTSEC-2026-0192, `ttf-parser` không còn được bảo trì. Đó không phải lỗ hổng đã biết. Engine nhận nó qua `cosmic-text`; bản mới nhất vẫn cần nó. Xem lại trước 2027-03-10.
 
+## Chưa phát hành (sau beta.1)
+
+Không có trong `v0.1.0-beta.1`.
+
+**Tính năng mới**
+- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396); glyph hỏng, lớn hơn 1024 pixel hoặc quá phức tạp vẫn để trống và được đếm. Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
+- **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`; tuỳ chọn `QuadGroupPrimitive::with_seamless` (Experimental, mặc định tắt) để hình đục chung cạnh không lộ nền, bề rộng phần nới còn có thể đổi. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Mới thử trên một máy Windows (RTX 5060, Edge và bản desktop); chưa thử Chrome, card tích hợp và điện thoại (`docs/SDK.md` mục 4).
+
+**Sửa lỗi**
+- Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
+- Path tô gộp nhiều hình nằm sát nhau không còn bị bỏ cả hình (issue #462). Trước đây trần 4.096 cặp đếm cả những cạnh chỉ chồng hộp bao, nên một path gộp khoảng 1.000 tới 2.500 tứ giác xoay đã bị từ chối. Nay path vượt trần được tách thành các phần không chồng nhau, tô riêng. Trong mỗi phần, hai cạnh thẳng chỉ bị đếm khi cắt, chạm hoặc chồng nhau; cặp có đường cong vẫn bị đếm khi hộp bao chồng nhau. Lưới 5.000 tứ giác xoay vẽ được. Trần công mỗi path giữ nguyên, và path trước đây vẽ được cho ảnh như cũ. Path vẫn vượt trần thì bị bỏ như trước và đếm ở `Diagnostics::paths_dropped`. Chi tiết: `docs/SDK.md`, mục path, "Gộp nhiều hình".
+
 ## Thay đổi so với `v0.1.0-alpha.1`
 
 **Tính năng mới**

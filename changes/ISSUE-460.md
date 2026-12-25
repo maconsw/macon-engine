@@ -68,16 +68,14 @@ trong hạn, 6 trên 6.
 
 ## 4. Ghép với PR #437 (COLR v1)
 
-PR #437 lấy nét glyph ở `Recorder::push_clip_glyph` bằng `self.outlines.get(glyph_id)`, không qua swash, nên đường đó chưa được chặn.
-Hàm kiểm ở đây dùng chung được:
+PR #437 lấy nét glyph ở `Recorder::push_clip_glyph` bằng `skrifa`, không qua swash. Nay hàm đó gọi `nesting::PaintWork::spend` trước khi lấy nét;
+quá trần thì cả emoji để trống và được đếm.
 
-1. Trong `colr::record`: `let nesting = nesting::Outlines::new(font);` và `let work = nesting::Work::new();`, giữ cả hai trong `Recorder`.
-2. Đầu `push_clip_glyph`, trước `self.outlines.get(..)`: gọi `nesting.spend(glyph_id, &mut work)`; lỗi thì đặt `self.failed = true` rồi
-   trả về. `colr::render` trả `None`, tức `Raster::Unsupported`. `nesting` là `None` (font không có `glyf`) thì bỏ qua bước này.
-3. Giữ MỘT `Work` cho cả glyph màu: cây paint được đi tới 16384 bước, mỗi bước có thể là một `push_clip_glyph`.
-4. `raster.rs` xung đột ở đầu `rasterize`: giữ dòng `admit_nesting` đứng trước `get_image_uncached`.
-
-Chưa thử ghép thật.
+- Từng nét theo trần ở mục 3 (4096 bước, 65535 điểm). Không tính chương trình hinting, vì nét của emoji lấy không hinting.
+- Cả emoji có trần riêng: 65536 bước và 2^19 điểm. Trần của chữ thường không dùng được cho cả emoji: một emoji của Noto COLRv1 có 75904 điểm.
+  Số bước lớn nhất đo được là 3282.
+- Test đỏ trước: `nested_clip_glyphs_of_a_colr_v1_paint_are_refused` (32 tầng, quá hạn 20 giây khi chưa chặn),
+  `the_clip_glyphs_of_one_emoji_share_a_larger_limit`.
 
 ## 5. Còn hở
 

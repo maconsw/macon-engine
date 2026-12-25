@@ -123,17 +123,40 @@ fn bad_page_data_is_refused_with_a_reason() {
     }
 }
 
+/// Mã là thứ duy nhất trang nhận lại và là thứ giữ lô đang chọn: hai lô cùng mã thì không phân biệt được.
+#[test]
+fn a_repeated_id_is_refused_and_names_both_lots() {
+    let lot = |id: &str| format!(r#"{{"id":"{id}","x":0,"y":0,"w":1,"h":1,"state":"free"}}"#);
+    let json = format!(r#"{{"lots":[{},{},{}]}}"#, lot("a"), lot("b"), lot("a"));
+    assert_eq!(
+        parse_lots(&json),
+        Err("lô thứ 3: mã \"a\" trùng với lô thứ 1".to_owned())
+    );
+}
+
 #[test]
 fn a_click_reports_the_topmost_lot_under_the_pointer() {
     let mut map = map();
     assert_eq!(click(&mut map, at(110.0, 60.0)), clicked("left"));
     assert_eq!(map.selected.as_deref(), Some("left"));
-    // (30, 30) m nằm trong cả `left` lẫn `over`; `over` vẽ sau.
-    assert_eq!(click(&mut map, at(160.0, 110.0)), clicked("over"));
     // Cạnh trái thuộc lô, cạnh phải thì không.
     assert_eq!(click(&mut map, at(220.0, 60.0)), clicked("right"));
     assert_eq!(click(&mut map, at(300.0, 60.0)), Outcome::Clicked(None));
     assert_eq!(map.selected, None, "bấm chỗ trống thì bỏ chọn");
+    // (30, 30) m nằm trong cả `left` lẫn `over`; `over` vẽ sau.
+    assert_eq!(click(&mut map, at(160.0, 110.0)), clicked("over"));
+}
+
+/// Lô đang chọn được vẽ trên cùng, nên chỗ chồng nhau thuộc về nó.
+#[test]
+fn a_click_on_an_overlap_reports_the_selected_lot_drawn_on_top() {
+    let mut map = map();
+    let overlap = at(160.0, 110.0);
+    click(&mut map, at(110.0, 60.0));
+    assert_eq!(click(&mut map, overlap), clicked("left"));
+    // Ngoài lô đang chọn thì vẫn là lô vẽ sau cùng tại đó.
+    assert_eq!(click(&mut map, at(190.0, 140.0)), clicked("over"));
+    assert_eq!(click(&mut map, overlap), clicked("over"));
 }
 
 #[test]

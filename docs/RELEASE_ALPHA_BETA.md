@@ -1,6 +1,6 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
-Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; với `0.1.0-beta.1` đã bump version, chưa tạo tag, chưa tạo release. Không có workflow phát hành.
+Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo. `v0.1.0-alpha.1` đã phát hành; `v0.1.0-beta.1` đã gắn tag tại `e64c296a` ngày 2026-12-25 (pre-release); kiểm tay và lượt chạy 8 giờ trên đúng commit này chưa làm. Không có workflow phát hành.
 Đường phụ thuộc ở mục 3 đo trên `main` = `fe7ee82e` (2026-12-25). Chạy lại trên commit phát hành. Việc còn lại theo thứ tự: mục 4.
 
 ## 0. Hai mốc

@@ -454,6 +454,9 @@ impl TextLayout {
 }
 
 #[cfg(test)]
+mod direction_trial;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::text::{TextStyle, TextSystem};

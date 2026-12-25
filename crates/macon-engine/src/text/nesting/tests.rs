@@ -7,6 +7,7 @@ use cosmic_text::skrifa::{FontRef, GlyphId};
 
 use super::test_font::{BOX, Font, claims_points, color_table, composite, square, varc_table};
 use super::{MAX_DEPTH, MAX_STEPS, Outlines, Refused, Work};
+use crate::text::colr::test_font::{self as colr, Table};
 use crate::text::{Raster, TextStyle, TextSystem};
 
 /// Rộng hơn nhiều so với vài mili giây cần thật; mất bộ chặn thì các font dưới đây cần hàng giờ.
@@ -78,6 +79,36 @@ fn nested_color_layers_are_refused() {
     assert_eq!(draw(&font, "BA"), ["unsupported", "empty"]);
     let font = font.with_table(b"COLR", color_table(BOX, &[BOX; 100]));
     assert_eq!(draw(&font, "B"), ["color"]);
+}
+
+/// `B` là emoji COLR v1 cắt `clips` lần theo glyph `clip` của `font`.
+fn painted(mut font: Font, clip: u16, clips: u8) -> Font {
+    let mut table = Table::root(colr::layers(0, clips));
+    table.layers = vec![colr::glyph(clip, &colr::solid()); usize::from(clips)];
+    assert_eq!(colr::ROOT, BOX, "glyph gốc của emoji là ô vuông");
+    font.chars = vec![('B', BOX)];
+    font.with_table(b"COLR", table.bytes())
+}
+
+/// COLR v1 lấy nét qua `skrifa`, không qua swash, nên phải tự đếm trước.
+#[test]
+fn nested_clip_glyphs_of_a_colr_v1_paint_are_refused() {
+    for leaf in [BOX, 0] {
+        let font = painted(Font::nested(32, 2, leaf), BOX + 32, 1);
+        assert_eq!(draw(&font, "B"), ["unsupported"], "lá {leaf}");
+    }
+}
+
+/// Trần của cả emoji cao hơn trần của một nét, nhưng vẫn có: mỗi nét ở đây vừa trần, 200 nét thì không.
+#[test]
+fn the_clip_glyphs_of_one_emoji_share_a_larger_limit() {
+    let nested = |leaf| Font::nested(9, 2, leaf);
+    let one = steps(&nested(0), BOX + 9).unwrap();
+    assert!((MAX_STEPS / 8..MAX_STEPS).contains(&one), "{one}");
+    assert_eq!(draw(&painted(nested(BOX), BOX + 9, 10), "B"), ["color"]);
+    assert_eq!(draw(&painted(nested(0), BOX + 9, 10), "B"), ["empty"]);
+    let hostile = painted(nested(0), BOX + 9, 200);
+    assert_eq!(draw(&hostile, "B"), ["unsupported"]);
 }
 
 #[test]
