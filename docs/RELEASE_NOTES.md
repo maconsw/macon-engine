@@ -4,53 +4,63 @@
 
 ## Giới hạn đã biết của `0.1.0-beta.1` (bản nháp, chưa phát hành)
 
-Chưa tag. Mục này mô tả `main` tại `fa458065` (2026-12-24) cùng các issue còn mở lúc đó, riêng phần kiểm cửa sổ trên Windows cập nhật theo lượt kiểm trên `4d8ff350` (`docs/research/core-acceptance-status.md`); phải rà lại trên đúng commit sẽ tag. Vài mục dưới đây vẫn đang là điều kiện của Desktop Beta (bảng ở `docs/RELEASE_ALPHA_BETA.md` mục 0.1): liệt kê ở đây không có nghĩa là đã được chấp nhận.
+Chưa tag. Mục này mô tả `main` tại `fcda0a45` (2026-12-25) và các issue còn mở lúc đó; phải rà lại trên đúng commit sẽ tag. Vài mục vẫn là điều kiện của Desktop Beta (`docs/RELEASE_ALPHA_BETA.md` mục 0.1): liệt kê ở đây không có nghĩa là đã được chấp nhận.
+
+**Đã thử ở đâu**
+
+Chưa lượt nào chạy trên commit phát hành đóng băng.
+
+| Máy | Đã thử |
+|---|---|
+| Windows 11, NVIDIA RTX 5060, Vulkan | Cửa sổ thật, kiểm tay ngày 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt chạy 8 giờ |
+| Cùng máy, DirectX 12 | `texture_window` kiểm tay; 21 ví dụ chạy bằng script (đổi cỡ, phóng to, thu nhỏ, đóng), không phím, không chuột |
+| Bộ vẽ phần mềm (WARP trên Windows, lavapipe trên Linux) | Test tự động trong CI, không có cửa sổ |
+| Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ (theo issue #292; repo không có log) |
+| Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm |
+| Điện thoại arm64, Android 13 | Khởi động, hình, chữ, chạm, về màn hình chính rồi quay lại, xoay ngang |
+| Chrome trên Windows | Mở một lần (2026-12-23, bản cũ hơn), chưa thử tương tác |
 
 **Phần cứng và nền tảng**
-- Windows, màn cảm ứng và bút: ngón chạm đầu tiên (hoặc đầu bút) đóng vai con trỏ và nút chính của chuột; các ngón khác bị bỏ qua. Vuốt không cuộn, không có đa chạm, lực bút hay sự kiện chạm riêng; với khung tự vẽ (`WindowFrame::Custom`), chạm không kéo hay đổi cỡ được cửa sổ. Lần chạm bị Windows huỷ (vd. nhận ra lòng bàn tay) có thể thành một lần bấm, vì winit báo nó như nhấc ngón. **Chưa thử trên máy có màn cảm ứng hay bút**: mới kiểm bằng test đơn vị và đọc mã winit; các bước kiểm tay ở `changes/ISSUE-242.md`. (issue #242)
-- **GPU AMD và Intel trên Windows: chưa kiểm** (không có phần cứng). Trên Windows mới kiểm với NVIDIA và adapter phần mềm. Một lượt chạy ngắn trên Linux với iGPU Intel và GPU NVIDIA qua các test, không kiểm cửa sổ. Desktop Beta không đòi kiểm hai hãng này (issue #116).
-- Chỉ Windows đã chạy với cửa sổ thật trên màn hình. Linux mới chạy headless và thử cửa sổ trên màn hình ảo (Xvfb); macOS và iOS chưa chạy lần nào; iOS mới qua `cargo check`, chưa link, và phần nạp phông hệ thống chưa chạy trên máy iOS. Android đã chạy trên một điện thoại arm64, Android 13, từ mã trong repo, không vá thêm (2026-12-24): khởi động, chữ sans và đơn cách, dấu tiếng Việt đúng, khoảng 145 khung/giây trên màn hình 144 Hz; chưa xem chữ serif và bộ nhớ khi nạp phông (issue #410). `wasm32` mới mở thử một lần trong Chrome trên Windows (2026-12-23, bản trước các sửa đổi ở #344 và #360), chưa thử tương tác: `platform::run_on_canvas` là Experimental, `platform::run` và `OffscreenRenderer::new` trả lỗi (issue #296).
-- Windows, kiểm cửa sổ còn thiếu: ngày 2026-12-24, trên `4d8ff350` (chưa phải bản đóng băng), kiểm tay đạt khung tự vẽ, không chớp trắng lúc mở, thu nhỏ/khôi phục, tỷ lệ màn hình 100/125/150/200 % (đánh giá bằng mắt, log không ghi hệ số), khoá máy, rút màn hình phụ, Telex của Windows, clipboard, tiêu đề tiếng Việt và bốn hình con trỏ; lượt chạy bằng script (không phím, không chuột) đổi cỡ, phóng to, thu nhỏ và đóng 21 ví dụ trên Vulkan và DX12 không lỗi. Ngủ máy rồi thức đạt theo lời người kiểm, không có log. Chưa gây được mất surface hay device thật (issue #311); còn phải chạy lại trên bản đóng băng (issue #116; `docs/research/core-acceptance-status.md`).
-- Windows, menu hệ thống: hẹn giờ, chọn mục menu và `exit` trong lúc menu đang mở mới kiểm bằng test đơn vị, chưa thử trên cửa sổ thật (issue #116).
-- Mỗi ứng dụng một cửa sổ: `platform::run` mở một cửa sổ và `Context` không có lệnh mở thêm. Ứng dụng không nhận được tệp kéo thả vào cửa sổ.
-- `WGPU_BACKEND` nay có tác dụng và engine không tự lùi: biến đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ (`docs/SDK.md` mục 8).
+- **GPU AMD và Intel trên Windows: chưa kiểm** (không có phần cứng). Desktop Beta không đòi kiểm hai hãng này (issue #116).
+- macOS và iOS chưa chạy lần nào; iOS mới qua `cargo check`. Linux chưa mở cửa sổ trên màn hình thật (issue #296).
+- Android và web là Experimental. Android: chưa xem chữ serif, bộ nhớ khi nạp phông và vùng an toàn trên máy thật (issue #116); chưa thử việc hệ thống huỷ rồi tạo lại ứng dụng (issue #296). Web: chỉ có `platform::run_on_canvas`; `platform::run` và `OffscreenRenderer::new` trả lỗi (issue #296).
+- Windows, màn cảm ứng và bút: chỉ ngón chạm đầu tiên (hoặc đầu bút) có tác dụng, như con trỏ và nút chính của chuột. Vuốt không cuộn; không có đa chạm hay lực bút; chạm không kéo hay đổi cỡ được cửa sổ có khung tự vẽ. Lần chạm bị Windows huỷ có thể thành một lần bấm. **Chưa thử trên máy có màn cảm ứng hay bút** (issue #242).
+- Windows, menu hệ thống: hẹn giờ và `exit` chạy đúng trên cửa sổ thật khi menu mở và khi đang kéo (2026-12-24). Chưa kết luận: lời xin mở menu trong lúc đang kéo cửa sổ. Chưa thử: từng mục của menu do ứng dụng mở (issue #116).
+- Tắt IME giữa lúc đang soạn chữ: chưa thử (issue #116).
+- Mỗi ứng dụng một cửa sổ. Ứng dụng không nhận được tệp kéo thả vào cửa sổ.
+- `WGPU_BACKEND` đặt sai, hoặc đặt backend mà máy không có, thì không tạo được bộ vẽ; engine không tự lùi (`docs/SDK.md` mục 8).
 
 **Ổn định**
-- Tạo nhiều GPU device đồng thời từng treo hoặc crash, nguyên nhân gốc chưa xác định. Khoá toàn tiến trình bảo vệ `OffscreenRenderer` và việc tạo bộ vẽ cửa sổ, không bảo vệ việc vẽ khung cửa sổ (`docs/research/gpu-concurrency.md`).
-- **Mất device GPU** (driver reset, ...): cửa sổ tự tạo lại GPU và phát `GpuRestored` (ứng dụng phải tạo lại texture) hoặc `GpuUnavailable`; mới kiểm bằng lỗi giả lập, chưa thử mất GPU thật hay trên cửa sổ thật (issue #311). Trên desktop, với Vulkan và DirectX 12, bộ vẽ cũ được thả ở luồng riêng nên driver treo không làm đứng cửa sổ; nền tảng khác vẫn thả trên luồng giao diện. Driver hỏng nặng vẫn có thể làm sập tiến trình (issue #311; suy từ mã). Headless cũng tự phục hồi, mới kiểm bằng lỗi giả lập; thôi thử thì lần chạy kết thúc bằng lỗi. `OffscreenRenderer` dùng trực tiếp không tự phục hồi: trả `Error::DeviceLost`, ứng dụng thả nó rồi tạo bộ vẽ mới. Giả lập mất device trong test headless: `InputScript::with_gpu_loss` (Experimental).
-- Bề mặt cửa sổ kiểu `PostMultiplied`: khung không vừa ngân sách bị từ chối trước khi lấy ảnh của bề mặt. Ở `Continuous`, sau ba khung liên tiếp như vậy cửa sổ ngừng tự vẽ; huỷ texture sau lúc đó, hoặc ở `OnDemand`, thì ứng dụng phải tự xin một khung. Khung chỉ còn chờ GPU trả byte thì không bị đếm là lỗi và engine tự vẽ lại ở cả hai chế độ, với khoảng nghỉ tăng từ 8 tới 128 ms và chỉ một `Frame(ResourceExhausted)` cho cả chuỗi chờ. Khung bị từ chối hẳn cũng giãn nhịp như vậy nhưng được báo ở mỗi lần thử, và về nhịp 8 ms khi ứng dụng huỷ texture, đổi ngân sách hoặc đổi cỡ cửa sổ (issue #281, #315, #329; kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật: `changes/ISSUE-329.md`).
-- Bề mặt cửa sổ không cấp ảnh (`Lost`, `Outdated`) hoặc khung hỏng trước present (`Failed`) nhiều lần liên tiếp: lần thử lại đầu tiên vẫn ngay, các lần sau giãn nhịp từ 8 tới 128 ms thay vì quay bận khi ứng dụng xin khung sau mỗi lần hỏng. Về nhịp nhanh khi vẽ được, cửa sổ đổi cỡ, hoặc có bề mặt mới (issue #395; kiểm bằng test không cửa sổ, chưa gây được trên cửa sổ thật).
-- **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA** (Vulkan là backend mặc định trên máy đo): soak offscreen 8 giờ (RTX 5060) tăng 86 MiB, khoảng 16 byte mỗi khung, quá ngưỡng 32 MiB. Byte GPU engine giữ và cache glyph đứng yên. Chương trình nhỏ gọi thẳng Vulkan, không có wgpu hay engine, cũng tăng (trung bình khoảng 20 byte mỗi lần submit, chưa dừng ở 3 triệu lần), nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver; chưa biết tệp nào. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DX12 không tăng: đặt `WGPU_BACKEND=dx12` có thể tránh được, nhưng trên DX12 với GPU thật, đường cửa sổ mới qua lượt chạy ngắn bằng script (không phím, không chuột; 2026-12-24), ảnh golden và tốc độ khung chưa kiểm (issue #283, `changes/SOAK-RSS.md`). Chủ dự án chấp nhận đây là giới hạn đã biết của Desktop Beta (2026-12-23).
-- Chạy cửa sổ dài giờ mới chứng minh trên một máy: một lượt 8 giờ đạt (Windows 11, RTX 5060, Vulkan, 2026-12-24, RSS +3 MiB), trên `f6b504e1`, chưa phải commit phát hành đóng băng. Chương trình không phát hiện được cửa sổ bị che mà vẫn present. Lượt này không cho thấy mức tăng bộ nhớ ở mục trên đã hết (`docs/research/stress-long-run.md`, issue #284).
+- **Mất device GPU** (driver khởi động lại, ...): cửa sổ và headless tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`. Mới kiểm bằng lỗi giả lập, **chưa gây được mất GPU thật**. Driver hỏng nặng vẫn có thể làm sập tiến trình. `OffscreenRenderer` dùng trực tiếp không tự phục hồi: tạo bộ vẽ mới khi gặp `Error::DeviceLost` (issue #311).
+- **Bộ nhớ tăng dần khi vẽ lâu trên Windows với Vulkan và NVIDIA**: soak offscreen 8 giờ tăng 86 MiB (ngưỡng 32 MiB), khoảng 16 byte mỗi khung. Ước tính khoảng 4 MiB mỗi giờ khi vẽ liên tục 60 khung/giây; ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan cũng tăng, nên nguồn nằm ở phần Vulkan của NVIDIA, nhiều khả năng là driver. Mới đo trên một GPU và một driver. Trong phép thử chỉ có wgpu, DirectX 12 không tăng: `WGPU_BACKEND=dx12` có thể tránh được. Chủ dự án chấp nhận giới hạn này cho Desktop Beta (2026-12-23; issue #283).
+- Chạy cửa sổ dài giờ mới chứng minh một lần, trên một máy: 8 giờ, RSS +3 MiB, không lỗi GPU (mã `f6b504e1`; `docs/research/stress-long-run.md`). Lượt này không cho thấy mức tăng bộ nhớ ở trên đã hết.
+- Tạo nhiều GPU device đồng thời từng treo hoặc crash, chưa rõ nguyên nhân gốc. Khoá toàn tiến trình bảo vệ `OffscreenRenderer` và việc tạo bộ vẽ cửa sổ, không bảo vệ việc vẽ khung cửa sổ (`docs/research/gpu-concurrency.md`).
+- Khi khung bị từ chối hoặc bề mặt cửa sổ không cấp ảnh nhiều lần liên tiếp, engine giãn nhịp thử lại từ 8 tới 128 ms. Mới kiểm bằng test không cửa sổ, chưa chạy trên bề mặt `PostMultiplied` thật (issue #116, `changes/ISSUE-329.md`).
 
 **Vẽ 2D**
-- Ảnh (`Primitive::Image`) đã vẽ được và đã xem trên cửa sổ thật (`image_window`, Windows, 2026-12-23, bản chưa đóng băng). Chi phí khung **có ảnh** chưa đo (`changes/WP-IMG.md` mục 7, 13).
-- Clip có hình chữ nhật (cạnh không khử răng cưa) và hình chữ nhật bo góc (mép khử răng cưa, lồng nhiều nhất 4); chưa clip được theo path. Nhiều hình đục chồng nhau trong clip bo góc để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên DX12 với GPU thật hay trên cửa sổ thật (issue #116). Khung không dùng clip bo góc không chậm đi quá ngân sách +2 % thời gian encode (đo trên bộ vẽ phần mềm); chi phí của khung **có** clip bo góc chưa đo.
-- Chưa có gradient cho chữ hay viền, bóng cho chữ hay path, blur và hiệu ứng lớp. Chưa có custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap.
-- Clip bo góc và bóng sắc (σ dưới 0,25 px) có cạnh rất mảnh (vd. rộng 0,01 px) vẫn được vẽ với độ phủ khoảng 50% thay vì gần như không thấy; hình chữ nhật thì đã sửa (issue #263).
-- Texture API: ba ngân sách chi phí (P1, P2, P6) đạt, mới đo trên bộ vẽ phần mềm. `texture_window` đã kiểm tay trên Windows ngày 2026-12-24, gồm phím L (tạo texture từ luồng nền); riêng bước bấm L rồi thu nhỏ ngay không có bằng chứng trong log. Trên DX12, texture mới được kiểm với bộ vẽ phần mềm (WARP) trong CI; với GPU thật mới mở cửa sổ `texture_window` bằng script, không bấm phím nên không tạo texture nào (issue #116).
-- Hình chữ nhật rất mảnh (vd. rộng 0,01 px) được vẽ với độ phủ khoảng 50% thay vì gần như không thấy (issue #263).
-- Path tô (issue #162): lưới tô hiếm khi vẫn phủ hai lần một mẫu, làm hình bán trong suốt đậm hơn một chút ở pixel đó, khi thư viện tessellate tự sinh lưới chồng (1 trên 20.000 lưới của khảo sát) hoặc path quá phức tạp để tô lại biên (`docs/SDK.md`, mục 4, "Path", "Cạnh").
-- Path lớn: ngân sách công từ chối, ví dụ, fill biểu đồ 10.000 điểm và fill 1.000 cubic Bézier; khung lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
-- Mỗi khung vẫn vẽ lại toàn bộ cửa sổ; số liệu damage trong `FrameStats` chỉ để báo.
+- Chưa có: blur và hiệu ứng lớp, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo path, custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap. Chưa vẽ được mô hình 3D (issue #298).
+- Clip chữ nhật có cạnh không khử răng cưa. Clip bo góc lồng nhiều nhất 4; nhiều hình đục chồng nhau trong đó để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên cửa sổ thật hay trên DirectX 12 với GPU thật (issue #116).
+- Clip bo góc và bóng sắc (σ dưới 0,25 px) có cạnh rất mảnh (vd. rộng 0,01 px) vẫn vẽ đậm khoảng 50 % thay vì gần như không thấy. Hình chữ nhật đã sửa.
 - Cạnh path có răng cưa ở mặc định `Msaa::Off`; muốn mịn thì bật `Msaa::Auto` hoặc `Msaa::X4`. Path tô gradient chưa kiểm ở 4 mẫu.
-- Nét path nối hoặc đầu kiểu `Round` không trùng hình học lý tưởng: nét rộng 48 px phủ thừa tới 4,46 px trên các ca đo; nét mảnh 1-4 px chưa đo (`docs/SDK.md` mục 9).
+- Path tô bán trong suốt hiếm khi có chấm đậm do lưới phủ hai lần một mẫu (`docs/SDK.md` mục 4, "Path"). Nét kiểu `Round` có thể phủ thừa: tới 4,46 px với nét rộng 48 px; nét 1-4 px chưa đo (`docs/SDK.md` mục 9).
+- Path quá phức tạp bị từ chối, vd. tô biểu đồ 10.000 điểm hay tô 1.000 đường Bézier bậc ba (issue #175).
+- Mỗi khung vẽ lại toàn bộ cửa sổ; số liệu damage trong `FrameStats` chỉ để báo.
 - Giải mã ảnh chỉ có PNG. Texture chỉ vẽ được bằng chính bộ vẽ đã tạo ra nó.
 
 **Hiệu năng**
-- Phần lớn ngân sách hiệu năng GPU (gradient, bóng, MSAA, ảnh, clip, giữ chữ, pool viewport, texture) mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo trên card rời và GPU tích hợp với màn hình thật (issue #290). Chế độ `Continuous` trên cửa sổ thật mới có số từ hai lượt khoảng 25 phút, khoảng 60 khung/giây; chưa đo trên màn hình tần số quét cao, chưa đo độ trễ từ nhập đến hiển thị.
+- Phần lớn ngân sách mới đo trên bộ vẽ phần mềm hoặc chưa đo; chưa đo có hệ thống trên card rời và GPU tích hợp với màn hình thật. Chưa đo thời gian GPU của khung có ảnh và khung có clip bo góc (issue #290).
+- Khung có path lớn đã trúng cache vẫn tốn khoảng 85-91 ms encode và 47-49 ms upload trên máy đo (issue #175).
+- Độ trễ từ nhập đến hiển thị chưa đo.
 
-**Chữ, giao diện, trợ năng**
-- Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được; emoji chỉ có COLR v1 hoặc SVG để trống và được đếm (issue #396).
-- Atlas emoji màu cố định 1024x1024. Thai không có từ điển ngắt từ; không có chữ dọc (`docs/research/e6b-text.md`).
-- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental; bốn hình đã kiểm tay trên Windows ngày 2026-12-24, chưa kiểm trên Linux và macOS); chưa có hình khác như nắm kéo hay cấm, chưa đặt được ảnh con trỏ riêng (issue #295).
+**Chữ và trợ năng**
 - **Không có cây trợ năng**: trình đọc màn hình không dùng được ứng dụng Macon (issue #293).
-- Chỉ vẽ 2D, chưa xem được mô hình 3D (issue #298).
-- Font CJK đầy đủ, font CJK của hệ thống và Hangul chưa kiểm; font emoji hệ thống trên Linux và macOS chưa kiểm.
+- Không có đậm giả: họ font không có face đậm thì chữ đậm vẽ như chữ thường, không báo. Hướng đoạn chỉ tự dò, chưa ép được. Emoji chỉ có COLR v1 hoặc SVG để trống và được đếm (issue #396).
+- Chữ Thái không có từ điển ngắt từ; không có chữ dọc. Chưa kiểm: font CJK đầy đủ và của hệ thống, Hangul, font emoji hệ thống trên Linux và macOS (`docs/research/e6b-text.md`).
+- Con trỏ chuột chỉ có `Default`, `Pointer`, `Text` và hai hình đổi cỡ cột/hàng (Experimental); chưa đặt được ảnh con trỏ riêng.
 
 **Đóng gói và chuỗi cung ứng**
-- Chỉ phát hành mã nguồn (tag + GitHub pre-release), không lên crates.io. Lấy mã từ git tag: gói `.crate` không có `tests/`, `LICENSE-*` và README, nên không chạy được test từ `.crate` (`docs/RELEASE_ALPHA_BETA.md` mục 1).
-- Advisory **RUSTSEC-2026-0192** (`ttf-parser` không còn được bảo trì) được bỏ qua có điều kiện trong `deny.toml`; hạn xem lại trước 2027-03-10.
+- Chỉ phát hành mã nguồn (tag + GitHub pre-release), không lên crates.io. Lấy mã từ git tag: gói `.crate` không có `tests/`, `LICENSE-*` và README, nên không chạy được test từ đó (`docs/RELEASE_ALPHA_BETA.md` mục 1).
+- Advisory **RUSTSEC-2026-0192** (`ttf-parser` không còn được bảo trì, chưa có bản vá) được bỏ qua có điều kiện: engine nhận nó qua `cosmic-text`, và bản `cosmic-text` mới nhất vẫn cần nó. Xem lại trước 2027-03-10 (`docs/RELEASE_ALPHA_BETA.md` mục 3).
 
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
