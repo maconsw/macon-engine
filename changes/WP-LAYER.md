@@ -4708,6 +4708,8 @@ trước của mục này (`5302d2d3`, `f5f2269e`).
 
 ### Lệnh đo cho PM (chưa chạy)
 
+Thứ tự lượt (đăng ký 2026-12-25, TRƯỚC khi có số nào): so main mới trước, vì theo số lệnh nó sát trần hơn; rồi main cũ. Luật đạt không đổi: đủ bốn lượt, 16/16, trần +2 %.
+
 `bash /d/maconsw/pm/tmp/b4r4-measure.sh` (năm lượt, khoảng 10 giờ, độc quyền home1, tự dừng khi máy bận). Ba cây dựng bằng:
 
 ```sh
