@@ -152,6 +152,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 3 test)
   - `viewport_text.rs` (theo import; 4 test)
+  - `web_map.rs` (theo import; 13 test)
 
 ## error
 
@@ -237,6 +238,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_spans_render.rs` (theo import; 3 test)
   - `texture_context.rs` (theo import; 5 test)
   - `viewport_text.rs` (theo import; 4 test)
+  - `web_map.rs` (theo import; 13 test)
 
 ## gpu
 
@@ -648,6 +650,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `api_hygiene.rs` (theo import; 18 test)
   - `image.rs` (theo import; 6 test)
   - `texture_context.rs` (theo import; 5 test)
+  - `web_map.rs` (theo import; 13 test)
 
 ## memory
 
@@ -804,6 +807,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
   - `texture_context.rs` (theo import; 5 test)
+  - `web_map.rs` (theo import; 13 test)
 
 ## profile
 
@@ -944,6 +948,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
+  - `web_map.rs` (theo import; 13 test)
 
 ## text
 

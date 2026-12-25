@@ -68,6 +68,13 @@ Giới hạn của phần đã duyệt:
    Android). Trở lại: `Resized`, thay bộ vẽ nếu GPU đã mất, rồi một khung. Treo khi bộ vẽ đầu tiên còn đang tạo thì bỏ qua:
    `App` chưa nhận gì, việc tạo đi tiếp khi trang chạy lại.
 
+8. **Con trỏ, cuộn, DPI (#459, E1), đọc mã `winit` 0.30.13.** Đủ sẵn: nhấn chuột thì canvas giữ con trỏ (`setPointerCapture`)
+   nên kéo ra ngoài vẫn nhận `CursorMoved` và lần nhả; `wheel` bị `preventDefault` nên trang không cuộn; đổi cỡ và đổi tỷ lệ
+   tới qua `ResizeObserver` (`devicePixelContentBox`) và `matchMedia`, thành `Resized` với cỡ pixel thật. Thiếu một điểm: `wheel`
+   không mang vị trí, engine dùng chỗ của `CursorMoved` cuối cùng, sai khi trang trượt dưới con trỏ đứng yên. Đã sửa bằng một
+   hàm nghe riêng (`WheelPosition`). Còn lại, chưa sửa: canvas có viền hay đệm thì toạ độ lệch; `wheel` tính theo trang
+   (`DOM_DELTA_PAGE`) bị winit bỏ; bút không được giữ con trỏ khi kéo ra ngoài.
+
 Điểm "chưa kiểm" của ADR 0018 đã giải bằng đọc mã `wgpu` 31.0.1:
 
 - QĐ-9 mục 1: `ErrorScopeGuard::pop` gọi `popErrorScope` ngay lúc gọi, không đợi lần poll đầu
@@ -125,6 +132,7 @@ Xvfb), nên nó chỉ dựng được gói. Kiểm trên trình duyệt là ki�
   `ready`: `App` là bên được báo.
 - Kích thước gói sau `wasm-bindgen`, hiệu năng.
 - Trình duyệt ngoài Chrome.
+- Ví dụ `web_map` và chỗ con trỏ lúc cuộn (#459): danh sách kiểm tay ở `crates/macon-engine/examples/web_map/README.md`.
 - Tạo texture khi upload chờ vượt 64 MiB: đường đó chờ GPU đồng bộ, trên web `wgpu` trả lỗi thay vì chờ.
 
 ## 6. Kiểm đã chạy
@@ -144,6 +152,13 @@ Sau khi merge main có #303 và #310, trên home1, mỗi lần một cổng:
 |---|---|---|
 | `web-merge-wasm` | Với `RUSTFLAGS=-D warnings`, target `wasm32-unknown-unknown`: `cargo check`, `cargo clippy --lib --example web_canvas` | Qua |
 | `web-merge-native` | `cargo fmt --check`, `clippy`, `doc`, `cargo test --workspace --locked -- --skip offscreen_`, ranh giới, CODEMAP, tài liệu, `unittest` của `tools/`, `cargo build --example web_canvas --release` cho `wasm32` | Qua: 0 test hỏng (44 test bị lọc ở crate chính); `web_canvas.wasm` 5.452.052 byte, chưa qua `wasm-bindgen` |
+
+Ví dụ `web_map` và chỗ con trỏ lúc cuộn (#459), trên home1, 2026-12-25:
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `eng-web-io-wasm` | Với `RUSTFLAGS=-D warnings`, target `wasm32-unknown-unknown`: `cargo check`, `cargo clippy --lib --example web_map --example web_canvas`, `cargo build --example web_map --release`, `wasm-bindgen` 0.2.130 | Qua; `web_map_bg.wasm` 4.411.429 byte sau `wasm-bindgen`; `web_map.js` có `setLots`, `onLotClick` |
+| `eng-web-io-lint`, `-test`, `-tools` | `cargo fmt --check`, `clippy`, `doc`, `cargo test --workspace --locked -- --skip offscreen_`, ranh giới, CODEMAP, tài liệu, `unittest` của `tools/` | Qua, 0 test hỏng |
 
 Test mới của lần merge (native): `an_attempt_that_waits_for_the_gpu_does_not_spin_or_fail` (`platform/gpu_slot.rs`);
 `platform_passes_the_window_msaa_to_the_renderer` nay kiểm cả `Renderer::open`.
