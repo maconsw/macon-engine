@@ -152,7 +152,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 3 test)
   - `viewport_text.rs` (theo import; 4 test)
-  - `web_map.rs` (theo import; 15 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## error
 
@@ -238,7 +238,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_spans_render.rs` (theo import; 3 test)
   - `texture_context.rs` (theo import; 5 test)
   - `viewport_text.rs` (theo import; 4 test)
-  - `web_map.rs` (theo import; 15 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## gpu
 
@@ -551,7 +551,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1274`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 731
+- Test đơn vị trong module (`#[test]`): 732
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -678,7 +678,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `api_hygiene.rs` (theo import; 18 test)
   - `image.rs` (theo import; 6 test)
   - `texture_context.rs` (theo import; 5 test)
-  - `web_map.rs` (theo import; 15 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## memory
 
@@ -799,38 +799,41 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/release.rs`: Việc thả một bộ vẽ đã mất GPU, chạy ở luồng riêng nếu được: driver treo trong lúc thả thì vòng lặp cửa sổ vẫn chạy (issue #311). Lúc đóng ứng dụng thì vòng lặp đã dừng: chờ, có hạn.
   - `src/platform/safe_area.rs`: Vùng an toàn của cửa sổ di động: đổi số hệ điều hành báo thành lề, và quyết định khi nào báo ứng dụng (issue #411).
   - `src/platform/suspend.rs`: Hệ điều hành treo ứng dụng rồi cho chạy lại (Android, iOS): thứ tự các bước với bộ vẽ và sự kiện tới ứng dụng. Như `gpu_slot`, vòng lặp đi qua một trait nên thứ tự đó được test không cần cửa sổ.
+  - `src/platform/teardown.rs`: Dừng ứng dụng theo lời của trang (`stop_on_canvas`, issue #459). Chỉ web có lời đó; quyết định nằm ở đây, không biết trình duyệt, để test được trên native.
   - `src/platform/theme.rs`: Theme (sáng/tối) của hệ thống: đọc lúc có cửa sổ, rồi theo sự kiện của winit.
   - `src/platform/touch.rs`: Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
-  - `src/platform/web.rs`: Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của trình duyệt, báo trạng thái khởi tạo ra trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
+  - `src/platform/web.rs`: Cửa sổ trên trình duyệt (ADR 0018 E-W1, chỉ `wasm32`): gắn vào một `<canvas>` có sẵn trong trang, chạy vòng lặp của trình duyệt, báo trạng thái ra trang, và dừng theo lời của trang. Kiểu của `web-sys` lấy qua `wgpu` (cùng bản mà `wgpu` và `winit` dùng).
   - `src/platform/window_frame.rs`: Khung cửa sổ tự vẽ: thuộc tính theo hệ điều hành, áp `WindowCommand`, trạng thái phóng to và dải đổi cỡ ở mép. Phần quyết định không chạm cửa sổ thật mà qua `FrameWindow`, nên test được bằng cửa sổ giả.
   - `src/platform/window_frame_tests.rs` (test-only): Test của `window_frame` bằng cửa sổ giả ghi lại lời gọi.
   - `src/platform/window_loss_tests.rs` (test-only): Mất GPU và đóng ứng dụng với cửa sổ thật (issue #311): vòng lặp `Runner` thật, `Renderer::new` thật, bề mặt thật. Chỉ việc mất device (`device.destroy()`) và driver treo lúc thả (`STUCK_DRIVER`) là giả lập, nên driver bên dưới vẫn khoẻ.
   - `src/platform/window_options.rs`: Thuộc tính cửa sổ lúc mở, lấy từ `WindowConfig`: cỡ, cỡ nhỏ nhất, đổi cỡ được hay không, biểu tượng, kiểu khung. Chỉ dựng giá trị, không chạm cửa sổ thật.
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` [L333](../crates/macon-engine/src/platform/mod.rs#L333)
+  - fn: `run` [L337](../crates/macon-engine/src/platform/mod.rs#L337)
   - mod: `android` [L19](../crates/macon-engine/src/platform/mod.rs#L19)
-  - `pub use`: `App` [L58](../crates/macon-engine/src/platform/mod.rs#L58), `Context` [L56](../crates/macon-engine/src/platform/mod.rs#L56), `PlatformEvent` [L58](../crates/macon-engine/src/platform/mod.rs#L58), `RedrawMode` [L58](../crates/macon-engine/src/platform/mod.rs#L58), `SystemTheme` [L65](../crates/macon-engine/src/platform/mod.rs#L65), `WindowCommand` [L65](../crates/macon-engine/src/platform/mod.rs#L65), `WindowConfig` [L58](../crates/macon-engine/src/platform/mod.rs#L58), `WindowFrame` [L65](../crates/macon-engine/src/platform/mod.rs#L65), `run_on_canvas` [L48](../crates/macon-engine/src/platform/mod.rs#L48)
+  - `pub use`: `App` [L60](../crates/macon-engine/src/platform/mod.rs#L60), `Context` [L58](../crates/macon-engine/src/platform/mod.rs#L58), `PlatformEvent` [L60](../crates/macon-engine/src/platform/mod.rs#L60), `RedrawMode` [L60](../crates/macon-engine/src/platform/mod.rs#L60), `SystemTheme` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `WindowCommand` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `WindowConfig` [L60](../crates/macon-engine/src/platform/mod.rs#L60), `WindowFrame` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `run_on_canvas` [L50](../crates/macon-engine/src/platform/mod.rs#L50), `stop_on_canvas` [L50](../crates/macon-engine/src/platform/mod.rs#L50)
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:26`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:57`): `get_text`, `set_text`
-  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:50`): `broken`, `take_loss_report`, `handover`, `take_over`, `close`, `closes_elsewhere`, `release_surface`, `restore_surface`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
+  - `WindowRenderer for Renderer` (`src/platform/gpu_slot.rs:51`): `broken`, `take_loss_report`, `handover`, `take_over`, `close`, `closes_explicitly`, `release_surface`, `restore_surface`, `set_budget`, `stats`, `card`, `resources`, `texture_turns`
   - `Maintained for Renderer` (`src/platform/maintenance.rs:15`): `maintenance_deadline`, `maintain_idle`
   - `Clone for MenuQueue` (`src/platform/menu.rs:33`): `clone`
   - `Default for MenuQueue` (`src/platform/menu.rs:41`): `default`
   - `FrameWindow for MenuWindow` (`src/platform/menu.rs:136`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:375`): `wake`
-  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:385`): `wake`
-  - `Drop for Gfx` (`src/platform/mod.rs:419`): `drop`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:1090`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1130`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
-  - `MessageHost for WindowHost` (`src/platform/mod.rs:1167`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1206`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `window_event`
-  - `Drop for WheelPosition` (`src/platform/web.rs:136`): `drop`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:379`): `wake`
+  - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:389`): `wake`
+  - `Drop for Gfx` (`src/platform/mod.rs:423`): `drop`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:1130`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `StopHost for WindowHost` (`src/platform/mod.rs:1170`): `stop_requested`, `opening`, `running`, `ended`, `tell_app`, `leave`
+  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1198`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
+  - `MessageHost for WindowHost` (`src/platform/mod.rs:1235`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1276`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `exiting`, `window_event`
+  - `Drop for Ended` (`src/platform/web.rs:146`): `drop`
+  - `Drop for WheelPosition` (`src/platform/web.rs:206`): `drop`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 252
+- Test đơn vị trong module (`#[test]`): 271
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -839,7 +842,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `headless_script.rs` (theo import; 21 test)
   - `image.rs` (theo import; 6 test)
   - `texture_context.rs` (theo import; 5 test)
-  - `web_map.rs` (theo import; 15 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## profile
 
@@ -958,10 +961,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GpuRecovery` (`src/runtime/gpu_recovery.rs:63`): `lost` L65, `next_attempt` L83, `due` L95, `restored` L110, `failed` L123, `abandon` L143, `nudge` L155, `suspend` L162, `is_suspended` L167, `resume` L173
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:744`): `accept_key` L745, `accept_ime` L749, `key_released` L754, `may_drop_key_text` L761
-  - `LoopState` (`src/runtime/loop_state.rs:97`): `apply` L100, `admit_redraw` L122, `frame_attempted` L138, `frame_refused` L156, `app_released` L203, `set_window_size` L212, `surface_renewed` L240, `held_until` L247, `take_held_redraw` L252, `has_exited` L259, `is_continuous` L263, `wants_continuous_frame` L267, `set_surface_stalled` L275, `is_hidden` L280, `set_occluded` L286, `set_minimized` L299, `set_suspended` L306, `is_suspended` L316, `memory_pressure` L331, `hidden_wakeup` L344, `alarm_deadline` L354, `sync_hidden` L398
+  - `LoopState` (`src/runtime/loop_state.rs:99`): `apply` L102, `admit_redraw` L124, `frame_attempted` L140, `frame_refused` L158, `app_released` L205, `set_window_size` L214, `surface_renewed` L242, `held_until` L249, `take_held_redraw` L254, `leave` L261, `is_leaving` L266, `has_exited` L271, `is_continuous` L275, `wants_continuous_frame` L279, `set_surface_stalled` L287, `is_hidden` L292, `set_occluded` L298, `set_minimized` L311, `set_suspended` L318, `is_suspended` L328, `memory_pressure` L343, `hidden_wakeup` L356, `alarm_deadline` L366, `sync_hidden` L410
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
   - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
-  - `Proxy` (`src/runtime/scheduler.rs:256`): `new` L257, `wake` L336, `request_redraw` L341, `device_lost` L346, `gpu_done` L352, `take` L357, `close` L368
+  - `Proxy` (`src/runtime/scheduler.rs:259`): `new` L260, `wake` L340, `request_redraw` L345, `device_lost` L350, `gpu_done` L356, `stop` L363, `stop_requested` L377, `take` L382, `close` L393
   - `WindowCommand` (`src/runtime/window.rs:89`): `show_menu` L100
 - `impl Trait for Type`:
   - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:81`): `fmt`
@@ -971,16 +974,16 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Shareable for T` (`src/runtime/resources.rs:16`): (không có `fn`)
   - `Shareable for T` (`src/runtime/resources.rs:21`): (không có `fn`)
   - `ResourceService for LostGpu` (`src/runtime/resources.rs:119`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `max_texture_dimension`, `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads`, `create_texture_blocking`, `update_texture_blocking`
-  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:241`): `fmt`
+  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:244`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 98
+- Test đơn vị trong module (`#[test]`): 101
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 21 test)
-  - `web_map.rs` (theo import; 15 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## text
 
@@ -1069,6 +1072,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 4 test)
   - `viewport_text.rs` (theo import; 4 test)
+  - `web_map.rs` (theo import; 21 test)
 
 ## text_index
 
