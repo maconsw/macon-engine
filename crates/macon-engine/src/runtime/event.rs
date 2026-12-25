@@ -9,7 +9,9 @@ use crate::memory::MemoryPressure;
 use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
-use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
+use crate::runtime::input::{
+    ButtonState, Key, Modifiers, PhysicalKey, PinchPhase, PointerButton, ScrollDelta,
+};
 use crate::runtime::scheduler::TimerId;
 use crate::runtime::window::{SystemTheme, WindowFrame};
 
@@ -66,6 +68,8 @@ pub struct WindowConfig {
     pub resizable: bool,
     /// Biểu tượng cửa sổ. Mặc định `None`: hệ điều hành tự chọn. Xem [`WindowConfig::with_icon`].
     pub icon: Option<DecodedImage>,
+    /// Whether two fingers produce [`PlatformEvent::Pinch`]. Default `false`. See [`WindowConfig::with_pinch`].
+    pub pinch: bool,
     /// Vẽ một phần qua `R` (E-D4 bước 1). Cờ nội bộ, mặc định tắt: API công khai chờ số đo (ADR 0017 QĐ-9.2, QĐ-11).
     pub(crate) damage_rendering: bool,
 }
@@ -92,6 +96,7 @@ impl WindowConfig {
             min_size: None,
             resizable: true,
             icon: None,
+            pinch: false,
             damage_rendering: false,
         }
     }
@@ -215,6 +220,28 @@ impl WindowConfig {
     #[must_use]
     pub fn with_icon(mut self, icon: DecodedImage) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// **Experimental.** Turns two-finger pinches into [`PlatformEvent::Pinch`].
+    ///
+    /// Off by default: a second finger is ignored and the first one keeps acting as the mouse. When on, a second finger cancels
+    /// that mouse press (`PointerLeft`, then the release, as for any cancelled touch) and starts a pinch. In a browser,
+    /// a touchpad pinch, which browsers report as `Ctrl` + wheel, then also arrives as a pinch instead of `Scroll`.
+    ///
+    /// Works where touch does: Windows, Android, iOS and the web.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Map", Size::new(400.0, 300.0));
+    /// assert!(!config.pinch);
+    /// assert!(config.with_pinch(true).pinch);
+    /// ```
+    #[must_use]
+    pub const fn with_pinch(mut self, pinch: bool) -> Self {
+        self.pinch = pinch;
         self
     }
 
@@ -376,6 +403,58 @@ pub enum PlatformEvent {
         delta: ScrollDelta,
         /// Vị trí con trỏ lúc đó (dp).
         position: Point,
+    },
+    /// **Experimental.** Two fingers pinch or drag. Only sent after [`WindowConfig::with_pinch`].
+    ///
+    /// Every gesture is one `Started`, any number of `Moved`, then one `Ended`. `scale` counts from `Started`, not from the
+    /// previous event, so remember the state at `Started` and compute each `Moved` from it. Clamping the zoom then never
+    /// makes the content drift.
+    ///
+    /// The finger left on the screen after `Ended` does nothing until another finger joins it. Third and later fingers are
+    /// ignored; when one of the pair lifts, the pinch ends and a new one starts with the two earliest fingers left.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Point;
+    /// use macon_engine::input::PinchPhase;
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// struct Map {
+    ///     zoom: f32,
+    ///     /// Window position of the map origin.
+    ///     origin: Point,
+    ///     /// Zoom and map point under the fingers when the pinch started.
+    ///     pinch: Option<(f32, Point)>,
+    /// }
+    ///
+    /// impl Map {
+    ///     fn event(&mut self, event: &PlatformEvent) {
+    ///         let PlatformEvent::Pinch { phase, center, scale } = *event else {
+    ///             return;
+    ///         };
+    ///         match (phase, self.pinch) {
+    ///             (PinchPhase::Started, _) => {
+    ///                 let x = (center.x - self.origin.x) / self.zoom;
+    ///                 let y = (center.y - self.origin.y) / self.zoom;
+    ///                 self.pinch = Some((self.zoom, Point::new(x, y)));
+    ///             }
+    ///             (PinchPhase::Moved, Some((zoom, held))) => {
+    ///                 self.zoom = (zoom * scale).clamp(0.1, 10.0);
+    ///                 let x = center.x - held.x * self.zoom;
+    ///                 let y = center.y - held.y * self.zoom;
+    ///                 self.origin = Point::new(x, y);
+    ///             }
+    ///             _ => self.pinch = None,
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    Pinch {
+        /// Stage of the gesture.
+        phase: PinchPhase,
+        /// Point halfway between the two fingers (dp), or the pointer position for a touchpad.
+        center: Point,
+        /// Distance between the fingers divided by their distance at `Started`. Always finite and above zero.
+        scale: f32,
     },
     /// Nhấn hoặc nhả phím.
     ///

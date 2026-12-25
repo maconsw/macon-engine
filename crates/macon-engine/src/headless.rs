@@ -424,6 +424,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::PointerLeft
         | PlatformEvent::PointerButton { .. }
         | PlatformEvent::Scroll { .. }
+        | PlatformEvent::Pinch { .. }
         | PlatformEvent::Key { .. }
         | PlatformEvent::TextInput(_)
         | PlatformEvent::ImeEnabled

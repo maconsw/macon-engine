@@ -1,5 +1,7 @@
-//! Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột.
+//! Cảm ứng thành sự kiện con trỏ (Windows, Android, iOS, web): ngón chạm đầu tiên đóng vai nút chính của chuột. Ứng dụng bật
+//! chụm thì ngón thứ hai huỷ vai đó và mở cử chỉ của `pinch.rs`.
 
+use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, TouchPhase};
 use winit::keyboard::{Key, NamedKey};
 
@@ -7,7 +9,8 @@ use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{ButtonState, Modifiers, PointerButton};
 
-use super::input::KeyInput;
+use super::input::{KeyInput, physical_to_dp};
+use super::pinch::Fingers;
 
 /// Đổi sự kiện chạm thành sự kiện con trỏ hay không. Bật trên nền tảng di động, web và Windows: ở đó winit báo chạm (và
 /// bút, trên Windows) bằng `WindowEvent::Touch`, không kèm sự kiện chuột. Linux và macOS: chưa hỗ trợ.
@@ -33,20 +36,50 @@ const fn touch_is_pointer(mobile: bool, web: bool, windows: bool) -> bool {
 /// - kéo: `PointerMoved` khi vị trí đổi;
 /// - nhấc: `PointerMoved` nếu vị trí đổi, nhả nút chính, rồi `PointerLeft` (không còn gì trỏ vào cửa sổ);
 /// - hệ thống huỷ: `PointerLeft` TRƯỚC, rồi mới nhả nút chính, để ứng dụng phân biệt với một lần bấm.
+///
+/// Ứng dụng bật chụm (`fingers` có giá trị) thì ngón chỉ thành con trỏ khi không còn ngón nào khác trên màn hình, và ngón thứ hai huỷ
+/// con trỏ như hệ thống huỷ. Không bao giờ vừa giữ nút vừa chụm.
 #[derive(Debug, Default)]
 pub(super) struct TouchPointer {
     /// Mã của ngón và vị trí cuối đã báo (dp).
     active: Option<(u64, Point)>,
+    /// `None`: ứng dụng không bật chụm.
+    fingers: Option<Fingers>,
 }
 
 impl TouchPointer {
-    /// Sự kiện phải phát cho ngón `finger` ở `at` (dp).
-    pub(super) fn event(
+    /// `pinch`: `WindowConfig::pinch`.
+    pub(super) fn new(pinch: bool) -> Self {
+        Self {
+            active: None,
+            fingers: pinch.then(Fingers::default),
+        }
+    }
+
+    /// Sự kiện phải phát cho một `WindowEvent::Touch`; `at` là pixel vật lý.
+    pub(super) fn touched(
         &mut self,
         phase: TouchPhase,
         finger: u64,
-        at: Point,
+        at: PhysicalPosition<f64>,
+        scale_factor: f64,
     ) -> Vec<PlatformEvent> {
+        let Some(fingers) = &mut self.fingers else {
+            return self.event(phase, finger, physical_to_dp(at, scale_factor));
+        };
+        let joins = phase == TouchPhase::Started && fingers.has_other(finger);
+        let pinch = fingers.touched(phase, finger, at, scale_factor);
+        let mut events = if joins {
+            self.cancel_pointer()
+        } else {
+            self.event(phase, finger, physical_to_dp(at, scale_factor))
+        };
+        events.extend(pinch);
+        events
+    }
+
+    /// Sự kiện con trỏ phải phát cho ngón `finger` ở `at` (dp).
+    fn event(&mut self, phase: TouchPhase, finger: u64, at: Point) -> Vec<PlatformEvent> {
         let Some((active, last)) = self.active else {
             if phase != TouchPhase::Started {
                 return Vec::new();
@@ -58,7 +91,7 @@ impl TouchPointer {
             return Vec::new();
         }
         if phase == TouchPhase::Cancelled {
-            return self.cancel();
+            return self.cancel_pointer();
         }
         let mut events = Vec::new();
         if at != last {
@@ -75,8 +108,14 @@ impl TouchPointer {
         events
     }
 
-    /// Bỏ lần chạm đang dở (hệ thống huỷ, hoặc ứng dụng bị treo giữa chừng). Không có thì không phát gì.
+    /// Bỏ lần chạm hoặc cú chụm đang dở (hệ thống huỷ, hoặc ứng dụng bị treo giữa chừng). Không có thì không phát gì.
     pub(super) fn cancel(&mut self) -> Vec<PlatformEvent> {
+        let mut events = self.cancel_pointer();
+        events.extend(self.fingers.as_mut().and_then(Fingers::clear));
+        events
+    }
+
+    fn cancel_pointer(&mut self) -> Vec<PlatformEvent> {
         self.active.take().map_or_else(Vec::new, |(_, at)| {
             vec![
                 PlatformEvent::PointerLeft,
@@ -428,5 +467,188 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    use crate::runtime::input::PinchPhase;
+
+    /// Như `touched`, ở tỷ lệ 1, y = 5.
+    fn touch_at(
+        touch: &mut TouchPointer,
+        phase: TouchPhase,
+        finger: u64,
+        x: f64,
+    ) -> Vec<PlatformEvent> {
+        touch.touched(phase, finger, PhysicalPosition::new(x, 5.0), 1.0)
+    }
+
+    fn pinch(phase: PinchPhase, x: f32, scale: f32) -> PlatformEvent {
+        PlatformEvent::Pinch {
+            phase,
+            center: Point::new(x, 5.0),
+            scale,
+        }
+    }
+
+    /// Ngón 0 ở x = 10, ngón 1 ở x = 30.
+    fn pinching() -> TouchPointer {
+        let mut touch = TouchPointer::new(true);
+        touch_at(&mut touch, Started, 0, 10.0);
+        assert_eq!(
+            touch_at(&mut touch, Started, 1, 30.0),
+            [
+                PlatformEvent::PointerLeft,
+                button(Released, 10.0),
+                pinch(PinchPhase::Started, 20.0, 1.0),
+            ]
+        );
+        touch
+    }
+
+    /// Mọi dãy `length` bước của ba ngón: chạm, di chuyển, nhấc, huỷ, theo thứ tự bất kỳ (kể cả thứ tự vô lý), xen lẫn mất focus.
+    fn every_sequence(length: u32, mut check: impl FnMut(&[(Option<TouchPhase>, u64)])) {
+        let mut choices = vec![(None, 0)];
+        for finger in 0..3 {
+            choices.extend([Started, Moved, Ended, Cancelled].map(|phase| (Some(phase), finger)));
+        }
+        for number in 0..choices.len().pow(length) {
+            let mut rest = number;
+            let steps: Vec<_> = (0..length)
+                .map(|_| {
+                    let choice = choices[rest % choices.len()];
+                    rest /= choices.len();
+                    choice
+                })
+                .collect();
+            check(&steps);
+        }
+    }
+
+    /// Bước thứ `i` của `every_sequence`: mỗi lần một chỗ khác.
+    fn play(
+        touch: &mut TouchPointer,
+        i: usize,
+        step: (Option<TouchPhase>, u64),
+    ) -> Vec<PlatformEvent> {
+        match step {
+            (Some(phase), finger) => touch_at(touch, phase, finger, (i * i * 7 + 3) as f64),
+            (None, _) => touch.focus_changed(false, true),
+        }
+    }
+
+    #[test]
+    fn without_pinch_every_sequence_acts_as_before() {
+        every_sequence(4, |steps| {
+            let (mut touch, mut before) = (TouchPointer::new(false), TouchPointer::default());
+            for (i, &step) in steps.iter().enumerate() {
+                let expected = match step {
+                    (Some(phase), finger) => {
+                        before.event(phase, finger, Point::new((i * i * 7 + 3) as f32, 5.0))
+                    }
+                    (None, _) => before.focus_changed(false, true),
+                };
+                let events = play(&mut touch, i, step);
+                assert_eq!(events, expected, "{steps:?}");
+                let pinched = |event: &PlatformEvent| matches!(event, PlatformEvent::Pinch { .. });
+                assert!(!events.iter().any(pinched), "{steps:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn any_order_of_fingers_keeps_the_press_and_the_pinch_paired_and_apart() {
+        every_sequence(5, |steps| {
+            let mut touch = TouchPointer::new(true);
+            let (mut held, mut pinching) = (false, false);
+            let mut down = std::collections::BTreeSet::new();
+            for (i, &step) in steps.iter().enumerate() {
+                match step {
+                    (Some(Started), finger) => {
+                        down.insert(finger);
+                    }
+                    (Some(Moved), _) => {}
+                    (Some(_), finger) => {
+                        down.remove(&finger);
+                    }
+                    (None, _) => down.clear(),
+                }
+                for event in play(&mut touch, i, step) {
+                    match event {
+                        PlatformEvent::PointerButton { state, .. } => {
+                            assert_eq!(held, state == Released, "{steps:?}");
+                            held = !held;
+                        }
+                        PlatformEvent::Pinch { phase, scale, .. } => {
+                            assert_eq!(pinching, phase != PinchPhase::Started, "{steps:?}");
+                            pinching = phase != PinchPhase::Ended;
+                            assert!(scale.is_finite() && scale > 0.0, "{steps:?}");
+                            assert!(phase != PinchPhase::Started || scale == 1.0, "{steps:?}");
+                        }
+                        _ => {}
+                    }
+                    assert!(!(held && pinching), "{steps:?}");
+                }
+                assert_eq!(pinching, down.len() >= 2, "{steps:?}");
+                assert!(!held || down.len() == 1, "{steps:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_tap_and_a_drag_stay_pointer_events_when_pinch_is_on() {
+        let mut touch = TouchPointer::new(true);
+        let steps = [(Started, 1.0), (Moved, 2.0), (Ended, 2.0)];
+        assert_eq!(
+            steps.map(|(phase, x)| touch_at(&mut touch, phase, 7, x)),
+            [
+                vec![moved(1.0), button(Pressed, 1.0)],
+                vec![moved(2.0)],
+                vec![button(Released, 2.0), PlatformEvent::PointerLeft],
+            ]
+        );
+    }
+
+    #[test]
+    fn the_finger_left_after_a_pinch_never_clicks() {
+        for (first, last) in [(0, 1), (1, 0)] {
+            let mut touch = pinching();
+            assert_eq!(
+                touch_at(&mut touch, Ended, first, 90.0),
+                [pinch(PinchPhase::Ended, 20.0, 1.0)]
+            );
+            assert_eq!(touch_at(&mut touch, Moved, last, 60.0), []);
+            assert_eq!(touch_at(&mut touch, Ended, last, 60.0), []);
+            assert_eq!(
+                touch_at(&mut touch, Started, 5, 4.0),
+                [moved(4.0), button(Pressed, 4.0)],
+                "hết ngón thì lần chạm sau lại là con trỏ"
+            );
+        }
+    }
+
+    #[test]
+    fn losing_focus_ends_a_pinch_only_where_the_system_takes_fingers_silently() {
+        let mut touch = pinching();
+        assert_eq!(
+            touch.focus_changed(false, true),
+            [
+                pinch(PinchPhase::Ended, 20.0, 1.0),
+                PlatformEvent::FocusChanged(false),
+            ]
+        );
+        assert_eq!(touch_at(&mut touch, Moved, 1, 50.0), []);
+
+        let mut touch = pinching();
+        let events = touch.focus_changed(false, false);
+        assert_eq!(events, [PlatformEvent::FocusChanged(false)]);
+        assert_eq!(
+            touch_at(&mut touch, Moved, 1, 50.0),
+            [pinch(PinchPhase::Moved, 30.0, 2.0)]
+        );
+    }
+
+    #[test]
+    fn a_menu_about_to_open_ends_the_pinch() {
+        let ended = [pinch(PinchPhase::Ended, 20.0, 1.0)];
+        assert_eq!(pinching().before_menu(true), ended);
     }
 }

@@ -14,7 +14,7 @@ use winit::window::Window;
 
 use super::{App, Runner, WindowConfig};
 use crate::error::Error;
-use crate::platform::page::{WheelQueue, panic_may_report, touch_action};
+use crate::platform::page::{Wheel, WheelQueue, panic_may_report, touch_action};
 use crate::text::TextSystem;
 
 /// Thuộc tính của canvas mà trang đọc được trạng thái khởi tạo.
@@ -40,9 +40,9 @@ const ERROR: &str = "data-macon-error";
 /// `data-macon-state` giữ `ready`, nhật ký phục hồi ra console. Trang vào bộ nhớ lùi/tới của trình duyệt thì ngừng vẽ, trở lại thì nhận `Resized` rồi vẽ
 /// tiếp.
 ///
-/// Chạm: ngón đầu tiên đóng vai nút chính của chuột. Để cú kéo không bị trình duyệt lấy làm cuộn trang, canvas được đặt
+/// Chạm: ngón đầu tiên đóng vai nút chính của chuột; hai ngón chụm được khi bật [`WindowConfig::with_pinch`]. Để cú kéo không bị trình duyệt lấy làm cuộn trang, canvas được đặt
 /// `touch-action: none`, trừ khi thuộc tính `style` của nó đã khai `touch-action` (khai ở stylesheet thì bị đè). Chưa có trên web: font hệ thống (nạp bằng `Context::load_font` trước
-/// khi vẽ chữ), IME, clipboard, nhiều ngón, gỡ khỏi trang. Lỗi
+/// khi vẽ chữ), IME, clipboard, gỡ khỏi trang. Lỗi
 /// GPU của một khung được báo ở khung sau đó, không phải ở chính khung đó.
 ///
 /// # Errors
@@ -100,7 +100,7 @@ fn keep_gestures(canvas: &HtmlCanvasElement) {
     }
 }
 
-/// Nghe `wheel` của canvas để biết con trỏ ở đâu lúc cuộn. Phải gắn trước khi winit tạo cửa sổ: trình duyệt gọi các hàm nghe
+/// Nghe `wheel` của canvas để biết con trỏ ở đâu lúc cuộn, và lần cuộn có phải cú chụm không. Phải gắn trước khi winit tạo cửa sổ: trình duyệt gọi các hàm nghe
 /// theo thứ tự gắn, nên chỗ mới có sẵn khi `WindowEvent::MouseWheel` của cùng sự kiện tới. Thả ra thì gỡ hàm nghe.
 pub(super) struct WheelPosition {
     canvas: HtmlCanvasElement,
@@ -116,7 +116,11 @@ impl WheelPosition {
             // Đọc độ cuộn TRƯỚC `delta_mode`: Firefox đổi đơn vị từ pixel sang dòng nếu `deltaMode` được hỏi trước, và winit
             // đọc cùng sự kiện này ngay sau đây.
             let _ = (event.delta_x(), event.delta_y());
-            heard.borrow_mut().heard(event.delta_mode(), offset(&event));
+            let wheel = Wheel {
+                at: offset(&event),
+                ctrl: event.ctrl_key(),
+            };
+            heard.borrow_mut().heard(event.delta_mode(), wheel);
         });
         // Tên sự kiện và hàm nghe hợp lệ nên lời gọi không lỗi.
         let _ = canvas.add_event_listener_with_callback("wheel", listener.as_ref().unchecked_ref());
@@ -127,8 +131,8 @@ impl WheelPosition {
         }
     }
 
-    /// Chỗ của lần cuộn mà winit đang chuyển (pixel CSS, gốc ở góc canvas). Gọi đúng một lần cho mỗi `WindowEvent::MouseWheel`.
-    pub(super) fn next(&self) -> Option<(f64, f64)> {
+    /// Lần cuộn mà winit đang chuyển (chỗ tính bằng pixel CSS, gốc ở góc canvas). Gọi đúng một lần cho mỗi `WindowEvent::MouseWheel`.
+    pub(super) fn next(&self) -> Wheel {
         self.queue.borrow_mut().next()
     }
 }

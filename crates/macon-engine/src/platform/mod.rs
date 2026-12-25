@@ -25,6 +25,7 @@ mod menu;
 mod opening;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod page;
+mod pinch;
 mod release;
 mod safe_area;
 mod suspend;
@@ -508,7 +509,7 @@ impl<A: App> Runner<A> {
         Ok(Self {
             last_title: Some(config.title.clone()),
             frame: FrameState::new(config.frame, config.resizable),
-            touch: TouchPointer::default(),
+            touch: TouchPointer::new(config.pinch),
             safe_area: SafeArea::default(),
             system_theme: None,
             config,
@@ -1276,11 +1277,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         // Trước mọi lối bỏ sự kiện: lần cuộn bị bỏ (vd. GPU chưa sẵn sàng) cũng phải lấy lượt của nó.
         #[cfg(target_arch = "wasm32")]
-        let wheel_at = match event {
-            WindowEvent::MouseWheel { .. } => {
-                self.wheel.as_ref().and_then(web::WheelPosition::next)
-            }
-            _ => None,
+        let wheel = match (&event, &self.wheel) {
+            (WindowEvent::MouseWheel { .. }, Some(wheel)) => wheel.next(),
+            _ => page::Wheel::default(),
         };
         let Some(gfx) = self.state.as_mut() else {
             return;
@@ -1384,20 +1383,28 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 }
             }
             WindowEvent::Touch(touch) if TOUCH_IS_POINTER => {
-                let position = input::physical_to_dp(touch.location, gfx.window.scale_factor());
+                let scale = gfx.window.scale_factor();
                 // Không đụng `self.pointer`: đó là chỗ của con trỏ chuột. Trên Windows chuột không nhúc nhích khi chạm, và
                 // winit không báo lại vị trí của nó, nên bấm chuột ngay sau khi chạm sẽ rơi vào chỗ vừa chạm.
-                let events = self.touch.event(touch.phase, touch.id, position);
+                let events = self
+                    .touch
+                    .touched(touch.phase, touch.id, touch.location, scale);
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::MouseWheel { .. } if self.frame.is_on_edge() => {}
             WindowEvent::MouseWheel { delta, .. } => {
+                let delta = input::map_scroll(delta, gfx.window.scale_factor());
                 #[cfg(target_arch = "wasm32")]
                 {
-                    self.pointer = page::wheel_position(self.pointer, wheel_at);
+                    self.pointer = page::wheel_position(self.pointer, wheel.at);
+                    if wheel.ctrl && self.config.pinch {
+                        let events = page::wheel_pinch(delta, self.pointer);
+                        dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+                        return;
+                    }
                 }
                 let event = PlatformEvent::Scroll {
-                    delta: input::map_scroll(delta, gfx.window.scale_factor()),
+                    delta,
                     position: self.pointer,
                 };
                 self.dispatch(event_loop, event);

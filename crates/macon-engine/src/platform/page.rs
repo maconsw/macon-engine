@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 
 use crate::geometry::Point;
+use crate::runtime::event::PlatformEvent;
+use crate::runtime::input::{PinchPhase, ScrollDelta};
 
 /// Giá trị `touch-action` phải đặt lên canvas, biết giá trị đang khai trong thuộc tính `style` của nó (rỗng: chưa khai).
 /// `None`: trang đã tự chọn.
@@ -28,22 +30,52 @@ pub(super) fn wheel_position(known: Point, at: Option<(f64, f64)>) -> Point {
 /// `WheelEvent.DOM_DELTA_PAGE`.
 const DELTA_PAGE: u32 = 2;
 
-/// Chỗ của các lần `wheel` mà winit chưa chuyển tới. winit xếp hàng sự kiện khi vòng lặp bận hoặc ở `ControlFlow::Poll`, và
+/// Điều mà một sự kiện `wheel` mang nhưng winit không chuyển.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct Wheel {
+    /// `offsetX`, `offsetY`; `None` nếu không đọc được.
+    pub(super) at: Option<(f64, f64)>,
+    /// `ctrlKey`. Trình duyệt báo cú chụm trên touchpad bằng cờ này dù không ai giữ Ctrl.
+    pub(super) ctrl: bool,
+}
+
+/// Một lần cuộn kèm `ctrl` ở `center` thành trọn một cú chụm: trình duyệt không cho biết lúc ngón tay chạm và rời touchpad.
+/// Chrome và Edge gửi `deltaY = -100 * ln(hệ số)`. Chặn mỗi lần ở 25 dp (1,28 lần) để một nấc con lăn thật (100 dp) không phóng vọt.
+pub(super) fn wheel_pinch(delta: ScrollDelta, center: Point) -> [PlatformEvent; 3] {
+    const DP_PER_LINE: f32 = 10.0;
+    let dp = match delta {
+        ScrollDelta::Lines { y, .. } => y * DP_PER_LINE,
+        ScrollDelta::Points { y, .. } => y,
+    };
+    let scale = (dp.clamp(-25.0, 25.0) / 100.0).exp();
+    let event = |phase, scale| PlatformEvent::Pinch {
+        phase,
+        center,
+        scale,
+    };
+    [
+        event(PinchPhase::Started, 1.0),
+        event(PinchPhase::Moved, scale),
+        event(PinchPhase::Ended, scale),
+    ]
+}
+
+/// Các lần `wheel` mà winit chưa chuyển tới. winit xếp hàng sự kiện khi vòng lặp bận hoặc ở `ControlFlow::Poll`, và
 /// chuyển đúng thứ tự; mỗi `WindowEvent::MouseWheel` phải lấy đúng một lượt, kể cả khi engine bỏ sự kiện đó.
 #[derive(Default)]
-pub(super) struct WheelQueue(VecDeque<Option<(f64, f64)>>);
+pub(super) struct WheelQueue(VecDeque<Wheel>);
 
 impl WheelQueue {
     /// Trình duyệt vừa báo một lần cuộn. Cuộn theo trang bị winit bỏ nên không có lượt.
-    pub(super) fn heard(&mut self, delta_mode: u32, at: Option<(f64, f64)>) {
+    pub(super) fn heard(&mut self, delta_mode: u32, wheel: Wheel) {
         if delta_mode != DELTA_PAGE {
-            self.0.push_back(at);
+            self.0.push_back(wheel);
         }
     }
 
-    /// Chỗ của lần cuộn mà winit đang chuyển; `None` nếu không đọc được.
-    pub(super) fn next(&mut self) -> Option<(f64, f64)> {
-        self.0.pop_front().flatten()
+    /// Lần cuộn mà winit đang chuyển.
+    pub(super) fn next(&mut self) -> Wheel {
+        self.0.pop_front().unwrap_or_default()
     }
 }
 
@@ -81,23 +113,70 @@ mod tests {
     #[test]
     fn queued_wheels_keep_their_own_places() {
         let mut queue = WheelQueue::default();
-        queue.heard(0, Some((1.0, 2.0)));
-        queue.heard(1, None);
-        queue.heard(0, Some((3.0, 4.0)));
-        assert_eq!(queue.next(), Some((1.0, 2.0)));
-        assert_eq!(queue.next(), None, "lần không đọc được chỗ vẫn chiếm lượt");
-        assert_eq!(queue.next(), Some((3.0, 4.0)));
-        assert_eq!(queue.next(), None);
+        let pinch = Wheel {
+            ctrl: true,
+            ..wheel(3.0, 4.0)
+        };
+        queue.heard(0, wheel(1.0, 2.0));
+        queue.heard(1, Wheel::default());
+        queue.heard(0, pinch);
+        assert_eq!(queue.next(), wheel(1.0, 2.0));
+        assert_eq!(
+            queue.next().at,
+            None,
+            "lần không đọc được chỗ vẫn chiếm lượt"
+        );
+        assert_eq!(queue.next(), pinch);
+        assert_eq!(queue.next(), Wheel::default());
     }
 
     /// winit không chuyển lần cuộn theo trang: giữ chỗ của nó thì mọi lần sau lệch một nhịp.
     #[test]
     fn a_wheel_that_winit_drops_takes_no_turn() {
         let mut queue = WheelQueue::default();
-        queue.heard(2, Some((1.0, 2.0)));
-        assert_eq!(queue.next(), None);
-        queue.heard(2, Some((1.0, 2.0)));
-        queue.heard(0, Some((3.0, 4.0)));
-        assert_eq!(queue.next(), Some((3.0, 4.0)));
+        queue.heard(2, wheel(1.0, 2.0));
+        assert_eq!(queue.next(), Wheel::default());
+        queue.heard(2, wheel(1.0, 2.0));
+        queue.heard(0, wheel(3.0, 4.0));
+        assert_eq!(queue.next(), wheel(3.0, 4.0));
+    }
+
+    fn wheel(x: f64, y: f64) -> Wheel {
+        Wheel {
+            at: Some((x, y)),
+            ctrl: false,
+        }
+    }
+
+    #[test]
+    fn a_ctrl_wheel_is_one_whole_pinch_around_the_pointer() {
+        let center = Point::new(7.0, 8.0);
+        let scale = |delta| {
+            let events = wheel_pinch(delta, center);
+            let parts = events.map(|event| match event {
+                PlatformEvent::Pinch {
+                    phase,
+                    center: at,
+                    scale,
+                } if at == center => (phase, scale),
+                other => panic!("{other:?}"),
+            });
+            let [
+                (PinchPhase::Started, 1.0),
+                (PinchPhase::Moved, scale),
+                (PinchPhase::Ended, last),
+            ] = parts
+            else {
+                panic!("{parts:?}");
+            };
+            assert_eq!(scale, last);
+            scale
+        };
+        let points = |y| scale(ScrollDelta::Points { x: 0.0, y });
+        assert!((points(10.0) - 1.105).abs() < 1e-3, "phóng to");
+        assert!((points(10.0) * points(-10.0) - 1.0).abs() < 1e-6);
+        // Con lăn thật: một nấc ở Chrome (100 dp) và ở Firefox (3 dòng) đều chạm trần.
+        assert_eq!(points(100.0), points(25.0));
+        assert_eq!(scale(ScrollDelta::Lines { x: 0.0, y: 3.0 }), points(25.0));
     }
 }
