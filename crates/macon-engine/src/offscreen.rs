@@ -314,11 +314,19 @@ pub struct OffscreenRenderer {
 }
 
 impl OffscreenRenderer {
-    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
-    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng). `Error::Unsupported` nếu cấu hình là
-    /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
-    /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo. `Error::Device` nếu cửa sổ của tiến trình này đã đóng mà
-    /// driver còn treo trong lúc thả GPU của nó.
+    /// Creates a renderer.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::NoAdapter` if the machine has no suitable adapter, and always on `wasm32` (not supported on the web yet:
+    ///   creation and image readback block the thread here, ADR 0018 E-W1).
+    /// - `Error::Unsupported` if the configuration asks for [`Msaa::X4`] and the adapter cannot draw 4 samples in the
+    ///   image format (the message names the adapter and the format).
+    /// - `Error::DeviceLost` if the GPU device is lost during creation.
+    /// - `Error::Device` if creating the device fails for another reason. Also if a window of this process closed without
+    ///   waiting any longer for its GPU, and that release has still not finished: the driver hangs inside it, or it is
+    ///   queued behind another renderer. A GPU that merely never finishes its work does not count: the engine leaks the
+    ///   old device after a bounded wait, and this function then tries to create a new one as usual.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         Self::open(config, true).map_err(|e| e.error)
     }

@@ -18,7 +18,7 @@ use super::frame::{
 };
 use super::lock::lock_gpu;
 use super::recovery::{FrameFailures, MAX_FRAME_RETRIES, Recovery, recovery_after, should_retry};
-use super::release::{Retired, may_leave_thread};
+use super::release::{Retired, Running, may_leave_thread};
 use super::scope::{ScopeErrors, frame_scopes_async, with_frame_scopes};
 use super::target::is_drawable;
 use super::targets::require_msaa;
@@ -147,6 +147,7 @@ impl Renderer {
             post: self.post,
             adapter: self.adapter,
             gpu: self.gpu,
+            running: Running::start(),
         }
     }
 

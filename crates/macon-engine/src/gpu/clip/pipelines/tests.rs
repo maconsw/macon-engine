@@ -1,7 +1,7 @@
 //! Phép sinh nguồn shader có clip bo góc (T06). Việc wgpu nhận nguồn sinh ra kiểm ở `gpu/pipeline_tests.rs`.
 
 use super::clipped_source;
-use crate::gpu::pipeline::{PAINT_RECT_WGSL, PATH_WGSL, SHADOW_WGSL};
+use crate::gpu::pipeline::{LAYER_WGSL, PAINT_RECT_WGSL, PATH_WGSL, SHADOW_WGSL};
 
 const RECT: &str = include_str!("../../rect.wgsl");
 const CLIP: &str = include_str!("../../clip.wgsl");
@@ -29,6 +29,7 @@ fn clipped_sources_replace_exactly_one_entry() {
         ("chữ", include_str!("../../text.wgsl"), "fs_main"),
         ("chữ màu", include_str!("../../text_color.wgsl"), "fs_main"),
         ("viewport", include_str!("../../blit.wgsl"), "fs_main"),
+        ("lớp có hình", LAYER_WGSL, "fs_main"),
         ("ảnh", include_str!("../../image.wgsl"), "fs_image"),
     ];
     for (name, wgsl, entry) in shaders {
