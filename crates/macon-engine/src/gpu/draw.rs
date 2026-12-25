@@ -774,17 +774,17 @@ impl Gpu {
             .then(|| partial::prepare(&built.plan, &built.quads(), &regions, physical));
         let mut culled = culled_children(&children, decision, partial.as_ref());
         #[cfg(test)]
-        {
+        if self.draw_cost.is_some() {
             let quads = built.quads();
             let whole = partial::Cost::of(&built.plan.batches, &quads);
-            self.draw_cost = [
+            self.draw_cost = Some([
                 whole,
                 match (decision.path, &partial) {
                     (RenderPath::RetainedCopyOnly, _) => partial::Cost::default(),
                     (_, Some(partial)) => partial::Cost::of(&partial.batches, &quads),
                     _ => whole,
                 },
-            ];
+            ]);
         }
         let damaged = partial
             .as_ref()
