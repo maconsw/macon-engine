@@ -16,7 +16,8 @@ use winit::window::Window;
 use super::{App, Runner, WindowConfig};
 use crate::error::Error;
 use crate::platform::page::{
-    Wheel, WheelQueue, end_state, may_write_start_error, panic_may_report, touch_action,
+    Wheel, WheelQueue, end_state, event_loop_error, may_write_start_error, panic_may_report,
+    touch_action,
 };
 use crate::runtime::scheduler::Proxy;
 use crate::text::TextSystem;
@@ -86,7 +87,7 @@ pub fn run_on_canvas(
 fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Result<(), Error> {
     config.check()?;
     let canvas = find_canvas(canvas_id)?;
-    let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
+    let event_loop = EventLoop::new().map_err(|e| event_loop_error(&e))?;
     // Sau `EventLoop::new`: lần gọi thứ hai khi ứng dụng còn chạy dừng ở đó, không đụng tới id của lần chạy ấy.
     PANIC_CANVAS.set(canvas_id.to_owned());
     watch_panics();
@@ -116,7 +117,8 @@ fn start(canvas_id: &str, config: WindowConfig, app: impl App + 'static) -> Resu
 ///
 /// The page may remove the canvas before or after this call, and may call this from a function that the application calls. A
 /// canvas that leaves the page without this call is noticed after 5 to 10 seconds and stopped in the same way; to use that
-/// canvas again, wait for `stopped` and call `run_on_canvas` again. A canvas that is only hidden keeps running.
+/// canvas again, wait for `stopped` and call `run_on_canvas` again. A manual check or a test that waits a fixed time should
+/// allow 12 seconds. A canvas that is only hidden keeps running.
 ///
 /// The `style`, `alt`, `tabindex` and `touch-action` values that the engine set on the canvas stay, and what the canvas shows
 /// afterwards is up to the browser. The memory of the wasm module is reused by the next application but never shrinks.
