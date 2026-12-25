@@ -575,11 +575,13 @@ impl PathCache {
         self.meter.begin_path(self.is_exempt(&key));
         self.missed = true;
         let tolerance = request.tolerance();
+        let before = self.meter.used();
         let result =
             request
                 .path
                 .tessellate(&request.style, request.scale, tolerance, &mut self.meter);
-        let units = self.meter.path_units();
+        // Công tính vào khung, gồm cả phần không tính vào trần của path: lần sau `fits_frame` so với đúng số này.
+        let units = self.meter.used() - before;
         match result {
             Err(Stop::Deferred) => self.defer(key),
             Err(Stop::Failed(error)) => {

@@ -241,17 +241,17 @@ fn only_rounding_noise_between_contours_is_welded() {
         ])
     };
     let ulp = 1.0 / 16_384.0;
-    let welded = pair(ulp).weld(1.0).expect("hàn");
+    let welded = pair(ulp).weld(1.0, &mut 0).expect("hàn");
     assert_eq!((welded.len(), welded[3]), (6, point(1010.0, 1020.0)));
     // Trùng từng bit: không có gì để đổi. Hở một nút snap: là hình thật, giữ nguyên.
-    assert_eq!(pair(0.0).weld(1.0), None);
-    assert_eq!(pair(1.0 / 256.0).weld(1.0), None);
+    assert_eq!(pair(0.0).weld(1.0, &mut 0), None);
+    assert_eq!(pair(1.0 / 256.0).weld(1.0, &mut 0), None);
     // Đúng 2^-21 của 1.024 thì hàn, thêm một `ulp` thì không.
-    assert!(pair(8.0 * ulp).weld(1.0).is_some());
-    assert_eq!(pair(9.0 * ulp).weld(1.0), None);
+    assert!(pair(8.0 * ulp).weld(1.0, &mut 0).is_some());
+    assert_eq!(pair(9.0 * ulp).weld(1.0, &mut 0), None);
     // Khoảng hàn không bao giờ quá nửa nút snap, dù toạ độ lớn.
-    assert!(pair(ulp).weld(32.0).is_some());
-    assert_eq!(pair(2.0 * ulp).weld(32.0), None);
+    assert!(pair(ulp).weld(32.0, &mut 0).is_some());
+    assert_eq!(pair(2.0 * ulp).weld(32.0, &mut 0), None);
     // Hàn ở mọi vị trí so với biên các ô tra cứu (mỗi ô 64 `ulp`), cả hai trục, cả hai chiều.
     for k in 0..130 {
         for (axis, step) in [(0, ulp), (0, -ulp), (1, ulp), (1, -ulp)] {
@@ -263,13 +263,70 @@ fn only_rounding_noise_between_contours_is_welded() {
                 [[1000.0, 1000.0], [1024.0, 1000.0], first],
                 [second, [1024.0, 1000.0], [1024.0, 1024.0]],
             ]);
-            let welded = path.weld(1.0).map(|ends| ends[3].to_array());
+            let welded = path.weld(1.0, &mut 0).map(|ends| ends[3].to_array());
             assert_eq!(welded, Some(first), "{k} {axis} {step}");
         }
     }
     // Một đường con thì không hàn.
     let single = merged(&[[[1000.0, 1000.0], [1024.0, 1000.0], [1000.0 + ulp, 1000.0]]]);
-    assert_eq!(single.weld(1.0), None);
+    assert_eq!(single.weld(1.0, &mut 0), None);
+}
+
+/// Toạ độ ngoài miền bị từ chối trước khi hàn: ở đó mọi đỉnh rơi vào một ô và phép hàn tốn `n²` bước.
+#[test]
+fn coordinates_out_of_range_are_refused_before_welding() {
+    let path = merged(&quads(1_000, Grid::PerCell));
+    let style = MeshStyle::Fill(FillRule::NonZero);
+    for scale in [1.0e6, 1.0e15, 1.0e30] {
+        let mut meter = WorkMeter::unlimited();
+        meter.begin_path(false);
+        let plan = path.plan(&style, scale, 0.05, MeshLimits::DEFAULT, &mut meter);
+        assert!(
+            matches!(plan, Err(Stop::Failed(Error::InvalidPath(_)))),
+            "{scale}"
+        );
+        assert_eq!(
+            meter.used(),
+            fill_front_units(path.segment_count() as u64),
+            "{scale}"
+        );
+    }
+}
+
+/// Trong miền toạ độ, số bước của phép hàn tăng theo số đỉnh, và được tính vào công của khung.
+#[test]
+fn welding_visits_a_bounded_number_of_corners() {
+    for grid in [Grid::Shared, Grid::PerCell, Grid::Gap] {
+        let path = merged(&quads(5_000, grid));
+        let largest = path.control_bounds().into_iter().fold(0.0, f32::max);
+        for scale in [1.0e-3, 1.0, 0.99 * MAX_PIXEL_COORD / largest] {
+            path.check_pixel_range(scale).expect("trong miền");
+            let mut visited = 0;
+            path.weld(scale, &mut visited);
+            assert!(visited <= 20_000, "{grid:?} {scale}: {visited}");
+        }
+    }
+    // Ca xấu: đỉnh dày nhất mà không đỉnh nào hàn được, cách nhau 9 `ulp` (khoảng hàn là 8).
+    let ulp = 1.0 / 16_384.0;
+    let corner = |k: usize| {
+        let at = |k: usize| 1_023.0 + k as f32 * 9.0 * ulp;
+        [at(k % 99), at(k / 99)]
+    };
+    let rings: Vec<[[f32; 2]; 3]> = (0..3_267)
+        .map(|k| [0, 1, 2].map(|c| corner(3 * k + c)))
+        .chain([[[1_024.0, 0.0], [1_024.0, 1.0], [1_023.0, 0.0]]])
+        .collect();
+    let path = merged(&rings);
+    let mut visited = 0;
+    assert_eq!(path.weld(1.0, &mut visited), None);
+    let ends = 3 * rings.len() as u64;
+    assert!(visited > 20 * ends && visited <= 100 * ends, "{visited}");
+    // Công: phần của khung là phần của path cộng công hàn.
+    let mut meter = WorkMeter::unlimited();
+    meter.begin_path(false);
+    path.prepare_fill(1.0, 0.05, &mut meter).expect("prepared");
+    let units = weights::WELD * path.segment_count() as u64 + weights::TEST * visited;
+    assert_eq!((meter.used(), meter.path_units()), (units, 0));
 }
 
 /// Dải răng cưa xoay 45°, `teeth` răng: một đường con không tự cắt, mà hộp bao của gần như mọi cặp cạnh dài chồng nhau.
@@ -596,11 +653,12 @@ fn work_of_a_split_path_counts_against_both_budgets() {
     let run = |path: &Path, mut meter: WorkMeter| {
         meter.begin_path(false);
         let mesh = path.tessellate(&MeshStyle::Fill(FillRule::NonZero), 1.0, 0.05, &mut meter);
-        (mesh, meter.path_units())
+        assert!(meter.path_units() <= U_PATH);
+        (mesh, meter.used())
     };
     let path = merged(&quads(2_500, Grid::Shared));
     let (mesh, units) = run(&path, WorkMeter::unlimited());
-    assert!(mesh.is_ok() && units <= U_PATH, "{units}");
+    assert!(mesh.is_ok(), "{units}");
     let (same, used) = run(&path, WorkMeter::frame(units));
     assert_eq!((same, used), (mesh, units));
     // Thiếu công của khung ở bất kỳ bước nào: hoãn, không bao giờ là lỗi hay lưới khác.
@@ -769,7 +827,7 @@ fn measure_merged_quads() {
                     std::hint::black_box(mesh).expect("tô");
                 });
                 let weld = least(&|| {
-                    std::hint::black_box(path.weld(1.0));
+                    std::hint::black_box(path.weld(1.0, &mut 0));
                 });
                 eprintln!("measure {round} {grid:?} {count}: {whole:?}, trong đó hàn {weld:?}");
             }

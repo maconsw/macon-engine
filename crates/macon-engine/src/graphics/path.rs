@@ -132,6 +132,9 @@ pub(crate) mod weights {
     pub(crate) const CONTOUR: u64 = 1_200;
     /// Phí nền của mỗi phần phải qua lyon sau khi tách (dựng path, một lượt lyon, ghép lưới).
     pub(crate) const PART: u64 = 1_500;
+    /// Mỗi đoạn khi hàn đỉnh ([`super::Path::weld`]): tra và ghi bảng băm. Ước lượng, CHƯA đo. Mỗi đỉnh gốc phải xét tính thêm
+    /// [`TEST`].
+    pub(crate) const WELD: u64 = 100;
 }
 
 /// Số cạnh tối đa của một đường con toàn đoạn thẳng mà phép tìm đường phân cách còn thử ([`separated`]).
@@ -437,9 +440,32 @@ impl Path {
         self.prepare_with_ends(scale, tolerance, None)
     }
 
-    /// Như [`Path::prepare`], cho phép tô: đỉnh gần trùng của các đường con đã hàn ([`Path::weld`]).
-    fn prepare_fill(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
-        self.prepare_with_ends(scale, tolerance, self.weld(scale))
+    /// Như [`Path::prepare`], cho phép tô: đỉnh gần trùng của các đường con đã hàn ([`Path::weld`]). Kiểm miền toạ độ
+    /// TRƯỚC khi hàn: ngoài miền đó khoá ô của phép hàn bão hoà, mọi đỉnh dồn vào một ô và số bước thành `n²`.
+    ///
+    /// Công hàn chỉ tính vào khung ([`WorkMeter::charge_frame`]), không vào trần [`U_PATH`]: thêm phép hàn không được làm
+    /// mất path sát trần mà trước đây tô được.
+    fn prepare_fill(
+        &self,
+        scale: f32,
+        tolerance: f32,
+        meter: &mut WorkMeter,
+    ) -> Result<Prepared, Stop> {
+        self.check_pixel_range(scale)?;
+        let mut ends = None;
+        if self.has_many_contours() {
+            meter.charge_frame(weights::WELD.saturating_mul(self.segment_count() as u64))?;
+            let mut visited = 0;
+            ends = self.weld(scale, &mut visited);
+            meter.charge_frame(weights::TEST.saturating_mul(visited))?;
+        }
+        Ok(self.prepare_with_ends(scale, tolerance, ends)?)
+    }
+
+    /// Có từ hai đường con trở lên.
+    fn has_many_contours(&self) -> bool {
+        let starts = |s: &&Segment| matches!(s, Segment::MoveTo(_));
+        self.data.segments.iter().filter(starts).nth(1).is_some()
     }
 
     /// Đầu mút của mọi đoạn (kể cả `MoveTo`, theo thứ tự trong path) ở pixel vật lý, trong đó đầu mút cách một đầu mút
@@ -450,10 +476,12 @@ impl Path {
     /// và bỏ sót tam giác, có khi cả một hình. Đỉnh trùng đúng từng bit thì không có lỗi này.
     ///
     /// Khoảng hàn là [`WELD_RELATIVE`] lần toạ độ lớn nhất, không quá [`MAX_WELD`]: chỉ nhiễu làm tròn, dưới một nút snap.
-    /// Path một đường con không hàn.
-    fn weld(&self, scale: f32) -> Option<Vec<lyon::math::Point>> {
-        let contours = |s: &&Segment| matches!(s, Segment::MoveTo(_));
-        self.data.segments.iter().filter(contours).nth(1)?;
+    /// Path một đường con không hàn. Cộng số đỉnh gốc đã xét vào `visited`: các đỉnh gốc cách nhau quá `reach` nên mỗi ô có
+    /// nhiều nhất 64 đỉnh, miễn là toạ độ đã qua [`Path::check_pixel_range`].
+    fn weld(&self, scale: f32, visited: &mut u64) -> Option<Vec<lyon::math::Point>> {
+        if !self.has_many_contours() {
+            return None;
+        }
         let largest = self
             .data
             .bounds
@@ -485,6 +513,7 @@ impl Path {
                 for cy in cell(y - reach)..=cell(y + reach) {
                     let mut next = newest.get(&[cx, cy]).copied();
                     while let Some(k) = next {
+                        *visited += 1;
                         let q = ends[k];
                         if (f64::from(q.x) - x).abs() <= reach
                             && (f64::from(q.y) - y).abs() <= reach
@@ -1647,7 +1676,7 @@ impl Path {
                 };
                 let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
                 meter.charge(fill_front_units(segments))?;
-                let prepared = self.prepare_fill(scale, tolerance)?;
+                let prepared = self.prepare_fill(scale, tolerance, meter)?;
                 prepared.check_work(tolerance, 0)?;
                 let by_parts = prepared.has_convex_contours();
                 if by_parts {
@@ -2085,6 +2114,15 @@ impl WorkMeter {
         self.used = self.used.saturating_add(units);
         Ok(())
     }
+
+    /// Như [`Self::charge`] nhưng chỉ tính vào khung, không vào công của path.
+    fn charge_frame(&mut self, units: u64) -> Result<(), Stop> {
+        if !self.fits_frame(units) {
+            return Err(Stop::Deferred);
+        }
+        self.used = self.used.saturating_add(units);
+        Ok(())
+    }
 }
 
 /// Kết quả đếm cặp khi tô.
@@ -2189,7 +2227,7 @@ impl Path {
             .plan(style, scale, tolerance, MeshLimits::DEFAULT, &mut meter)
             .map_err(Stop::into_error)?;
         Ok(WorkSplit {
-            check: meter.path_units(),
+            check: meter.used(),
             lyon,
         })
     }
