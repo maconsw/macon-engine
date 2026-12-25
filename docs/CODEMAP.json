@@ -14705,13 +14705,13 @@
             },
             {
               "class": "production",
-              "line": 172,
+              "line": 173,
               "name": "size",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 177,
+              "line": 178,
               "name": "line_count",
               "vis": "pub"
             }
@@ -14723,17 +14723,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 312,
+          "line": 313,
           "methods": [
             {
               "class": "production",
-              "line": 319,
+              "line": 320,
               "name": "measure",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 471,
+              "line": 472,
               "name": "layout_text",
               "vis": "pub"
             }
