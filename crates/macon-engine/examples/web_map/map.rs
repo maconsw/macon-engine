@@ -308,10 +308,13 @@ impl Map {
         }
     }
 
-    /// Lô nằm trên cùng dưới `at` (lô vẽ sau nằm trên).
+    /// Lô nhìn thấy trên cùng dưới `at`, theo đúng thứ tự vẽ của [`Map::scene`]: lô đang chọn, rồi lô nằm sau trong dữ liệu.
     pub fn hit(&self, at: Point) -> Option<&Lot> {
         let at = self.view?.to_map(at);
-        self.lots.iter().rev().find(|lot| lot.contains(at))
+        let under = |lot: &&Lot| lot.contains(at);
+        let is_selected = |lot: &&Lot| self.selected.as_ref() == Some(&lot.id);
+        let selected = self.lots.iter().find(is_selected).filter(under);
+        selected.or_else(|| self.lots.iter().rev().find(under))
     }
 
     /// Dựng lại cảnh từ dữ liệu, bỏ các lô nằm ngoài cửa sổ. Đủ cho vài nghìn lô.
