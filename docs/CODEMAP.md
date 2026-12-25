@@ -593,8 +593,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `MeshData` (`src/graphics/scene3d.rs:134`): `new` L145
   - `Camera3d` (`src/graphics/scene3d.rs:612`): `new` L623
   - `Light3d` (`src/graphics/scene3d.rs:665`): `new` L667
-  - `Object3d` (`src/graphics/scene3d.rs:713`): `new` L715, `with_transform` L725
-  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:786`): `new` L788, `with_background` L805
+  - `Object3d` (`src/graphics/scene3d.rs:714`): `new` L716, `with_transform` L726
+  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:787`): `new` L789, `with_background` L806
 - `impl Trait for Type`:
   - `From<Blur> for Effect` (`src/graphics/effect.rs:217`): `from`
   - `From<DropShadow> for Effect` (`src/graphics/effect.rs:223`): `from`
@@ -856,9 +856,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` [L413](../crates/macon-engine/src/resource/mod.rs#L413), `Demand` [L432](../crates/macon-engine/src/resource/mod.rs#L432), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L345](../crates/macon-engine/src/resource/mod.rs#L345), `Handover` [L307](../crates/macon-engine/src/resource/mod.rs#L307), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L193](../crates/macon-engine/src/resource/mod.rs#L193)
-  - enum: `Admission` [L451](../crates/macon-engine/src/resource/mod.rs#L451)
-  - fn: `admission_calls` [L586](../crates/macon-engine/src/resource/mod.rs#L586) (test-only), `surface_bytes_estimate` [L316](../crates/macon-engine/src/resource/mod.rs#L316)
+  - struct: `Accounting` [L415](../crates/macon-engine/src/resource/mod.rs#L415), `Demand` [L434](../crates/macon-engine/src/resource/mod.rs#L434), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L347](../crates/macon-engine/src/resource/mod.rs#L347), `Handover` [L309](../crates/macon-engine/src/resource/mod.rs#L309), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L195](../crates/macon-engine/src/resource/mod.rs#L195)
+  - enum: `Admission` [L453](../crates/macon-engine/src/resource/mod.rs#L453)
+  - fn: `admission_calls` [L588](../crates/macon-engine/src/resource/mod.rs#L588) (test-only), `surface_bytes_estimate` [L318](../crates/macon-engine/src/resource/mod.rs#L318)
   - const: `BYTES_PER_QUAD` [L19](../crates/macon-engine/src/resource/mod.rs#L19), `FLOATS_PER_QUAD` [L17](../crates/macon-engine/src/resource/mod.rs#L17)
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -874,10 +874,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1373`): `gpu_bytes` L1389, `cpu_scratch_bytes` L1394, `soft_quota_bytes` L1399, `release_scratch` L1404, `object_created` L1416, `abort_before_object` L1424
   - `HeldGrant` (`src/resource/ledger.rs:1455`): `gpu_bytes` L1457, `cpu_scratch_bytes` L1462, `soft_quota_bytes` L1467, `release_scratch` L1472, `commit` L1479, `begin_release` L1486
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
-  - `ResourceStats` (`src/resource/mod.rs:233`): `continuing` L236
-  - `GpuHealth` (`src/resource/mod.rs:351`): `record_lost` L359, `on_lost` L374, `is_lost` L385, `lost_message` L390, `record_uncaptured` L398, `uncaptured_count` L405
-  - `Demand` (`src/resource/mod.rs:439`): `instance` L441
-  - `Accounting` (`src/resource/mod.rs:464`): `admission` L474, `checked_admission` L495, `gpu_short` L516, `fits` L523, `headroom` L547, `headroom_split` L555, `gpu_over_budget` L567, `clear_reservations` L572
+  - `ResourceStats` (`src/resource/mod.rs:235`): `continuing` L238
+  - `GpuHealth` (`src/resource/mod.rs:353`): `record_lost` L361, `on_lost` L376, `is_lost` L387, `lost_message` L392, `record_uncaptured` L400, `uncaptured_count` L407
+  - `Demand` (`src/resource/mod.rs:441`): `instance` L443
+  - `Accounting` (`src/resource/mod.rs:466`): `admission` L476, `checked_admission` L497, `gpu_short` L518, `fits` L525, `headroom` L549, `headroom_split` L557, `gpu_over_budget` L569, `clear_reservations` L574
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:

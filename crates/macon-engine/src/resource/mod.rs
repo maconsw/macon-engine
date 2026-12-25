@@ -147,8 +147,9 @@ pub struct Diagnostics {
     /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
     /// `Msaa::Off` và ở khung không path của `Msaa::Auto`, trừ phần của ô 3D dưới đây.
     ///
-    /// Ô 3D (`Primitive::Scene3d`) chọn số mẫu riêng từng ô, không theo phần 2D: mỗi ô xin nhiều mẫu (`Msaa::X4` hay
-    /// `Msaa::Auto`) mà vẽ ở 1 mẫu thì cộng thêm một ở đây, trong mỗi lần vẽ. Ô bị bỏ đếm ở `scenes_skipped`, không ở đây.
+    /// **Experimental.** Each 3D cell (`Primitive::Scene3d`) has its own sample count, apart from the 2D part: a cell that asks
+    /// for several samples (`Msaa::X4` or `Msaa::Auto`) but is drawn with 1 adds one here at every draw. Cells left out are
+    /// counted in `scenes_skipped`, not here.
     pub effects_degraded: u64,
     /// Path (`Primitive::Path`) không vẽ, mỗi lần vẽ đếm một: toạ độ tràn sau scale hay trường
     /// `StrokeStyle` gán thẳng không hợp lệ (tất định theo list: không cộng `over_budget`, offscreen vẫn
@@ -168,13 +169,14 @@ pub struct Diagnostics {
     /// **Experimental.** Objects left out of 3D cells that were drawn, counted at every draw: the mesh handle is dead or
     /// belongs to another renderer, the mesh is `Failed`, or the transform cannot be used (see
     /// [`Object3d::transform`](crate::graphics::Object3d::transform)). This is not an error: it is not added to
-    /// `over_budget`, and offscreen rendering still returns `Ok`. Objects of a cell that was left out are not counted here.
+    /// `over_budget`, and offscreen rendering still returns `Ok`. Objects of a cell that was left out are not counted here, nor are those of an
+    /// unchanged cell that the frame did not redraw.
     pub mesh_draws_skipped: u64,
     /// **Experimental.** 3D cells ([`Primitive::Scene3d`](crate::display_list::Primitive::Scene3d)) left out, counted at
     /// every draw: the cell is empty or larger than a texture may be, `ResourceBudget` has no room for it even at 1 sample,
     /// the frame needs more targets than a frame plan can hold, or the viewport around it was left out. It is **not** added to
     /// `over_budget`, even when the budget is the reason, and offscreen rendering still returns `Ok`. A cell that cannot be
-    /// seen (outside the clip or the target) is not counted.
+    /// seen (outside the clip or the target), or that did not change and was not redrawn, is not counted.
     pub scenes_skipped: u64,
 }
 

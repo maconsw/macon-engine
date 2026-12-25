@@ -9451,17 +9451,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 713,
+          "line": 714,
           "methods": [
             {
               "class": "production",
-              "line": 715,
+              "line": 716,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 725,
+              "line": 726,
               "name": "with_transform",
               "vis": "pub"
             }
@@ -9473,17 +9473,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 786,
+          "line": 787,
           "methods": [
             {
               "class": "production",
-              "line": 788,
+              "line": 789,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 805,
+              "line": 806,
               "name": "with_background",
               "vis": "pub"
             }
@@ -12457,7 +12457,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 413,
+          "line": 415,
           "name": "Accounting",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12465,7 +12465,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 432,
+          "line": 434,
           "name": "Demand",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12481,7 +12481,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 345,
+          "line": 347,
           "name": "GpuHealth",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12489,7 +12489,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 307,
+          "line": 309,
           "name": "Handover",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12505,7 +12505,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 193,
+          "line": 195,
           "name": "ResourceStats",
           "path": "src/resource/mod.rs",
           "vis": "pub"
@@ -12513,7 +12513,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 451,
+          "line": 453,
           "name": "Admission",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12521,7 +12521,7 @@
         {
           "class": "test-only",
           "kind": "fn",
-          "line": 586,
+          "line": 588,
           "name": "admission_calls",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -12529,7 +12529,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 316,
+          "line": 318,
           "name": "surface_bytes_estimate",
           "path": "src/resource/mod.rs",
           "vis": "pub(crate)"
@@ -13055,11 +13055,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 233,
+          "line": 235,
           "methods": [
             {
               "class": "production",
-              "line": 236,
+              "line": 238,
               "name": "continuing",
               "vis": "pub(crate)"
             }
@@ -13071,41 +13071,41 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 351,
+          "line": 353,
           "methods": [
             {
               "class": "production",
-              "line": 359,
+              "line": 361,
               "name": "record_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 374,
+              "line": 376,
               "name": "on_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 385,
+              "line": 387,
               "name": "is_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 390,
+              "line": 392,
               "name": "lost_message",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 398,
+              "line": 400,
               "name": "record_uncaptured",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 407,
               "name": "uncaptured_count",
               "vis": "pub(crate)"
             }
@@ -13117,11 +13117,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 439,
+          "line": 441,
           "methods": [
             {
               "class": "production",
-              "line": 441,
+              "line": 443,
               "name": "instance",
               "vis": "pub(crate)"
             }
@@ -13133,53 +13133,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 464,
+          "line": 466,
           "methods": [
             {
               "class": "production",
-              "line": 474,
+              "line": 476,
               "name": "admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 495,
+              "line": 497,
               "name": "checked_admission",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 516,
+              "line": 518,
               "name": "gpu_short",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 523,
+              "line": 525,
               "name": "fits",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 547,
+              "line": 549,
               "name": "headroom",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 555,
+              "line": 557,
               "name": "headroom_split",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 567,
+              "line": 569,
               "name": "gpu_over_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 572,
+              "line": 574,
               "name": "clear_reservations",
               "vis": "pub(crate)"
             }

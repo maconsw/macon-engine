@@ -134,8 +134,8 @@ struct MeshInner {
 impl MeshData {
     /// Checks the arrays and takes them: one position and one normal per vertex, three indices per triangle.
     ///
-    /// The front of a triangle is the side from which its corners go counter-clockwise; back faces are not drawn away,
-    /// both sides are visible. Normals are normalized here, so they may have any non-zero length.
+    /// The front of a triangle is the side from which its corners go counter-clockwise. Both sides are drawn: there is no
+    /// back-face culling. Normals are normalized here, so they may have any non-zero length.
     ///
     /// # Errors
     /// [`Error::InvalidScene`] when there is no vertex or no triangle, the two arrays have different lengths, the index
@@ -703,8 +703,9 @@ pub struct Object3d {
     /// frame is drawn.
     pub mesh: MeshHandle,
     /// Matrix from the mesh to the scene, stored by **columns** as in glTF and WGSL: `transform[3]` is the translation. It
-    /// must be finite and its last row must be (0, 0, 0, 1); otherwise the object is skipped and counted. Mirroring and
-    /// flattening matrices are allowed.
+    /// must be finite and its last row must be (0, 0, 0, 1); otherwise the object is skipped and counted. The same happens
+    /// when the matrix is so large that its product with the camera overflows `f32`. Mirroring and flattening matrices are
+    /// allowed.
     pub transform: [[f32; 4]; 4],
     /// Color of the object. Alpha is ignored: objects are always opaque.
     pub color: Color,
