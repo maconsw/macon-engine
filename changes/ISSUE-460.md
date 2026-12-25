@@ -71,6 +71,7 @@ trong hạn, 6 trên 6.
 PR #437 lấy nét glyph ở `Recorder::push_clip_glyph` bằng `skrifa`, không qua swash. Nay hàm đó gọi `nesting::PaintWork::spend` trước khi lấy nét;
 quá trần thì cả emoji để trống và được đếm.
 
+- Nét CFF của emoji có trần riêng, xem `changes/ISSUE-466.md` mục 2.
 - Từng nét theo trần ở mục 3 (4096 bước, 65535 điểm). Không tính chương trình hinting, vì nét của emoji lấy không hinting.
 - Cả emoji có trần riêng: 65536 bước và 2^19 điểm. Trần của chữ thường không dùng được cho cả emoji: một emoji của Noto COLRv1 có 75904 điểm.
   Số bước lớn nhất đo được là 3282.
