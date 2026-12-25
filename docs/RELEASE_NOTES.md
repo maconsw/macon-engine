@@ -40,7 +40,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 - Bề mặt `PostMultiplied` ở `Continuous`: ba khung liên tiếp bị từ chối vì không vừa ngân sách thì cửa sổ ngừng tự vẽ, ứng dụng phải tự xin khung. Khung chỉ chờ GPU trả byte thì không tính.
 
 **Vẽ 2D**
-- Chưa có: blur và hiệu ứng lớp, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo path, custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap. Chưa vẽ được mô hình 3D (issue #298).
+- Chưa có: blur và hiệu ứng lớp, gradient cho chữ hay viền, bóng cho chữ hay path, clip theo path, custom render pass, wgpu thô, `BufferHandle`, render target công khai, mipmap. Vẽ mô hình 3D là Experimental: chưa thử trên GPU thật, trên web mới biên dịch, không có texture trên lưới, bóng đổ hay vật trong suốt (issue #298).
 - Clip chữ nhật có cạnh không khử răng cưa. Clip bo góc lồng nhiều nhất 4; nhiều hình đục chồng nhau trong đó để lộ màu bên dưới ở mép, dày khoảng 1 pixel. Clip bo góc chưa thử trên cửa sổ thật hay trên DirectX 12 với GPU thật (issue #116).
 - Clip bo góc và bóng sắc (σ dưới 0,25 px) có cạnh rất mảnh (vd. rộng 0,01 px) vẫn vẽ đậm khoảng 50 % thay vì gần như không thấy. Hình chữ nhật đã sửa.
 - Cạnh path có răng cưa ở mặc định `Msaa::Off`; muốn mịn thì bật `Msaa::Auto` hoặc `Msaa::X4`. Path tô gradient chưa kiểm ở 4 mẫu.
@@ -68,6 +68,7 @@ Chưa lượt nào chạy trên commit phát hành đóng băng.
 ## Chưa phát hành (sau `v0.1.0-alpha.1`)
 
 **Tính năng mới**
+- **Experimental:** cảnh 3D trong một ô của khung 2D (issue #298): `Primitive::Scene3d(Scene3dPrimitive)`, `MeshData`, `Camera3d`, `Light3d`, `Object3d` ở `macon_engine::graphics`; `create_mesh`, `destroy_mesh`, `mesh_status` ở `Context` và `OffscreenRenderer`; `Error::InvalidScene`; `Diagnostics::scenes_skipped` và `mesh_draws_skipped`. Lưới tam giác một màu, một đèn hướng, 4 mẫu mỗi pixel khi bật MSAA. **Chưa thử trên GPU thật; trên web mới biên dịch.** Chỉ cộng thêm. Ứng dụng nay kéo thêm crate `glam`. Ví dụ `scene3d_headless`, `model_viewer`. Hướng dẫn: `docs/SDK.md`, mục 4.
 - **Experimental:** `headless::InputScript::with_gpu_loss(at)`: giả lập GPU mất rồi có lại trong lượt chạy headless, để kiểm việc nạp lại texture khi nhận `PlatformEvent::GpuRestored` (issue #299). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - **Experimental:** `headless::InputScript::with_texture_failure(at, failure)`: làm hỏng thao tác tạo hay cập nhật texture kế tiếp trong lượt chạy headless, để kiểm việc xử lý `TextureStatus::Failed` (macon-ui issue #110). Chỉ cộng thêm. Hướng dẫn: `docs/SDK.md`, mục 5.
 - Tự phục hồi GPU ở cửa sổ: wgpu panic lúc thả GPU cũ không còn làm sập ứng dụng mà thành `GpuUnavailable`, và driver treo lúc đó không còn làm đứng cửa sổ (Vulkan và DirectX 12 trên desktop), chưa kiểm với driver thật (issue #311); bề mặt `Lost` sau nhiều lần bị che hay hết giờ không còn làm thay cả bộ vẽ ngay (issue #312); trên di động, GPU mất vì chuyển ứng dụng không còn dùng hết số lần phục hồi (issue #316).

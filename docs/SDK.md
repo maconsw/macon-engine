@@ -456,7 +456,7 @@ impl App for Viewer {
 
 ## 4. `DisplayList`
 
-`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` (`#[non_exhaustive]`) có bảy biến thể dùng được: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`, `Image`. Biến thể `Layer` là `#[doc(hidden)]`: ngoài crate không dựng được và bộ vẽ chưa vẽ.
+`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` (`#[non_exhaustive]`) có tám biến thể dùng được: `Rect`, `Text`, `Viewport`, `Clip`, `Segment`, `Path`, `Image`, `Scene3d` (**Experimental**, xem "Cảnh 3D" bên dưới). Biến thể `Layer` là `#[doc(hidden)]`: ngoài crate không dựng được và bộ vẽ chưa vẽ.
 
 - Rect: `RectPrimitive::new(rect, fill)`, thêm `.rounded(r)`, `.bordered(width, color)`, `.with_paint(paint)` (gradient, xem "Gradient" bên dưới), `.with_shadow(shadow)` và `.with_inner_shadow(shadow)` (xem "Bóng" bên dưới). Bán kính và độ dày viền được kẹp vào `[0, min(w, h) / 2]`. Struct là `#[non_exhaustive]`: dùng hàm dựng, không dùng cú pháp literal. `RectPrimitive` là `Clone` nhưng KHÔNG `Copy`: chép bằng `.clone()` (không cấp phát).
 - Chữ: `TextPrimitive::new(origin, text, color, TextStyle)`; `TextStyle::new(size)` (sans-serif, không xuống dòng), `.with_max_width(max_width)`, `.with_family(FontFamily)` (hai tên cũ `.wrapped(..)`, `.family(..)` còn dùng được, sẽ `#[deprecated]` ở lần đổi API phá tương thích kế tiếp của phần chữ; mã mới dùng `with_*`), `.with_weight(FontWeight)`, `.with_style(FontStyle)` (Experimental, xem "Chữ đậm và nghiêng" ở mục 6); cỡ không hợp lệ thì không vẽ, lớn hơn `MAX_FONT_DP` bị kẹp. Cỡ, màu, độ đậm, kiểu nghiêng theo khoảng byte: `TextPrimitive::with_spans`.
@@ -633,6 +633,48 @@ list.push_rect(
 assert_eq!(list.len(), 1);
 ```
 
+### Cảnh 3D (Experimental)
+
+`Primitive::Scene3d` vẽ một cảnh lưới tam giác vào một ô chữ nhật của khung 2D. **Mới chạy trên bộ vẽ phần mềm: chưa thử GPU thật, và trên web mới biên dịch.** API có thể đổi ở bản sau. Kiểu nằm ở `macon_engine::graphics`.
+
+```rust,no_run
+use macon_engine::display_list::{DisplayList, Primitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::{Camera3d, Light3d, MeshData, Object3d, Scene3dPrimitive};
+use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+
+let mut renderer = OffscreenRenderer::new(OffscreenConfig::new())?;
+// Vị trí và pháp tuyến của từng đỉnh, rồi ba chỉ số cho mỗi tam giác.
+let triangle = MeshData::new(
+    vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+    vec![[0.0, 0.0, 1.0]; 3],
+    vec![0, 1, 2],
+)?;
+let mesh = renderer.create_mesh(&triangle)?;
+
+let camera = Camera3d::new([0.0, 0.0, 4.0], [0.0; 3], [0.0, 1.0, 0.0], 0.8, 0.1, 100.0)?;
+let light = Light3d::new([0.0, 1.0, 1.0], 0.8, 0.2);
+let cell = Rect::new(Point::new(20.0, 20.0), Size::new(200.0, 150.0));
+let scene = Scene3dPrimitive::new(cell, camera, light, [Object3d::new(mesh, Color::rgb(0.9, 0.4, 0.1))])
+    .with_background(Color::rgb(0.1, 0.1, 0.15));
+
+let mut list = DisplayList::new();
+list.push(Primitive::Scene3d(scene));
+# Ok::<(), macon_engine::Error>(())
+```
+
+- **Lưới.** `create_mesh(&MeshData)`, `destroy_mesh(mesh)`, `mesh_status(mesh)` có ở `Context` và `OffscreenRenderer`. Dữ liệu sai thì `MeshData::new` trả `Error::InvalidScene`; tối đa 4.194.304 đỉnh và chừng đó tam giác mỗi lưới. Lưới bất biến: muốn đổi hình thì tạo lưới mới rồi huỷ lưới cũ. `MeshHandle` là `Copy`, thả tay cầm không huỷ gì.
+- **Trạng thái.** Lưới `Pending` vẫn vẽ được. Trên desktop `create_mesh` trả về là biết ngay `Ready` hay `Failed(MeshFailure)`; trên web là `Pending`. Không có sự kiện nào báo trạng thái lưới.
+- **Toạ độ.** Thuận tay phải, Y hướng lên. `fov_y` là góc mở dọc, tính bằng radian. `Object3d::with_transform` nhận ma trận 4×4 **theo cột** (`transform[3]` là phép dời), hàng cuối phải là (0, 0, 0, 1). Mỗi vật một màu, luôn đục.
+- **Đèn.** Một đèn hướng và ánh sáng nền. `diffuse` hay `ambient` âm hoặc không hữu hạn tính là 0.
+- **Thứ tự.** Ô nằm trên nội dung 2D vẽ trước nó và dưới nội dung vẽ sau. Trong ô, vật che nhau theo độ sâu. Nền ô mặc định trong suốt.
+- **Khử răng cưa.** Cạnh vật chỉ mịn ở `Msaa::X4` hoặc `Msaa::Auto` (4 mẫu mỗi ô); ở `Msaa::Off`, tức mặc định, cạnh có răng cưa. Mỗi pixel của ô tốn 36 byte ở 4 mẫu và 8 byte ở 1 mẫu.
+- **Thiếu ngân sách.** Từng ô tự hạ từ 4 xuống 1 mẫu (`Diagnostics::effects_degraded`), vẫn thiếu thì ô bị bỏ (`scenes_skipped`); phần 2D giữ nguyên. `scenes_skipped` không cộng vào `over_budget`. Vật có tay cầm lưới đã chết, lưới hỏng hay ma trận sai thì chỉ vật đó bị bỏ (`mesh_draws_skipped`).
+- **Mất GPU.** Mọi `MeshHandle` cũ thành `Error::InvalidHandle`. Ứng dụng tạo lại lưới từ `MeshData` khi nhận `GpuRestored` (mục 8).
+- **Không có:** đọc tệp mô hình (ví dụ `model_viewer` có bộ đọc `.glb` riêng), texture trên lưới, bóng đổ, vật trong suốt, hoạt hình xương, và tia chọn vật (ví dụ tự làm).
+
+Ví dụ: `scene3d_headless` và `model_viewer` (mục 10).
+
 ## 5. Headless và offscreen
 
 - `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu hoặc ở lần tạo texture đầu tiên) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ và không tạo texture thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
@@ -782,7 +824,7 @@ assert_eq!(renderer.last_frame_stats().render_path, Some(RenderPath::RetainedFul
 
 ### MSAA (offscreen, headless và cửa sổ)
 
-`graphics::msaa::Msaa::{Off, X4, Auto}` chọn số mẫu mỗi pixel cho các pass vẽ của bộ vẽ (`X4`: mọi pass; `Auto`: chỉ pass có path): `OffscreenConfig::with_msaa(Msaa::X4)`, `HeadlessConfig::with_msaa(Msaa::X4)` hoặc `WindowConfig::with_msaa(Msaa::X4)`, chỉ đặt lúc tạo. Mặc định `Off`, và engine không tự bật ở đâu cả.
+`graphics::msaa::Msaa::{Off, X4, Auto}` chọn số mẫu mỗi pixel cho các pass vẽ của bộ vẽ (`X4`: mọi pass; `Auto`: chỉ pass có path; ô 3D xin 4 mẫu ở cả hai, xem "Cảnh 3D" ở mục 4): `OffscreenConfig::with_msaa(Msaa::X4)`, `HeadlessConfig::with_msaa(Msaa::X4)` hoặc `WindowConfig::with_msaa(Msaa::X4)`, chỉ đặt lúc tạo. Mặc định `Off`, và engine không tự bật ở đâu cả.
 
 - **Khi nào nên bật.** Hình chữ nhật, bo góc, viền, gradient, bóng, chữ và viewport của engine tự khử răng cưa trong shader hoặc nằm đúng biên pixel, nên ảnh `X4` giống ảnh `Off`: lệch tối đa một mã 8 bit mỗi kênh trên nền đục (llvmpipe: 0 pixel lệch ở 82 ảnh thử). Giao diện thường bật `X4` chỉ tốn thêm bộ nhớ và băng thông, KHÔNG đẹp hơn. `X4` dành cho hình học có cạnh là cạnh tam giác, tức path (`PathPrimitive`); giao diện có path nên dùng `Auto` thay cho `X4`.
 - **`Auto`.** Pass của lớp chính hay của một viewport có ít nhất một path được vẽ thì vẽ 4 mẫu như `X4`; mọi pass khác vẽ 1 mẫu như `Off`. Attachment chỉ cấp cho các cỡ pass có path: viewport không path cùng cỡ với viewport có path vẫn vẽ 1 mẫu. Khung không path không hỏi ngân sách, không cấp attachment, không tạo pipeline 4 mẫu và giống `Off` từng byte. Biến thể 4 mẫu của các pipeline cảnh (hình, chữ, chữ màu, ghép) được tạo khi LẦN ĐẦU cấp được attachment cho một pass có path, không phải ở khung đầu có path: khung có path mà thiếu chỗ (vẽ 1 mẫu) chưa tạo gì. "Cấp được" là cấp đồng bộ: ngân sách đủ cho mọi attachment của khung và từng texture attachment đã được tạo, nhưng GPU chưa xác nhận. Pipeline được tạo ngay sau đó, trước khi vẽ. GPU báo lỗi cấp phát (hết bộ nhớ thật) bất đồng bộ, ở cuối lần vẽ, khi pipeline đã có: attachment lỗi bị thả, vài khung sau vẽ 1 mẫu rồi thử lại, còn pipeline 4 mẫu đã tạo được giữ lại (pipeline không gắn với texture attachment nào) và dùng lại ở lần thử lại. Phần giữ và dùng lại này mới kiểm bằng test tiêm cờ lỗi của error scope (ảnh vẫn trả, GPU không lỗi thật); với lỗi GPU thật, pipeline tạo trong lần vẽ báo lỗi có dùng lại được không thì chưa kiểm. Pipeline 4 mẫu của gradient, path và bóng được tạo ở pass 4 mẫu đầu tiên cần chúng. Thiếu chỗ (**Thiếu ngân sách**) thì cả khung vẽ 1 mẫu (path răng cưa) và đếm như `X4`; khung không path không bao giờ đếm. Với render target bền vững, số mẫu của pass lớp chính quyết định: lớp chính có path vẽ 4 mẫu, nên khung thêm hay bỏ path ở lớp chính vẽ lại toàn bộ `R`; path chỉ trong viewport không đổi số mẫu của lớp chính.
@@ -847,10 +889,10 @@ let renderer = match OffscreenRenderer::new(config) {
   |---|---|
   | `textures` | Số texture chưa huỷ, kể cả `Pending` và `Failed`. Tăng mãi là dấu hiệu quên `destroy_texture`. |
   | `texture_bytes` | Byte GPU của các texture đó (`rộng × cao × 4` mỗi texture). |
-  | `pending_release_bytes` | Byte đã huỷ nhưng chưa trả về ngân sách; hiện chỉ có texture. |
+  | `pending_release_bytes` | Byte đã huỷ nhưng chưa trả về ngân sách; chỉ tính texture. Lưới 3D, kể cả lưới đã huỷ mà byte chưa về, chỉ thấy ở `gpu_bytes_held`. |
 
   Hai số byte không chồng nhau và đều đã nằm trong `gpu_bytes_held`: đừng cộng thêm. Đọc số liệu không chờ GPU và không làm byte về sớm hơn. `Context::resource_stats()` là ảnh chụp lúc bắt đầu sự kiện, nên texture tạo hay huỷ trong chính sự kiện đó chỉ thấy ở sự kiện sau; `OffscreenRenderer::resource_stats()` trả số ngay lúc gọi.
-- `Diagnostics` đếm cái bị bỏ vì giới hạn (không im lặng): `glyphs_dropped`, `texts_skipped`, `glyphs_unsupported`, `viewports_skipped`, `rects_dropped`, `paths_dropped`, `over_budget`, `nested_too_deep`; `paths_deferred` đếm path hoãn sang khung sau vì hết công tessellation của khung (cửa sổ và headless; xem "Path" ở mục 4); thêm `effects_skipped` đếm hiệu ứng vẽ bằng phương án lùi (hiện là gradient tô bằng `fill`, xem "Gradient" ở mục 4, và gradient trên path tô bằng `color`; không có gì bị bỏ), và `effects_degraded` đếm khung xin `Msaa::X4` (hay khung có path ở `Msaa::Auto`) mà phải vẽ ở 1 mẫu (xem "MSAA" ở mục 5; không có gì bị bỏ, không cộng vào `over_budget`). Đọc qua `ResourceStats::diagnostics`, lấy từ `Context::resource_stats()` hoặc `OffscreenRenderer::resource_stats()`.
+- `Diagnostics` đếm cái bị bỏ vì giới hạn (không im lặng): `glyphs_dropped`, `texts_skipped`, `glyphs_unsupported`, `viewports_skipped`, `rects_dropped`, `paths_dropped`, `over_budget`, `nested_too_deep`; `paths_deferred` đếm path hoãn sang khung sau vì hết công tessellation của khung (cửa sổ và headless; xem "Path" ở mục 4); thêm `effects_skipped` đếm hiệu ứng vẽ bằng phương án lùi (hiện là gradient tô bằng `fill`, xem "Gradient" ở mục 4, và gradient trên path tô bằng `color`; không có gì bị bỏ), và `effects_degraded` đếm khung xin `Msaa::X4` (hay khung có path ở `Msaa::Auto`) mà phải vẽ ở 1 mẫu (xem "MSAA" ở mục 5; không có gì bị bỏ, không cộng vào `over_budget`), kể cả mỗi ô 3D phải hạ xuống 1 mẫu. **Experimental:** `scenes_skipped` đếm ô 3D bị bỏ (không cộng vào `over_budget`), `mesh_draws_skipped` đếm vật 3D bị bỏ (xem "Cảnh 3D" ở mục 4). Đọc qua `ResourceStats::diagnostics`, lấy từ `Context::resource_stats()` hoặc `OffscreenRenderer::resource_stats()`.
 - Bộ nhớ đệm bố cục chữ (`TextSystem`, dùng chung cho `measure`, `layout_text` và vẽ) giữ tối đa 2048 bố cục và tối đa 32 MiB bộ nhớ (byte thật đếm theo cấu trúc, tính cho cả hai vùng bên dưới; xem cuối mục này); văn bản dài hơn 16 KiB không vào cache. Còn chỗ thì mục mới vào vùng chính (LRU). Đã đầy thì chuỗi thấy lần đầu vào vùng thử (LRU, tối đa 64 mục và 4 MiB, lấy chỗ của mục cũ nhất vùng chính) và được ghi vào bộ lọc bit "đã thấy" cố định 16 KiB (nhớ khoảng 4096-8192 lần ghi gần nhất); trúng ở vùng thử thì lên vùng chính; chuỗi đã thấy mà trượt thì vào thẳng vùng chính. Nhờ vậy chữ đổi mỗi khung (chỉ dùng một lần) chủ yếu xoay vòng trong vùng thử và không làm dàn chữ chậm hơn cache 64 mục cũ (số đo ở `docs/research/term-grid-bench.md`). Nhưng vùng chính KHÔNG được bảo đảm nguyên vẹn khi cache đã đầy: (a) một lần, lúc vùng thử lớn lên, nó lấy chỗ của tối đa 64 mục cũ nhất của vùng chính (hoặc phần tương ứng của 4 MiB nếu giới hạn byte chặn trước); (b) mỗi chuỗi vào thẳng vùng chính (chuỗi đã thấy mà bị đẩy khỏi vùng thử, hoặc chuỗi chưa từng thấy mà bộ lọc báo nhầm "đã thấy") loại thêm một mục cũ nhất của vùng chính. Xác suất báo nhầm cho chuỗi chưa từng thấy là khoảng 1,4% khi một thế hệ của bộ lọc đầy và tối đa khoảng 2,7% khi cả hai thế hệ đầy, nên churn kéo dài loại trung bình 1,4-2,7 mục cũ nhất của vùng chính cho mỗi 100 chuỗi mới, và mục không được tra lại trong thời gian dài (vd. màn hình cũ không vẽ nữa) dần bị thay thế; mục được vẽ mỗi khung luôn ở đầu LRU nên không bị loại theo đường này. Hằng nội bộ, chưa cấu hình được. Chi phí của một mục là byte THẬT đếm theo cấu trúc: dung lượng các `Vec` của bố cục đã shape và đã dàn dòng, chuỗi, span, glyph đã dàn khi đã vẽ, điểm dừng caret khi đã hỏi caret, phần cố định của cache. Phần dựng lười (điểm dừng caret do `caret_rect`/`hit_test`/`selection_rects` dựng trên `TextLayout` lấy từ cache) được cộng ở thao tác kế tiếp của cache (`measure`, `layout_text`, vẽ) rồi cache đuổi về giới hạn, cả khi `TextSystem` dùng độc lập không qua vòng lặp; vì vậy tổng có thể vượt giới hạn tạm thời bằng đúng phần lười vừa dựng cho tới thao tác đó; sai số so với RSS đo được trên bộ chuỗi cố định (Việt, Latin, CJK, emoji; 20/200/2000 byte) là trong khoảng −13% đến +9% (`docs/research/r0-mem.md`). Ước lượng cũ của #87 (6 KiB + 192 B x độ dài chuỗi) thấp hơn thật tới khoảng 2 lần ở bố cục đã vẽ, nên với cùng trần 32 MiB cache nay chứa ít mục hơn trước khoảng bằng tỉ lệ đó: cỡ 400 mục cho hàng terminal 200 byte đã vẽ (khoảng 80 KB mỗi mục), cỡ 40-50 mục cho chuỗi 2000 byte. Cache giữ mục cho đến khi 2048 mục hoặc tổng 32 MiB (hoặc hạn mức của nó trong sổ cái nếu nhỏ hơn, xem dưới), cái nào chạm trước. Điều kiện: (1) sức chứa phụ thuộc độ dài chuỗi và việc bố cục đã vẽ hay chưa; (2) mỗi tổ hợp khác nhau của chuỗi, span, cỡ, họ font, độ đậm, kiểu nghiêng, `max_width` và scale là một mục riêng, nên cùng một chuỗi dàn ở hai chiều rộng chiếm hai mục; (3) tập làm việc được duyệt tuần tự theo vòng mà lớn hơn sức chứa thì không có bảo đảm trúng: có thể trúng một phần ở vài vòng đầu nhưng về lâu dài có thể shape lại gần như mọi lần, như LRU; (4) khi cache đã đầy, một màn hình mới có hơn 64 chuỗi khác nhau (hoặc hơn 4 MiB) shape thêm một lần ở lần vẽ thứ hai cho phần không vừa vùng thử, rồi trúng từ lần vẽ thứ ba; màn hình mới vừa vùng thử (vd. cuộn vài hàng mỗi khung) chỉ shape một lần. Hệ quả: màn hình tĩnh có tập primitive chữ khác nhau nằm trong sức chứa đó vẽ lại mà không shape lại (`TextStats::shapes` không tăng). Bộ nhớ đệm font và glyph (cosmic-text, swash) nằm ngoài con số này.
 - Cache glyph tối đa 4096 mục và atlas mặt nạ R8 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache). Glyph màu (CBDT, sbix, COLR v0) nằm ở atlas RGBA8 1024x1024 riêng (4 MiB), chỉ tạo khi gặp glyph màu đầu tiên và còn ngân sách; không đủ chỗ hoặc ngân sách thì glyph màu đó bị bỏ và đếm.
 
@@ -904,7 +946,7 @@ impl Probe {
 
 ## 8. Lỗi
 
-`macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `DeviceLost`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`, `InvalidEvent` (sự kiện không được phép đưa vào kịch bản headless), `Unsupported` (adapter không có khả năng mà cấu hình đòi hỏi, hiện chỉ `Msaa::X4` và `Msaa::Auto`; xem "MSAA" ở mục 5). Mỗi biến thể mang một `String` chi tiết.
+`macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `DeviceLost`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`, `InvalidScene` (**Experimental**: dữ liệu lưới hoặc camera 3D sai), `InvalidEvent` (sự kiện không được phép đưa vào kịch bản headless), `Unsupported` (adapter không có khả năng mà cấu hình đòi hỏi, hiện chỉ `Msaa::X4` và `Msaa::Auto`; xem "MSAA" ở mục 5). Mỗi biến thể mang một `String` chi tiết.
 
 `Error::Device(..)` có hai nguồn: không tạo được thiết bị GPU (`OffscreenRenderer::new`, `platform::run`), và lỗi GPU báo lúc chạy (vd. lỗi validation).
 
@@ -935,7 +977,7 @@ impl App for Viewer {
 }
 ```
 
-- **Ứng dụng phải làm:** tạo lại texture trong `GpuRestored`; khung vẽ ngay sau đó đã dùng được chúng. Ảnh còn dùng tay cầm cũ thì bị bỏ và đếm ở `Diagnostics::images_skipped`. Engine không giữ bản sao ảnh. Nếu GPU mất vì hết bộ nhớ, hãy nạp lại dần hoặc ít hơn: nạp lại đủ như cũ có thể làm mất GPU lần nữa. Đọc lại `max_texture_dimension`: GPU mới có thể là card hay backend khác. Font, bố cục chữ, hẹn giờ, ngân sách (`set_budget`) và các bộ đếm cộng dồn của `ResourceStats` giữ nguyên.
+- **Ứng dụng phải làm:** tạo lại texture (và lưới 3D) trong `GpuRestored`; khung vẽ ngay sau đó đã dùng được chúng. Ảnh còn dùng tay cầm cũ thì bị bỏ và đếm ở `Diagnostics::images_skipped`. Engine không giữ bản sao ảnh. Nếu GPU mất vì hết bộ nhớ, hãy nạp lại dần hoặc ít hơn: nạp lại đủ như cũ có thể làm mất GPU lần nữa. Đọc lại `max_texture_dimension`: GPU mới có thể là card hay backend khác. Font, bố cục chữ, hẹn giờ, ngân sách (`set_budget`) và các bộ đếm cộng dồn của `ResourceStats` giữ nguyên.
 - **Trong lúc chưa có GPU:** chuột, phím, hẹn giờ, đổi cỡ vẫn tới. `RedrawRequested` không phát; mọi lời xin khung gộp thành khung sau `GpuRestored`. Tạo, cập nhật, hỏi texture trả `Error::DeviceLost`, `destroy_texture` trả `Ok`, `max_texture_dimension` trả `None`.
 - **Các lần thử:** ngay khi mất, rồi thưa dần, số lần có hạn; lần trước kéo dài thì lần sau vẫn chờ đủ khoảng của nó, tính từ lúc lần trước hỏng. Mỗi lần thử chặn luồng UI trong lúc tạo GPU, và ghi một dòng ra stderr (lý do, card trước và sau, kết quả). Card thật tạm vắng mặt thì engine chờ nó, chỉ lần thử cuối mới nhận bộ vẽ phần mềm. Đã nhận bộ vẽ phần mềm thì engine không tự quay về card thật: phải mở lại ứng dụng, hoặc GPU mất lần nữa.
 - **Thôi thử (`GpuUnavailable`)** khi hết số lần thử, khi chính card cũ không còn hỗ trợ cấu hình (`Error::Unsupported`, vd. `Msaa::X4`), khi GPU mất quá nhiều lần trong thời gian ngắn, hoặc khi không thả được GPU cũ: thư viện đồ hoạ panic, hay driver hết bộ nhớ hoặc không trả lời (`Error::Device`; ca này là trạng thái cuối, phải mở lại ứng dụng, và panic hook của ứng dụng vẫn chạy). Ngoài ca đó thì chưa chắc là trạng thái cuối: engine thử thêm đúng một lần mỗi khi cửa sổ được focus hoặc hiện lại. Được thì `GpuRestored` tới (đóng thông báo lỗi ở đó); hỏng thì không phát gì thêm.
@@ -975,6 +1017,15 @@ Biến môi trường `WGPU_BACKEND` chọn backend đồ hoạ cho cửa sổ, 
 ### Cần kiểm tay
 
 Việc dưới đây cần người ngồi trước máy có màn hình; test tự động (CPU) không thay được. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
+
+- **Cảnh 3D trên GPU thật** (issue #298), qua `cargo run --release -p macon-engine --example model_viewer`. Chưa kiểm mục nào. Ghi tên card, driver và backend; làm lại bước 1 đến 5 với `WGPU_BACKEND=dx12` trên Windows.
+  1. Cửa sổ hiện một bệ xám, một vòng cam nghiêng và một khối xanh trong vòng. Mỗi vật che đúng vật ở sau, cạnh mịn, dòng hướng dẫn nằm trên cảnh.
+  2. Kéo nút trái: mô hình quay theo tay, không lật ở hai cực. Kéo nút phải: mô hình đi theo con trỏ. Con lăn đẩy ra xa: lại gần. `R`: về góc nhìn đầu.
+  3. Bấm (không kéo) vào từng vật: vật đó đổi sang vàng, console in số thứ tự vật. Bấm vào nền: bỏ chọn.
+  4. Đổi cỡ cửa sổ, phóng to, thu nhỏ rồi mở lại, kéo sang màn hình khác tỷ lệ: mô hình không méo, bấm chọn vẫn trúng.
+  5. Để yên 10 giây: mức GPU của tiến trình trong Task Manager về 0 %.
+  6. Chạy với `-- --msaa off`: cạnh vật có răng cưa, mọi thứ khác như trên.
+  7. Mở một tệp thật: `-- đường/dẫn/mô_hình.glb`. Màu và hướng khớp với một trình xem glTF khác (ví dụ chỉ đọc màu, không đọc texture). Tệp hỏng: in lý do rồi thoát, không panic.
 
 - **Profiler trên cửa sổ thật**, Windows 11 + RTX 5060: `cargo run --release -p macon-engine --example frame_report -- window --seconds 10 --level gpu`. Đã chạy một lượt mỗi kiểu (cửa sổ ở trên cùng; thu nhỏ 3 s giữa chừng), kết quả ở `docs/research/r0-profile.md` mục 5.1: có mẫu GPU, `không ghép được 0`, `id thiếu 0`, thu nhỏ cho một `SkippedHidden` mà id không nhảy cóc. Còn chưa kiểm: lỗi surface `Lost`/`Outdated` thật, nguyên nhân mất 23–25 % mẫu GPU, nhịp khung khác nhau giữa hai lượt, phạm vi mà timestamp GPU bao trùm, nhiều màn hình và tần số quét khác. Kiểm tay ngày 2026-12-24 (`0ff74dc1`, #116): lượt 30 s có che và thu nhỏ đạt, 2666 lần thử đều `Presented`, 2665 mẫu GPU, không ghép được 0.
 
@@ -1037,6 +1088,8 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | Ví dụ | Lệnh | Ghi chú |
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
+| `scene3d_headless` | `cargo run -p macon-engine --example scene3d_headless -- --software --check --out <thư mục>` | Ô 3D với mô hình tự dựng, ghi `scene3d.png`; `--check` so với ảnh dựng trực tiếp và kiểm không vật nào bị bỏ. Không cần cửa sổ. |
+| `model_viewer` | `cargo run --release -p macon-engine --example model_viewer -- [tệp.glb]` | Xem mô hình 3D: xoay, dời, phóng, bấm chọn; không có tệp thì xem mô hình tự dựng. Bước kiểm tay ở mục 9. `-- --check --software` chạy cùng ứng dụng bằng kịch bản chuột, không cần màn hình. |
 | `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
 | `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc, `-- --fixed` để kiểm cửa sổ không đổi cỡ. Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |

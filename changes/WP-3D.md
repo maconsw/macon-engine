@@ -1,7 +1,9 @@
 # WP-3D: dữ liệu 3D và bộ vẽ chuẩn ở CPU
 
-Nguồn: kế hoạch 3D của PM (2026-12-23), bước 2, 3, 4. ADR 0020: hướng đã chấp nhận, API chưa chốt; chỉ biên dịch trong test, không vào bản Beta.
-Nhánh `feat/wp-3d-core`.
+Nguồn: kế hoạch 3D của PM (2026-12-23). ADR 0020.
+
+**Trạng thái 2026-12-25:** API công khai đã mở, nhãn Experimental (mục 9, 18), trên nhánh `feat/3d-public-api`. Mục 1 đến 17 ghi lại từng bước lúc mã còn sau
+`#[cfg(test)]`; câu nào nói "chỉ trong test" hay "chưa công khai" là đúng ở thời điểm đó. Chưa thử GPU thật; web mới biên dịch.
 
 ## 1. Có gì
 
@@ -41,7 +43,7 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 - Test 36 cái đầu đỏ trước khi có mã, nhưng đỏ vì hàm chưa viết; khả năng bắt lỗi do mục 3 chứng minh.
 - Bước 6 và 7 xong (mục 7, 8), chỉ biên dịch trong test. Bước kế: 8 (mở API), chờ chủ dự án duyệt chữ ký (mục 9). Phần chọn số mẫu
   của việc 4 đã viết trước, không cần chữ ký (mục 10). Việc 2 xong (mục 13).
-- Bước 8 còn: việc 1 (chờ S1), việc 3 và phần còn lại của việc 4 (chờ PR #379), việc 5.
+- Bước 8 xong ngày 2026-12-25 (mục 18).
 
 ## 5. Bộ đọc `.glb` (issue #298)
 
@@ -49,7 +51,7 @@ Sau khi sửa: 16 đỏ, 1 tương đương.
 `load(&[u8])` trả danh sách vật: `MeshData`, ma trận, `baseColorFactor` tuyến tính. Đọc gì, không đọc gì: `//!` đầu tệp.
 
 - **Lệch ADR 0020:** ADR ghi đọc tệp mô hình nằm ngoài engine (ứng dụng mẫu). Bản này đặt trong engine nhưng chỉ cho test, nên bản phát hành
-  vẫn không có mã đọc tệp và không kéo `gltf`. Đã quyết (mục 9, S5): chuyển ra ứng dụng mẫu ở bước 9, trước đó chỉ trong test.
+  vẫn không có mã đọc tệp và không kéo `gltf`. Đã quyết (mục 9, S5) và đã làm: nay ở `examples/model_viewer/glb.rs`.
 - `gltf` 1.4.1 panic ở hai chỗ với tệp hỏng, bộ đọc kiểm trước: độ dài `.glb` nhỏ hơn 12; `POSITION` trỏ ra ngoài `accessors`. Accessor được
   đọc bằng mã riêng có kiểm biên, không qua `Reader` của `gltf`.
 - Trần (đề xuất, chưa đo): tệp 256 MiB, khối JSON 4 MiB (kiểm trước khi giải mã, issue #332), 4.096 vật; đỉnh và tam giác của cả mô hình
@@ -210,7 +212,7 @@ S2–S6 do Opus quyết, chủ dự án giao; đây không phải lời của ch
 
 ### Việc của bước 8
 
-1. Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
+1. **Xong (mục 18).** Chuyển `glam` sang `[dependencies]`; bỏ `#[cfg(test)]` của `scene3d`, `gpu/meshes`, `gpu/scene3d` (không phải của `gltf_load` và `scene3d_ref`).
 2. **Xong, còn sau `#[cfg(test)]` (mục 13).** Thêm `MeshStore` vào `Gpu`: byte vào `held_outside_pool` và `texture_budget`, ngân sách qua `Gpu::admit`; gọi `drain_progress` đầu khung, `note_submit` và
    submit rỗng khi khung bị từ chối, như kho texture.
 3. **Xong, còn sau `#[cfg(test)]` (mục 15).** Nối `SceneCell::plan` vào cây target và `ScenePass::encode` vào `encode_plan`, sau khi việc sửa đường vẽ lớp xong. Pass 3D cần một loại `PassWork` riêng, vì `Draw(LayerIndex)`
@@ -441,3 +443,38 @@ Nguồn: `feat/3d-cell-damage` (`b433e9e7`), xếp trên PR #379. Các phần sa
 - Chỗ nối với mã lớp: nhánh `Scene3d` của `Nesting::draws`, trường `scene` của nút lớp ở `gpu/draw/layer.rs`, các trường 3D trong `gpu/context/replay.rs`,
   `debug_assert!` "ô 3D trong lớp đã bị bỏ" của `Gpu::add_scene3d`, và `LayerBuild::local` cho clip của lượt ghép ô.
 - Bản sao của `main` không có `LayerBuild::finish`; nút ô 3D dùng `BuiltLayer::default()` làm nội dung rỗng. Đổi hay giữ khi gộp đều được.
+
+## 18. Mở API (bước 8 xong, bước 9), 2026-12-25
+
+Nhánh `feat/3d-public-api`, từ `41bf1855`. Chữ ký đúng mục 9 kèm ba làm rõ ở hàng S1.
+
+- `glam` ở `[dependencies]`, không lộ ra API; `gltf` ở lại `[dev-dependencies]`. `MeshData::new` và `Camera3d::new` trả `Error::InvalidScene`.
+- **Hai kho đòi lại byte của nhau** (mục 13, điều kiện chặn): thiếu chỗ thì rút tiến độ cả hai, rồi chờ GPU nhiều nhất một lần nếu tổng byte chờ đủ bù.
+  Chỉ trong lời gọi tạo; `window_path_sources_never_wait_for_the_gpu` giữ danh sách hàm được phép chờ ở cả `textures.rs`, `context.rs`, `meshes.rs`.
+- **Mất device:** lưới cũ là `InvalidHandle`, ứng dụng tạo lại ở `GpuRestored` (`a_gpu_loss_kills_meshes_until_the_app_creates_them_again`).
+- `Primitive` từ 112 lên **128 byte**, vì `Scene3d` giữ `Scene3dPrimitive` theo giá trị như chữ ký đã duyệt. Bọc `Arc` thì giữ được 112 nhưng đổi chữ ký:
+  chưa làm, chờ hỏi. `a_3d_cell_keeps_every_command_within_128_bytes` chặn tăng tiếp.
+
+**Khung không có 3D so với `41bf1855`**
+
+- Kế hoạch (`WP-3D-plans/compare.py`, lavapipe): 362 test, 29.836 kế hoạch. Sáu test có cặp khác; đổi số ô của pool thành thứ tự xuất hiện thì năm test
+  2D trùng hết. Test còn lại, `random_cell_frames_match_a_full_redraw`, vẽ ô 3D dưới ngân sách hẹp: 7 trên 3.276 kế hoạch khác, tất định, và khác từ đúng
+  commit cho hai kho đòi byte của nhau (khung trước đây thiếu chỗ nay đủ chỗ).
+- Không sửa ảnh golden 2D nào.
+- Số lệnh của mã trong tệp chạy, luồng gọi `render`, một khung, bản phát hành trên home1 (từng lệnh qua `ptrace`, không đo thời gian). A chạy hai lần
+  trùng nhau:
+
+| Cảnh | `render` trước → sau | `draw_frame` trước → sau (gồm thư viện) |
+|---|---|---|
+| `s0` | 365.074 → 363.885 | 486.999 → 485.532 |
+| `direct` | 755.013 → 749.615 | 680.578 → 676.725 |
+
+  Lượt đếm đầu bắt được một lỗi: mỗi hình chữ nhật khoá thêm sổ của kho lưới, `s0` lên 375.984. Đã sửa: kho chưa từng tạo lưới không khoá sổ.
+- Cỡ tệp chạy phát hành đã `strip`: `runtime_headless` 10.181.088 → 10.279.872 byte (+98.784), `cube` 12.874.920 → 12.973.808 (+98.888).
+
+**Golden 3D:** `scene3d_1.png`, `scene3d_4.png` (`tests/image.rs`), ghi từ lavapipe. Dung sai của ADR 0020 QĐ-9: 1/255 và 2/255. Pixel sát cạnh vật là
+"không chắc" khi khác adapter: phải nằm trong khoảng màu của vùng 3×3 trong golden, tối đa 1% số pixel. Trên lavapipe không pixel nào cần luật này; WARP và
+GPU thật chưa chạy.
+
+**Chưa kiểm:** GPU thật, cửa sổ thật (các bước ở `docs/SDK.md` mục 9), web khi chạy, phép đo mục 14. `scene3d_headless` chưa có trong CI vì đợt này không
+sửa `.github`. Số mẫu mỗi ô vẫn theo sửa 20 của ADR 0015 (PR #416), chưa duyệt.

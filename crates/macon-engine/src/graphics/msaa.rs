@@ -11,6 +11,9 @@
 /// attachment và không tạo pipeline 4 mẫu nào; việc thêm so với `Off` là một lượt duyệt các lớp của khung để biết lớp nào có
 /// path (thời gian của nó chưa đo).
 ///
+/// **Experimental.** Mỗi ô 3D ([`crate::display_list::Primitive::Scene3d`]) xin 4 mẫu ở `X4` và `Auto`, và thiếu chỗ thì tự hạ về
+/// 1 mẫu, không kéo theo phần 2D hay ô khác. Ở `Off` ô 3D vẽ 1 mẫu.
+///
 /// `X4` và `Auto` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả
 /// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ khác nhau của các pass XIN 4 mẫu trong khung (`X4`: mọi
 /// pass, tức đích và mỗi cỡ viewport; `Auto`: chỉ pass có path, cỡ chỉ có ở pass không path không tính) cần một attachment
