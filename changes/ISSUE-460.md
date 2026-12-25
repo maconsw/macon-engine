@@ -32,10 +32,10 @@ giống nhau.
 | Nét của glyph được vẽ (có và không hinting) | Có | Đếm trước, quá trần thì để trống |
 | Lớp COLR v0 | Có, mỗi lớp một cây | Đếm chung mọi lớp |
 | Glyph mẫu của hinting tự động (font không có mã hinting) | Có: vẽ `B` lành vẫn đi cây của `o` | Xét cả font một lần; có glyph quá trần thì tắt hinting cho font đó |
-| Bảng VARC (bản nháp của chuẩn) | Có | Không đọc được thành phần qua API đang có, nên từ chối mọi glyph của bảng |
+| Bảng VARC (bản nháp của chuẩn) | Có | Không đọc được thành phần qua API đang có, nên từ chối mọi glyph của bảng, trên cả nền `glyf` lẫn CFF; font CFF có bảng này thì tắt hinting |
 | Đo chữ (harfrust, bề rộng theo `gvar`) | Không: chỉ theo một thành phần mỗi tầng | Không cần |
 | `get_outline_commands` (path từ chữ) | Có | Engine không gọi |
-| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | **Chưa chặn**, xem mục 5 |
+| Chương trình con CFF | Có, sâu 10, không có trần số lệnh | **Chưa chặn** (issue #466), xem mục 5 |
 
 ## 3. Giới hạn
 
@@ -45,8 +45,8 @@ giống nhau.
 - Xét cả font cho hinting tự động: 4 triệu bước.
 
 Font thật ở rất xa các trần này. Quét 220 mặt font (font của Windows trên máy dev và font test), nhiều nhất một glyph: 28 lượt thăm, sâu
-4, 9 chương trình hinting, 1610 điểm. Một emoji COLR v0 của Segoe UI Emoji: 206 lượt, 2387 điểm, không có chương trình hinting. Không
-mặt nào có bảng VARC.
+4, 9 chương trình hinting, 1610 điểm. Một emoji COLR v0 của Segoe UI Emoji: 214 lượt kể cả glyph gốc, 2387 điểm, không có chương trình hinting. Tính
+theo bước (đơn vị của trần 4096), cao nhất là 307, tức còn dư khoảng 13 lần. Không mặt nào có bảng VARC.
 
 Glyph bị từ chối được nhớ theo (mặt font, glyph), nên cỡ chữ khác không phải đi lại. Glyph lành không cần nhớ: atlas đã giữ ảnh.
 
@@ -82,4 +82,4 @@ Chưa thử ghép thật.
 ## 5. Còn hở
 
 Nét CFF (`.otf`): chương trình con gọi nhau được 10 tầng và `read-fonts` 0.41 không có trần số lệnh, nên về lý thuyết một font CFF nhỏ cũng
-làm treo được. Mới đọc mã, chưa dựng font. Issue này chỉ nói về `glyf`; cần issue riêng.
+làm treo được. Mới đọc mã, chưa dựng font. Issue này chỉ nói về `glyf`; phần CFF theo dõi ở issue #466.

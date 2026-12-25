@@ -24,7 +24,7 @@ use super::TextSystem;
 use super::color::{u16_at, u32_at};
 
 /// Trần số bước cho một glyph được vẽ (mọi lớp màu cộng lại). Font thật cần ít hơn nhiều: trong 220 mặt font đo ngày
-/// 2026-12-25, nhiều nhất là 28 lượt cho một glyph và 206 lượt cho một emoji COLR v0.
+/// 2026-12-25, nhiều nhất là 307 bước.
 pub(super) const MAX_STEPS: u32 = 4096;
 /// Trần tổng số điểm (và số đường viền) của một glyph được vẽ. `skrifa` từ chối quá số này, nhưng sau khi đã xin bộ đệm.
 const MAX_POINTS: usize = u16::MAX as usize;
