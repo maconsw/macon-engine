@@ -35,9 +35,9 @@ Trước đây `Runner` tự huỷ trên luồng UI khi `run` kết thúc: drive
 | OpenGL, Metal, Android, web | `closes_elsewhere` là `false`: không ẩn, không hỏi, không khoá; bộ vẽ bị huỷ tại chỗ như trước |
 | Đóng bình thường không chậm | Chờ bằng kênh, thức ngay khi thả xong. Mới: phải xếp hàng khoá GPU nếu một `OffscreenRenderer` ở luồng khác đang vẽ (trong hạn 5 s) |
 
-Quá hạn thì luồng thả còn giữ khoá GPU của tiến trình:
+Quá hạn thì luồng thả còn giữ khoá GPU của tiến trình, hoặc còn xếp hàng chờ nó. Lần thả được đánh dấu từ lúc bỏ bộ vẽ, trước khi có luồng, nên cả hai ca đều bị coi là bỏ mặc cho tới khi thả xong:
 
-- `OffscreenRenderer::new` (và headless) trả `Error::Device` thay vì chờ mãi; driver xong việc thì dùng lại được;
+- `OffscreenRenderer::new` (và headless) trả `Error::Device` thay vì chờ mãi, tới khi việc thả kết thúc. GPU không trả lời ở bước hỏi thì việc thả kết thúc sau hạn 5 s của bước đó (device bị để rò), và `new` lại thử tạo như thường dù GPU còn treo;
 - `OffscreenRenderer` đang có bị huỷ thì để rò device của nó;
 - `platform::run` lần hai vốn trả `Error::EventLoop` (winit chỉ cho một vòng lặp mỗi tiến trình), trước khi chạm GPU.
 
@@ -61,7 +61,7 @@ Cùng tệp, mỗi ca một tiến trình con. `STUCK_DRIVER` giữ luồng th�
 - Driver kẹt: `run` vẫn xong, device còn sống ở luồng thả, cửa sổ đã ẩn, hai lời gọi kế tiếp ở trên trả lỗi; driver sống lại thì `OffscreenRenderer::new` chạy được.
 - Driver kẹt và ứng dụng panic: như trên, và panic tới người gọi nguyên vẹn.
 
-Phần khoá GPU còn có test không cần cửa sổ: `gpu/window_recovery_tests.rs::a_stuck_release_does_not_block_the_next_renderer` (device thật, tiến trình con). Thứ tự ẩn, thả, chờ và hạn chờ được test với bộ vẽ giả ở `gpu_slot.rs`.
+Phần khoá GPU còn có test không cần cửa sổ: `gpu/window_recovery_tests.rs::a_stuck_release_does_not_block_the_next_renderer` (device thật, tiến trình con; hết hạn lúc luồng thả còn chờ khoá, rồi driver treo). Thứ tự ẩn, thả, chờ và hạn chờ được test với bộ vẽ giả ở `gpu_slot.rs`.
 
 **Ba test đóng ứng dụng với cửa sổ thật chưa chạy lần nào** (2026-12-25): home1 và laptop không có `Xvfb` nên chỉ in `SKIPPED-CAPABILITY`. Phải xem kết quả của chúng ở CI Windows trước khi merge.
 
@@ -79,7 +79,7 @@ Phần khoá GPU còn có test không cần cửa sổ: `gpu/window_recovery_tes
 - Driver trả lời tốt ở bước 1 rồi mới trả lỗi lạ đúng lúc thả: vẫn abort. `Unexpected` cũng không phân biệt được, vì wgpu-core đổi nó thành "device is lost" (`DeviceError::from_hal`). Hết hẳn phải sửa ở wgpu.
 - Bản dựng `panic = "abort"`: không hỏi trước, vì `Device::poll` báo mất device bằng panic. Luồng riêng vẫn đỡ ca treo.
 - OpenGL, Metal và Android thả trên luồng UI, nên chỉ được đỡ bởi bước 1; driver treo ở chỗ khác thì UI vẫn đứng.
-- Luồng thả treo thì giữ khoá GPU mãi. Khi cửa sổ còn mở, hoặc với một `OffscreenRenderer` đã tạo từ trước (vẽ, thao tác texture), lời gọi vẫn chờ theo.
+- Luồng thả treo thì giữ khoá GPU mãi. Khi cửa sổ còn mở, hoặc với một `OffscreenRenderer` đã tạo từ trước (vẽ, thao tác texture), lời gọi vẫn chờ theo; một `OffscreenRenderer::new` đã chờ khoá từ trước lúc quá hạn cũng vậy.
 - Đóng ứng dụng: luồng UI không xử lý thông điệp trong lúc chờ. Nếu driver trên Windows cần luồng của cửa sổ để thả swapchain thì mỗi lần đóng sẽ mất đủ 5 s; `closing_releases_the_gpu_before_run_returns` đỏ trong ca đó (D3D12), Vulkan trên Windows thì chưa có test.
 - Quá hạn 5 s rồi thoát: hệ điều hành kết thúc tiến trình khi còn một luồng trong driver. Chưa thử với driver treo thật.
 - Wayland không ẩn được cửa sổ: nó còn hiện (không phản hồi) tới khi tiến trình thoát.
