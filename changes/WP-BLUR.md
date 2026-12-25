@@ -1750,8 +1750,8 @@ Trần Q4 ở `d = 1` là 3 mã, nên σ dưới khoảng 2,5 px trượt khi of
 (1,5; 3), chỉ lẻ một trục. G-B2 vẫn đạt vì nó so GPU với đúng thuật toán này. Cách sửa có thể là đưa phần lẻ của offset vào nhân của `H` và `V` ở `d = 1`; việc đó
 đổi 3.7, bố trí uniform (nhân không còn đối xứng) và `blur_ref`, nên chưa làm. Không đổi ngưỡng nào.
 
-**Cổng.** home1, llvmpipe (LLVM 20.1.2), 2026-12-25, main ở `95481b9b`: fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và test
-Python đạt; `cargo test --workspace --locked` với `MACON_REQUIRE_GPU=1`: 2.544 qua, 0 hỏng, 45 bỏ qua (`ignored`), loại bằng `--skip`: `offscreen_`,
+**Cổng.** home1, llvmpipe (LLVM 20.1.2), 2026-12-25, sau khi gộp main `4cb99cf7`: fmt, clippy, doc, `check_boundaries.py`, CODEMAP, `check_user_docs.py` và test
+Python đạt; `cargo test --workspace --locked` với `MACON_REQUIRE_GPU=1`: 2.549 qua, 0 hỏng, 46 bỏ qua (`ignored`), loại bằng `--skip`: `offscreen_`,
 `gpu_out_of_memory_is_an_error_not_a_panic`. Chưa chạy: wasm, di động, WARP (CI của PR), GPU thật.
 
 ## Phụ lục A. Mô hình Python đã chạy (cục bộ, ngoài repo, không ghi tệp vào repo)
