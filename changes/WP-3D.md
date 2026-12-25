@@ -336,6 +336,12 @@ GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm 
   mỗi khung nên có thể hạ xung: `done` không đại diện cho số khung mỗi giây khi vẽ liên tục.
 - Chưa có phép so thời gian khung 2D trước và sau (ADR 0020 QĐ-8). Việc 3 đã xong nên làm được khi bỏ `#[cfg(test)]`.
 
+- **Lệnh cho lượt đo RTX 5060** (chạy ở gốc cây, máy không làm việc khác; tên test đã kiểm bằng `--list` ở bản release):
+
+```sh
+cargo test --release -p macon-engine --lib --locked gpu::scene3d::tests::timing_tests::scene3d_frame_times -- --ignored --exact --nocapture
+```
+
 ## 15. Ô 3D trong khung (bước 8, việc 3 và phần còn lại của việc 4)
 
 Mọi thứ sau `#[cfg(test)]`, không API công khai. Làm trên PR #379 (đường vẽ lớp) trước, rồi tách sang `main` ngày 2026-12-25 mà không mang mã lớp nào;
@@ -481,3 +487,28 @@ GPU thật chưa chạy.
 
 **Chưa kiểm:** GPU thật, cửa sổ thật (các bước ở `docs/SDK.md` mục 9), web khi chạy, phép đo mục 14. `scene3d_headless` chưa có trong CI vì đợt này không
 sửa `.github`. Số mẫu mỗi ô vẫn theo sửa 20 của ADR 0015 (PR #416), chủ dự án duyệt 2026-12-25.
+
+## 19. Gộp đường cửa sổ có `R` (#454), 2026-12-25
+
+- **Ô 3D qua `Gpu::draw_to_surface`:** cảnh ngẫu nhiên của oracle cửa sổ đã có ô 3D (trong lớp chính và trong viewport). Thêm
+  `cells_3d_equal_direct_frames_on_every_window_path`: ba kiểu bề mặt, sáu định dạng, ba mức mẫu, hai scale. Mỗi khung bằng từng byte khung vẽ thẳng, và số ô có pass
+  đúng theo đường: D và F cả hai ô, P chỉ ô nằm trong vùng hỏng, C không ô nào. Có khung lỗi, đổi cỡ và huỷ lưới.
+  `a_3d_cell_left_stale_in_a_window_is_caught`: hai đột biến của đường P bị bắt bằng so ảnh.
+- **Nhiều luồng:** `meshes_are_created_drawn_and_destroyed_from_many_threads`: 6 luồng, 3 bộ vẽ chung GPU, mỗi bộ vẽ qua tay mọi luồng. Quá hạn thì watchdog
+  dừng tiến trình với tên luồng.
+- **Dải đỏ 2D** nằm trên ô 3D và lấn ra ngoài mép trái của ô: khẳng định trên ảnh vẽ và trên hai golden (`tests/image.rs`), và trong
+  `scene3d_headless --check`. Golden không đổi.
+
+**Số lệnh khung 2D so với `main` (`393c7378`)**, bản phát hành trên home1, một khung của `draw_frame` gồm cả thư viện (từng lệnh qua `ptrace`, không đo thời gian), bốn lượt mỗi
+cây trên hai lần dựng. A là nhánh này (`42d72a24`), B là `main`. Phần thư viện hệ thống đổi giữa các lượt của cùng một tệp chạy, nên chỉ hàm của engine là tất định:
+
+| Cảnh | Cả khung, nhỏ nhất của bốn lượt | `add_rect_shape` | `queue_text` |
+|---|---|---|---|
+| `s0` | 483.319 → 482.845 | 80.481 → 84.476 | 0 |
+| `direct` | 660.677 → 673.399 (+1,9%) | 120.709 → 126.609 | 48.208 → 59.950 |
+
+- Phần tăng có ở mọi lượt. Lý do hợp lý nhất, đọc từ mã: mỗi hình và mỗi glyph xin chỗ qua `Admit::admit`, và tổng byte đang giữ nay cộng thêm kho lưới. Ở `s0` phần giảm
+  ở hàm khác bù lại; `direct` có nhiều chữ nên không bù đủ.
+- Mục 18 (so với `41bf1855`) thấy giảm ở cả hai cảnh; kết luận đó không còn đúng với `direct` trên `main` này. Thời gian khung 2D chưa đo.
+
+**Chưa kiểm:** cửa sổ thật, GPU thật, phép đo mục 14.
