@@ -119,6 +119,7 @@ fn frame_of(r: &OffscreenRenderer) -> (RenderPath, Option<DirectReason>, SceneTa
 
 const FULL: RenderPath = RenderPath::RetainedFull;
 const DIRECT: RenderPath = RenderPath::Direct;
+const COPIED: RenderPath = RenderPath::RetainedCopyOnly;
 
 /// Oracle ảnh (ADR 0017 7.5, brief E-D3 (5)): chuỗi khung ngẫu nhiên của `damage::model::Scene` (đổi nội
 /// dung, di chuyển, clip, trong suốt, chồng lấn, đổi thứ tự, segment, viewport, chữ) ở scale 1 / 1,25 / 2,
@@ -191,7 +192,6 @@ fn retained_frames_equal_direct_frames() {
                 assert_eq!(off_stats.render_path, Some(DIRECT), "{at}");
                 assert_eq!(off_stats.direct_reason, Some(DirectReason::Disabled));
                 let path = on_stats.render_path.unwrap();
-                assert!(matches!(path, FULL | DIRECT), "{at}: E-D3a chỉ có D và F");
                 reasons.extend(on_stats.direct_reason);
                 if let Some(prev) = prev {
                     *transitions.entry((prev, path)).or_default() += 1;
@@ -201,7 +201,12 @@ fn retained_frames_equal_direct_frames() {
         }
     }
     eprintln!("chuyển đường: {transitions:?}; lý do D: {reasons:?}");
-    for t in [(DIRECT, FULL), (FULL, FULL), (FULL, DIRECT)] {
+    for t in [
+        (DIRECT, FULL),
+        (FULL, FULL),
+        (FULL, DIRECT),
+        (FULL, RenderPath::RetainedPartial),
+    ] {
         assert!(transitions.get(&t).is_some_and(|&n| n > 0), "thiếu {t:?}");
     }
     for r in [
@@ -304,6 +309,8 @@ fn retained_target_bytes_are_exact_in_the_ledger() {
     let Some((mut on, mut off)) = pair() else {
         return;
     };
+    // Chuỗi khung F: đếm số lần gieo và số buffer của đường D.
+    on.gpu.path_caps = crate::gpu::PathCaps::default();
     let ledger = MemoryLedger::new();
     on.attach_memory(&ledger).unwrap();
     let size = Size::new(37.0, 23.0);
@@ -616,7 +623,7 @@ fn retained_resize_goes_direct_then_reseeds() {
     }
 }
 
-/// Lỗi scope trong khung ghi `R` (móc test) ⇒ `R` Cũ; khung kế gieo lại (F) và Hợp lệ.
+/// Lỗi scope trong khung chép `R` (móc test) ⇒ `R` Cũ; khung kế gieo lại (F) và Hợp lệ.
 #[test]
 fn retained_scope_error_invalidates() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -631,7 +638,7 @@ fn retained_scope_error_invalidates() {
     let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
     assert_eq!(
         frame_of(&on),
-        (FULL, None, SceneTargetState::Stale, 32 * 32 * 4)
+        (COPIED, None, SceneTargetState::Stale, 32 * 32 * 4)
     );
     on.render(&small_list(), size, 1.0, Color::BLACK, None)
         .unwrap();
@@ -1856,8 +1863,8 @@ fn flag_off_work_scenario() -> Result<(), String> {
         let work = Work::since(before);
         if frame > 0 {
             check(
-                frame_of(&on) == (FULL, None, SceneTargetState::Valid, R256),
-                "đối chứng phải F với R Hợp lệ",
+                frame_of(&on) == (COPIED, None, SceneTargetState::Valid, R256),
+                "đối chứng phải C với R Hợp lệ",
             )?;
             check(
                 work.scene_reads >= 1 && work.admissions > 1_000,

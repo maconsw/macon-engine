@@ -872,3 +872,137 @@ API damage rendering cho cửa sổ.
 - Kết cục trên WARP/DX12 (job `check (windows-latest)`, không đặt `MACON_REQUIRE_GPU`) chỉ suy từ mã (panic nằm
   ở `wgpu` chung, không theo backend); chưa thấy log Windows của lần chạy này.
 - Script đo không chạy lại sau khi chuyển vào repo (nội dung lệnh y hệt; chỉ thêm chú thích, đổi dòng "Dùng").
+
+## 10. E-D3b: chỉ vẽ lại phần thay đổi (2026-12-25)
+
+### 10.1 Kế hoạch cũ so với mã hiện tại
+
+| Điểm của mục 1, 8 (viết 2026-12-15) | Mã hiện tại | Xử lý |
+|---|---|---|
+| Lượt dựng hai pha trong `build_layer` | `add_list`/`LayerBuild` đang được PR #379 (Layer, còn mở) viết lại | **Hoãn tới sau #379**; P vẫn dựng và tải instance của cả list |
+| P là một nhánh trong `draw_layer` | `draw_layer` đã tách thành dựng, kế hoạch (`FramePlan`), encode | P đổi danh sách lượt vẽ giữa dựng và encode, ở module mới `gpu/partial.rs` |
+| `R` là texture riêng | `R` là ô bền của `TargetPool` (WP-RT1) | Dùng nguyên |
+| Chỉ có hình, chữ, viewport | Thêm ảnh, path, bóng, gradient, clip bo góc, `Msaa::Auto` | Oracle phủ mọi loại này |
+| C "chỉ chép" | Kế hoạch khung từ chối C khi có viewport (`UnusedTransient`) | Viewport không được ghép thì không có pass |
+| Blit 1:1 khi đích không có `COPY_DST` | Đích offscreen luôn có `COPY_DST` | Chuyển sang E-D4 |
+| Bench (b): CPU của P ≤ 50 % của F | Cần lượt dựng hai pha | Hoãn cùng nó; chưa đo thời gian |
+
+**Chồng với PR #379.** #379 sửa `gpu/draw.rs` (khoảng +465/−120), `batch.rs`, `context.rs`. Bước này để logic ở `partial.rs`; phần
+chạm `draw.rs` gồm `culled_children`, `plan_path`, `choose_path`, `keeps_samples`, `sealed_plan`, đầu `encode_plan`, và khối giữa
+`msaa_attachments` và `encode_plan` trong `draw_frame`. Bên vào sau phải ghép tay các chỗ đó. Khi có Layer:
+
+- damage của một lớp phải là khối nguyên (biên `paint` cũ ∪ mới);
+- lượt ghép lớp cần nhánh trong `Quads::edges` và số thứ tự con như viewport, nếu không `culled_children` bỏ nhầm pass;
+- cây con lồng đã theo nút cha.
+
+### 10.2 Cách làm
+
+- **P**: với mỗi vùng hỏng đã gộp, một lượt xoá rồi mọi lượt cắt vùng đó theo thứ tự list, scissor = vùng ∩ clip. Mỗi lượt bỏ các
+  instance ở đầu và cuối không chạm scissor. Instance ở giữa vẫn vẽ, scissor cắt chúng.
+- **Lượt xoá đúng từng bit**: ghi màu xoá vào texture 1 × 1 bằng `LoadOp::Clear`, shader chép lại giá trị đã lượng tử. Bản đầu đưa
+  màu số thực qua shader và lệch 1 mức sRGB so với D ở một số màu nền; các test cũ của path và gradient bắt được, oracle mới thì
+  không (hai màu nền của nó tình cờ khớp). Oracle nay dùng màu nền ngẫu nhiên, và `cleared_regions_have_the_exact_clear_color`
+  quét 256 mức cho từng kênh màu.
+- **Viewport**: P chỉ vẽ pass của viewport được ghép trong vùng hỏng; C không vẽ pass nào.
+
+### 10.3 Khi nào vẫn vẽ đủ
+
+| Ca | Đường |
+|---|---|
+| Damage toàn khung (đổi màu xoá, scale, atlas, primitive bị bỏ), `ProfileLevel::Off` | F, hoặc D khi kéo dài |
+| Damage ≥ 25 % khung (ngưỡng tạm) | F, D sau 4 khung liền |
+| Lớp chính vẽ 4 mẫu | F khi có damage, C khi không |
+| Khung đổi số mẫu, hoặc khác khung đã ghi `R` về việc hạ mẫu | F |
+| Số target của kế hoạch vượt trần `TargetId` | F |
+| Kế hoạch bị từ chối | D, vẽ lại cả viewport ngoài vùng hỏng |
+| Khung trước lỗi, bỏ primitive hay bỏ viewport | F |
+
+Ô 3D đã kiểm với P/C (mục 10.8), chỉ trong test vì API 3D chưa mở. Lớp (`Primitive::Layer`) và backdrop chưa có khung thật nào dùng,
+nên chưa kiểm; việc của lớp ở mục 10.9.
+
+### 10.4 Kiểm chứng
+
+- **Đỏ trước**: trên mã cũ, oracle đỏ ở hạt 0 khung 1 (P cũ vẽ lại cả list lên nội dung cũ).
+- **Oracle** `partial_and_copied_frames_equal_direct_frames`: 30 chuỗi × 40 khung, scale 1 / 1,25 / 2, `Off` và `Auto`, bằng từng
+  byte ảnh vẽ thẳng. Số khung: P 571, C 418, F 211.
+- **Đột biến** `every_partial_mutation_is_caught`: bảy đột biến của P (bỏ vùng cuối, vùng thiếu ba cột, không xoá, bỏ instance cuối,
+  bỏ clip, nhầm viewport, giữ viewport cũ) và ba của damage (`NoOldBounds`, `NoGlyphInk`, `NoTextureDamage`) đều làm oracle đỏ.
+  Đột biến thứ tám, `IgnoreDegraded`, do `a_change_of_samples_outside_the_damage_redraws_everything` bắt.
+- **Giới hạn của đột biến**: chưa thử vùng thiếu đúng một cột. Damage được nới quanh hình nên cột ngoài cùng có thể không đổi pixel nào.
+- Test cũ giả định "luôn F" được sửa: test về đường và ảnh nay đi P/C thật; test về ngân sách, attachment và số mẫu của F tắt P/C
+  bằng `PathCaps::default()`. `partial_and_copy_paths_stay_off_until_they_are_proven` bỏ, vì các điều kiện nó liệt kê đã có test.
+
+### 10.5 Việc GPU bớt được (đếm tất định, không phải thời gian)
+
+`small_changes_draw_a_small_part_of_the_screen`, 1280 × 800, scale 1. "Pixel phủ": tổng diện tích quad trong scissor. Chưa tính lần
+chép cả khung (mọi khung qua `R`) và pass xoá 1 × 1 của P.
+
+| Thay đổi | Đường | Damage | Lệnh vẽ | Instance | Pixel phủ |
+|---|---|---|---|---|---|
+| Nút sáng chuyển thẻ | P | 0,55 % | 50 → 8 | 494 → 8 | 1.753.588 → 22.056 (1,26 %) |
+| Con trỏ nháy | P | 0,01 % | 50 → 4 | 494 → 4 | 1.753.588 → 476 (0,03 %) |
+| Một thẻ đổi chữ | P | 6,98 % | 50 → 8 | 482 → 21 | 1.752.576 → 206.501 (11,78 %) |
+| Terminal đổi một dòng | P | 1,39 % | 1 → 4 | 4.690 → 22 | 409.066 → 16.583 (4,05 %) |
+| Không đổi | C | 0 % | 50 → 0 | 494 → 0 | 1.753.588 → 0 |
+
+Số lệnh vẽ có thể TĂNG (terminal 1 → 4): mỗi vùng thêm một lượt xoá và lặp lại các lượt cắt nó.
+
+### 10.6 Nợ và rủi ro
+
+- CPU chưa giảm: dựng và tải instance của cả list (chờ #379). Vì vậy chưa có bằng chứng khung nhanh hơn, chỉ có bằng chứng GPU vẽ ít hơn.
+- Ngưỡng 25 % và 4 khung vẫn là số tạm (#174).
+- Ảnh mới kiểm trên lavapipe. Trên GPU thật và WARP, lượt xoá dựa vào việc giá trị 8 bit đọc từ texture sRGB rồi ghi lại giữ nguyên.
+- Texture 1 × 1 (4 byte) không tính vào ngân sách, như pipeline.
+
+### 10.7 Kế hoạch phần cửa sổ (E-D4), chưa làm
+
+1. **Đường `R` cho cửa sổ, cờ nội bộ**: gọi `Gpu::scene_events` trước mọi đường trả sớm của khung cửa sổ; đưa texture surface vào
+   `draw_frame`; chép bằng `copy_texture_to_texture` khi surface có `COPY_DST` và cùng định dạng, không thì blit 1:1; bề mặt
+   `PostMultiplied` chép vào đích trung gian của nó. Oracle ép cả hai cách chép.
+2. **`present_with_damage`**: chuyển vùng đã gộp thành gợi ý lúc present. Swapchain luôn nhận đủ khung, nên gợi ý sai chỉ ảnh hưởng
+   trình ghép của hệ điều hành. Lần đầu sau đổi cỡ, mất surface hay bỏ khung thì không gửi gợi ý.
+3. **Đo trên RTX 5060**: ma trận D/F/P ở 1, 5, 25, 50, 100 %, hai cỡ cửa sổ; chốt `T_partial` và `N` (ADR 0017 QĐ-9.2).
+4. **Mở API** `WindowConfig::with_damage_rendering` (mặc định tắt), chỉ sau bước 3.
+
+Khôi phục khi mất surface, đổi cỡ và ẩn cửa sổ là E-D5; bước 1 chỉ cần `R` về Cũ ở các ca đó.
+
+**Cỡ việc**: bước 1 khoảng 500–700 dòng gồm test, bước 2 khoảng 150–200, bước 3 là một example đo cộng bảng số, bước 4 khoảng 100.
+ADR 0017 ước lượng E-D4 là 1,5 ngày-agent. Bước 1 nên vào sau #379. Bước 3 cần máy có RTX 5060 và lúc máy rảnh, nên là phần khó hẹn nhất.
+**Rủi ro lớn nhất**: chép thêm cả khung mỗi lần present có thể nuốt phần tiết kiệm ở cảnh nhẹ; chỉ bước 3 trả lời được.
+
+### 10.8 Gộp với ô 3D (PR #436, 2026-12-25)
+
+Ba chỗ hỏng mà không báo lỗi biên dịch, mỗi chỗ có test riêng trong `scene3d_tests/damage_tests.rs`:
+
+| Chỗ | Làm sai thì | Cách làm | Test |
+|---|---|---|---|
+| `ClearState::degraded` | Ô 3D ở 1 mẫu lẫn vào đáp án của phần 2D: mất P/C, hoặc dùng lại `R` cũ khi phần 2D hạ mẫu thật (ảnh sai) | Đọc `effects_degraded` trước `count_scene3d`. Số mẫu của ô nằm trong damage của ô | `a_degraded_cell_does_not_hide_a_change_of_the_2d_samples` |
+| `lost` | Nút ngoài vùng hỏng bị coi là mất: khung sau P là F | `skipped != culled`; khung lùi về D thì `culled` rỗng | `a_partial_frame_leaves_the_cells_outside_the_damage_alone`, `a_partial_plan_that_loses_a_node_is_followed_by_a_full_frame` |
+| `count_scene3d` | Ô không vẽ lại bị đếm là bị bỏ | Bỏ qua nút trong `culled` | `a_partial_frame_leaves_the_cells_outside_the_damage_alone` |
+
+Thêm hai điều:
+
+- `keeps_samples` đếm mọi target mà ô khai (`NodeKind::targets`: ảnh, depth, attachment), không chỉ một target mỗi nút.
+- Oracle P/C có thêm hai loại phần tử: ô 3D ở lớp chính, và viewport chứa ô 3D. Chuỗi ngẫu nhiên của ô (`random_cell_frames_match_a_full_redraw`)
+  nay chạy đường P thật.
+
+**Ngân sách chật**: `partial_and_copied_frames_equal_direct_frames_on_a_tight_budget` đổi ngân sách chung của hai bộ vẽ giữa chuỗi.
+1.200 khung: P 372, C 215, F 176, D 390 (388 vì `R` không có chỗ), 47 khung bộ vẽ thẳng trả lỗi ngân sách. Mọi khung có ảnh ở cả hai
+bên bằng nhau từng byte, và không khung nào mà bộ vẽ có `R` lỗi trong khi bộ vẽ thẳng vẽ được. Có 1 khung ngược lại: bộ vẽ thẳng bỏ 14 hình
+và glyph, bộ vẽ có `R` vẽ đủ vì đã thả `R` lúc xin ảnh đích. Đó là đường D không có `R`, không đi qua mã của P/C; chưa tìm nguyên nhân sâu hơn.
+
+### 10.9 Việc PR #379 (lớp) phải làm khi gộp
+
+Đã đối chiếu với `feat/wp-layer-b4-reopen` ở `79c0a75a`. Xung đột văn bản nằm ở `draw.rs`; các điểm dưới đây thì trình biên dịch không báo.
+
+1. **Số thứ tự con.** `partial::prepare` đánh số theo lượt `BatchKind::Viewport`, `culled_children` đánh số theo nút con trực tiếp của lớp
+   chính. Hai dãy phải khớp từng phần tử. Ở `79c0a75a` lớp cũng ghép bằng một lượt `Viewport` nên khớp; nếu lớp có loại lượt riêng,
+   không ghép (vd. opacity 0) hay ghép nhiều lượt thì P vẽ nhầm nút. `debug_assert_eq!` trong `culled_children` bắt ca lệch số lượng,
+   chỉ ở bản debug. Loại lượt mới còn cần nhánh trong `Quads::edges`, và phải được đếm ở `prepare` và `encode_plan`.
+2. **`lost` và bộ đếm.** Giữ `lost = skipped != culled`. Bộ đếm lớp nào đọc `skipped` cũng phải bỏ qua nút trong `culled`, như
+   `count_scene3d`. Buffer instance chung của các lớp (`layer_quads`) bỏ lớp theo `skipped` là đúng, vì `skipped` đã gồm `culled`.
+3. **Lớp lùi vì ngân sách.** Lớp vẽ thẳng thay cho target riêng thì ảnh đổi mà danh sách không đổi. Kết quả đó phải vào damage của
+   lớp (như số mẫu của ô 3D), hoặc làm khung thành toàn khung. Không được góp vào `effects_degraded` trước chỗ đọc `degraded`.
+4. **Damage là khối nguyên**: biên `paint` cũ ∪ mới của lớp, gồm cả phần tràn của hiệu ứng.
+5. **Test**: thêm lớp (có opacity, lồng ô 3D và viewport nếu được phép) vào `Extra` của `partial_tests.rs`; một ca như
+   `a_partial_frame_leaves_the_cells_outside_the_damage_alone`, và một ca lớp lùi vì ngân sách ở ngoài vùng hỏng.

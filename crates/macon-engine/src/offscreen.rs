@@ -209,19 +209,29 @@ impl OffscreenConfig {
         self
     }
 
-    /// Bật/tắt render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Bật thì mỗi lần `render` chọn đường theo
-    /// QĐ-9.2: vẽ toàn khung lên `R` rồi chép `R` sang ảnh (`RenderPath::RetainedFull`), hoặc vẽ thẳng
-    /// (`RenderPath::Direct`) khi không cấp được `R`, khi đổi cỡ, hay khi damage lớn kéo dài. Ảnh luôn bằng
-    /// ảnh vẽ thẳng từng byte. `R` cỡ bằng ảnh, 4 byte mỗi pixel, tính vào [`ResourceBudget`] và sổ cái
-    /// bộ nhớ (cache `macon.scene_target`, loại `GpuLayer`); thiếu chỗ thì `R` bị bỏ trước khi bất kỳ
-    /// primitive nào bị bỏ. Đường đã đi và trạng thái `R` có trong `FrameStats`.
+    /// Turns the retained target `R` on or off (ADR 0017 QĐ-9). Off by default.
     ///
-    /// Bản này chưa vẽ một phần (`RenderPath::RetainedPartial`) hay chỉ chép
-    /// (`RenderPath::RetainedCopyOnly`): bật cờ chưa làm khung nhanh hơn, chỉ chuẩn bị cho các bước sau.
+    /// With `R`, each `render` keeps the previous image and picks the cheapest path that gives the same image
+    /// as drawing directly. Tests compare the two byte for byte, so far only on lavapipe (software Vulkan), not
+    /// on a hardware GPU or WARP:
     ///
-    /// Ngưỡng "damage lớn", số khung liền trước khi vẽ thẳng và các số khung chờ khác là tham số nội bộ
-    /// TẠM: không cấu hình được, không thuộc API ổn định, có thể đổi khi ngưỡng chính thức được chốt bằng
-    /// số đo. Đừng dựa vào giá trị cụ thể.
+    /// - nothing changed: copy `R` to the image (`RenderPath::RetainedCopyOnly`);
+    /// - a small part changed: redraw only the damaged regions of `R`, then copy
+    ///   (`RenderPath::RetainedPartial`);
+    /// - otherwise: redraw all of `R`, then copy (`RenderPath::RetainedFull`), or draw directly
+    ///   (`RenderPath::Direct`) when `R` cannot be allocated, when the size changes, or when large damage
+    ///   lasts for several frames.
+    ///
+    /// Damage is only tracked from [`ProfileLevel::Counters`]; at `Off` every frame counts as fully changed.
+    /// A frame whose main layer uses 4 samples is never partial. Instances are still built and uploaded for
+    /// the whole list, so a partial frame saves GPU drawing, not the CPU work of building the list.
+    ///
+    /// `R` has the size of the image, 4 bytes per pixel, and counts against [`ResourceBudget`] and the memory
+    /// ledger (cache `macon.scene_target`, kind `GpuLayer`). When space runs out, `R` is dropped before any
+    /// primitive is. `FrameStats` reports the path taken and the state of `R`.
+    ///
+    /// The "large damage" threshold and the frame counts are TEMPORARY internal values: they cannot be
+    /// configured, are not part of the stable API and may change. Do not rely on them.
     ///
     /// ```
     /// use macon_engine::offscreen::OffscreenConfig;
@@ -1377,6 +1387,8 @@ mod msaa_scene_tests;
 mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod partial_tests;
 #[cfg(test)]
 mod path_msaa_tests;
 #[cfg(test)]

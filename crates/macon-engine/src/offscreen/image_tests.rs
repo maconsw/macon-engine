@@ -1297,7 +1297,7 @@ fn texture_change_survives_a_failed_attempt() {
 }
 
 /// Lần thử lỗi SAU khi damage đã tính: nó đã dùng hết dấu của texture, nên khung kế tiếp có damage rỗng. Khung đó vẫn phải đi
-/// đường F, dù đường C được phép: `R` Cũ vì lỗi scope. Đối chứng: bỏ việc đánh dấu Cũ thì chính khung đó chép `R` (C).
+/// đường F, dù P và C được phép: `R` Cũ vì lỗi scope. Đối chứng: bỏ việc đánh dấu Cũ thì chính khung đó chép `R` (C).
 #[test]
 fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
     use crate::gpu::{MUTATION, Mutation};
@@ -1311,10 +1311,6 @@ fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
             let case = format!("{place:?} {mutation:?}");
             let Some(mut r) = renderer_with(true, Msaa::Off) else {
                 return;
-            };
-            r.gpu.path_caps = PathCaps {
-                partial: false,
-                copy_only: true,
             };
             let texture = r.create_texture(&solid(OLD)).expect("create");
             let list = placed(place, texture);
@@ -1340,29 +1336,10 @@ fn a_failure_after_the_damage_is_followed_by_a_full_redraw() {
     }
 }
 
-/// Đường P và C chỉ đúng khi mọi pixel đổi nằm trong damage. Bật chúng cho sản phẩm (E-D3b) là một quyết định phải đi cùng
-/// bằng chứng. Đổi mặc định của `PathCaps` mà chưa đủ các việc sau thì đỏ ở đây:
-/// - đường P vẽ đúng vùng hỏng và xoá nền trong vùng đó (P của E-D3a vẽ lại cả danh sách lên nội dung cũ);
-/// - lần thử lỗi SAU khi tính damage đã dùng hết dấu của texture: khung kế tiếp có damage rỗng dù `R` có thể còn ảnh cũ, nên
-///   [`a_failure_after_the_damage_is_followed_by_a_full_redraw`] phải giữ xanh khi P cũng bật;
-/// - [`texture_change_never_selects_the_copy_path`] và [`random_image_frames_match_a_full_redraw`] chạy với năng lực thật, ở
-///   cả ảnh trong viewport;
-/// - kế hoạch bỏ một nút (viewport, ô 3D) sau khi damage đã tính thì `R` không được giữ là Hợp lệ, và kế hoạch C bị từ chối
-///   thì khung D thay nó vẽ đủ mọi nút: `content_lost_by_the_plan_is_never_copied`, `a_rejected_copy_plan_redraws_every_node`
-///   (`scene3d_tests/damage_tests.rs`). Lớp chưa vẽ trên nhánh này: PR #379 vào thì phải thêm ca lớp,
-///   và loại nút mới nào cũng vậy; đường P phải lùi về F khi kế hoạch bỏ nút.
-#[test]
-fn partial_and_copy_paths_stay_off_until_they_are_proven() {
-    let off = PathCaps {
-        partial: false,
-        copy_only: false,
-    };
-    assert_eq!(PathCaps::default(), off, "xem điều kiện ở đầu test này");
-}
-
-/// I25, V14, D1: `R` Hợp lệ và danh sách không đổi thì đường C được chọn (đối chứng: năng lực ép có hiệu lực); texture đổi,
-/// hỏng hay bị huỷ thì không bao giờ C, và ảnh ra đúng. Đường P ép cũng được chọn khi cập nhật, với damage phủ ảnh. Ca
-/// viewport: [`random_image_frames_match_a_full_redraw`] và [`texture_damage_matches_the_contract`].
+/// I25, V14, D1: `R` Hợp lệ và danh sách không đổi thì đường C được chọn; texture đổi,
+/// hỏng hay bị huỷ thì không bao giờ C, và ảnh ra đúng. Có đường P thì khung đó đi P, với damage phủ ảnh. Không
+/// có ca viewport: damage ở đó là việc của [`texture_damage_matches_the_contract`], ảnh là việc của
+/// [`random_image_frames_match_a_full_redraw`].
 #[test]
 fn texture_change_never_selects_the_copy_path() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1370,10 +1347,6 @@ fn texture_change_never_selects_the_copy_path() {
     for place in [Place::Root, Place::Segment, Place::Clip] {
         for partial in [false, true] {
             for between in [Between::Update, Between::Failed, Between::Destroy] {
-                // P giả của E-D3a vẽ lại cả danh sách lên `R` mà không xoá nền: chỉ đúng khi ảnh đục vẫn còn.
-                if partial && between != Between::Update {
-                    continue;
-                }
                 let case = format!("{between:?} {place:?} P={partial}");
                 let Some(mut r) = renderer_with(true, Msaa::Off) else {
                     return;
@@ -1436,7 +1409,7 @@ fn texture_change_never_selects_the_copy_path() {
 
 // --- I26: chuỗi ngẫu nhiên --------------------------------------------------------------------------------------------
 
-/// Một trong hai bộ vẽ chạy cùng chuỗi việc: bộ được thử có `R`, ghi damage và được phép đi đường C; bộ
+/// Một trong hai bộ vẽ chạy cùng chuỗi việc: bộ được thử có `R` (P và C như sản phẩm) và ghi damage; bộ
 /// đối chiếu không có `R`, không ghi gì, luôn vẽ thẳng toàn bộ. Tay cầm khác nhau, nên mỗi bên có danh sách riêng.
 struct Twin {
     r: OffscreenRenderer,
@@ -1495,6 +1468,7 @@ fn changed_outside(before: &Image, now: &Image, mask: &[bool]) -> Option<usize> 
 fn random_image_frames_match_a_full_redraw() {
     let _watchdog = crate::gpu::test_watchdog();
     let area = Size::new(24.0, 24.0);
+    let mut partial = 0;
     let (mut copies, mut texture_only, mut destroyed, mut quiet) = (0, 0, 0, 0);
     let (Some(r), Some(d)) = (renderer_with(true, Msaa::Off), renderer()) else {
         return;
@@ -1540,7 +1514,6 @@ fn random_image_frames_match_a_full_redraw() {
                     }
                     if step % 2 == 0 {
                         // Một khung vẽ danh sách cũ với tay cầm chết, trước khi có danh sách mới.
-                        twins[0].r.gpu.path_caps.copy_only = true;
                         let [now, direct] = twins.each_mut().map(|t| {
                             t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
                                 .unwrap_or_else(|e| panic!("{case}: {e}"))
@@ -1591,7 +1564,6 @@ fn random_image_frames_match_a_full_redraw() {
                     if rng.chance(1, 3) {
                         shown = rng.below(3);
                     }
-                    twins[0].r.gpu.path_caps.copy_only = true;
                     let [now, direct] = twins.each_mut().map(|t| {
                         t.r.render(&t.lists[shown], area, 1.0, Color::BLACK, None)
                             .unwrap_or_else(|e| panic!("{case}: {e}"))
@@ -1604,6 +1576,7 @@ fn random_image_frames_match_a_full_redraw() {
                         stats.render_path
                     );
                     copies += u32::from(stats.render_path == Some(RenderPath::RetainedCopyOnly));
+                    partial += u32::from(stats.render_path == Some(RenderPath::RetainedPartial));
                     let damage = r.last_damage();
                     let mask =
                         damage_mask(&damage, (24, 24)).unwrap_or_else(|e| panic!("{case}: {e}"));
@@ -1629,10 +1602,10 @@ fn random_image_frames_match_a_full_redraw() {
             t.r.gpu.textures.withhold_results(false);
         }
     }
-    let counts = [copies, texture_only, destroyed, quiet];
-    eprintln!("đường C, chỉ texture đổi, chỉ texture huỷ, không gì đổi: {counts:?}");
+    let counts = [copies, partial, texture_only, destroyed, quiet];
+    eprintln!("đường C, đường P, chỉ texture đổi, chỉ texture huỷ, không gì đổi: {counts:?}");
     assert!(
-        copies > 50 && texture_only > 50 && destroyed > 20 && quiet > 50,
+        copies > 50 && partial > 50 && texture_only > 50 && destroyed > 20 && quiet > 50,
         "{counts:?}"
     );
 }

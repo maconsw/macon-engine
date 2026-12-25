@@ -193,8 +193,9 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Sự kiện texture (`PlatformEvent::TextureStatus`): một **lượt phát** phân giải mọi thao tác chờ rồi phát các báo cáo có lúc nó bắt đầu
   (`TextureTurns`, `runtime/resources.rs`). Cửa sổ mở lượt ở `about_to_wait` (`texture_turn`); headless phát mỗi báo cáo ở một bước
   của `Driver::step`. Báo cáo sinh trong lúc phát để lượt sau. Đầu khung và lượt phát không gọi `Device::poll`.
-- Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) hiện CHỈ BÁO qua `FrameStats`: mọi khung vẫn vẽ toàn bộ. Khi
-  `R` bật, `FrameDamage` còn là đầu vào của `choose_path`.
+- Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) báo qua `FrameStats`. Không có `R` (cửa sổ, offscreen mặc định) thì chỉ
+  báo: mọi khung vẽ toàn bộ. Khi `R` bật, `FrameDamage` là đầu vào của `choose_path`, và đường P (`gpu/partial.rs`) chỉ vẽ lại
+  các vùng hỏng đã gộp.
 
 ## 5. Ranh giới
 
@@ -230,8 +231,8 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Chữ | Hoạt động, một phần cho emoji | Glyph màu CBDT, sbix, COLR v0; COLR v1 và SVG không vẽ (đếm `glyphs_unsupported`) | `tests/text_layout.rs`, `tests/text_color.rs`; SDK mục 6 |
 | Clip | Một phần | `ClipShape::Rect` (scissor) và `RoundedRect` (scissor + mặt nạ trong shader); theo path chưa | `tests/clip.rs`, `src/offscreen/clip_tests.rs`; SDK mục 4; `changes/WP-CLIP.md` |
 | Viewport | Hoạt động | Viewport lồng bị bỏ và được đếm | `tests/viewport_text.rs`, `src/offscreen/scene_pool_tests.rs`; SDK mục 4 |
-| Segment và damage (E-D1, E-D2) | Chỉ báo | Damage báo qua `FrameStats`, khung vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
-| Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; mới có đường D và F (E-D3a), chưa có vẽ một phần (E-D3b) | `tests/offscreen/rt1_ab.rs`, `src/offscreen/retained_tests.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
+| Segment và damage (E-D1, E-D2) | Hoạt động | Damage báo qua `FrameStats`; chỉ offscreen bật `R` dùng nó để vẽ một phần, nơi khác vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
+| Render target bền vững `R` (E-D3) | Một phần | Chỉ offscreen, tắt mặc định; đủ bốn đường: vẽ thẳng, vẽ đủ, vẽ một phần (`gpu/partial.rs`), chỉ chép; vẫn dựng instance cả list; cửa sổ chưa có (E-D4) | `src/offscreen/partial_tests.rs`, `src/offscreen/retained_tests.rs`, `tests/offscreen/rt1_ab.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
 | Blur, Effect API (WP-BLUR) | Chưa có | Có tham chiếu CPU (chỉ test), danh sách hiệu ứng `pub(crate)`, kế hoạch pass và phần encode pass hiệu ứng. Chưa khung thật nào lập các pass đó (chờ bộ vẽ lớp), API `Effect` chưa công khai | `src/graphics/blur_ref.rs`, `src/gpu/effect_plan.rs`, `src/gpu/effect_passes.rs`, `src/gpu/effect_draw.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |

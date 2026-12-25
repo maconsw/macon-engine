@@ -77,13 +77,23 @@ pub(crate) trait SceneBudget {
     fn evict_idle(&mut self);
 }
 
-/// Năng lực của bộ thực thi. E-D3a chưa có đường P và C: cả hai `false`, bộ chọn trả F thay vào đó.
+/// Năng lực của bộ thực thi ở khung này. `false`: bộ chọn trả F thay cho đường đó. Mặc định không có đường nào; bộ vẽ bật cả
+/// hai, trừ khi khung không vẽ một phần được (`Gpu::choose_path`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PathCaps {
     /// Vẽ một phần lên `R` (đường P).
     pub(crate) partial: bool,
     /// Chỉ chép `R` (đường C).
     pub(crate) copy_only: bool,
+}
+
+#[cfg(test)]
+impl PathCaps {
+    /// Bộ thực thi có cả P và C (E-D3b).
+    pub(crate) const ALL: Self = Self {
+        partial: true,
+        copy_only: true,
+    };
 }
 
 /// Damage của nội dung một khung, đủ để tính `a` (QĐ-9: sau khi gộp vùng).
