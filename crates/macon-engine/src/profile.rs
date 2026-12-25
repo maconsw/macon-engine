@@ -145,11 +145,10 @@ impl FrameAttemptOutcome {
     }
 }
 
-/// Đường vẽ của một lần vẽ khung (ADR 0017 QĐ-9). Mọi đường đều đưa ĐỦ khung vào đích.
+/// How one frame was drawn (ADR 0017 QĐ-9). Every path puts the WHOLE frame in the destination.
 ///
-/// Render target bền vững `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (cửa sổ chưa có cờ
-/// này, luôn đi [`RenderPath::Direct`]). Bản này chưa có đường P và C: khung mà ADR cho vẽ một phần hay
-/// chỉ chép đi [`RenderPath::RetainedFull`].
+/// The retained target `R` exists only with `OffscreenConfig::with_retained_target` (windows have no such
+/// flag yet and always use [`RenderPath::Direct`]).
 ///
 /// ```
 /// use macon_engine::profile::RenderPath;
@@ -159,14 +158,14 @@ impl FrameAttemptOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum RenderPath {
-    /// D: vẽ cả list thẳng lên đích (`LoadOp::Clear`), như trước khi có `R`. Không chép.
+    /// D: draws the whole list straight to the destination (`LoadOp::Clear`). No copy.
     #[default]
     Direct,
-    /// F: vẽ cả list lên `R` (`LoadOp::Clear`) rồi chép `R` sang đích. `R` thành Hợp lệ.
+    /// F: draws the whole list to `R` (`LoadOp::Clear`), then copies `R` to the destination. `R` becomes valid.
     RetainedFull,
-    /// P: vẽ lại các vùng hỏng lên `R` (`LoadOp::Load`) rồi chép. Chưa có ở bản này.
+    /// P: clears and redraws only the damaged regions of `R` (`LoadOp::Load`), then copies `R`.
     RetainedPartial,
-    /// C: không vẽ, chỉ chép `R` (damage rỗng). Chưa có ở bản này.
+    /// C: draws nothing and only copies `R` (nothing changed).
     RetainedCopyOnly,
 }
 
@@ -248,8 +247,13 @@ pub struct FrameStats {
     pub primitives: u64,
     /// Số lượt vẽ (draw call đã gộp) của mọi pass.
     pub batches: u64,
-    /// Số render pass: một pass chính cộng một pass mỗi viewport được vẽ; bề mặt cửa sổ mà trình ghép tự nhân
-    /// alpha (`PostMultiplied`) cộng thêm một pass cuối chia alpha.
+    /// Number of render passes: one for the main layer plus one per viewport drawn. A window surface whose
+    /// compositor multiplies alpha itself (`PostMultiplied`) adds one last pass that divides by alpha.
+    ///
+    /// With a retained target the count depends on [`FrameStats::render_path`]. A
+    /// [`RenderPath::RetainedPartial`] frame draws only the viewports that touch the damage and adds one 1 × 1
+    /// pass that prepares the clear color. A [`RenderPath::RetainedCopyOnly`] frame has 0 passes. Copying the
+    /// retained target is not a render pass and is never counted.
     pub passes: u32,
     /// Byte dữ liệu instance đã dựng (hình, glyph, glyph màu, blit viewport), cộng byte dữ liệu gradient
     /// (buffer paint: 16 B mỗi gradient cộng 20 B mỗi stop, gradient dùng chung trong một lớp tính một lần), cộng
@@ -304,10 +308,12 @@ pub struct FrameStats {
     /// Số pass của lần thử này không được đo GPU vì vượt số pass tối đa mỗi lần thử, hoặc vì cả vòng
     /// query còn bận (GPU chậm hơn CPU nhiều khung).
     pub gpu_passes_untimed: u32,
-    /// Damage (ADR 0017 QĐ-8, E-D1): `true` nếu damage của lần thử là TOÀN KHUNG: khung đầu của bộ vẽ (hoặc
-    /// đầu tiên sau một lần thử ở mức `Off`), đổi cỡ/scale/màu xoá, đổi hệ thống chữ hoặc thế hệ chữ, atlas
-    /// glyph bị xoá hoặc đầy, lần vẽ trước hoặc lần này có primitive bị bỏ, khoá segment trùng. CHỈ BÁO:
-    /// mọi khung vẫn được vẽ toàn bộ. Lần thử không vẽ (`NotDrawn`, `Skipped*`, `Surface*`) để `false`.
+    /// Damage (ADR 0017 QĐ-8): `true` if the damage of this attempt is the WHOLE frame: the first frame of the
+    /// renderer (or the first after an attempt at level `Off`), a new size, scale or clear color, a new text
+    /// system or text generation, a glyph atlas that was cleared or is full, a primitive dropped in the previous
+    /// or this draw, or duplicate segment keys. Only a renderer with a retained target
+    /// (`OffscreenConfig::with_retained_target`) uses damage to draw less; every other renderer reports it and
+    /// still draws the whole frame. `false` when the attempt draws nothing (`NotDrawn`, `Skipped*`, `Surface*`).
     pub full_redraw: bool,
     /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, SAU KHI GỘP: các vùng
     /// hỏng được gộp thành nhiều nhất K hình (K = 8; ngưỡng gộp 25 % còn tạm), có thể chồng nhau,
@@ -339,10 +345,11 @@ pub struct FrameStats {
     pub render_path: Option<RenderPath>,
     /// Lý do khi `render_path` là `Some(RenderPath::Direct)`; `None` ở mọi trường hợp khác.
     pub direct_reason: Option<DirectReason>,
-    /// `a` của ADR 0017 QĐ-9: `damage_px_merged / (rộng × cao vật lý)`, `1.0` khi damage kích hoạt toàn khung
-    /// (`full_redraw`), trong `[0, 1]`. Mô tả damage, không mô tả đường vẽ: khung đi
-    /// [`RenderPath::RetainedFull`] có thể có `a` bất kỳ (khung không đổi gì: `0.0`). Chỉ để chẩn đoán: bộ
-    /// chọn đường so bằng số nguyên chính xác. `0.0` khi lần thử không vẽ hoặc ở mức `Off`.
+    /// `a` of ADR 0017 QĐ-9: `damage_px_merged / (physical width × height)`, in `[0, 1]`; `1.0` when the damage
+    /// is the whole frame (`full_redraw`). It describes the damage, not the path: a
+    /// [`RenderPath::RetainedFull`] frame can have any value, even `0.0` when nothing changed but the retained
+    /// target could not be reused. For diagnosis only: the path is chosen with exact integers. `0.0` when the
+    /// attempt draws nothing or at level `Off`.
     pub damage_fraction: f32,
     /// Trạng thái của `R` sau lần thử (luôn `Absent` khi không bật `R`). `Absent` ở mức `Off`.
     pub scene_target: SceneTargetState,

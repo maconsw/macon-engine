@@ -15,8 +15,8 @@ pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
-    Gpu, Released, check_card, checked_target_size, lock_gpu, require_msaa, safe_to_drop,
-    wgpu_instance,
+    Gpu, Released, check_card, checked_target_size, lock_gpu, lock_gpu_unless_stuck, require_msaa,
+    safe_to_drop, wgpu_instance,
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -112,8 +112,12 @@ impl std::ops::DerefMut for Serialized {
 
 impl Drop for Serialized {
     fn drop(&mut self) {
-        let _guard = lock_gpu();
-        drop(self.0.take());
+        let gpu = self.0.take();
+        match lock_gpu_unless_stuck() {
+            Some(_guard) => drop(gpu),
+            // Để rò: chờ khoá có thể là chờ mãi, thả ngoài khoá có thể crash.
+            None => std::mem::forget(gpu),
+        }
     }
 }
 
@@ -205,19 +209,29 @@ impl OffscreenConfig {
         self
     }
 
-    /// Bật/tắt render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Bật thì mỗi lần `render` chọn đường theo
-    /// QĐ-9.2: vẽ toàn khung lên `R` rồi chép `R` sang ảnh (`RenderPath::RetainedFull`), hoặc vẽ thẳng
-    /// (`RenderPath::Direct`) khi không cấp được `R`, khi đổi cỡ, hay khi damage lớn kéo dài. Ảnh luôn bằng
-    /// ảnh vẽ thẳng từng byte. `R` cỡ bằng ảnh, 4 byte mỗi pixel, tính vào [`ResourceBudget`] và sổ cái
-    /// bộ nhớ (cache `macon.scene_target`, loại `GpuLayer`); thiếu chỗ thì `R` bị bỏ trước khi bất kỳ
-    /// primitive nào bị bỏ. Đường đã đi và trạng thái `R` có trong `FrameStats`.
+    /// Turns the retained target `R` on or off (ADR 0017 QĐ-9). Off by default.
     ///
-    /// Bản này chưa vẽ một phần (`RenderPath::RetainedPartial`) hay chỉ chép
-    /// (`RenderPath::RetainedCopyOnly`): bật cờ chưa làm khung nhanh hơn, chỉ chuẩn bị cho các bước sau.
+    /// With `R`, each `render` keeps the previous image and picks the cheapest path that gives the same image
+    /// as drawing directly. Tests compare the two byte for byte, so far only on lavapipe (software Vulkan), not
+    /// on a hardware GPU or WARP:
     ///
-    /// Ngưỡng "damage lớn", số khung liền trước khi vẽ thẳng và các số khung chờ khác là tham số nội bộ
-    /// TẠM: không cấu hình được, không thuộc API ổn định, có thể đổi khi ngưỡng chính thức được chốt bằng
-    /// số đo. Đừng dựa vào giá trị cụ thể.
+    /// - nothing changed: copy `R` to the image (`RenderPath::RetainedCopyOnly`);
+    /// - a small part changed: redraw only the damaged regions of `R`, then copy
+    ///   (`RenderPath::RetainedPartial`);
+    /// - otherwise: redraw all of `R`, then copy (`RenderPath::RetainedFull`), or draw directly
+    ///   (`RenderPath::Direct`) when `R` cannot be allocated, when the size changes, or when large damage
+    ///   lasts for several frames.
+    ///
+    /// Damage is only tracked from [`ProfileLevel::Counters`]; at `Off` every frame counts as fully changed.
+    /// A frame whose main layer uses 4 samples is never partial. Instances are still built and uploaded for
+    /// the whole list, so a partial frame saves GPU drawing, not the CPU work of building the list.
+    ///
+    /// `R` has the size of the image, 4 bytes per pixel, and counts against [`ResourceBudget`] and the memory
+    /// ledger (cache `macon.scene_target`, kind `GpuLayer`). When space runs out, `R` is dropped before any
+    /// primitive is. `FrameStats` reports the path taken and the state of `R`.
+    ///
+    /// The "large damage" threshold and the frame counts are TEMPORARY internal values: they cannot be
+    /// configured, are not part of the stable API and may change. Do not rely on them.
     ///
     /// ```
     /// use macon_engine::offscreen::OffscreenConfig;
@@ -316,10 +330,19 @@ pub struct OffscreenRenderer {
 }
 
 impl OffscreenRenderer {
-    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
-    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng). `Error::Unsupported` nếu cấu hình là
-    /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
-    /// `Error::DeviceLost` nếu thiết bị GPU mất trong lúc tạo.
+    /// Creates a renderer.
+    ///
+    /// # Errors
+    ///
+    /// - `Error::NoAdapter` if the machine has no suitable adapter, and always on `wasm32` (not supported on the web yet:
+    ///   creation and image readback block the thread here, ADR 0018 E-W1).
+    /// - `Error::Unsupported` if the configuration asks for [`Msaa::X4`] and the adapter cannot draw 4 samples in the
+    ///   image format (the message names the adapter and the format).
+    /// - `Error::DeviceLost` if the GPU device is lost during creation.
+    /// - `Error::Device` if creating the device fails for another reason. Also if a window of this process closed without
+    ///   waiting any longer for its GPU, and that release has still not finished: the driver hangs inside it, or it is
+    ///   queued behind another renderer. A GPU that merely never finishes its work does not count: the engine leaks the
+    ///   old device after a bounded wait, and this function then tries to create a new one as usual.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         Self::open(config, true).map_err(|e| e.error)
     }
@@ -334,7 +357,10 @@ impl OffscreenRenderer {
         if cfg!(target_arch = "wasm32") {
             return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()).into());
         }
-        let _creating = lock_gpu();
+        let Some(_creating) = lock_gpu_unless_stuck() else {
+            let why = "the driver is still releasing the GPU of a closed window";
+            return Err(Error::Device(why.into()).into());
+        };
         let instance = wgpu_instance()?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,
@@ -617,6 +643,7 @@ impl OffscreenRenderer {
         if result.is_ok() {
             // `read_back` đã chờ GPU xong mọi việc đã gửi: texture đã huỷ trước đó trả byte.
             self.gpu.textures.gpu_idle();
+            self.gpu.targets_gpu_idle();
             #[cfg(test)]
             self.gpu.drain_meshes();
             if level.times() {
@@ -743,6 +770,26 @@ impl OffscreenRenderer {
     #[cfg(test)]
     pub(crate) fn force_scope_error() {
         FORCE_SCOPE_ERROR.with(|f| f.set(true));
+    }
+
+    /// Tạo lưới 3D dưới khoá GPU, như [`create_texture`](Self::create_texture).
+    #[cfg(test)]
+    pub(crate) fn create_mesh(
+        &mut self,
+        mesh: &crate::graphics::scene3d::MeshData,
+    ) -> Result<crate::graphics::scene3d::MeshHandle, Error> {
+        let _gpu = lock_gpu();
+        self.gpu.create_mesh(mesh)
+    }
+
+    /// Huỷ lưới 3D dưới khoá GPU.
+    #[cfg(test)]
+    pub(crate) fn destroy_mesh(
+        &mut self,
+        mesh: crate::graphics::scene3d::MeshHandle,
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.destroy_mesh(mesh)
     }
 
     /// Ghi nhận mất device như callback của wgpu; device thật vẫn chạy tới khi bộ vẽ bị thả.
@@ -1324,6 +1371,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 mod clip_tests;
 #[cfg(test)]
 mod fault_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod growth_tests;
 #[cfg(test)]
 mod idle_tests;
 #[cfg(test)]
@@ -1341,6 +1390,8 @@ mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
+mod partial_tests;
+#[cfg(test)]
 mod path_msaa_tests;
 #[cfg(test)]
 mod path_paint_tests;
@@ -1350,6 +1401,8 @@ mod path_tests;
 mod plan_tests;
 #[cfg(test)]
 mod retained_tests;
+#[cfg(test)]
+mod scene3d_tests;
 #[cfg(test)]
 mod scene_pool_tests;
 #[cfg(test)]

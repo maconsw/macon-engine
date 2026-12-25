@@ -1,8 +1,9 @@
 //! Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung
 //! trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).
 //!
-//! E-D1/E-D2 CHỈ BÁO damage (qua `FrameStats::{full_redraw, damage_rects, damage_px,
-//! damage_px_merged}`); cách vẽ không đổi, mọi khung vẫn vẽ toàn bộ. Dữ liệu thuần: không
+//! Mọi bộ vẽ báo damage qua `FrameStats::{full_redraw, damage_rects, damage_px, damage_px_merged}`. Bộ vẽ có `R` (offscreen,
+//! E-D3b) còn dùng nó để vẽ: damage rỗng thì chỉ chép `R`, damage nhỏ thì chỉ vẽ lại các vùng đã gộp, nên một vùng THIẾU ở đây
+//! là ảnh sai, không chỉ là số đo sai. Bộ vẽ khác vẽ toàn bộ mọi khung. Dữ liệu thuần: không
 //! `wgpu`/`winit`, không import `gpu`. Bộ vẽ (`gpu/draw.rs`) gọi [`DamageTracker`] trong lúc dựng
 //! instance: mỗi quad nó phát ra đi qua [`quad_box`] (ĐIỂM DUY NHẤT định nghĩa biên pixel của một
 //! primitive), nên biên damage là biên của chính các quad đã vẽ.
@@ -37,6 +38,8 @@
 //! hộp cũ của texture đổi vào damage. Hộp của khung trước là đủ: texture không đổi cỡ, và texture đã huỷ hay `Failed` không
 //! vẽ lại được. Vì lý do đó biên của một nhánh dùng lại cũng chỉ có thể thừa, không thiếu.
 //!
+//! Ô 3D theo cùng cách (`cells`, chỉ biên dịch trong test): lưới đổi trạng thái, và số mẫu mà ô thực nhận.
+//!
 //! # Khoá trùng
 //! Khoá trùng trong một mức ([`duplicate_keys`], ĐIỂM DUY NHẤT định nghĩa) được đếm lúc ghi, mỗi mức một
 //! lần khi đóng mức; mức giữ nguyên dãy khoá dùng lại số của khung trước, nhánh dùng lại mang số của cả
@@ -53,6 +56,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) use cells::CellId;
+#[cfg(test)]
+use cells::CellRecord;
 use clips::ClipInterner;
 pub(crate) use clips::{ClipKey, ClipShapeId};
 use images::ImageRecord;
@@ -60,6 +67,8 @@ use merge::MergeConfig;
 
 use crate::display_list::{DisplayList, Primitive, SegmentKey, SegmentPrimitive};
 use crate::geometry::Color;
+#[cfg(test)]
+use crate::graphics::scene3d::{MeshHandle, Scene3dPrimitive};
 use crate::graphics::texture::TextureHandle;
 
 /// Hình chữ nhật pixel vật lý nửa mở `[x0, x1) x [y0, y1)`, không rỗng.
@@ -477,6 +486,11 @@ pub(crate) struct DamageTracker {
     shown: ImageRecord,
     /// Ảnh của khung đang ghi.
     drawn: ImageRecord,
+    /// Như `shown` và `drawn`, cho ô 3D.
+    #[cfg(test)]
+    cells_shown: CellRecord,
+    #[cfg(test)]
+    cells_drawn: CellRecord,
     /// Tham số gộp vùng của damage từng phần.
     pub(crate) merge: MergeConfig,
     /// Số nhánh được dùng lại từ khi tạo (chỉ test).
@@ -508,6 +522,8 @@ impl DamageTracker {
         self.root_lazy = reuse;
         self.displaced.clear();
         self.drawn.clear();
+        #[cfg(test)]
+        self.cells_drawn.clear();
         self.stack.clear();
         self.stack.push(Open {
             old: reuse.then_some(OldLevel::Root),
@@ -784,6 +800,29 @@ impl DamageTracker {
         self.shown.mark(texture);
     }
 
+    /// Một ô 3D nhìn thấy được và vùng pixel của đích phụ thuộc nó. Gọi ở mọi nơi như [`Self::image`]; độc lập với
+    /// [`Self::leaf`]. Ô được coi là bị bỏ (0 mẫu) tới khi [`Self::cell_samples`] báo số mẫu.
+    #[cfg(test)]
+    pub(crate) fn cell(&mut self, scene: &Arc<Scene3dPrimitive>, area: PixelBox) -> CellId {
+        debug_assert!(self.env.is_some(), "cell ngoài begin/finish");
+        self.cells_drawn.insert(scene, area)
+    }
+
+    /// Số mẫu mà ô `cell` của khung đang ghi thực nhận, báo trước [`Self::finish`].
+    #[cfg(test)]
+    pub(crate) fn cell_samples(&mut self, cell: CellId, samples: u32) {
+        debug_assert!(self.env.is_some(), "cell_samples ngoài begin/finish");
+        self.cells_drawn.set_samples(cell, samples);
+    }
+
+    /// `mesh` đổi trạng thái từ khung trước, tức ảnh của mọi ô vẽ nó đổi. Dấu giữ như [`Self::texture_changed`].
+    #[cfg(test)]
+    pub(crate) fn mesh_changed(&mut self, mesh: MeshHandle) {
+        if !mutated(Mutation::NoMeshDamage) {
+            self.cells_shown.mark(mesh);
+        }
+    }
+
     /// Bỏ bản ghi (lần thử ở mức đo `Off` không ghi) và bảng số clip: khung ghi kế tiếp là toàn khung.
     pub(crate) fn forget(&mut self) {
         self.prev = None;
@@ -797,6 +836,11 @@ impl DamageTracker {
         self.displaced.clear();
         self.shown.clear();
         self.drawn.clear();
+        #[cfg(test)]
+        {
+            self.cells_shown.clear();
+            self.cells_drawn.clear();
+        }
         self.stack.clear();
         self.clips.clear();
     }
@@ -887,6 +931,11 @@ impl DamageTracker {
             None => {
                 let changed = self.shown.changed_areas();
                 diff.rects.extend_from_slice(&changed);
+                #[cfg(test)]
+                if !mutated(Mutation::NoCellDamage) {
+                    let cells = self.cells_shown.changed_areas(&self.cells_drawn);
+                    diff.rects.extend(cells);
+                }
                 Damage {
                     resource_rects: u32::try_from(changed.len()).unwrap_or(u32::MAX),
                     ..diff.into_damage(physical, duplicates)
@@ -895,6 +944,8 @@ impl DamageTracker {
         };
         // Bản ghi cũ được dọn ở `begin` kế tiếp.
         std::mem::swap(&mut self.shown, &mut self.drawn);
+        #[cfg(test)]
+        std::mem::swap(&mut self.cells_shown, &mut self.cells_drawn);
         self.pending = pending;
         let (root_skeleton, root, mut spare) = match prev {
             Some(p) => {
@@ -1363,6 +1414,10 @@ pub(crate) enum Mutation {
     ReuseIgnoresClip,
     /// Không nhận texture đổi nội dung.
     NoTextureDamage,
+    /// Không nhận lưới 3D đổi trạng thái.
+    NoMeshDamage,
+    /// Không so ô 3D ngoài danh sách (lưới đổi, số mẫu đổi).
+    NoCellDamage,
     /// Gộp vùng: bỏ cột pixel cuối của hình đầu ra đầu tiên (mất pixel biên).
     MergeDropsEdge,
     /// Gộp vùng: bỏ pha K (có thể ra hơn K hình).
@@ -1393,6 +1448,8 @@ fn mutated(m: Mutation) -> bool {
     MUTATION.with(std::cell::Cell::get) == m
 }
 
+#[cfg(test)]
+mod cells;
 mod clips;
 mod images;
 pub(crate) mod merge;

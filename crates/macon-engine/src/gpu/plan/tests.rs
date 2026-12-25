@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota, TargetFormat};
+use crate::resource::ledger::EngineCache;
 
 /// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
 struct NoQuota;
@@ -11,10 +12,9 @@ impl Quota for NoQuota {
     fn quota(&self) -> u64 {
         0
     }
-    fn try_reserve(&mut self, _: u64) -> bool {
-        false
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-    fn release(&mut self, _: u64) {}
     fn report(&mut self, _: u64, _: u64) {}
 }
 
@@ -651,6 +651,7 @@ fn depth_case(fx: &mut Fx, depth: TargetDesc, samples: u32) -> FramePlan {
         pass.resolve_to = Some(vp);
     }
     pass.depth = Some(depth);
+    pass.work = PassWork::Scene3d(LayerIndex(0));
     plan.push(pass);
     plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp]));
     plan
@@ -682,6 +683,7 @@ fn one_depth_serves_passes_in_turn() {
     for target in [a, b] {
         let mut pass = draw(target, Load::Clear(BG), Vec::new());
         pass.depth = Some(depth);
+        pass.work = PassWork::Scene3d(LayerIndex(0));
         plan.push(pass);
     }
     plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![a, b]));
@@ -738,12 +740,22 @@ fn validate_rejects_mismatched_depth() {
     let mut fx = Fx::new();
     let plan = depth_case(&mut fx, good, 4);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
+    // Pass 3D thiếu depth.
+    let mut fx = Fx::new();
+    let mut plan = depth_case(&mut fx, good, 1);
+    plan.passes[0].depth = None;
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
     // Đích của khung không phải target depth.
     let mut fx = Fx::new();
     let mut plan = depth_case(&mut fx, good, 1);
     plan.passes[1].depth = Some(TargetRef::Surface);
+    plan.passes[1].work = PassWork::Scene3d(LayerIndex(1));
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 1));
-    // Pass chép và pass hiệu ứng không có depth.
+    // Pass 2D, pass chép và pass hiệu ứng không có depth.
+    let mut fx = Fx::new();
+    let mut plan = depth_case(&mut fx, good, 1);
+    plan.passes[0].work = PassWork::Draw(LayerIndex(0));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DepthMismatch, 0));
     let effect = PassWork::Effect(EffectPass {
         kind: EffectPassKind::H,
         effect: StepPx::Blur { sigma: 1.0 },
@@ -792,6 +804,7 @@ fn depth_follows_the_common_target_rules() {
     // Vẽ màu vào target depth.
     let (fx, mut plan) = case();
     plan.passes[0].depth = None;
+    plan.passes[0].work = PassWork::Draw(LayerIndex(0));
     plan.passes[0].target = depth;
     assert_eq!(fx.check(&plan), err(PlanErrorKind::AttachmentMismatch, 0));
     // Khai mà không pass nào gắn, 1 và 4 mẫu.
@@ -799,6 +812,7 @@ fn depth_follows_the_common_target_rules() {
         let mut fx = Fx::new();
         let mut plan = depth_case(&mut fx, TargetDesc::depth(VP.size, samples), samples);
         plan.passes[0].depth = None;
+        plan.passes[0].work = PassWork::Draw(LayerIndex(0));
         assert_eq!(
             fx.check(&plan),
             Err(PlanError {
@@ -1542,7 +1556,9 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 match p.work {
                     PassWork::Copy { rect, .. } if covers(rect, r) => return true,
                     PassWork::Copy { .. } => {}
-                    PassWork::Draw(_) | PassWork::Effect(_) => return p.store == Store::Store,
+                    PassWork::Draw(_) | PassWork::Effect(_) | PassWork::Scene3d(_) => {
+                        return p.store == Store::Store;
+                    }
                 }
             }
         }
@@ -1638,7 +1654,11 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         {
             return fail(PlanErrorKind::MultisampleMisuse);
         }
-        // K14: chỉ pass `Draw` có depth, và mô tả của nó đúng từng trường.
+        // K14: pass 3D và chỉ nó có depth, và mô tả của depth đúng từng trường.
+        let is_3d = matches!(p.work, PassWork::Scene3d(_));
+        if p.depth.is_some() != is_3d {
+            return fail(PlanErrorKind::DepthMismatch);
+        }
         if let Some(d) = p.depth {
             let wanted = TargetDesc {
                 size: t.size,
@@ -1646,7 +1666,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 samples: t.samples,
                 usage: ATT,
             };
-            if !matches!(p.work, PassWork::Draw(_)) || desc(d) != Some(wanted) {
+            if desc(d) != Some(wanted) {
                 return fail(PlanErrorKind::DepthMismatch);
             }
         }
@@ -2016,6 +2036,10 @@ fn attach_random_depth(rng: &mut Rng, fx: &mut Fx, plan: &mut FramePlan) {
     let Some(target) = target else {
         return;
     };
+    // Pass có depth là pass 3D; đôi khi giữ loại cũ (K14 từ chối).
+    if rng.below(12) > 0 {
+        plan.passes[i].work = PassWork::Scene3d(LayerIndex(0));
+    }
     let mut d = TargetDesc::depth(target.size, target.samples);
     match rng.below(12) {
         0 => d.usage = d.usage.union(SAMPLED),
@@ -2740,9 +2764,12 @@ fn effect_passes_follow_the_draw_rules() {
     let mut rejected = 0;
     for seed in 0..2_000 {
         let (fx, mut plan) = arbitrary_case(&mut Rng::new(seed));
-        // Trừ K14: chỉ pass `Draw` có depth (`validate_rejects_mismatched_depth`).
+        // Trừ K14: chỉ pass 3D có depth (`validate_rejects_mismatched_depth`).
         for pass in &mut plan.passes {
             pass.depth = None;
+            if let PassWork::Scene3d(layer) = pass.work {
+                pass.work = PassWork::Draw(layer);
+            }
         }
         let before = fx.check(&plan);
         for pass in &mut plan.passes {

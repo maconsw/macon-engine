@@ -1043,7 +1043,7 @@ WP-MSAA 3.9. GPU chạy `MACON_REQUIRE_GPU=1 … --nocapture`, tuần tự, mộ
 | **b5** | Hình: `gpu/layer.wgsl` mới, pipeline `PerSamples`, mặt nạ SDF, lùi có hình (scissor hộp bao); `LayerShape`, `with_shape`, `shape` vẫn `pub(crate)` | X21 (a) GPU (golden `layer_shape_*`), làm phẳng rect bán kính 0 trùng lưới (ảnh bằng `ClipGroup`), `layer_content_larger_than_shape`, `fallback_shape_scissors_bbox` | `ε_M` chốt và ghi trước test GPU có hình; ảnh khớp CPU theo 6.1 | M |
 | **b6** | Lồng và viewport: lớp lồng 8 tầng, lớp trong viewport, viewport trong lớp, MSAA theo pass | `layer_nested_*` (golden), `layer_in_viewport`, `viewport_in_layer`, `layer_rebuild_keeps_child_target` (3.6), `fallback_b6_viewport_and_child_scaled` (3.10; xoá `layer_b4_skips_nested_content`), `layer_parent_four_samples_equal_one`, `layer_over_path_edge_four_samples`, ba test `msaa_flag_*` (3.9) | 1 và 4 mẫu ở pass cha bằng từng byte ngoài hộp bao path nới 1 px; mép path theo oracle 4 mẫu (3.9) | M |
 | **b7** | Ngân sách và lùi đầy đủ: thang 3.8 (gồm thả target lớp rảnh), X4 hàng `Layer` (ép sổ từ chối), lùi lồng | X4 `Layer` (ảnh lùi = CPU), `fallback_counts_one_skip_per_layer`, `fallback_offscreen_is_ok`, `fallback_nested_multiplies_opacity`, `fallback_parent_half_child_target_half`, `layer_budget_fits_only_after_dropping_retained` (3.8), `fallback_text_in_target_parent` (oracle chữ khi lùi, 6.4) | I-L4 | M |
-| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi | M |
+| **b8** | Damage và `R`: lá khối nguyên, so lớp, X10 vế ảnh, X14 (e) phần lớp. **Cuối b8: công khai** toàn bộ API lớp (3.1, một đợt); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `changed_layer_damages_old_and_new`, `unchanged_layer_arc_skips_compare`, `retained_equals_direct_with_layers`, ba test `damage_layer_opacity_*`, bảy test của bảng R-D (D3–D9, 3.14) | P == F == D từng byte; ảnh retained = ảnh D ở mọi chuyển target ↔ lùi. **Chặn công khai:** hình có cạnh dưới 1 px (#263) phải được xử lý ở `shape_mask` và mô hình CPU trước (nhật ký eng-split-blur) | M |
 | **b9** | **Lịch thuần xong** (mục 10); phần nối chờ b8. **Chặn trước khi nối trên web:** vé trễ (ghi chú b9, mục 10). QĐ-15 tối thiểu (3.12; Q-L2 (a), chủ dự án chọn 2026-12-20) và điểm tiêm OOM `#[cfg(test)]` (C-L3); bộ đếm `effects_deficient`, `effects_retried` (Q-L5, công khai ở b9, 3.1); X15 (b), (c), (e) | X15 (b) native mức hàm + headless, (c) offscreen, (e) validation, `retry_schedule_steps_through_deadlines`, `retry_schedule_fixed_steps`, `retry_schedule_odd_steps`, `retry_schedule_overdue_jump`, chín test lịch của R-L (3.12: `retry_schedule_two_elements_staggered`, `retry_schedule_new_element_after_stop`, `retry_schedule_oscillating_set_bounded`, `retry_schedule_moving_layer_no_reset`, `retry_schedule_seen_capped`, `retry_schedule_generation_after_stop`, `retry_schedule_validation_counts_as_attempt`, `retry_schedule_device_lost_clears`, `retry_schedule_wake_only_after_p3`), `retry_headless_wake_after_p3`, `retry_identity_two_fallback_layers`, `retry_identity_stable_across_modes`, `retry_identity_overflow_saturates` (danh tính, 3.12) | I-L10; bất biến 1–6 của R-L | L |
 | **b10** | **Phần thuần xong** (mục 10); phần nối chờ b9. `B_eff`: `gpu/effect_budget.rs`, nối vào 3.8 bước 0, nối kết quả khung, bộ đếm | X18 (1)–(5), (7), T1–T9 (mô phỏng thứ tự tới trên mô hình), (8) mô hình ngẫu nhiên, (9) đột biến | X18 xanh (nghiệm thu (2)) | L |
 | **b11** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `src/offscreen/layer_random_tests.rs` (unit test của crate: dùng `layer_ref.rs`, `TargetPool::book`, móc `#[cfg(test)]`; mục 0) | — | 6.4 | L |
@@ -1112,7 +1112,10 @@ Cổng:
     **lùi**: oracle chữ khi lùi (`T_f`, 6.4), cùng nguyên tắc thay chuỗi lá;
   - mặt nạ hình: `M ∈ [M_f64 − ε_M, M_f64 + ε_M]`; `ε_M` = sai số lớn nhất của cùng công thức SDF tính `f32` trên CPU so
     `f64`, quét dày dải mép, nhân 2 cho `sqrt`/`length` của WGSL không bắt buộc làm tròn đúng; chốt và ghi ở b5
-    **trước** khi chạy test GPU có hình.
+    **trước** khi chạy test GPU có hình. **Đã chốt (2026-12-25, trước mọi mã và test GPU của b5):**
+    `ε_M = 7·10⁻⁵` cho cảnh nằm trong 256 px mỗi trục (`layer_ref::EPS_M`), bán kính góc dưới 64 px; `2·10⁻³` cho cảnh tới
+    8.192 px, bán kính dưới 2.048 px. Vượt giới hạn thì phải chốt và ghi số mới **trước** khi chạy GPU cho cảnh đó. Căn cứ:
+    mục "Nhật ký eng-split-blur". Không nới sau khi có số GPU.
   Cách lấy khoảng đầu ra tuỳ **dạng** tập (b1 sửa; bản trước cho rằng đầu mút của mọi tập là đủ, kể cả `M`: sai):
   - Tập là **tích theo kênh** (hộp mã gradient `sample ± 3`, hộp trạng thái `T_d ± 1`, giá trị đơn): mỗi bước (ghép
     `over`, nhân `o`, làm tròn) đơn điệu theo **từng** mã đầu vào khi giữ các mã khác (màu nội dung tăng, alpha nội dung
@@ -1515,7 +1518,6 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - WebGPU có cấm viewport ra ngoài attachment không (C-L8): không dùng nên không chặn.
 - Blit lấy mẫu đúng một texel khi quad và uv nguyên (3.7): kiểm ở b4.
 - Resolve của attachment `*Srgb` trung bình trong tuyến tính hay trong mã sRGB (3.9): oracle b6 bao cả hai.
-- `ε_M` (sai số `f32` của mặt nạ SDF trên GPU so CPU `f32`): b5 chốt trước test GPU có hình (6.1).
 - Ảnh GPU đọc về là alpha thẳng (6.2) còn `[lo, hi]` của G-L2 là mã target premultiplied: ở pixel alpha < 255, b4 phải
   đổi một phía sang quy ước của phía kia trước khi so (chưa chọn cách; kế hoạch chưa nói). `layer_ref::straight` tính
   `f64`, `straight_channel` của `offscreen.rs` tính `f32`: có thể lệch 1 mã nếu giá trị sát điểm hoà; các giá trị golden
@@ -1526,7 +1528,6 @@ cột khuyến nghị, ghi "PM quyết 2026-12-20". Cột "Câu hỏi" giữ ch�
 - Cách dùng chung bản ghi paint giữa primitive (3.10).
 - Trần query timestamp khi thêm `PassGroup::Layer`.
 - Cỡ PNG của golden mới: đã đếm ở b1 (6.2, tổng 5.036 B).
-- Sai số `f32` của SDF ở dải mặt nạ.
 - Callback của device cũ tới sau khi khôi phục (ADR 0019 8.2 cũng ghi chưa xác minh).
 - Lần dựng lại (3.6 (iv)) phát lại lá riêng mà không cộng lại bộ đếm và không tải lại glyph: kiểm ở b4 (bộ đếm:
   `layer_replay_*` của layerb4-fix1; không tải lại glyph: `layer_replay_uploads_no_glyphs` của layerb4-fix7, byte glyph
@@ -1879,6 +1880,50 @@ khi lập khung kế. Trên web kết quả có thể về trễ một khung tr�
 thay cho `d`. Khi kết quả về đúng khung, bất biến 3 đã cho `d ≥ last + T_MIN`, nên lịch hiện tại không đổi. Kết quả trễ hơn `T_MIN`
 vẫn cho một lần thử mới trước khi biết kết quả cũ (nhiều nhất 2 lần mỗi giây); lúc nối phải quyết có chờ vé cũ hay không.
 Trước khi nối: sửa bảng R-L, A.8 và `gpu/retry.rs` cùng lúc, thêm chuỗi ngẫu nhiên có vé trễ và một đột biến bỏ vế mới.
+
+## Nhật ký eng-split-blur (2026-12-25, issue #241): phần của b5 về main trước b4
+
+PR #379 (b4) chưa merge được. Từ `feat/wp-layer-b5` (`6b4e603f`, gồm ba commit sửa theo review) chỉ đưa về phần
+không cần bộ vẽ lớp. Trong bản phát hành không có gì đổi: `LAYER_WGSL` và `ShapeMask::of` nằm sau `#[cfg(test)]`; `filter.wgsl` chỉ thêm
+chú thích.
+
+| Đã về main | Chờ #379 |
+|---|---|
+| `ε_M`: `changes/WP-LAYER-b5/eps_mask.py`, `layer_ref::EPS_M`, `RoundedBox::mask_within`, `Node::masked` | `BatchKind::MaskedLayer`, `BatchPlan::push_composite` |
+| `gpu/layer.wgsl` nối sau `filter.wgsl`; dựng được ở 1 và 4 mẫu, có và không clip bo góc | Ô thứ 9 của `ClipPipelines`, `TargetPool::ensure_mask_pipeline` (tạo lười) |
+| `ShapeMask::of` và test đơn vị, có gốc đích khác 0 | Nhánh chọn lượt ghép trong `gpu/draw/layer.rs`, `gpu/draw.rs` |
+| Test pixel `layer_shader_matches_the_mask_model` (mới viết cho nhánh này) | `shape_tests.rs` (golden `layer_shape_*` trên GPU, lùi, 4 mẫu, dưới clip), đột biến M60, M65–M80 của `mut_b4.py` |
+
+**Test pixel mới.** Nội dung là texture dựng sẵn (mã màu 0 và 255, đọc chính xác), vẽ bằng `layer.wgsl` lên nền trắng, đen và trong suốt: ba
+hình × ba tỉ lệ, hai trong ba gốc đích khác 0. Mỗi pixel-kênh phải nằm trong đoạn của `M ± ε_M` với `ε_q` ghi có trộn của chính adapter (WP-BLUR
+11.7). Test này không thay golden của b5: nó không đi qua bộ vẽ lớp.
+
+**Đột biến.** `changes/WP-LAYER-b5/mut.py` (home1, llvmpipe): 8/8 đỏ (M65, M66, M67, M69, M70, M76, M77 và "opacity không vào lượt ghép"), mã
+nào cũng bị test pixel mới bắt. Các mã còn lại của b5 sửa bộ vẽ lớp nên chờ #379.
+
+### `ε_M`
+
+`changes/WP-LAYER-b5/eps_mask.py` tính `M` bằng `f32` đúng thứ tự phép toán của mã (`clip_px`, trừ gốc, rồi `shape_mask` của
+`gpu/filter.wgsl`) và bằng `f64` (công thức của `layer_ref::RoundedBox`), khoảng 2,2 triệu pixel ngẫu nhiên ở dải mép mỗi miền. Số bị chốt
+từ bản đầu của script, lúc đó lấy sai số của `length` là 5,5 ULP. Review chỉ ra số đó thiếu: cận theo WGSL là **8,5 ULP** của kết quả
+(`inverseSqrt` 4, phép chia 2,5, `dot` 2). `ε_M` không đổi, vì lúc sửa đã có số GPU trên nhánh; thay vào đó có giới hạn áp dụng.
+Bảng dưới là đầu ra của `eps_mask.py --check`, chạy lại trên nhánh này (đạt).
+
+| Miền (px) | `length` dưới (px) | `f32` × 2 | Với `length` 8,5 ULP | Thêm 1 ULP mỗi phép cộng trừ | So với `ε_M` chốt |
+|---|---|---|---|---|---|
+| 256 | 32 | 4,541·10⁻⁵ | 3,803·10⁻⁵ | 5,854·10⁻⁵ | trong 7·10⁻⁵ |
+| 256 | 64 | 4,541·10⁻⁵ | 5,157·10⁻⁵ | 7,233·10⁻⁵ | trong 7·10⁻⁵, trừ cột cuối |
+| 256 | 128 | 4,544·10⁻⁵ | 8,377·10⁻⁵ | 1,051·10⁻⁴ | **vượt** |
+| 8.192 | 2.048 | 1,387·10⁻³ | 1,648·10⁻³ | 2,272·10⁻³ | trong 2·10⁻³, trừ cột cuối |
+| 8.192 | 4.096 | 1,387·10⁻³ | 2,595·10⁻³ | 3,275·10⁻³ | **vượt** |
+
+Đây là quét ngẫu nhiên, không phải cận chứng minh.
+
+### Giới hạn đã biết
+
+- Hình có cạnh dưới 1 px: `shape_mask` không có nhánh `thin_cover` của `rect.wgsl` (#263), và `RoundedBox::mask` dùng cùng công thức nên
+  test so với mô hình **không thấy** lỗi. Phải sửa cả hai, kèm một kỳ vọng tính độc lập, trước khi công khai lớp có hình (b8).
+- Chưa chạy trên WARP và GPU thật.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

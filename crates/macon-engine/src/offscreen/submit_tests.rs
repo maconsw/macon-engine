@@ -231,9 +231,9 @@ fn profiler_timer_splits_the_sample_by_pass_group() {
     };
     let supported = r.set_gpu_timing(false);
     for (id, m, passes) in [
-        (1, 0u32, [1, 0, 0, 0]),
-        (2, 4, [1, 4, 0, 0]),
-        (3, 16, [0, 16, 0, 0]),
+        (1, 0u32, [1, 0, 0, 0, 0]),
+        (2, 4, [1, 4, 0, 0, 0]),
+        (3, 16, [0, 16, 0, 0, 0]),
     ] {
         let work = attempt(&mut r, id, ProfileLevel::GpuTimings, &scene(m), None);
         let groups = r.gpu.gpu_groups;
@@ -250,9 +250,10 @@ fn profiler_timer_splits_the_sample_by_pass_group() {
         assert_eq!(attempt_id, sample.attempt_id, "nhóm và mẫu cùng lần thử");
         assert_eq!(attempt_id, id);
         assert_eq!(groups.passes, passes, "m={m}: số pass theo nhóm");
-        let [scene, viewport, layer, effect] = groups.ns;
+        let [scene, viewport, layer, effect, scene3d] = groups.ns;
         assert_eq!(layer, 0, "m={m}: khung không lớp, nhóm Layer rỗng");
         assert_eq!(effect, 0, "m={m}: khung không lớp, nhóm Effect rỗng");
+        assert_eq!(scene3d, 0, "m={m}: khung không có ô 3D, nhóm Scene3d rỗng");
         assert_eq!(scene + viewport, sample.ns, "m={m}: Scene + Viewport = ns");
         if m == 0 {
             assert_eq!(viewport, 0, "không viewport");
@@ -311,7 +312,7 @@ fn atlas_scene() -> DisplayList {
     list
 }
 
-/// Có `R` (đường F, E-D3a): chép `R` → đích là pass `Copy` trong cùng encoder, không thêm submit.
+/// Có `R` (F, và C khi khung không đổi): chép `R` → đích là pass `Copy` trong cùng encoder, không thêm submit.
 #[test]
 fn offscreen_submits_with_the_scene_target() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -327,7 +328,11 @@ fn offscreen_submits_with_the_scene_target() {
                 "MEASURED rt1 submits path=offscreen m={m} frame={frame} retained=true path={:?} submits={}",
                 work.render_path, work.submits
             );
-            assert_eq!(work.render_path, Some(RenderPath::RetainedFull));
+            if frame == "again" {
+                assert_eq!(work.render_path, Some(RenderPath::RetainedCopyOnly));
+            } else {
+                assert_ne!(work.render_path, Some(RenderPath::Direct));
+            }
             assert_eq!(work.submits, SUBMITS, "m={m} frame={frame}");
         }
     }

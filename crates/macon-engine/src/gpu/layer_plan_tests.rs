@@ -38,6 +38,7 @@ use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, IdlePolicy, PoolBook, Quota, TargetDesc, TargetFormat, TargetKind, TargetUsage,
 };
+use crate::resource::ledger::EngineCache;
 
 /// Hạn mức không dùng: test không gắn cache cho sổ pool.
 struct NoQuota;
@@ -46,10 +47,9 @@ impl Quota for NoQuota {
     fn quota(&self) -> u64 {
         0
     }
-    fn try_reserve(&mut self, _: u64) -> bool {
-        false
+    fn cache(&self) -> &EngineCache {
+        unreachable!("test không gắn cache cho sổ pool")
     }
-    fn release(&mut self, _: u64) {}
     fn report(&mut self, _: u64, _: u64) {}
 }
 
@@ -420,8 +420,11 @@ impl Driver {
                 }
                 Primitive::Segment(s) => self.walk(s.content(), clip, target, in_viewport, build),
                 Primitive::Layer(layer) => self.layer(layer, clip, target, in_viewport, build),
-                Primitive::Text(_) | Primitive::Path(_) | Primitive::Image(_) => {
-                    unreachable!("cây kế hoạch không sinh chữ, path hay ảnh")
+                Primitive::Text(_)
+                | Primitive::Path(_)
+                | Primitive::Image(_)
+                | Primitive::Scene3d(_) => {
+                    unreachable!("cây kế hoạch không sinh chữ, path, ảnh hay ô 3D")
                 }
             }
         }
@@ -1290,6 +1293,7 @@ impl InkOracle {
                     }
                 }
                 Primitive::Image(_) => unreachable!("mô hình biên nội dung chưa sinh ảnh"),
+                Primitive::Scene3d(_) => unreachable!("mô hình biên nội dung chưa sinh ô 3D"),
                 Primitive::Text(t) => {
                     self.exact = false;
                     // Quad glyph như đường vẽ: gốc làm tròn, vị trí bút, lệch của ảnh glyph đã rasterize.
