@@ -346,7 +346,10 @@ fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
                 assert_eq!(scenes[0], scenes[1], "{what}: R");
                 assert!(used.r.resource_stats().gpu_bytes_held <= need, "{what}");
                 if short == 0 {
-                    assert_eq!(scenes[0], kept, "{what}: R bị thả");
+                    // `R` bị thả giữa khung có thể được tạo lại ngay, nên byte cuối khung không đủ: đọc cả nhật ký.
+                    let shed = log.first(|step| step == Step::Shed);
+                    assert!(shed.is_none(), "{what}: R bị thả: {:?}", log.steps);
+                    assert_eq!(scenes[0], kept, "{what}: R");
                     // Khung 2 không đổi gì: chép từ `R`, không vẽ lại ô.
                     let drawn = u32::from(frame == 1);
                     assert_eq!(
