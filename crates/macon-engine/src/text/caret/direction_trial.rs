@@ -95,7 +95,10 @@ fn x(l: &TextLayout, index: usize, affinity: Affinity) -> f32 {
     l.caret_rect(index, affinity).unwrap().origin.x
 }
 
-fn table(l: &TextLayout) -> Vec<(f32, f32, bool, Vec<(usize, f32, f32)>)> {
+/// Một dòng: đỉnh, chiều cao, ngắt mềm, và các điểm dừng (chỉ số, `x` Upstream, `x` Downstream).
+type LineRow = (f32, f32, bool, Vec<(usize, f32, f32)>);
+
+fn table(l: &TextLayout) -> Vec<LineRow> {
     let stops = |line: &LineStops| line.stops.iter().map(|s| (s.index, s.up, s.down)).collect();
     l.lines()
         .iter()
