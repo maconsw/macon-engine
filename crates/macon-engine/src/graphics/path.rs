@@ -21,10 +21,13 @@
 //!
 //! Từ WP-PATH b2 có thêm mô hình công (mục 3.5 của WP-PATH, đơn vị ≈ 1 ns bản release trên home1): công
 //! của một path không vượt `U_PATH` (16.000.000), số cặp xa khi tô không vượt `MAX_CROSSING_PAIRS` (4.096), vượt thì
-//! `Error::Budget`. Path tô vượt một trong hai trần đó được tách thành các phần có vùng trong rời nhau rồi kiểm lại, đếm
-//! cặp cắt nhau thật (`Prepared::check_parts`, issue #462): chỉ path vẫn vượt mới là lỗi. Mỗi `Path` có số nhận dạng riêng (cache của renderer dùng làm khoá) và hộp bao điểm
-//! điều khiển tính sẵn khi dựng.
+//! `Error::Budget`. Path tô có từ hai đa giác lồi trở lên được tách thành các phần có vùng trong rời nhau, tô riêng
+//! (`Prepared::check_parts`, issue #474, #476); path tô khác chỉ tách khi vượt một trong hai trần đó (issue #462). Path
+//! không vừa trần theo cách nào mới là lỗi. Trước khi tô, đỉnh của các đường con chỉ lệch nhau vì làm tròn `f32` được hàn
+//! làm một (`Path::weld`). Mỗi `Path` có số nhận dạng riêng (cache của renderer dùng làm khoá) và hộp bao điểm điều khiển
+//! tính sẵn khi dựng.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -91,7 +94,8 @@ pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 18;
 /// đầu mút đều được miễn). 4.096 từ WP-PATH b2 (D-3; b0: sao 4.004 cặp xa 5,5 ms, 65.340 cặp 236–265 ms). Chuỗi đường
 /// cong dài (mọi cặp là loại (2)) bị trần công [`U_PATH`] chặn.
 ///
-/// Path vượt trần này được đếm lại ở [`Prepared::check_parts`] (issue #462): cặp ở hai phần rời nhau, và hai đoạn thẳng
+/// Path có từ hai đa giác lồi trở lên thử [`Prepared::check_parts`] trước, không qua phép đếm này (issue #476). Path khác
+/// vượt trần này được đếm lại ở [`Prepared::check_parts`] (issue #462): cặp ở hai phần rời nhau, và hai đoạn thẳng
 /// chồng hộp bao mà không chạm nhau, không còn tính.
 pub(crate) const MAX_CROSSING_PAIRS: u64 = 1 << 12;
 /// Số lần so sánh hộp bao tối đa khi đếm cặp chồng nhau (chặn chính phép đếm; b0 đo 7,3 ms ở trần).
@@ -134,6 +138,11 @@ pub(crate) mod weights {
 const MAX_SEPARATION_EDGES: usize = 16;
 /// Phần toàn đoạn thẳng có không quá chừng này cạnh thì lấy `n²` làm cận của hoạt động quét, khỏi đếm.
 const SMALL_PART_EDGES: u64 = 16;
+/// Khoảng hàn hai đỉnh khi tô, tính theo toạ độ lớn nhất của path ([`Path::weld`]): `2^-21`, bằng 4 tới 8 lần khoảng cách
+/// hai số `f32` liền nhau ở đó. Đo trên lưới ô tính góc từ tâm: lệch tối đa 2 lần khoảng cách ấy.
+const WELD_RELATIVE: f64 = 1.0 / 2_097_152.0;
+/// Khoảng hàn lớn nhất (pixel vật lý): nửa nút snap.
+const MAX_WELD: f64 = 1.0 / 512.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Segment {
@@ -425,7 +434,90 @@ impl Path {
     /// kích thước và ước lượng số bước làm phẳng ở
     /// `tolerance` để [`Prepared::check_work`] chặn chi phí tính toán.
     fn prepare(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
+        self.prepare_with_ends(scale, tolerance, None)
+    }
+
+    /// Như [`Path::prepare`], cho phép tô: đỉnh gần trùng của các đường con đã hàn ([`Path::weld`]).
+    fn prepare_fill(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
+        self.prepare_with_ends(scale, tolerance, self.weld(scale))
+    }
+
+    /// Đầu mút của mọi đoạn (kể cả `MoveTo`, theo thứ tự trong path) ở pixel vật lý, trong đó đầu mút cách một đầu mút
+    /// đứng trước không quá sai số làm tròn `f32` thì lấy đúng toạ độ của đầu mút đó. `None` khi không có gì để hàn.
+    ///
+    /// Issue #474: đỉnh chung mà mỗi hình tính riêng lệch nhau ở bit cuối, tạo ra cạnh gần trùng khít và khe mảnh cỡ
+    /// `1e-5` px. Lượt quét của lyon coi đỉnh cách cạnh dưới nửa tolerance là nằm trên cạnh, xếp sai thứ tự các cạnh đó
+    /// và bỏ sót tam giác, có khi cả một hình. Đỉnh trùng đúng từng bit thì không có lỗi này.
+    ///
+    /// Khoảng hàn là [`WELD_RELATIVE`] lần toạ độ lớn nhất, không quá [`MAX_WELD`]: chỉ nhiễu làm tròn, dưới một nút snap.
+    /// Path một đường con không hàn.
+    fn weld(&self, scale: f32) -> Option<Vec<lyon::math::Point>> {
+        let contours = |s: &&Segment| matches!(s, Segment::MoveTo(_));
+        self.data.segments.iter().filter(contours).nth(1)?;
+        let largest = self
+            .data
+            .bounds
+            .iter()
+            .fold(0.0, |m: f32, v| m.max(v.abs()));
+        let reach = (f64::from(largest) * f64::from(scale) * WELD_RELATIVE).min(MAX_WELD);
+        if !(reach.is_finite() && reach > 0.0) {
+            return None;
+        }
+        // Ô rộng 8 lần khoảng hàn: đa số đỉnh chỉ phải tra một ô, và mỗi ô có ít đỉnh gốc (chúng cách nhau quá `reach`).
+        let cell = |v: f64| (v / (8.0 * reach)).floor() as i64;
+        let mut ends: Vec<lyon::math::Point> = Vec::with_capacity(self.data.segments.len());
+        // Mỗi ô là một danh sách móc nối các đỉnh gốc: `newest[ô]` là đỉnh mới nhất, `older[k]` là đỉnh đứng trước `k`.
+        let mut newest: HashMap<[i64; 2], usize> = HashMap::with_capacity(self.data.segments.len());
+        let mut older: Vec<Option<usize>> = Vec::with_capacity(self.data.segments.len());
+        let mut moved = false;
+        for segment in self.data.segments.iter() {
+            let (Segment::MoveTo(a)
+            | Segment::LineTo(a)
+            | Segment::QuadTo(_, a)
+            | Segment::CubicTo(_, _, a)) = *segment
+            else {
+                continue;
+            };
+            let at = point(a.x * scale, a.y * scale);
+            let (x, y) = (f64::from(at.x), f64::from(at.y));
+            let mut root = None;
+            for cx in cell(x - reach)..=cell(x + reach) {
+                for cy in cell(y - reach)..=cell(y + reach) {
+                    let mut next = newest.get(&[cx, cy]).copied();
+                    while let Some(k) = next {
+                        let q = ends[k];
+                        if (f64::from(q.x) - x).abs() <= reach
+                            && (f64::from(q.y) - y).abs() <= reach
+                        {
+                            // Đỉnh gốc đứng trước nhất, không phụ thuộc thứ tự tra ô.
+                            root = Some(root.map_or(k, |r: usize| r.min(k)));
+                        }
+                        next = older[k];
+                    }
+                }
+            }
+            let k = ends.len();
+            if let Some(root) = root {
+                moved |= ends[root] != at;
+                ends.push(ends[root]);
+                older.push(None);
+            } else {
+                ends.push(at);
+                older.push(newest.insert([cell(x), cell(y)], k));
+            }
+        }
+        moved.then_some(ends)
+    }
+
+    /// [`Path::prepare`] với đầu mút của các đoạn thay bằng `ends` (pixel vật lý, một điểm mỗi đoạn trừ `Close`).
+    fn prepare_with_ends(
+        &self,
+        scale: f32,
+        tolerance: f32,
+        ends: Option<Vec<lyon::math::Point>>,
+    ) -> Result<Prepared, Error> {
         self.check_pixel_range(scale)?;
+        let mut ends = ends.into_iter().flatten();
         let tolerance = f64::from(tolerance);
         let mut bounds = Bounds::default();
         let mut p = |q: Point| -> Result<lyon::math::Point, Error> {
@@ -462,14 +554,16 @@ impl Path {
                         builder.end(false);
                     }
                     rings.push(pieces.len());
-                    last = p(a)?;
+                    let at = p(a)?;
+                    last = ends.next().unwrap_or(at);
                     subpath_start = last;
                     builder.begin(last);
                     subpaths += 1;
                     open = true;
                 }
                 Segment::LineTo(a) => {
-                    let to = p(a)?;
+                    let at = p(a)?;
+                    let to = ends.next().unwrap_or(at);
                     builder.line_to(to);
                     steps += 1;
                     drawn += 1;
@@ -477,7 +571,8 @@ impl Path {
                     last = to;
                 }
                 Segment::QuadTo(c, a) => {
-                    let (control, to) = (p(c)?, p(a)?);
+                    let (control, at) = (p(c)?, p(a)?);
+                    let to = ends.next().unwrap_or(at);
                     builder.quadratic_bezier_to(control, to);
                     steps += flatten_steps(polygon_length(&[last, control, to]), tolerance);
                     drawn += 1;
@@ -486,7 +581,8 @@ impl Path {
                     last = to;
                 }
                 Segment::CubicTo(c1, c2, a) => {
-                    let (control1, control2, to) = (p(c1)?, p(c2)?, p(a)?);
+                    let (control1, control2, at) = (p(c1)?, p(c2)?, p(a)?);
+                    let to = ends.next().unwrap_or(at);
                     builder.cubic_bezier_to(control1, control2, to);
                     steps +=
                         flatten_steps(polygon_length(&[last, control1, control2, to]), tolerance);
@@ -759,6 +855,14 @@ fn cross(p: Node, q: Node, v: Node) -> i128 {
     side(q[0] - p[0], v[1] - p[1]) - side(q[1] - p[1], v[0] - p[0])
 }
 
+/// Điểm đầu của mỗi đoạn, đã snap.
+fn nodes_of(pieces: &[Piece]) -> Vec<Node> {
+    pieces
+        .iter()
+        .map(|piece| [snap_node(piece.start.x), snap_node(piece.start.y)])
+        .collect()
+}
+
 /// Gốc của phần chứa đường con `c`, rút ngắn đường đi trên đường tới gốc.
 fn root(parent: &mut [usize], mut c: usize) -> usize {
     while parent[c] != c {
@@ -934,10 +1038,21 @@ impl Prepared {
         Ok(count)
     }
 
-    /// Kiểm lại một path tô mà [`Self::check_fill`] từ chối vì trần (issue #462): tách nó thành các phần có vùng trong
-    /// rời nhau ([`Self::split`]), rồi đếm cặp cắt nhau thật trong từng phần. Tổng số cặp xa vẫn không vượt
-    /// `max_crossing_pairs`, tổng công vẫn không vượt [`U_PATH`] (gồm cả công của lần kiểm đã thất bại). Trả các phần và
-    /// công phần lyon của chúng, chưa tiêu.
+    /// Có ít nhất hai đường con là đa giác lồi (sau snap): tô theo phần thì chúng không cần đếm cặp, không cần lyon.
+    fn has_convex_contours(&self) -> bool {
+        let convex = |ring: &&[Piece]| {
+            (3..=MAX_SEPARATION_EDGES).contains(&ring.len())
+                && ring.iter().all(|piece| piece.line)
+                && convex_turn(&nodes_of(ring)) != 0
+        };
+        let mut rings = self.pieces.chunk_by(|a, b| a.ring == b.ring);
+        rings.by_ref().find(convex).is_some() && rings.any(|ring| convex(&ring))
+    }
+
+    /// Kiểm một path tô theo phần: tách nó thành các phần có vùng trong rời nhau ([`Self::split`]), rồi đếm cặp cắt nhau
+    /// thật trong từng phần. Tổng số cặp xa không vượt `max_crossing_pairs`, tổng công không vượt [`U_PATH`]. Trả các phần
+    /// và công phần lyon của chúng, chưa tiêu. Chạy trước [`Self::check_fill`] khi [`Self::has_convex_contours`], và sau
+    /// khi [`Self::check_fill`] từ chối một path khác vì trần (issue #462; công của lần kiểm đó vẫn tính).
     fn check_parts(
         &self,
         tolerance: f32,
@@ -971,11 +1086,7 @@ impl Prepared {
     /// lưới cho đúng hình tô chung, với cả `EvenOdd` lẫn `NonZero`. Rời nhau khi hộp bao rời nhau, hoặc khi cả hai chỉ có
     /// đoạn thẳng và [`separated`]. Mọi cặp khác (chồng nhau, lồng nhau, đường cong có hộp bao chạm nhau) ở chung phần.
     fn split(&self, tolerance: f32, meter: &mut WorkMeter) -> Result<Parts, Stop> {
-        let nodes: Vec<Node> = self
-            .pieces
-            .iter()
-            .map(|piece| [snap_node(piece.start.x), snap_node(piece.start.y)])
-            .collect();
+        let nodes = nodes_of(&self.pieces);
         let events: Vec<PathEvent> = self.path.iter().collect();
         let contours = self.contours(&events, &nodes, f64::from(tolerance));
         meter.charge(weights::CONTOUR.saturating_mul(contours.len() as u64))?;
@@ -1536,13 +1647,27 @@ impl Path {
                 };
                 let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
                 meter.charge(fill_front_units(segments))?;
-                let prepared = self.prepare(scale, tolerance)?;
+                let prepared = self.prepare_fill(scale, tolerance)?;
+                prepared.check_work(tolerance, 0)?;
+                let by_parts = prepared.has_convex_contours();
+                if by_parts {
+                    let spent = meter.path;
+                    match prepared.check_parts(tolerance, limits, meter) {
+                        Ok((parts, units)) => {
+                            return Ok((Plan::FillParts { parts, options }, units));
+                        }
+                        Err(Stop::Deferred) => return Err(Stop::Deferred),
+                        // Path sát trần công có thể chỉ vừa khi tô chung: trả lại phần đã tiêu của path (công của khung
+                        // vẫn tính), để path nào tô chung được thì vẫn tô được.
+                        Err(Stop::Failed(_)) => meter.path = spent,
+                    }
+                }
                 let checked = prepared
                     .check_fill(tolerance, limits, meter)
                     .and_then(|units| meter.check_path(units).map(|()| units));
                 let refused = match checked {
                     Ok(units) => return Ok((Plan::Fill { prepared, options }, units)),
-                    Err(Stop::Failed(Error::Budget(message))) => message,
+                    Err(Stop::Failed(Error::Budget(message))) if !by_parts => message,
                     Err(stop) => return Err(stop),
                 };
                 match prepared.check_parts(tolerance, limits, meter) {
@@ -1603,7 +1728,7 @@ enum Plan {
         prepared: Prepared,
         options: lyon::FillOptions,
     },
-    /// Các phần có vùng trong rời nhau của một path vượt trần khi tô chung ([`Prepared::split`]).
+    /// Các phần có vùng trong rời nhau của một path ([`Prepared::split`]).
     FillParts {
         parts: Parts,
         options: lyon::FillOptions,
