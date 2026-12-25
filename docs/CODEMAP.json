@@ -14536,6 +14536,13 @@
           "path": "src/text/caret.rs"
         },
         {
+          "class": "test-only",
+          "declared": true,
+          "doc": "Bản thử (chỉ test, không có API) cho `TextDirection` của ADR 0016 QĐ-15: ép hướng đoạn với cosmic-text 0.19 bằng LRM/RLM chèn vào BẢN SAO nội bộ của từng dòng cứng, rồi đưa bảng điểm dừng về chỉ số của chuỗi gốc. Con trỏ, `hit_test` và vùng chọn chạy bằng mã thật trên bảng đó. Kết luận: `changes/TEXT-DIRECTION.md`.",
+          "doc_items": [],
+          "path": "src/text/caret/direction_trial.rs"
+        },
+        {
           "class": "production",
           "declared": true,
           "doc": "Nhận biết glyph màu mà swash KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph thuộc loại nào: COLR v1 vẽ bằng `colr.rs`, SVG đếm là \"không hỗ trợ\" thay vì vẽ sai.",
@@ -15375,7 +15382,7 @@
             "tests": 4
           }
         ],
-        "unit": 153
+        "unit": 162
       },
       "used_by": [
         "display_list",
@@ -16349,7 +16356,7 @@
       ]
     }
   ],
-  "src_tests": 2214,
+  "src_tests": 2223,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
