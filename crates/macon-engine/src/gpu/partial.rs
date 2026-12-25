@@ -100,6 +100,8 @@ pub(super) struct PartialDraw {
     pub(super) bounds: PixelRect,
     /// Lượt ghép viewport thứ `i` của `batches` vẽ viewport thứ mấy của lớp chính. Một viewport có thể bị vẽ ở nhiều vùng.
     pub(super) viewports: Vec<usize>,
+    /// Số lượt ghép của cả lớp chính. Phải bằng số nút con trực tiếp của nó, không thì số ở `viewports` chỉ nhầm nút.
+    pub(super) blits: usize,
 }
 
 /// Lượt vẽ của khung P trên các vùng hỏng `regions` (đã cắt theo đích; chồng nhau thì phần chung vẽ lại nhiều lần, ảnh không
@@ -112,6 +114,11 @@ pub(super) fn prepare(
 ) -> PartialDraw {
     let mut batches = Vec::new();
     let mut viewports = Vec::new();
+    let blits = plan
+        .batches
+        .iter()
+        .filter(|batch| batch.kind == BatchKind::Viewport)
+        .count();
     let mut bounds: Option<PixelBox> = None;
     #[cfg(test)]
     let regions = &mutated_regions(regions)[..];
@@ -172,6 +179,7 @@ pub(super) fn prepare(
         batches,
         bounds,
         viewports,
+        blits,
     }
 }
 
@@ -180,7 +188,7 @@ pub(super) struct ClearState {
     format: wgpu::TextureFormat,
     /// Tạo lười ở khung P đầu tiên.
     kit: Option<ClearKit>,
-    /// Khung ghi `R` gần nhất bị hạ về 1 mẫu vì thiếu chỗ cho attachment. Khung sau có đáp án khác thì phần không hỏng của
+    /// Phần 2D của khung ghi `R` gần nhất bị hạ về 1 mẫu vì thiếu chỗ cho attachment (ô 3D không tính). Khung sau có đáp án khác thì phần không hỏng của
     /// `R` (viewport có path ở `Msaa::Auto`) khác ảnh vẽ thẳng: không đi P hay C.
     pub(super) degraded: bool,
 }

@@ -151,7 +151,7 @@ pub(crate) use admit::probe as admit_probe;
 pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
-pub(crate) use draw::{PlanFault, set_test_blit_tint};
+pub(crate) use draw::{PlanFault, SceneCounters, set_test_blit_tint};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
@@ -168,6 +168,8 @@ pub(crate) use partial::{MUTATION as PARTIAL_MUTATION, Mutation as PartialMutati
 pub(crate) use path::FRAME_TESSELLATION_UNITS;
 #[cfg(test)]
 pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, write_mesh};
+#[cfg(test)]
+pub(crate) use plan::{FramePlan, PassWork, TargetRef};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
@@ -189,7 +191,7 @@ pub(crate) use shadow::model as shadow_model;
 pub(crate) use surface::{Card, CreateError, Renderer, check_card};
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
-pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
+pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetFormat, TargetUsage};
 pub(crate) use targets::require_msaa;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use textures::Observed;

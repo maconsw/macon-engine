@@ -1487,7 +1487,7 @@ fn retained_target_is_shed_before_an_app_mesh() {
     let bytes = cube.gpu_bytes();
     on.set_budget(ResourceBudget::new(held - R256 + bytes, 1 << 30));
     admit_log::start();
-    let mesh = on.gpu.create_mesh(&cube);
+    let mesh = on.create_mesh(&cube);
     let log = admit_log::take();
     shed_before(&log, |s| s == Step::Grant(AdmitItem::AppMesh)).unwrap();
     never_over(&log).unwrap();
@@ -1495,7 +1495,7 @@ fn retained_target_is_shed_before_an_app_mesh() {
     assert_eq!(on.resource_stats().gpu_bytes_held, held - R256 + bytes);
 
     on.set_budget(ResourceBudget::default());
-    on.gpu.destroy_mesh(mesh.unwrap()).unwrap();
+    on.destroy_mesh(mesh.unwrap()).unwrap();
     let before = on.resource_stats();
     on.render(&small_list(), size, 1.0, Color::BLACK, None)
         .unwrap();

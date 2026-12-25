@@ -181,6 +181,18 @@ pub(crate) struct Gpu {
     /// đếm 3.13). Cộng dồn qua mọi khung.
     #[cfg(test)]
     pub(crate) layers_not_drawn: u64,
+    /// Kế hoạch đã encode ở lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) last_plan: Option<super::plan::FramePlan>,
+    /// Pass 3D (ADR 0020); pipeline tạo ở ô 3D đầu tiên.
+    #[cfg(test)]
+    pub(super) scene3d: super::scene3d::ScenePass,
+    /// Bộ đếm ô 3D của lần vẽ gần nhất.
+    #[cfg(test)]
+    pub(crate) scene_counts: super::draw::SceneCounters,
+    /// Trần buffer bản ghi của ô 3D thay cho `max_buffer_size` của device, để test nhánh quá nhiều vật.
+    #[cfg(test)]
+    pub(crate) scene_record_limit: Option<u64>,
 }
 
 impl Gpu {
@@ -290,6 +302,14 @@ impl Gpu {
             attachment_fault: None,
             #[cfg(test)]
             layers_not_drawn: 0,
+            #[cfg(test)]
+            last_plan: None,
+            #[cfg(test)]
+            scene3d: super::scene3d::ScenePass::new(format),
+            #[cfg(test)]
+            scene_counts: super::draw::SceneCounters::default(),
+            #[cfg(test)]
+            scene_record_limit: None,
         })
     }
 
@@ -793,6 +813,12 @@ impl Gpu {
         self.targets.release_idle_msaa(&self.frame_pins)
     }
 
+    /// Lần vẽ kế tiếp còn vẽ 1 mẫu vì vừa cấp attachment lỗi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn attachments_wait(&self) -> bool {
+        self.attachment_retry.waits()
+    }
+
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
     /// pin trong khung đang vẽ (ngoài khung: mọi ô tạm), gồm cả attachment nhiều mẫu rảnh.
     pub(crate) fn release_idle_viewports(&mut self) {
@@ -1093,6 +1119,9 @@ impl Gpu {
     /// `images_skipped` (ảnh thiếu ngân sách đã nằm trong `over_budget`; ảnh khác bị bỏ tất định theo list và trạng thái
     /// texture), viewport bỏ vì rỗng/quá cỡ/lồng, gradient lùi vì device không hỗ trợ, và path lỗi (`InvalidPath`) hay bỏ vì
     /// device không có storage buffer (tất định theo từng hình và device, không làm ảnh lệch giữa hai khung).
+    ///
+    /// Không gồm ô 3D bị bỏ hay hạ mẫu vì thiếu chỗ: ô được thử lại ở mỗi khung, và damage so số mẫu của nó giữa hai khung
+    /// (`damage/cells.rs`).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget

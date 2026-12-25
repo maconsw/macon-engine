@@ -95,6 +95,11 @@ use super::targets::book::{
 };
 
 #[cfg(test)]
+mod scene3d;
+#[cfg(test)]
+pub(crate) use scene3d::SceneCounters;
+
+#[cfg(test)]
 mod effect_tests;
 
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
@@ -118,12 +123,14 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 }
 
 /// Lỗi tiêm vào kế hoạch khung (chỉ test, `Gpu::plan_fault`, dùng một lần) để chạy đường lùi của bản phát
-/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass của viewport đầu, hoặc pass của lớp chính.
+/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass đầu của một loại nút, pass của lớp chính, hoặc phép chép `R`.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlanFault {
     FirstViewport,
+    FirstScene3d,
     Root,
+    Copy,
 }
 
 /// Đích THẬT của một pass vẽ đã encode (chỉ test, `Gpu::attempt_draws`): đọc từ chính texture của view gắn vào pass,
@@ -170,7 +177,7 @@ struct LayerBuild<'a> {
     /// Bản ghi clip bo góc (256 B mỗi bản ghi).
     clips: ClipRecords,
     /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
-    /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
+    /// thứ `k`). Chỉ lớp chính có (viewport không lồng), trừ ô 3D, vốn được nằm trong viewport.
     children: Vec<ChildLayer>,
     plan: BatchPlan,
     text_system: Option<&'a mut TextSystem>,
@@ -402,6 +409,7 @@ impl Gpu {
 }
 
 /// Lớp đã dựng xong (instance và kế hoạch vẽ), chờ encode.
+#[derive(Default)]
 struct BuiltLayer {
     rect_bytes: Vec<u8>,
     paint_rect_bytes: Vec<u8>,
@@ -429,6 +437,20 @@ struct ChildLayer {
     clear: Color,
     kind: NodeKind,
     children: u32,
+    /// Cảnh của ô 3D (`NodeKind::Scene3d`; `built` của nó rỗng).
+    #[cfg(test)]
+    scene: Option<scene3d::CellNode>,
+}
+
+impl ChildLayer {
+    /// Byte instance của nút sống tới khi khung submit (3.5): nội dung đã dựng, hoặc bản ghi vật của ô 3D.
+    fn used(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(node) = &self.scene {
+            return scene3d::record_bytes(&node.scene);
+        }
+        self.built.used()
+    }
 }
 
 /// Attachment nhiều mẫu của MỘT cỡ trong khung, mọi pass cùng cỡ dùng chung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết
@@ -494,6 +516,10 @@ fn culled_children(
     #[cfg(not(test))]
     let keep_old = false;
     let mut number = parents.iter().filter(|parent| parent.is_none()).count();
+    debug_assert_eq!(
+        number, partial.blits,
+        "mỗi nút con của lớp chính phải có đúng một lượt ghép"
+    );
     for i in (0..children.len()).rev() {
         culled[i] = if let Some(parent) = parents[i] {
             culled[parent]
@@ -676,6 +702,10 @@ impl Gpu {
         // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
         self.work.shadows = 0;
         self.work.effects_degraded = 0;
+        #[cfg(test)]
+        {
+            self.scene_counts = SceneCounters::default();
+        }
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -696,7 +726,12 @@ impl Gpu {
         );
         self.path.end_frame(scale, physical);
         // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
-        let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
+        let deferred: u64 = children.iter().map(ChildLayer::used).sum();
+        // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
+        let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
+        // Ô 3D xin nhiều mẫu sau phần 2D, và trước khi tính damage (số mẫu của ô nằm trong bản ghi).
+        #[cfg(test)]
+        let children = self.settle_scene3d(children, built.used());
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -722,10 +757,9 @@ impl Gpu {
                 self.last_damage = damage;
             }
         }
-        // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
-        let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         let decision = if retained {
-            let whole = self.keeps_samples(children.len() + attachments.len());
+            let nodes: usize = children.iter().map(|child| child.kind.targets()).sum();
+            let whole = self.keeps_samples(nodes + attachments.len());
             self.choose_path(frame_damage, built.used(), samples, whole)
         } else {
             Decision::direct(DirectReason::Disabled)
@@ -734,7 +768,7 @@ impl Gpu {
         // Đường P: lượt vẽ theo vùng hỏng, và viewport nào còn được ghép (viewport khác không vẽ lại, QĐ-10).
         let partial = (decision.path == RenderPath::RetainedPartial)
             .then(|| partial::prepare(&built.plan, &built.quads(), &regions, physical));
-        let culled = culled_children(&children, decision, partial.as_ref());
+        let mut culled = culled_children(&children, decision, partial.as_ref());
         #[cfg(test)]
         {
             let quads = built.quads();
@@ -763,11 +797,29 @@ impl Gpu {
         let partial = partial.filter(|_| decision.path == RenderPath::RetainedPartial);
         // Màu xoá, đúng giá trị mà pass của lớp chính ở D và F nhận.
         let partial = partial.map(|partial| (partial, load_op(Load::Clear(clear_rgba(color)))));
+        // Khung lùi về D vẽ mọi nút: không nút nào còn được bỏ vì `R` đã có nó.
+        if decision.path == RenderPath::Direct {
+            culled.fill(false);
+        }
+        // Chỉ nút mà KẾ HOẠCH bỏ là nội dung mất; nút của `culled` vẫn còn nguyên trong `R`.
+        let lost = skipped != culled;
+        if lost {
+            // Kế hoạch bỏ nút SAU khi damage đã tính: bản ghi không còn đúng, khung sau là toàn khung.
+            self.damage.forget();
+        }
+        // Đáp án số mẫu của phần 2D, đọc TRƯỚC khi ô 3D góp vào `effects_degraded`: số mẫu của ô nằm trong damage của nó.
+        let degraded = self.work.effects_degraded != 0;
+        #[cfg(test)]
+        self.count_scene3d(&children, &skipped, &culled);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
         #[cfg(test)]
         if let Some(hook) = self.mid_frame.take() {
             hook();
+        }
+        #[cfg(test)]
+        {
+            self.last_plan = Some(plan.clone());
         }
         let root_samples = plan.root_samples();
         self.encode_plan(
@@ -775,15 +827,14 @@ impl Gpu {
         );
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
         if retained {
-            // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
-            // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`. Viewport mà kế
-            // hoạch bỏ (khác viewport ngoài vùng hỏng) cũng là nội dung thiếu.
+            // `R` thiếu nội dung khi khung này bỏ primitive, kế hoạch bỏ một nút, hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas
+            // đã xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
             self.retained.record(
                 decision,
-                events.dropped || self.text.overflowed() || skipped != culled,
+                events.dropped || lost || self.text.overflowed(),
                 root_samples,
             );
-            self.partial.degraded = self.work.effects_degraded != 0;
+            self.partial.degraded = degraded;
         }
         if let Some(started) = started {
             let upload = self
@@ -837,10 +888,10 @@ impl Gpu {
         let flags = &self.msaa_layers;
         let sizes: Vec<(u32, u32)> = children
             .iter()
-            .map(|child| child.size)
-            .chain([physical])
+            .map(|child| child.kind.is_2d().then_some(child.size))
+            .chain([Some(physical)])
             .enumerate()
-            .filter_map(|(layer, size)| (every || flags[layer]).then_some(size))
+            .filter_map(|(layer, size)| size.filter(|_| every || flags[layer]))
             .collect();
         if sizes.is_empty() {
             return (Vec::new(), 1);
@@ -924,7 +975,15 @@ impl Gpu {
                 self.scene_hold().shed_scene();
             }
             SampleChoice::Single => {
-                self.release_idle_attachments();
+                // Ô 3D đã nhận chỗ còn xin nhiều mẫu sau phần 2D: attachment rảnh có thể là của nó, thả ở đây thì mỗi khung lại
+                // tạo lại. Thiếu chỗ thì `settle_scene3d` tự thả.
+                #[cfg(test)]
+                let wanted = self.targets.holds_depth();
+                #[cfg(not(test))]
+                let wanted = false;
+                if !wanted {
+                    self.release_idle_attachments();
+                }
                 self.work.effects_degraded = 1;
             }
         }
@@ -982,7 +1041,8 @@ impl Gpu {
     }
 
     /// Mọi pass của khung này có cùng đáp án số mẫu với khung đã ghi `R` không. Hạ mẫu áp cho CẢ khung, kể cả viewport ngoài
-    /// vùng hỏng (nội dung không đổi, số mẫu đổi), nên đáp án khác nhau thì phần không hỏng của `R` khác ảnh vẽ thẳng.
+    /// vùng hỏng (nội dung không đổi, số mẫu đổi), nên đáp án khác nhau thì phần không hỏng của `R` khác ảnh vẽ thẳng. Chỉ
+    /// tính phần 2D: ô 3D có số mẫu riêng, đổi thì ô nằm trong damage. Vì vậy hàm chạy trước [`Gpu::count_scene3d`].
     /// `targets`: số target tạm nhiều nhất của kế hoạch; vượt trần thì kế hoạch hạ mẫu SAU khi chọn đường, nên coi như khác.
     fn keeps_samples(&self, targets: usize) -> bool {
         #[cfg(test)]
@@ -1063,15 +1123,15 @@ impl Gpu {
             PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
                 Some(layer as usize)
             }
+            #[cfg(test)]
+            PassWork::Scene3d(LayerIndex(layer)) => Some(layer as usize),
             _ => None,
         });
         match child {
             Some(child) => {
                 // Cả cây con của nút bị bỏ theo (`FramePlan::tree`); chỉ viewport đếm `viewports_skipped`.
                 skipped[child] = true;
-                if children[child].kind == NodeKind::Viewport {
-                    self.acct.diagnostics.viewports_skipped += 1;
-                }
+                self.count_skipped_node(children[child].kind);
             }
             None => {
                 decision = Decision::direct(DirectReason::Disabled);
@@ -1098,8 +1158,8 @@ impl Gpu {
             Err(error) => {
                 debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
                 for ((skip, culled), child) in skipped.iter_mut().zip(culled).zip(children) {
-                    if (!*skip || *culled) && child.kind == NodeKind::Viewport {
-                        self.acct.diagnostics.viewports_skipped += 1;
+                    if !*skip || *culled {
+                        self.count_skipped_node(child.kind);
                     }
                     *skip = true;
                 }
@@ -1119,6 +1179,17 @@ impl Gpu {
         }
         self.advance(PlanStep::Revalidate);
         (plan, decision, skipped)
+    }
+
+    /// Đếm một nút có target bị bỏ khỏi kế hoạch theo loại của nó; lớp không có bộ đếm riêng ở đây.
+    fn count_skipped_node(&mut self, kind: NodeKind) {
+        match kind {
+            NodeKind::Viewport => self.acct.diagnostics.viewports_skipped += 1,
+            NodeKind::Layer => {}
+            // Đếm một lần theo kế hoạch cuối (`Gpu::count_scene3d`), gồm cả ô mất theo viewport.
+            #[cfg(test)]
+            NodeKind::Scene3d(_) => {}
+        }
     }
 
     /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
@@ -1176,6 +1247,7 @@ impl Gpu {
         };
         // Cây nút có target, hậu tố (WP-LAYER 3.5): pass của con trước pass của cha, cha đọc target của con.
         let output = self.targets.output();
+        // Nút mà P hay C không vẽ lại đã có trong `skipped` (`culled_children`).
         let nodes: Vec<TreeNode> = children
             .iter()
             .map(|child| TreeNode {
@@ -1189,9 +1261,7 @@ impl Gpu {
         let reads = match plan.tree(&nodes, skipped, !list.is_empty(), &mut attach) {
             Ok(tree) => {
                 for &i in &tree.failed {
-                    if children[i].kind == NodeKind::Viewport {
-                        self.acct.diagnostics.viewports_skipped += 1;
-                    }
+                    self.count_skipped_node(children[i].kind);
                 }
                 tree.root_reads
             }
@@ -1254,8 +1324,7 @@ impl Gpu {
         plan.validate(&env).map(|lifetimes| lifetimes.peak_bytes())
     }
 
-    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu hoặc pass vẽ
-    /// của lớp chính đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
+    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass mà lỗi nêu đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
     fn inject_plan_fault(&mut self, plan: &mut FramePlan) -> bool {
         #[cfg(test)]
         if let Some(fault) = self.plan_fault.take() {
@@ -1264,6 +1333,12 @@ impl Gpu {
                 PlanFault::FirstViewport => passes
                     .iter_mut()
                     .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::Copy => passes
+                    .iter_mut()
+                    .find(|pass| matches!(pass.work, PassWork::Copy { .. })),
+                PlanFault::FirstScene3d => passes
+                    .iter_mut()
+                    .find(|pass| pass.group == super::plan::PassGroup::Scene3d),
                 PlanFault::Root => passes.iter_mut().rev().find(|pass| {
                     pass.group == super::plan::PassGroup::Scene
                         && matches!(pass.work, PassWork::Draw(_))
@@ -1314,6 +1389,8 @@ impl Gpu {
                 .map(|&k| slots.get(k).copied().flatten())
                 .collect();
         }
+        #[cfg(test)]
+        let scenes: Vec<_> = children.iter().map(|child| child.scene.clone()).collect();
         let mut layers: Vec<Option<BuiltLayer>> = children
             .into_iter()
             .map(|child| Some(child.built))
@@ -1339,8 +1416,6 @@ impl Gpu {
         for pass in plan.passes() {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
-                    // Chưa nơi nào lập pass có depth cho khung thật (WP-3D bước 7 encode).
-                    debug_assert!(pass.depth.is_none(), "pass có depth chưa có bộ vẽ");
                     let layer = layer as usize;
                     // View và số mẫu của một target theo mô tả trong kế hoạch.
                     let view_of = |r: TargetRef| match r {
@@ -1378,6 +1453,14 @@ impl Gpu {
                 PassWork::Copy { .. } => {
                     if let Some(output) = output {
                         self.targets.copy_scene_to(&mut encoder, output);
+                    }
+                }
+                #[cfg(test)]
+                PassWork::Scene3d(LayerIndex(layer)) => {
+                    if let Some(Some(node)) = scenes.get(layer as usize) {
+                        self.encode_scene3d(&mut encoder, plan, pass, &node.scene);
+                    } else {
+                        debug_assert!(false, "pass 3D không có cảnh");
                     }
                 }
                 PassWork::Effect(effect) => {
@@ -1765,15 +1848,20 @@ impl Gpu {
         texture: TextureHandle,
         ink: Option<PixelBox>,
     ) {
-        if ink.is_none() || !self.attempt_level.counts() {
-            return;
+        if let Some(area) = self.dependent_area(build, ink) {
+            self.damage.image(texture, area);
         }
-        let area = match build.image_area {
+    }
+
+    /// Vùng của khung phụ thuộc một ảnh hay ô 3D có biên `ink` trong `build`: chính biên đó, hoặc cả viewport chứa nó. `None`:
+    /// không vẽ, hoặc khung không ghi damage.
+    fn dependent_area(&self, build: &LayerBuild<'_>, ink: Option<PixelBox>) -> Option<PixelBox> {
+        if ink.is_none() || !self.attempt_level.counts() {
+            return None;
+        }
+        match build.image_area {
             ImageArea::Own => ink,
             ImageArea::Viewport { quad, clip } => quad_box(quad, clip),
-        };
-        if let Some(area) = area {
-            self.damage.image(texture, area);
         }
     }
 
@@ -1853,6 +1941,8 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         continue;
                     }
                     let Some((dst, size)) = viewport_placement(
@@ -1861,6 +1951,8 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.record_leaf(build, || None);
                         continue;
                     };
@@ -1912,6 +2004,8 @@ impl Gpu {
                     };
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
@@ -1925,6 +2019,8 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
+                        #[cfg(test)]
+                        self.count_lost_scene3d(&viewport.content);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
@@ -1945,19 +2041,27 @@ impl Gpu {
                         },
                         build.scene_live,
                     );
-                    debug_assert!(nested.is_empty(), "viewport lồng đã bị bỏ khi dựng");
+                    debug_assert!(
+                        nested.iter().all(|child| !child.kind.is_2d()),
+                        "viewport lồng đã bị bỏ khi dựng"
+                    );
                     self.acct.pending_instance -= reserved_here;
                     // 3.5: byte instance của con sống tới khi khung submit (encode sau); `draw_frame` trừ lại.
                     // Blit của nó ghi ngay dưới đây vào lớp này, nên không cộng lần nữa.
                     self.acct.pending_instance += content.used();
-                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa có target (b4): không có nút con.
+                    // Viewport lồng bị bỏ khi dựng nội dung (ở trên), lớp chưa vẽ (WP-LAYER b4): nút con chỉ có thể là ô 3D,
+                    // và ô 3D là lá, nên mọi nút của `nested` là con trực tiếp.
+                    let inner = nested.len() as u32;
+                    build.children.extend(nested);
                     build.children.push(ChildLayer {
                         built: content,
                         slot,
                         size,
                         clear: viewport.background,
                         kind: NodeKind::Viewport,
-                        children: 0,
+                        children: inner,
+                        #[cfg(test)]
+                        scene: None,
                     });
                     #[cfg(not(test))]
                     let [tr, tg, tb, ta] = BLIT_TINT;
@@ -2030,6 +2134,8 @@ impl Gpu {
                     }
                     self.record_leaf(build, || None);
                 }
+                #[cfg(test)]
+                Primitive::Scene3d(scene) => self.add_scene3d(build, scene, clip),
             }
         }
     }
