@@ -1,6 +1,7 @@
 //! Texture rảnh của pool không bao giờ làm bỏ nội dung: khi ngân sách GPU thiếu, bộ vẽ thả chúng trước khi bỏ hình, chữ,
 //! bóng, gradient, path, ảnh, clip hay viewport nào, ở mọi mức MSAA. Vì vậy khung chỉ phụ thuộc list, cỡ và ngân sách, không
-//! phụ thuộc lịch sử: bộ vẽ đã dùng vẽ và đếm như bộ vẽ mới tạo cùng ngân sách.
+//! phụ thuộc lịch sử: bộ vẽ đã dùng vẽ và đếm như bộ vẽ mới tạo cùng ngân sách. Ô 3D cũng vậy: chỗ giữ cho depth của nó
+//! không bị texture rảnh lấy mất, và không làm bỏ phần 2D.
 //!
 //! Trần của mỗi ca tính từ nhu cầu đo ở một bộ vẽ `Off` không giới hạn, không gọi phép nhận chỗ của engine. Phần cửa sổ:
 //! `gpu/window_msaa_tests.rs`.
@@ -9,9 +10,10 @@ use super::msaa_budget_tests::{
     EMOJI, QUAD, Rng, SIZE, attachment_bytes, draw, fixed_bytes, image, rects, target_bytes, text,
     viewport, with,
 };
+use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
 use crate::display_list::{
-    ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive,
+    ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, Primitive, RectPrimitive, TextPrimitive,
     ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
@@ -19,6 +21,8 @@ use crate::gpu::damage_tests::FONT;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::path::{FillRule, PathBuilder};
+use crate::graphics::scene3d::MeshHandle;
+use crate::graphics::scene3d::tests::cube;
 use crate::resource::Diagnostics;
 use crate::text::TextStyle;
 
@@ -37,11 +41,12 @@ fn renderer(msaa: Msaa, retained: bool) -> Option<OffscreenRenderer> {
     }
 }
 
-/// Bộ vẽ cùng hệ chữ và một texture 2 × 2 của ứng dụng.
+/// Bộ vẽ cùng hệ chữ, một texture 2 × 2 và một mesh của ứng dụng.
 struct Bench {
     r: OffscreenRenderer,
     text: TextSystem,
     texture: TextureHandle,
+    mesh: MeshHandle,
 }
 
 impl Bench {
@@ -50,12 +55,23 @@ impl Bench {
         let texels = DecodedImage::from_rgba8(2, 2, vec![200; 16]).expect("ảnh thử");
         let texture = r.create_texture(&texels).expect("texture");
         let text = TextSystem::with_font_data(font.to_vec()).expect("font thử");
-        Some(Self { r, text, texture })
+        let mesh = r.create_mesh(&cube(1.0)).expect("mesh");
+        Some(Self {
+            r,
+            text,
+            texture,
+            mesh,
+        })
     }
 
     fn draw(&mut self, scene: &Scene, size: (u32, u32)) -> Seen {
         let before = counts(&self.r.resource_stats().diagnostics);
-        let (result, work) = draw(&mut self.r, &scene(self.texture), size, &mut self.text);
+        let (result, work) = draw(
+            &mut self.r,
+            &scene(self.texture, self.mesh),
+            size,
+            &mut self.text,
+        );
         let after = counts(&self.r.resource_stats().diagnostics);
         Seen {
             image: result.map_err(|e| e.to_string()),
@@ -79,8 +95,8 @@ impl Bench {
     }
 }
 
-/// Cảnh dựng cho một bộ vẽ: nhận texture của chính bộ vẽ đó.
-type Scene = dyn Fn(TextureHandle) -> DisplayList;
+/// Cảnh dựng cho một bộ vẽ: nhận texture và mesh của chính bộ vẽ đó.
+type Scene = dyn Fn(TextureHandle, MeshHandle) -> DisplayList;
 
 /// Kết quả thấy được của một lần vẽ.
 struct Seen {
@@ -146,6 +162,8 @@ const IMAGE: u64 = 6;
 const CLIP: u64 = 7;
 const VIEWPORT: u64 = 8;
 const KINDS: u64 = 9;
+/// Ô 3D ([`cell`]): không thuộc [`KINDS`], chỉ bộ ca có ô 3D dùng.
+const CELL: u64 = KINDS;
 
 /// Thêm một primitive loại `kind`, cỡ `s` dp, ở `(x, y)`.
 fn push(list: &mut DisplayList, kind: u64, (x, y, s): (f32, f32, f32), texture: TextureHandle) {
@@ -201,16 +219,16 @@ fn push(list: &mut DisplayList, kind: u64, (x, y, s): (f32, f32, f32), texture: 
 fn idle_viewports_yield_before_anything_is_dropped() {
     let _watchdog = crate::gpu::test_watchdog();
     let one = |kind| -> Box<Scene> {
-        Box::new(move |texture| {
+        Box::new(move |texture, _| {
             let mut list = DisplayList::new();
             push(&mut list, kind, (10.0, 10.0, 24.0), texture);
             list
         })
     };
     let cases: [(&str, &[u8], Box<Scene>); 11] = [
-        ("nhiều hình", FONT, Box::new(|_| rects(600))),
-        ("chữ dài", FONT, Box::new(|_| text(&"Đ".repeat(400)))),
-        ("chữ màu", EMOJI, Box::new(|_| text("😀😀"))),
+        ("nhiều hình", FONT, Box::new(|_, _| rects(600))),
+        ("chữ dài", FONT, Box::new(|_, _| text(&"Đ".repeat(400)))),
+        ("chữ màu", EMOJI, Box::new(|_, _| text("😀😀"))),
         ("chữ", FONT, one(TEXT)),
         ("bóng", FONT, one(SHADOW)),
         ("gradient", FONT, one(GRADIENT)),
@@ -258,6 +276,82 @@ fn idle_viewports_yield_before_anything_is_dropped() {
     }
 }
 
+/// Ô 3D vuông cỡ `s` dp ở `(x, y)`.
+fn cell(mesh: MeshHandle, (x, y, s): (f32, f32, f32)) -> Primitive {
+    scene3d(small_scene(mesh, at(x, y, s, s), 0.3))
+}
+
+/// Trần vừa khít một khung có `R`, một ô 3D 4 mẫu và 300 hình SAU ô: lúc dựng các hình đó, ô mới chỉ giữ chỗ cho depth. Khung
+/// trước để lại texture rảnh, có hoặc không có depth của chính ô (depth rảnh thì đứng thay phần giữ). Texture rảnh nhường;
+/// `R`, 4 mẫu của ô và mọi hình còn nguyên, ảnh giống bộ vẽ không có texture rảnh. Bớt một byte thì vẫn không hình nào bị bỏ:
+/// `R` hoặc số mẫu của ô nhường, như bộ vẽ kia.
+#[test]
+fn idle_viewports_yield_before_the_scene_target_and_a_waiting_cell() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let place = (10.0, 10.0, 32.0);
+    let scene = move |_: TextureHandle, mesh: MeshHandle| {
+        let mut list = DisplayList::new();
+        list.push(cell(mesh, place));
+        with(list, &rects(300))
+    };
+    let samples = |b: &Bench| b.r.gpu.scene_counts;
+    for had_cell in [false, true] {
+        let before = move |_: TextureHandle, mesh: MeshHandle| {
+            let mut list = viewport((90, 60));
+            if had_cell {
+                list.push(cell(mesh, place));
+            }
+            list
+        };
+        // Nhu cầu: đo ở bộ vẽ không giới hạn, sau khi khung thứ hai đã dựng xong mọi thứ, trừ texture của khung trước.
+        let Some(mut free) = Bench::new(Msaa::Auto, true, FONT) else {
+            return;
+        };
+        let need = free.need(&scene, SIZE) + free.r.gpu.pool_bytes().0;
+        assert!(free.r.gpu.pool_bytes().0 > 0, "ca rỗng: không có R");
+        assert_eq!((samples(&free).drawn, samples(&free).degraded), (1, 0));
+        for short in [0, 1] {
+            let what = format!("khung trước có ô: {had_cell}, thiếu {short} byte");
+            let bench = || Bench::new(Msaa::Auto, true, FONT);
+            let (Some(mut used), Some(mut plain)) = (bench(), bench()) else {
+                return;
+            };
+            for bench in [&mut used, &mut plain] {
+                assert!(bench.draw(&before, SIZE).image.is_ok(), "{what}");
+            }
+            plain.forget();
+            let (kept, idle, _) = used.r.gpu.pool_bytes();
+            assert!(kept > 0 && idle >= 90 * 60 * 4, "{what}: ca rỗng");
+            for bench in [&mut used, &mut plain] {
+                bench
+                    .r
+                    .set_budget(ResourceBudget::new(need - short, u64::MAX));
+            }
+            for frame in 1..=2 {
+                let what = format!("{what}, khung {frame}");
+                let (a, b) = (used.draw(&scene, SIZE), plain.draw(&scene, SIZE));
+                assert!(b.image.is_ok(), "{what}: {:?}", b.image.err());
+                assert_same(&a, &b, &what);
+                assert_eq!(a.dropped, [0; 10], "{what}: bỏ nội dung");
+                assert_eq!(samples(&used), samples(&plain), "{what}: ô 3D");
+                let scenes = [&used, &plain].map(|b| b.r.gpu.pool_bytes().0);
+                assert_eq!(scenes[0], scenes[1], "{what}: R");
+                assert!(used.r.resource_stats().gpu_bytes_held <= need, "{what}");
+                if short == 0 {
+                    assert_eq!(scenes[0], kept, "{what}: R bị thả");
+                    // Khung 2 không đổi gì: chép từ `R`, không vẽ lại ô.
+                    let drawn = u32::from(frame == 1);
+                    assert_eq!(
+                        (samples(&used).drawn, samples(&used).degraded),
+                        (drawn, 0),
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Hình không vừa dù mọi texture rảnh đã thả: bị bỏ như ở bộ vẽ mới, và pool chỉ bị duyệt MỘT lần, không một lần mỗi hình bị
 /// bỏ. Khung đủ ngân sách không duyệt pool.
 #[test]
@@ -266,7 +360,7 @@ fn a_frame_that_stays_short_scans_the_pool_once() {
     let Some(mut used) = Bench::new(Msaa::Off, false, FONT) else {
         return;
     };
-    let list = |_: TextureHandle| rects(600);
+    let list = |_: TextureHandle, _: MeshHandle| rects(600);
     let need = used.need(&list, SIZE);
     let scanned = |b: &Bench| b.r.gpu.pool_slots_scanned();
     image(
@@ -291,19 +385,23 @@ fn a_frame_that_stays_short_scans_the_pool_once() {
 
 /// Chuỗi khung ngẫu nhiên với trần quanh nhu cầu: bộ vẽ đã dùng (texture viewport, attachment rảnh, `R` của khung trước) và
 /// bộ vẽ không lịch sử cho cùng ảnh, cùng bộ đếm, cùng byte instance. Bộ vẽ không lịch sử: vứt mọi texture rảnh trước mỗi
-/// khung, và cứ 12 khung thì tạo mới hẳn. Atlas màu không thả được nên không có emoji ở đây.
+/// khung, và cứ 12 khung thì tạo mới hẳn. Atlas màu không thả được nên không có emoji ở đây. Bộ ca cuối có thêm ô 3D, `R`
+/// bật: ô giữ chỗ cho depth trong khi phần 2D sau nó còn xin chỗ.
 #[test]
 fn a_tight_frame_does_not_depend_on_history() {
     let _watchdog = crate::gpu::test_watchdog();
     const SEED: u64 = 0x1d1e_b0d6_e700;
     const FRAMES: u32 = 80;
     let sizes = [(64, 48), (96, 64), SIZE];
-    for (msaa, retained) in [
-        (Msaa::Off, false),
-        (Msaa::Off, true),
-        (Msaa::X4, false),
-        (Msaa::X4, true),
-        (Msaa::Auto, false),
+    for (msaa, retained, cells) in [
+        (Msaa::Off, false, false),
+        (Msaa::Off, true, false),
+        (Msaa::X4, false, false),
+        (Msaa::X4, true, false),
+        (Msaa::Auto, false, false),
+        (Msaa::Off, true, true),
+        (Msaa::X4, true, true),
+        (Msaa::Auto, true, true),
     ] {
         let bench = |msaa, retained| Bench::new(msaa, retained, FONT);
         let (Some(mut used), Some(mut plain), Some(mut free)) = (
@@ -331,13 +429,16 @@ fn a_tight_frame_does_not_depend_on_history() {
                     rng.below(u64::from(size.1)) as f32,
                     8.0 + rng.below(20) as f32,
                 );
-                items.push((rng.below(KINDS), place));
+                items.push((rng.below(KINDS + u64::from(cells)), place));
             }
             let few = rng.below(80) as usize;
-            let scene = move |texture: TextureHandle| {
+            let scene = move |texture: TextureHandle, mesh: MeshHandle| {
                 let mut list = DisplayList::new();
                 for &(kind, place) in &items {
-                    push(&mut list, kind, place, texture);
+                    match kind {
+                        CELL => list.push(cell(mesh, place)),
+                        _ => push(&mut list, kind, place, texture),
+                    }
                 }
                 with(list, &rects(few))
             };
@@ -357,7 +458,7 @@ fn a_tight_frame_does_not_depend_on_history() {
                 bench.r.set_budget(ResourceBudget::new(max, u64::MAX));
             }
             let what = format!(
-                "seed={SEED:#x} {msaa:?} R={retained} khung {frame} cỡ {size:?} trần {max} nhu cầu {base} rảnh {idle}"
+                "seed={SEED:#x} {msaa:?} R={retained} 3D={cells} khung {frame} cỡ {size:?} trần {max} nhu cầu {base} rảnh {idle}"
             );
             let (a, b) = (used.draw(&scene, size), plain.draw(&scene, size));
             assert_same(&a, &b, &what);
@@ -368,7 +469,7 @@ fn a_tight_frame_does_not_depend_on_history() {
             dropped += u32::from(a.dropped[0] > 0);
         }
         println!(
-            "MEASURED idle budget {msaa:?} retained={retained} frames={FRAMES} tight={tight} dropped={dropped} drawn={drawn}"
+            "MEASURED idle budget {msaa:?} retained={retained} cells={cells} frames={FRAMES} tight={tight} dropped={dropped} drawn={drawn}"
         );
         assert!(tight >= 5 && dropped >= 5 && drawn >= 30, "bộ ca lệch");
     }

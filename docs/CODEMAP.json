@@ -10251,7 +10251,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Texture rảnh của pool không bao giờ làm bỏ nội dung: khi ngân sách GPU thiếu, bộ vẽ thả chúng trước khi bỏ hình, chữ, bóng, gradient, path, ảnh, clip hay viewport nào, ở mọi mức MSAA. Vì vậy khung chỉ phụ thuộc list, cỡ và ngân sách, không phụ thuộc lịch sử: bộ vẽ đã dùng vẽ và đếm như bộ vẽ mới tạo cùng ngân sách.",
+          "doc": "Texture rảnh của pool không bao giờ làm bỏ nội dung: khi ngân sách GPU thiếu, bộ vẽ thả chúng trước khi bỏ hình, chữ, bóng, gradient, path, ảnh, clip hay viewport nào, ở mọi mức MSAA. Vì vậy khung chỉ phụ thuộc list, cỡ và ngân sách, không phụ thuộc lịch sử: bộ vẽ đã dùng vẽ và đếm như bộ vẽ mới tạo cùng ngân sách. Ô 3D cũng vậy: chỗ giữ cho depth của nó không bị texture rảnh lấy mất, và không làm bỏ phần 2D.",
           "doc_items": [],
           "path": "src/offscreen/idle_budget_tests.rs"
         },
@@ -10767,7 +10767,7 @@
             "tests": 4
           }
         ],
-        "unit": 339
+        "unit": 340
       },
       "used_by": [
         "headless"
@@ -16198,7 +16198,7 @@
       ]
     }
   ],
-  "src_tests": 2186,
+  "src_tests": 2187,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
