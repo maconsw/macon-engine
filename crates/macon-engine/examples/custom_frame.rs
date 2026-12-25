@@ -10,12 +10,15 @@
 //!   kéo được.
 //! - Phím E, M: sau 5 giây hẹn giờ gọi `exit` (E) hoặc xin menu hệ thống (M), console đếm từng giây. Trong lúc đếm hãy mở
 //!   menu hoặc giữ chuột kéo cửa sổ, để kiểm hai việc đó khi Windows chạy vòng lặp riêng (issue #330).
+//! - Tuỳ chọn cửa sổ: cỡ nhỏ nhất 480 x 240 dp, biểu tượng là hình tròn cam trên nền trong suốt. `-- --fixed` mở cửa sổ không đổi
+//!   cỡ được (dùng chung được với `--system`). Theme của hệ thống được in lúc mở và mỗi khi đổi; ví dụ không đổi màu theo.
 //! - Mọi sự kiện chuột (trừ di chuyển), phóng to và focus được in ra console để kiểm nhấn/nhả luôn đủ cặp.
 
 use std::time::Duration;
 
 use macon_engine::display_list::{DisplayList, PathPrimitive, RectPrimitive, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::image::DecodedImage;
 use macon_engine::graphics::path::{PathBuilder, StrokeStyle};
 use macon_engine::input::{ButtonState, CursorIcon, Key, PointerButton};
 use macon_engine::platform::{
@@ -292,8 +295,15 @@ impl App for CustomFrame {
         match event {
             PlatformEvent::CloseRequested => self.close(ctx),
             PlatformEvent::Resized { size, .. } => {
+                if self.size == Size::default() {
+                    println!("Theme lúc mở: {:?}", ctx.system_theme());
+                }
+                println!("Resized({} x {})", size.width, size.height);
                 self.size = size;
                 ctx.request_redraw();
+            }
+            PlatformEvent::SystemThemeChanged { theme } => {
+                println!("SystemThemeChanged({theme:?})")
             }
             PlatformEvent::MaximizedChanged(maximized) => {
                 println!("MaximizedChanged({maximized})");
@@ -351,14 +361,33 @@ impl App for CustomFrame {
     }
 }
 
+/// Hình tròn cam trên nền trong suốt.
+fn icon() -> Result<DecodedImage, macon_engine::Error> {
+    const EDGE: u32 = 64;
+    let mut rgba = Vec::new();
+    for y in 0..EDGE {
+        for x in 0..EDGE {
+            let inside =
+                (2 * x + 1).abs_diff(EDGE).pow(2) + (2 * y + 1).abs_diff(EDGE).pow(2) < EDGE.pow(2);
+            rgba.extend([0xf2, 0x8c, 0x28, if inside { 0xff } else { 0 }]);
+        }
+    }
+    DecodedImage::from_rgba8(EDGE, EDGE, rgba)
+}
+
 fn main() -> Result<(), macon_engine::Error> {
-    let frame = if std::env::args().any(|arg| arg == "--system") {
+    let has = |flag: &str| std::env::args().any(|arg| arg == flag);
+    let frame = if has("--system") {
         WindowFrame::System
     } else {
         WindowFrame::Custom
     };
     platform::run(
-        WindowConfig::new("Macon custom_frame", Size::new(760.0, 420.0)).with_frame(frame),
+        WindowConfig::new("Macon custom_frame", Size::new(760.0, 420.0))
+            .with_frame(frame)
+            .with_min_size(Size::new(480.0, 240.0))
+            .with_resizable(!has("--fixed"))
+            .with_icon(icon()?),
         CustomFrame::default(),
     )
 }
