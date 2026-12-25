@@ -626,6 +626,7 @@ impl OffscreenRenderer {
         if result.is_ok() {
             // `read_back` đã chờ GPU xong mọi việc đã gửi: texture đã huỷ trước đó trả byte.
             self.gpu.textures.gpu_idle();
+            self.gpu.targets_gpu_idle();
             #[cfg(test)]
             self.gpu.drain_meshes();
             if level.times() {

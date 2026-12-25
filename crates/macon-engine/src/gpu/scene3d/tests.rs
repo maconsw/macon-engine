@@ -52,7 +52,7 @@ impl Rig {
     fn on(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let output = output_format(FORMAT).unwrap();
         Self {
-            pool: TargetPool::new(&device, FORMAT, output),
+            pool: TargetPool::new(&device, FORMAT, output, Default::default()),
             meshes: MeshStore::new(&device, Arc::new(GpuHealth::default())),
             pass: ScenePass::new(FORMAT),
             device,

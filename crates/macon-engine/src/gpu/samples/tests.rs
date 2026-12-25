@@ -7,11 +7,11 @@ use std::collections::BTreeSet;
 use super::{AttachmentRetry, SampleChoice, choose_samples, distinct};
 use crate::gpu::retained::policy::RETRY_AFTER_FRAMES;
 use crate::gpu::targets::book::*;
-use crate::memory::CacheLink;
+use crate::resource::ledger::EngineCache;
 use crate::resource::{Accounting, ResourceBudget};
 use crate::time::Instant;
 
-type Book = PoolBook<CacheLink>;
+type Book = PoolBook<EngineCache>;
 
 const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
 /// Hai cỡ attachment, ba ô 1 mẫu (viewport) và `R`; byte khác nhau từng đôi và mọi tổng con của chúng khác nhau.

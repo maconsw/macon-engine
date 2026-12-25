@@ -10,18 +10,26 @@
 
 pub(super) mod alias;
 pub(super) mod book;
+mod progress;
+mod shadow;
 #[cfg(test)]
 mod tests;
 
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
+use crate::resource::GpuHealth;
+use crate::resource::ledger::EngineCache;
 use crate::time::Instant;
+use std::sync::Arc;
+
+pub(crate) use progress::GpuDoneHook;
 
 use book::{
     Acquired, DropOutcome, Ensured, FrameEnd, FramePins, IdlePolicy, PoolBook, PoolSlot,
     TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
+use progress::Progress;
 
 /// Tên của pool trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`). Giữ tên của `ViewportPool` cũ.
 pub(crate) const VIEWPORT_POOL_NAME: &str = "macon.viewport_pool";
@@ -96,20 +104,23 @@ pub(crate) struct TargetPool {
     /// Adapter báo `TRANSIENT_ATTACHMENT` giảm bộ nhớ thật (`transient_saves_memory == Some(true)`): chỉ khi đó
     /// attachment nhiều mẫu mang cờ `TRANSIENT` (WP-MSAA 3.3).
     transient_attachments: bool,
-    book: PoolBook<CacheLink>,
+    book: PoolBook<EngineCache>,
     /// Cùng độ dài và chỉ số với mảng ô của sổ; `None` ở chỗ trống.
     gpu: Vec<Option<GpuTarget>>,
     /// Yêu cầu thả `R` khi `R` đang bị pin (3.8, QĐ-14): ô giữ nguyên tới khi pin nhả, `end_frame` thả nó.
     scene_release_pending: bool,
+    /// Tiến độ GPU của sổ bóng (`PoolBook::ledger`) và hẹn bảo trì nội bộ.
+    progress: Progress,
 }
 
 impl TargetPool {
     /// Pool cho đích `format`; `output` là `output_format(format)` (người tạo bộ vẽ đã kiểm trước khi tạo
-    /// texture nào).
+    /// texture nào). `health`: tình trạng device mà người gọi đã gắn callback.
     pub(crate) fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         output: TargetFormat,
+        health: Arc<GpuHealth>,
     ) -> Self {
         debug_assert_eq!(
             output_format(format).ok(),
@@ -129,6 +140,7 @@ impl TargetPool {
             book: PoolBook::new(IdlePolicy::ADR),
             gpu: Vec::new(),
             scene_release_pending: false,
+            progress: Progress::new(health),
         };
         pool.ensure_pipeline(device, 1);
         pool
@@ -172,7 +184,7 @@ impl TargetPool {
             ledger,
             CacheDesc::new(VIEWPORT_POOL_NAME, CacheKind::GpuLayer),
         )?;
-        self.book.attach(link);
+        self.book.attach(EngineCache::new(link));
         self.sync();
         Ok(())
     }
@@ -430,6 +442,53 @@ impl TargetPool {
         self.book.unreserve_msaa();
     }
 
+    /// Khung vừa submit: mọi ô trong `pins` chờ submit này. Gọi TRƯỚC [`TargetPool::end_frame`] của khung.
+    pub(crate) fn note_submit(&mut self, pins: &FramePins) {
+        let mark = self.progress.issue();
+        self.book.note_submit(mark, pins);
+    }
+
+    /// Còn byte chờ GPU thì nhờ GPU báo khi xong submit gần nhất. Gọi sau `end_frame` của khung đã submit: ô của khung chỉ
+    /// rời pool ở đó.
+    pub(crate) fn watch(&mut self, queue: &wgpu::Queue) {
+        self.progress.watch(queue, self.book.ledger());
+    }
+
+    /// Mốc của chủ sổ: ghi nhận mất device, rồi rút tiến độ GPU mà callback đã ghi. Không chạm device. Trả số byte vừa về.
+    pub(crate) fn drain_progress(&mut self) -> u64 {
+        self.progress.drain(self.book.ledger_mut())
+    }
+
+    /// GPU đã xong mọi việc đã submit (người gọi vừa chờ nó).
+    pub(crate) fn gpu_idle(&mut self) {
+        self.progress.gpu_idle(self.book.ledger_mut());
+    }
+
+    /// Hẹn bảo trì nội bộ (Q-P16): mốc vòng lặp cửa sổ phải thức để trả byte chờ GPU khi không có khung nào.
+    pub(crate) fn maintenance_deadline(
+        &mut self,
+        queue: &wgpu::Queue,
+        now: Instant,
+    ) -> Option<Instant> {
+        self.progress.deadline(queue, self.book.ledger_mut(), now)
+    }
+
+    /// Chạy hẹn bảo trì nếu đã tới; trả số byte vừa về.
+    pub(crate) fn maintain_idle(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        now: Instant,
+    ) -> u64 {
+        self.progress
+            .maintain_idle(device, queue, self.book.ledger_mut(), now)
+    }
+
+    /// Việc gọi khi GPU xong submit được theo dõi (vòng lặp web).
+    pub(crate) fn set_gpu_done_hook(&mut self, hook: GpuDoneHook) {
+        self.progress.set_hook(hook);
+    }
+
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
     /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
     /// lần và chỉ khi pool có ô tạm (P-11). Trả nợ hạn mức của pool đo trước khi nhả pin (đã trả trong cùng
@@ -474,6 +533,24 @@ impl TargetPool {
         self.transient_attachments = enabled;
     }
 
+    /// Coi như báo của GPU chưa tới (chỉ test).
+    #[cfg(test)]
+    pub(super) fn withhold_reports(&mut self, withheld: bool) {
+        self.progress.withheld = withheld;
+    }
+
+    /// Số lần hẹn bảo trì đã `poll` device, và số lần báo mất device cho sổ (chỉ test).
+    #[cfg(test)]
+    pub(super) fn progress_counts(&self) -> (u64, u64) {
+        (self.progress.polls, self.progress.losses)
+    }
+
+    /// Ô mà callback GPU xong của các submit hiện tại ghi vào (chỉ test).
+    #[cfg(test)]
+    pub(super) fn progress_cell(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        self.progress.cell()
+    }
+
     /// Ô đang sở hữu `texture` (chỉ test): số thứ tự lần tạo và mô tả trong sổ; `None` nếu texture không của pool.
     #[cfg(test)]
     pub(super) fn slot_of(&self, texture: &wgpu::Texture) -> Option<(u64, TargetDesc)> {
@@ -516,7 +593,7 @@ impl TargetPool {
     }
 
     /// Sổ của pool (phép kiểm kế hoạch đọc nó qua `PoolState`, K11).
-    pub(crate) fn book(&self) -> &PoolBook<CacheLink> {
+    pub(crate) fn book(&self) -> &PoolBook<EngineCache> {
         &self.book
     }
 
