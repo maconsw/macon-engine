@@ -15,8 +15,8 @@ pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
-    Gpu, Released, check_card, checked_target_size, lock_gpu, require_msaa, safe_to_drop,
-    wgpu_instance,
+    Gpu, Released, check_card, checked_target_size, device_descriptor, lock_gpu, require_msaa,
+    safe_to_drop, wgpu_instance,
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -363,11 +363,9 @@ impl OffscreenRenderer {
         let adapter_timestamps = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         // Timestamp query chỉ để benchmark; xin nếu adapter có, không có thì vẫn chạy.
         let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: timestamps,
-            required_limits: required_limits(),
-            ..Default::default()
-        }))
+        let (device, queue) = pollster::block_on(
+            adapter.request_device(&device_descriptor(timestamps, required_limits())),
+        )
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT)?;
         gpu.set_msaa(config.msaa);
@@ -754,6 +752,13 @@ impl OffscreenRenderer {
     /// Đổi `failures` với hàng đợi lỗi giả lập của kho texture (`TextureStore::swap_failures`); chỉ headless dùng.
     pub(crate) fn swap_texture_failures(&mut self, failures: &mut VecDeque<TextureFailure>) {
         self.gpu.textures.swap_failures(failures);
+    }
+
+    /// Số byte wgpu đang giữ của driver cho device này, kể cả phần chưa dùng (chỉ test). `None`: backend không báo.
+    #[cfg(test)]
+    pub(crate) fn reserved_gpu_bytes(&self) -> Option<u64> {
+        let report = self.gpu.core.device.generate_allocator_report()?;
+        Some(report.total_reserved_bytes)
     }
 
     /// Vật canh của device (chỉ test): chết khi device của wgpu-core đã bị huỷ. Callback mất device không dùng được cho việc

@@ -762,17 +762,14 @@ pub(super) async fn window_gpu_async(
     // Profiler (ADR 0017 Q4): xin `TIMESTAMP_QUERY` khi adapter có, như offscreen; hồ sơ device của
     // ADR 0014 (mục 9.7) coi nó là feature tuỳ chọn. Không có thì `FrameStats::gpu` luôn `None`.
     let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport giữ 8192
+    // (`target::scene_texture_limit`).
+    let limits = wgpu::Limits {
+        max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+        ..wgpu::Limits::default()
+    };
     let (device, queue) = adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            required_features: timestamps,
-            // Bề mặt được rộng tới giới hạn thật của adapter, không phải 8192 mặc định (W-13). Texture của app và viewport
-            // giữ 8192 (`target::scene_texture_limit`).
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
-                ..wgpu::Limits::default()
-            },
-            ..Default::default()
-        })
+        .request_device(&super::backend::device_descriptor(timestamps, limits))
         .await
         .map_err(|e| Error::Device(e.to_string()))?;
     attach_health(&device, health);

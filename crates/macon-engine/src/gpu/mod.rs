@@ -146,7 +146,7 @@ pub(crate) use admit::Item as AdmitItem;
 pub(crate) use admit::log as admit_log;
 #[cfg(test)]
 pub(crate) use admit::probe as admit_probe;
-pub(crate) use backend::wgpu_instance;
+pub(crate) use backend::{device_descriptor, wgpu_instance};
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::{PlanFault, set_test_blit_tint};

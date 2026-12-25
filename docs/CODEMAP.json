@@ -2010,6 +2010,14 @@
         {
           "class": "production",
           "kind": "use",
+          "line": 149,
+          "name": "device_descriptor",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
+          "class": "production",
+          "kind": "use",
           "line": 153,
           "name": "drawn_outcome",
           "path": "src/gpu/mod.rs",
@@ -7915,7 +7923,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 683
+        "unit": 684
       },
       "used_by": [
         "offscreen",
@@ -10179,103 +10187,103 @@
             },
             {
               "class": "production",
-              "line": 431,
+              "line": 429,
               "name": "set_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 438,
+              "line": 436,
               "name": "last_frame_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 443,
+              "line": 441,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 450,
+              "line": 448,
               "name": "set_gpu_timing",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 461,
+              "line": 459,
               "name": "take_gpu_time_ns",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 466,
+              "line": 464,
               "name": "adapter_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 489,
+              "line": 487,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 792,
+              "line": 797,
               "name": "set_budget",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 830,
+              "line": 835,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 847,
+              "line": 852,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 860,
+              "line": 865,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 867,
+              "line": 872,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 892,
+              "line": 897,
               "name": "texture_status",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 927,
+              "line": 932,
               "name": "flush_resources",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 952,
+              "line": 957,
               "name": "create_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 990,
+              "line": 995,
               "name": "update_texture_blocking",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1001,
+              "line": 1006,
               "name": "max_texture_dimension",
               "vis": "pub"
             }
@@ -15803,7 +15811,7 @@
       ]
     }
   ],
-  "src_tests": 2120,
+  "src_tests": 2121,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

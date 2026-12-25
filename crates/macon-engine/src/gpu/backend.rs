@@ -3,6 +3,34 @@
 
 use crate::error::Error;
 
+/// Cỡ khối bộ nhớ mà wgpu xin của driver rồi chia nhỏ. Bộ cấp phát giữ ít nhất một khối cho mỗi loại bộ nhớ đã dùng tới khi
+/// device bị huỷ: mặc định của wgpu (`Performance`) là 128 MiB trên card và 64 MiB mỗi loại ở RAM, dù cảnh chỉ cần vài MiB.
+/// `MemoryUsage` bắt đầu ở 8 và 4 MiB rồi tăng dần; đổi lại, một lần nạp ảnh rất lớn phải xin driver một khối riêng.
+const MEMORY_HINTS: wgpu::MemoryHints = wgpu::MemoryHints::MemoryUsage;
+
+#[cfg(test)]
+thread_local! {
+    /// Móc test: cỡ khối của các device tạo trên luồng này, thay [`MEMORY_HINTS`].
+    pub(crate) static HINTS: std::cell::RefCell<Option<wgpu::MemoryHints>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Mô tả device của mọi bộ vẽ, cửa sổ lẫn offscreen.
+pub(crate) fn device_descriptor(
+    required_features: wgpu::Features,
+    required_limits: wgpu::Limits,
+) -> wgpu::DeviceDescriptor<'static> {
+    let memory_hints = MEMORY_HINTS;
+    #[cfg(test)]
+    let memory_hints = HINTS.with_borrow(Clone::clone).unwrap_or(memory_hints);
+    wgpu::DeviceDescriptor {
+        required_features,
+        required_limits,
+        memory_hints,
+        ..Default::default()
+    }
+}
+
 /// Instance wgpu cho mã sản phẩm: các backend của `WGPU_BACKEND`, hoặc mặc định của wgpu khi biến không đặt.
 pub(crate) fn wgpu_instance() -> Result<wgpu::Instance, Error> {
     Ok(wgpu::Instance::new(descriptor(wgpu::Backends::from_env())?))
@@ -26,6 +54,8 @@ fn descriptor(chosen: Option<wgpu::Backends>) -> Result<wgpu::InstanceDescriptor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_list::{DisplayList, RectPrimitive};
+    use crate::geometry::{Color, Point, Rect, Size};
     use crate::offscreen::{OffscreenConfig, OffscreenRenderer};
     use wgpu::Backends;
 
@@ -58,6 +88,44 @@ mod tests {
                 matches!(&got, Err(Error::NoAdapter(m)) if m.contains("WGPU_BACKEND")),
                 "{name:?}: {got:?}"
             );
+        }
+    }
+
+    /// Cỡ khối chỉ đổi số byte xin của driver, không đổi pixel nào.
+    #[test]
+    fn small_memory_blocks_reserve_less_and_draw_the_same_image() {
+        let _watchdog = crate::offscreen::test_watchdog();
+        let area = Rect::new(Point::new(4.0, 4.0), Size::new(40.0, 30.0));
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(area, Color::rgb(0.9, 0.3, 0.1)).rounded(9.0));
+        let config = OffscreenConfig::new().with_prefer_software(true);
+        let draw = |hints: Option<wgpu::MemoryHints>| {
+            HINTS.set(hints);
+            let renderer = OffscreenRenderer::new(config);
+            HINTS.set(None);
+            let mut renderer = match renderer {
+                Ok(renderer) => renderer,
+                Err(Error::NoAdapter(why)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                    println!("SKIPPED: {why}");
+                    return None;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            let size = Size::new(64.0, 48.0);
+            let image = renderer
+                .render(&list, size, 1.0, Color::BLACK, None)
+                .expect("frame");
+            Some((image.rgba, renderer.reserved_gpu_bytes()))
+        };
+        let Some((want, large)) = draw(Some(wgpu::MemoryHints::Performance)) else {
+            return;
+        };
+        let (got, small) = draw(None).expect("adapter");
+        assert!(got == want, "ảnh khác");
+        // `None`: backend không có bộ cấp phát này. 0: driver không cho chia khối.
+        if let Some(large) = large.filter(|&bytes| bytes > 0) {
+            let small = small.expect("cùng backend");
+            assert!(small * 2 < large, "{small} so với {large}");
         }
     }
 
