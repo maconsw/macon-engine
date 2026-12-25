@@ -1,0 +1,157 @@
+# Đề nghị sửa ADR: target mờ của backdrop dùng `Rgba16Float` (#384)
+
+**Trạng thái:** đề nghị, chờ chủ dự án duyệt. ADR chưa sửa, chưa có mã nào nối vào bộ vẽ. Bằng chứng: test
+`backdrop_chain_with_half_float_targets_in_interval` (`gpu/effect_draw/backdrop_tests.rs`) và
+`changes/WP-BACKDROP-model/survey.py`.
+
+## 1. Vấn đề và kết luận
+
+Cảnh (c) của WP-BACKDROP 6.1 có khoảng rộng 53 mã trên llvmpipe, 29 mã trên WARP; trần là 24. Đo trên GPU cho thấy đây
+không chỉ là khoảng của mô hình quá rộng: **ảnh thật cũng sai**. Hai nguyên nhân, tách ở mục 2:
+
+- **Lượng tử 8 bit của target mờ** (có trên mọi adapter): kênh tối lệch. Bằng chứng chính là cảnh (e): lệch 5 mã ở `d` = 1, ngay
+  với lọc "không đổi"; mô phỏng với giải mã đúng vẫn ra 5.
+- **Sai số giải mã sRGB riêng của llvmpipe**: làm số ở cảnh (c) lớn lên nhiều. 8 và 10 mã là số riêng của llvmpipe, không đại
+  diện cho GPU khác: mô phỏng với giải mã đúng chỉ còn 4 mã so thuật toán `f64` (4 và 6 so lý tưởng).
+
+Đổi target của `Down`, `H`, `V` sang `Rgba16Float` đưa mọi cảnh về trong 24 mã trên cả hai cặp hằng và đưa lệch thật về
+trong 3 mã. Không thêm pass, không đổi shader. **Cảnh (c) đúng 24 mã, không còn dư** (mục 7).
+
+## 2. Lệch thật trên GPU
+
+home1, llvmpipe Mesa 25.2.8 (LLVM 20.1.2), chuỗi `Down`/`H`/`V`/`fs_backdrop` thật với texture dựng sẵn; σ 4, 12, 24, 48,
+128 px, bốn lọc của 6.1. "Lý tưởng" là Gaussian `f64` cắt 6σ. Đơn vị: mã; số là lệch lớn nhất.
+
+| Cảnh | 8 bit so lý tưởng, `d` = 1 | 8 bit so lý tưởng, `d` > 1 | 8 bit: kênh lệch > 3 mã (so lý tưởng) | f16 so lý tưởng, `d` = 1 | f16 so lý tưởng, `d` > 1 | f16: kênh lệch > 3 mã | f16: khoảng rộng nhất |
+|---|---|---|---|---|---|---|---|
+| a | 1 | 1 | 0 | 1 | 1 | 0 | 3 |
+| b | 2 | 2 | 0 | 1 | 1 | 0 | 3 |
+| c | **8** | **10** | 12 | 1 | 3 | 0 | 24 |
+| d | 1 | 1 | 0 | 1 | 1 | 0 | 2 |
+| e | **5** | 5 | 85 | 2 | 1 | 0 | 6 |
+| f | 1 | 1 | 0 | 1 | 1 | 0 | 3 |
+
+- Trần Q4: 3 mã khi `d` = 1; 8 mã khi `d` > 1. Số in đậm vượt trần. Cảnh (e) vượt ngay ở lọc "không đổi", tức không cần
+  bão hoà khuếch đại. Q4 vốn đặt cho ảnh mờ trước lọc màu, còn bảng đo ảnh cuối.
+- **Tách nguyên nhân (mô phỏng, chưa đo trên GPU khác).** Đổi sang f16 bỏ cùng lúc lượng tử 8 bit và sai số giải mã sRGB khi đọc
+  target mờ, nên riêng bảng trên không tách được hai thứ. Mô phỏng 8 bit với hai bảng giải mã (lệch lớn nhất, mã nguyên):
+
+  | Cảnh, bậc | So lý tưởng: giải mã llvmpipe | So lý tưởng: giải mã đúng | So thuật toán `f64`: giải mã llvmpipe | So thuật toán `f64`: giải mã đúng |
+  |---|---|---|---|---|
+  | c, `d` = 1 | 14 | 4 | 14 | 4 |
+  | c, `d` > 1 | 10 | 6 | 8 | 4 |
+  | e, `d` = 1 | 5 | **5** | 5 | **5** |
+  | e, `d` > 1 | 5 | 4 | 5 | 4 |
+
+  Cảnh (e) ở `d` = 1 không đổi theo giải mã, nên lệch là do lượng tử 8 bit. Cảnh (c) với giải mã đúng chỉ còn quá Q4 một mã ở
+  `d` = 1 và nằm trong Q4 ở `d` > 1. Mô phỏng cho 14 mã ở (c), `d` = 1, còn GPU đo 8: chỉ dùng để tách nguyên nhân. Cột so lý
+  tưởng tính ở σ 4, 12, 24, 48 với hai lọc "không đổi" và bão hoà 1,8; cột so thuật toán tính cả σ 128 và bốn lọc.
+- Mọi pixel của chuỗi f16 nằm trong khoảng, kể cả khi không nới ±1 mã của G-K2.
+- Sai số ghi `Rgba16Float` của llvmpipe đo được: cắt về 0, lệch từ −0,997 tới −0,001 lần `2^-10`. WARP **chưa đo**: mô hình
+  dùng ±1 ulp, test `half_store_errors_of_the_software_adapter` sẽ đo trong CI Windows.
+
+## 3. Các cách đã so
+
+Bề rộng khoảng (mã) theo thứ tự cảnh a, b, c, d, e, f. "Lệch thật" là lệch lớn nhất **mô phỏng** ở cảnh (c) và (e) so thuật
+toán `f64`, giải mã của llvmpipe rồi WARP. Mô phỏng cho cách hiện nay 13,7 mã ở (c) trong khi GPU đo được 8 (so cùng thuật
+toán), nên cột này chỉ dùng để xếp hạng.
+
+| Cách vẽ | llvmpipe | WARP | Lệch thật (c) | Lệch thật (e) | Byte target thêm | Đạt 24? |
+|---|---|---|---|---|---|---|
+| Hiện nay: 8 bit mọi target | 10, 12, 53, 12, 19, 12 | 6, 5, 29, 13, 20, 3 | 13,7; 4,3 | 4,9; 4,9 | 0 | không |
+| f16 chỉ `Down` | 8, 8, 48, 12, 18, 9 | 7, 4, 35, 13, 20, 4 | 13,7; 4,3 | 4,9; 4,9 | xem dưới | không |
+| f16 chỉ `H` | 7, 8, 45, 11, 19, 9 | 4, 5, 27, 13, 13, 4 | 8,0; 6,1 | 4,8; 4,8 | nửa của "mọi pass" | không |
+| f16 chỉ `V` | 7, 9, 47, 11, 14, 10 | 4, 4, 27, 13, 12, 3 | 8,4; 5,4 | 4,8; 4,8 | xem dưới | không |
+| f16 `Down` và `V` (cùng target `L1`) | 5, 5, 35, 11, 11, 7 | 5, 3, 30, 13, 12, 4 | 8,4; 5,4 | 4,8; 4,8 | nửa của "mọi pass" | không |
+| **f16 mọi pass mờ (đề nghị)** | 3, 2, **24**, 2, 6, 3 | 4, 1, **24**, 3, 5, 3 | 1,1; 0,6 | 1,6; 0,6 | bảng ở mục 4 | **có** |
+| 8 bit, nhiễu ±0,5 mã trước lượng tử | 9, 9, 49, 15, 22, 10 | 7, 6, 37, 22, 20, 8 | 10,7; 4,8 | 7,7; 7,7 | 0 | không |
+| 8 bit, chỉ đọc nền chính xác (view unorm) | 8, 9, 44, 11, 18, 9 | 6, 5, 29, 13, 20, 3 | 13,7; 4,3 | 4,9; 4,9 | 0 | không |
+| 8 bit, view unorm, shader giải mã và mã hoá | 3, 2, 6, 2, 6, 2 | 3, 3, 6, 2, 7, 3 | 4,3; 4,3 | 4,9; 4,9 | 0 | có |
+| f16 mọi pass và đọc nền chính xác | 3, 1, 24, 2, 4, 3 | 4, 1, 24, 3, 5, 3 | 0,6; 0,6 | 0,6; 0,6 | như hàng đề nghị | có |
+
+- **f16 chỉ một pass:** `Down` và `V` ghi cùng target `L1`, nên tách riêng chúng đòi thêm một target.
+- **Shader tự mã hoá, giữ 8 bit:** qua cổng với khoảng hẹp nhất, nhưng ảnh vẫn lệch 4–5 mã ở (c) và (e): sửa cổng, không sửa
+  ảnh. Nó còn cần giải mã sRGB trong shader cho **mỗi** texel nhân đọc, và cần view khác định dạng (backend GL có thể
+  thiếu). Sai số mã hoá 0,03 mã của hàng này là giả định, chưa đo. Đây là phương án dự phòng nếu không duyệt thêm byte.
+- **Đổi thứ tự:** bão hoà hiện đã chạy sau cùng, trong lệnh ghép, trước lần lượng tử cuối. Đưa nó lên trước khi mờ là đột
+  biến PK-9: phép kẹp phi tuyến làm đổi ảnh. Không có thứ tự nào tốt hơn để thử.
+- **Đột biến:** 12 đột biến mô phỏng (PK-2, 6, 7, 8, 9, 10, 21, 25, nhân cắt 2σ, σ +5 %, phóng lệch nửa texel, `H` lệch một
+  texel) bị bắt đủ ở mọi cách, trong đó 10 ngay ở cảnh (c). f16 bắt nhiều pixel-kênh hơn cách hiện nay (1.169.067 so với
+  1.096.597 trên llvmpipe). Trên GPU, bốn sửa sai ở cảnh (c) đều đỏ với f16: đọc 0 ngoài `G_P`, đọc lệch một pixel, σ +5 %,
+  bão hoà 1,7 thay 1,8.
+
+## 4. Giá phải trả
+
+`bytes_bd(k) = 4·|Ŝ| + [σ_px ≥ 0,25] · 2·8·|A| / d(k)² + [σ_px < 0,25 ∧ m_Δ > 0] · 4·|A|`; chỉ target của `Down`, `H`, `V` đổi.
+`B̂` và target của `Cap` (khúc xạ ở σ 0) giữ 8 bit: `Cap` chỉ chép, và đọc rồi ghi lại 8 bit không đổi mã nào (đo trên llvmpipe,
+WP-BACKDROP 11.3). Không cảnh nào trong bảng có pass `Cap`; khúc xạ ở σ 0 không tốn thêm byte.
+
+| Cảnh ngân sách | N-K2 hiện nay (B) | f16 (B) | Tăng |
+|---|---|---|---|
+| S-BD4 1080p, σ 24, `k` = 0 | 10.094.080 | 11.893.760 | 17,8 % |
+| S-BD4 1080p, σ 24, `k` = 1 | 8.744.320 | 9.194.240 | 5,1 % |
+| S-BD4 1440p, σ 24, `k` = 0 | 17.585.152 | 20.424.704 | 16,1 % |
+| S-GL1 scale 1 | 622.496 | 764.992 | 22,9 % |
+| S-GL1 scale 1,5 | 1.393.920 | 1.707.840 | 22,5 % |
+| S-GL1 scale 2 | 2.057.088 | 2.194.176 | 6,7 % |
+| S-BD4 1080p, σ 4 (`d` = 1), `k` = 0 | 27.955.200 | 47.616.000 | **70,3 %** |
+| S-BD4 1080p, σ 4, `k` = 1 | 13.209.600 | 18.124.800 | 37,2 % |
+
+- σ nhỏ trên bảng lớn tốn nhiều byte nhất (R-K2). Vẫn cần f16 ở `d` = 1: đó là nơi cảnh (e) lệch 5 mã, và khoảng của cảnh (c) ở
+  σ 4 rộng 47.
+- 70,3 % không phải trần. Ở `d` = 1 tỉ lệ tăng khi bảng nhỏ so với lề: S-BD4 1080p σ 8 là 72,0 %, S-GL1 scale 1 với σ 8 là 76,1 %,
+  bảng 64 × 64 px với σ 8 là 92,6 %. Tỉ lệ luôn dưới 100 % vì `B̂` không đổi.
+- Thang H-K dùng công thức mới nên hạ bậc sớm hơn ở cùng ngân sách.
+- Số pass, số lần đọc: không đổi. Băng thông target mờ gấp đôi. **Thời gian GPU chưa đo**; N-K1 chỉ nghiệm thu trên RTX.
+- Pipeline: thêm một bộ `fs_down`, `fs_blur` cho `Rgba16Float`, tạo lười như bộ hiện có. `fs_backdrop` không đổi:
+  nó đọc `N` bằng `textureLoad`.
+- Định dạng: ADR 0015 mục 1.5 ghi `Rgba16Float` có mọi khả năng của `Rgba8UnormSrgb` (attachment, lấy mẫu, chép, MSAA) cộng
+  storage, nên dùng được trên WebGPU, DX12, Vulkan và Metal mà không cần feature. Pass mờ ghi thay, không trộn; WebGPU có
+  cho trộn định dạng này (theo hiểu biết, chưa kiểm lại đặc tả). Đã chạy thật: chỉ Vulkan/llvmpipe. WebGL2 cần extension.
+
+## 5. Nội dung đề nghị
+
+**ADR 0019 QĐ-8, dòng "Định dạng trung gian (Q10)"**, thêm vào cuối:
+
+> **Đã bật cho chuỗi mờ của `Backdrop` (#384):** target của `Down`, `H`, `V` là `Rgba16Float` ở mọi σ và mọi bậc.
+> `B̂`, `Cap` của khúc xạ, target gốc và target nội dung giữ sRGB 8 bit của đích. Bằng chứng (1): cảnh gốc lớp có nội dung lệch,
+> lọc "không đổi", lệch lý tưởng 5 mã ở `d = 1` với target 8 bit, quá Q4 (3 mã). Bằng chứng (2): cùng cảnh, chỉ đổi định dạng
+> target mờ, còn 2 mã; mô phỏng 8 bit với giải mã sRGB đúng vẫn lệch 5 mã, nên nguyên nhân là lượng tử 8 bit.
+> `Blur`/`DropShadow` của nội dung giữ 8 bit cho tới khi có bằng chứng riêng.
+
+**ADR 0015 QĐ-10, dòng "`Rgba16Float`"**, thêm: "Chuỗi mờ của `Backdrop`: bật (ADR 0019 QĐ-8, #384)."
+
+**Sau khi duyệt**, sửa cùng một PR: WP-BACKDROP 3.4–3.6, công thức 3.5, N-K2, N-K7, bảng sinh của `model.py` (byte, thang H-K),
+cột cổng của 6.1 (thêm sai số ghi f16); rồi `backdrop_plan` và `backdrop_ref::level`. `bk6` dùng khoảng cộng dồn làm cổng
+cho cả sáu cảnh, bỏ phương án kiểm từng pass.
+
+## 6. Cần chủ dự án quyết
+
+> Nền kính mờ hiện có thể sai màu nhẹ ở vùng tối, khoảng 4–6 trên 255 mức theo mô phỏng. Sửa được bằng cách lưu ảnh mờ chính xác
+> hơn. Cách này tốn thêm khoảng 18 % bộ nhớ của hiệu ứng ở cảnh 1080p mẫu, khoảng 70 % khi độ mờ nhỏ (từ 8 px trở xuống), và tới
+> hơn 90 % với tấm kính rất nhỏ. Ảnh hưởng tới tốc độ chưa đo. Anh/chị có đồng ý đổi không?
+>
+> Khuyến nghị: có. Nếu không thì giữ cách vẽ hiện nay và kiểm từng bước.
+
+Ghi chú kỹ thuật: điều kiện (1) của Q10 nêu ví dụ gradient tối, nhưng cảnh đó (b) không vượt Q4 (2 mã); cảnh vượt là (e). Đồng ý
+nghĩa là nhận (e) làm bằng chứng (1).
+
+## 7. Chưa chắc
+
+- **Dư 0 ở cảnh (c) mỏng ở sai số ghi f16**, không ở `ε_q`: `ε_q` 0,4 vẫn ra 24 trên cả hai cặp. Bề rộng cảnh (c) theo sai số ghi
+  (đã gồm 0,02 ulp mỗi phía cho tổng `f32` của shader):
+
+  | Cặp `δ`, `ε_q` | Sai số ghi f16 (ulp) | Cảnh (c) |
+  |---|---|---|
+  | llvmpipe | cắt về 0: −1,02 / +0,02 (đang dùng, đã đo) | 24 |
+  | llvmpipe | ±1,02 | **27** |
+  | WARP | ±1,02 (đang dùng, **chưa đo**) | 24 |
+  | WARP | ±1,03 | **25** |
+  | WARP | ±1,1 | **26** |
+  | WARP | cắt về 0, hoặc làm tròn gần nhất (±0,52) | 14 |
+
+- **Điều kiện: WARP phải đo.** Chỉ merge khi `half_store_errors_of_the_software_adapter` và
+  `backdrop_chain_with_half_float_targets_in_interval` xanh trên WARP trong CI Windows. Nếu WARP lệch quá 1 ulp một phía thì kết luận
+  "đạt 24" không còn đúng cho WARP. Đọc nền chính xác không cứu được: cảnh (c) vẫn 24.
+- Adapter khác vừa giải mã lệch như llvmpipe vừa ghi f16 lệch hai phía sẽ vượt 24.
+- Chuỗi test nhận nền đã kẹp sẵn ở CPU; `read_P` trong shader thuộc `bk6`.

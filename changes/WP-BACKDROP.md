@@ -982,7 +982,7 @@ cho `bk4`–`bk9`, `bk11`; sonnet-review cho phần còn lại.
   GPU chọn cặp theo adapter đang chạy, adapter chưa đo thì test đỏ. Hai cột đầu chỉ báo số: tham số trước khi đo, và
   khoảng khi thay `±δ` bằng độ lệch đo được của từng mã trên llvmpipe (đã bác làm cổng, xem 11.3).
   Ngưỡng 24 mã (lớn hơn trường hợp xấu nhất 22 mã của WP-BLUR A.4) **giữ nguyên**, và **không đạt** ở cảnh (c) trên cả hai
-  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới.
+  adapter; năm cảnh còn lại đạt. Cách làm ở `bk6` theo quyết định ở 11.3, không tự nới; cách vẽ đạt ngưỡng, chờ duyệt, ở 11.4.
 
 <!-- model:table interval -->
 | Cảnh | trước khi đo (#384): `δ` = 0, `ε_q` = 0,4 (mã) | đề xuất: bảng giải mã từng mã, `ε_q` = 0,16 (mã) | cổng llvmpipe: `δ` = 0,35, `ε_q` = 0,16 (mã) | σ px (llvmpipe) | lọc (llvmpipe) | pixel-kênh rộng hơn 24 mã (llvmpipe) | cổng WARP: `δ` = 0,001, `ε_q` = 0,35 (mã) | σ px (WARP) | lọc (WARP) | pixel-kênh rộng hơn 24 mã (WARP) |
@@ -1250,6 +1250,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-24 | glass-model | Mô hình khoảng 8 bit có sai số giải mã sRGB và cảnh dải hẹp (6.1, bảng sinh `table:interval`, 11.3). Ngưỡng 24 giữ nguyên |
 | 2026-12-24 | glass-decode | Đo `δ` đủ 256 mã và `ε_q` khi ghi không trộn trên llvmpipe (#384); mô hình khoảng dùng số đo (6.1, `table:interval`, 11.3). Ngưỡng 24 giữ nguyên, cảnh (c) vẫn không đạt |
 | 2026-12-25 | warp-model | Mỗi adapter đã đo một cặp `δ`, `ε_q` (llvmpipe, WARP); thêm cột WARP ở 6.1; adapter chưa đo thì test đỏ (11.3). Ngưỡng 24 giữ nguyên, cảnh (c) không đạt trên cả hai |
+| 2026-12-25 | scene-c | Khảo sát cách vẽ cho cảnh (c) (#384, 11.4): target mờ `Rgba16Float` đạt ngưỡng; đề nghị sửa ADR ở `changes/ADR-BACKDROP-HALF-FLOAT.md`, chưa bật. Thiết kế và mô hình không đổi |
 
 ## 11. Kết quả thực thi
 
@@ -1342,6 +1343,21 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 - Lớp cha lùi vẫn không trả lại hạng của lớp con: lớp con giữ hạng nhưng lùi đặc (F5). Điều kiện đủ hạng vì vậy không phụ
   thuộc ngân sách.
 - Hàm khoảng cách hộp bo góc được chép từ `rect.wgsl` vì `gpu/layer.wgsl` (`L-b5`) chưa có; một test so hai thân hàm.
+
+### 11.4 Cách vẽ đưa cảnh (c) về trong ngưỡng (#384, nhánh `fix/backdrop-scene-c`)
+
+- **Kết quả:** đổi target của cả `Down`, `H`, `V` sang `Rgba16Float` thì sáu cảnh đều trong ngưỡng trên cả hai cặp hằng; cảnh
+  (c) đúng bằng ngưỡng, không còn dư. Ngưỡng không đổi. Đổi định dạng một hay hai pass thì không đủ.
+- **Dư 0 mỏng ở sai số ghi `Rgba16Float`:** ±1 ulp với `δ` của llvmpipe ra 27 mã, ±1,1 ulp trên WARP ra 26. WARP chưa đo: chỉ
+  merge khi hai test mới xanh trên WARP trong CI Windows.
+- **Lệch thật, không chỉ là khoảng rộng:** chạy chuỗi thật trên llvmpipe với texture dựng sẵn, target mờ 8 bit lệch lý tưởng quá
+  Q4 ở cảnh (c) và (e); cùng chuỗi với `Rgba16Float` thì mọi cảnh trong Q4. Bằng chứng chính là cảnh (e): 5 mã ở `d` = 1 với lọc
+  "không đổi", mô phỏng giải mã đúng vẫn 5, nên nguyên nhân là lượng tử 8 bit. Số 8 và 10 mã ở cảnh (c) là riêng của llvmpipe,
+  vì nó giải mã sRGB lệch; mô phỏng giải mã đúng chỉ còn 4 mã so thuật toán `f64` (4 và 6 so lý tưởng).
+- **Chưa bật.** ADR 0019 QĐ-8 (Q10) đòi quyết định của chủ dự án và ngân sách byte tăng. Bảng số, các cách đã bác, giá phải trả
+  và câu chữ đề nghị: `changes/ADR-BACKDROP-HALF-FLOAT.md`. Tới khi duyệt, 11.3 vẫn là cách làm của `bk6`.
+- **Mã, chỉ test:** `Precision::Wide` và `HalfErrors` (`backdrop_ref`), `gpu/effect_draw/backdrop_tests.rs`, phép đo sai số ghi
+  `Rgba16Float` (`gpu::srgb_probe_tests`). Khảo sát: `changes/WP-BACKDROP-model/survey.py`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 

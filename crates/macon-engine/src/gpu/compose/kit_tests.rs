@@ -105,11 +105,27 @@ pub(in crate::gpu) struct Draw<'a> {
 }
 
 impl Draw<'_> {
-    /// Vẽ phủ cả đích đang chứa `root` (rộng 64 px: hàng 256 byte, không cần đệm khi đọc ngược), đọc ngược mã.
+    /// Vẽ phủ cả đích đang chứa `root` (rộng bội của 64 px: hàng là bội của 256 byte, không cần đệm khi đọc ngược), đọc ngược mã.
     pub(in crate::gpu) fn over(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         root: &Image,
+    ) -> Vec<Code> {
+        let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
+        let views: Vec<_> = self
+            .images
+            .iter()
+            .map(|(binding, image)| (*binding, view(&image.upload(device, queue, self.input))))
+            .collect();
+        self.over_views((device, queue), root, &views)
+    }
+
+    /// Như [`Self::over`] với ảnh vào là texture có sẵn (bỏ qua `images`, `input`).
+    pub(in crate::gpu) fn over_views(
+        &self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        root: &Image,
+        views: &[(u32, wgpu::TextureView)],
     ) -> Vec<Code> {
         let target = root.upload(device, queue, self.target);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
@@ -120,11 +136,6 @@ impl Draw<'_> {
         });
         queue.write_buffer(&uniform, 0, self.params);
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
-        let views: Vec<_> = self
-            .images
-            .iter()
-            .map(|(binding, image)| (*binding, view(&image.upload(device, queue, self.input))))
-            .collect();
         let params_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layouts[0],

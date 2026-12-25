@@ -8,7 +8,7 @@
 //!   ghi cuối.
 //! - **(c) Khoảng** (cùng hai hàm với [`Precision::Interval`]): mỗi lần ghi target 8 bit sinh hai cận, mỗi lần đọc texel
 //!   `*Srgb` giải mã hai cận; lọc màu và công thức ghép tính bằng số học khoảng. Mặt nạ và kênh alpha lúc đọc coi là
-//!   chính xác.
+//!   chính xác. [`Precision::Wide`]: như trên nhưng target của `Down`, `H`, `V` là `Rgba16Float` (#384, 11.4).
 //!
 //! Lọc màu, hạt và viền dùng `glass_ref`, công thức ghép dùng `layer_ref::compose`. [`composite`] ở chế độ khoảng lấy
 //! khoảng của kính từ [`glass_interval`] (WP-GLASS gl1, nối ở gl4).
@@ -25,6 +25,8 @@ use super::blur_ref::{self, Bounds, Demand, IRect, Plane, Rgba, StepPx};
 use super::glass_ref::{self, Glass};
 use super::layer_ref::{self, Code, Lin, RoundedBox, TRANSPARENT};
 
+#[cfg(test)]
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 
@@ -62,9 +64,48 @@ impl SrgbErrors {
         }
     }
 
+    /// Khoảng khi mọi target mờ là `Rgba16Float` ghi lệch trong `half`; đọc nền và ghi cuối vẫn là `*Srgb` 8 bit.
+    pub(crate) const fn wide(self, half: HalfErrors) -> Precision {
+        Precision::Wide {
+            eps: self.eps,
+            delta: self.delta,
+            half,
+        }
+    }
+
     /// Hai số đo `delta`, `eps` có nằm trong trần này không.
     pub(crate) fn cover(self, delta: f64, eps: f64) -> bool {
         delta <= self.delta && eps <= self.eps
+    }
+}
+
+/// Trần sai số của một lần tính và ghi target `Rgba16Float`, đơn vị `2^-10` của giá trị (một ulp ở đầu mỗi quãng nhị
+/// phân): giá trị `v` lưu thành số trong `[v·(1 − down·2^-10), v·(1 + up·2^-10)]`, thêm một bước `2^-24` của số dưới chuẩn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HalfErrors {
+    /// Lệch xuống nhiều nhất.
+    pub(crate) down: f64,
+    /// Lệch lên nhiều nhất.
+    pub(crate) up: f64,
+}
+
+impl HalfErrors {
+    /// llvmpipe: cắt về 0 (đo ở `gpu::srgb_probe_tests`: không lệch lên, lệch xuống dưới một ulp), cộng 0,02 mỗi phía cho
+    /// tổng `f32` của shader.
+    pub(crate) const LLVMPIPE: Self = Self {
+        down: 1.02,
+        up: 0.02,
+    };
+
+    /// WARP: chưa đo. Một ulp mỗi phía phủ cả làm tròn gần nhất lẫn cắt về 0, cộng cùng chỗ cho tổng `f32`.
+    pub(crate) const WARP: Self = Self {
+        down: 1.02,
+        up: 1.02,
+    };
+
+    /// Hai số đo có nằm trong trần này không.
+    pub(crate) fn cover(self, down: f64, up: f64) -> bool {
+        down <= self.down && up <= self.up
     }
 }
 
@@ -83,6 +124,15 @@ pub(crate) enum Precision {
         /// `δ` của mỗi lần đọc texel màu: mã `c` đọc ra một giá trị trong `[decode(c − δ), decode(c + δ)]`.
         delta: f64,
     },
+    /// Khoảng khi `Down`, `H`, `V` ghi `Rgba16Float`: `eps` chỉ còn ở lần ghi cuối, `delta` chỉ còn ở lần đọc nền.
+    Wide {
+        /// Như [`Self::Interval`].
+        eps: f64,
+        /// Như [`Self::Interval`].
+        delta: f64,
+        /// Sai số của mỗi lần ghi target mờ.
+        half: HalfErrors,
+    },
 }
 
 impl Precision {
@@ -90,7 +140,7 @@ impl Precision {
     fn delta(self) -> f64 {
         match self {
             Self::Exact => 0.0,
-            Self::Interval { delta, .. } => delta,
+            Self::Interval { delta, .. } | Self::Wide { delta, .. } => delta,
         }
     }
 }
@@ -108,7 +158,7 @@ pub(crate) struct Root {
 
 impl Root {
     /// Mã tại pixel khung `q` theo [`read_rule`].
-    fn code(&self, q: [i64; 2]) -> Code {
+    pub(crate) fn code(&self, q: [i64; 2]) -> Code {
         read_rule(q, &self.region, &self.target).map_or(TRANSPARENT, |[x, y]| {
             self.codes[(y * self.target.width() + x) as usize]
         })
@@ -180,8 +230,19 @@ fn enlarge(line: &[f64], d: i64, from: i64, to: i64) -> Vec<f64> {
 
 /// Ghi một ảnh vào target theo `precision`: thuật toán giữ nguyên, khoảng làm tròn hai phía rồi giải mã hai cận.
 fn write(b: Bounds, precision: Precision) -> Bounds {
-    let Precision::Interval { eps, delta } = precision else {
-        return b;
+    let (eps, delta) = match precision {
+        Precision::Exact => return b,
+        Precision::Interval { eps, delta } => (eps, delta),
+        Precision::Wide { half, .. } => {
+            let ulp = 2_f64.powi(-10);
+            let least = 2_f64.powi(-24);
+            return Bounds {
+                lo: b
+                    .lo
+                    .map(|p| p.map(|v| (v * (1.0 - half.down * ulp) - least).max(0.0))),
+                hi: b.hi.map(|p| p.map(|v| v * (1.0 + half.up * ulp) + least)),
+            };
+        }
     };
     let side = |img: &Rgba, upper: bool| {
         [0, 1, 2, 3].map(|c| {
@@ -313,7 +374,7 @@ impl Tone {
         tint: [0.0; 4],
     };
 
-    fn glass(&self) -> Glass {
+    pub(crate) fn glass(&self) -> Glass {
         Glass {
             saturation: self.saturation,
             brightness: self.brightness,
@@ -427,7 +488,7 @@ pub(crate) fn composite(
                     let v = layer_ref::compose(b, n, m, o, c_lo);
                     (v, v, 0.0)
                 }
-                Precision::Interval { eps, delta } => {
+                Precision::Interval { eps, delta } | Precision::Wide { eps, delta, .. } => {
                     let (n_lo, n_hi) = glass_interval(
                         pick(&n0.lo),
                         pick(&n0.hi),
