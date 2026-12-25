@@ -434,7 +434,8 @@ MUTANTS = [
     ("MS-51", "Pipeline theo số mẫu bộ vẽ xin, không theo đích của pass trong kế hoạch (I-8)", [(DRAW,
         "        let samples = target.samples;\n",
         "        let samples = self.msaa.samples();\n")],
-     [OM_CLEAR]),
+     # Since b5 every pass of OM_CLEAR has the samples the renderer asks for; only a lowered frame tells the two apart.
+     [OB_SHORT, SC_FOUR]),
     ("MS-52", "Attachment cấp dưới loại `Viewport` (sai thống kê)", [(DRAW,
         "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,\n            ) else {",
         "                TargetKind::Viewport,\n                &mut self.frame_pins,\n            ) else {")],
