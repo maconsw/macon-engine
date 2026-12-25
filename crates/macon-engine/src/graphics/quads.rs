@@ -212,11 +212,17 @@ impl QuadGroupPrimitive {
     /// quads are smaller than a pixel).
     ///
     /// With `seamless`, an opaque quad fully covers every pixel whose center it contains and fades out just outside its
-    /// edges, so quads that tile an area leave no background visible, at any rotation and zoom. In exchange:
+    /// edges, so quads that tile an area leave no background visible, at any rotation and zoom within the `f32` precision of
+    /// the group. Two shared edges may be up to 1/8 px apart on screen; rounding can exceed that far from the middle of the
+    /// group at a very large zoom. In exchange:
     ///
     /// - quads look about 0.3 px larger on each side;
     /// - a side shorter than 2 px grows more, up to 0.6 px on each side for a side of 1 px or less. Small quads with gaps
-    ///   between them therefore close those gaps: leave the option off for them.
+    ///   between them therefore close those gaps: leave the option off for them;
+    /// - on the outer edge of a row of quads, a faint dot can show where each shared edge ends, because both quads fade out
+    ///   over the same pixel.
+    ///
+    /// The exact width of this growth may change between versions; do not rely on it.
     ///
     /// Quads that are not opaque, or that have a zero size, are drawn as without the option. It costs no extra pass, memory
     /// or upload, and it can change from frame to frame.
