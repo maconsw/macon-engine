@@ -1,6 +1,6 @@
 # ISSUE-311: thả bộ vẽ khi phục hồi GPU hoặc đóng ứng dụng có thể treo hoặc abort
 
-Quyết định gốc: ADR 0014 mục 9.13. Mã wgpu đọc ở bản 31.0.1.
+Quyết định gốc: ADR 0014 mục 9.13 và 9.14. Mã wgpu đọc ở bản 31.0.1.
 
 ## Phát hiện
 
@@ -18,6 +18,7 @@ Driver báo `DEVICE_REMOVED`, `DEVICE_RESET` hay `VK_ERROR_DEVICE_LOST` là `Los
 2. `platform/release.rs`: Vulkan và D3D12 trên desktop thả ở luồng `macon-gpu-release`. Vòng lặp hỏi lại mỗi 10 ms; bộ vẽ mới chỉ được tạo sau khi thả xong.
 3. Thả hỏng, hoặc quá 30 s: một `GpuUnavailable(Error::Device(..))` rồi thôi hẳn, như ca panic (ADR 0014 9.11.1).
 4. Headless hỏi như bước 1 nhưng vẫn thả tại chỗ: không có vòng lặp cửa sổ để giữ sống.
+5. GPU đã mất và bước 1 trả lời tốt: thả bề mặt và tài nguyên, nhưng **để rò `Queue`** (cùng device của nó) để `abort()` không chạy; phục hồi vẫn tiếp tục. Lần rò thứ 8 trong một tiến trình thì thôi tạo lại GPU. Ngoại lệ: D3D12 mà chính driver báo gỡ device thì thả như cũ. Lý do, số đo và trần: ADR 0014 mục 9.14.
 
 ## Đóng ứng dụng
 
@@ -47,7 +48,7 @@ Các con số là số tạm, chưa đo trên driver thật.
 
 `platform/window_loss_tests.rs` chạy vòng lặp `Runner` thật và `Renderer::new` thật trên một cửa sổ thật, trong tiến trình con. Chỉ việc mất device là giả lập (`device.destroy()`). GPU mất hai lần: lúc rảnh, rồi giữa khung (ảnh bề mặt đã lấy, lệnh chưa gửi). Mỗi lần kiểm:
 
-- bộ vẽ mới ở đúng cửa sổ cũ, và device cũ đã được thả hết;
+- bộ vẽ mới ở đúng cửa sổ cũ và present được trong khi `Queue` cũ còn bị rò; cuối kịch bản, thả các `Queue` đó thì device cũ chết, tức là không ai khác giữ nó;
 - ứng dụng nhận đúng `DeviceLost`, `GpuRestored`, rồi `Ready` của ảnh nó nạp lại; tay cầm texture cũ là `InvalidHandle`;
 - một khung có ảnh nạp lại được present. Test không đọc pixel trên màn hình.
 
@@ -76,7 +77,7 @@ Phần khoá GPU còn có test không cần cửa sổ: `gpu/window_recovery_tes
 
 ## Còn hở
 
-- Driver trả lời tốt ở bước 1 rồi mới trả lỗi lạ đúng lúc thả: vẫn abort. `Unexpected` cũng không phân biệt được, vì wgpu-core đổi nó thành "device is lost" (`DeviceError::from_hal`). Hết hẳn phải sửa ở wgpu.
+- Driver trả lời tốt ở bước 1 rồi mới trả lỗi lạ đúng lúc thả: bước 5 đỡ khi GPU đã mất; device còn tốt, và D3D12 mà driver đã báo gỡ, thì vẫn abort. `Unexpected` cũng không phân biệt được, vì wgpu-core đổi nó thành "device is lost" (`DeviceError::from_hal`). Hết hẳn phải sửa ở wgpu.
 - Bản dựng `panic = "abort"`: không hỏi trước, vì `Device::poll` báo mất device bằng panic. Luồng riêng vẫn đỡ ca treo.
 - OpenGL, Metal và Android thả trên luồng UI, nên chỉ được đỡ bởi bước 1; driver treo ở chỗ khác thì UI vẫn đứng.
 - Luồng thả treo thì giữ khoá GPU mãi. Khi cửa sổ còn mở, hoặc với một `OffscreenRenderer` đã tạo từ trước (vẽ, thao tác texture), lời gọi vẫn chờ theo.
@@ -84,6 +85,21 @@ Phần khoá GPU còn có test không cần cửa sổ: `gpu/window_recovery_tes
 - Quá hạn 5 s rồi thoát: hệ điều hành kết thúc tiến trình khi còn một luồng trong driver. Chưa thử với driver treo thật.
 - Wayland không ẩn được cửa sổ: nó còn hiện (không phản hồi) tới khi tiến trình thoát.
 - Mất device thật trên Vulkan có thể in thêm một panic của `Device::poll` qua panic hook, dù phục hồi được.
+
+## Đo mức rò trên card thật (chưa làm)
+
+Một lệnh, D3D12 rồi Vulkan, mỗi backend ba ca. Không mở cửa sổ, không chạy test nào khác:
+
+```sh
+bash /d/maconsw/pm/tools/gpu-run.sh /d/maconsw/wt/eng-311d eng-311d-leak "export CARGO_PROFILE_TEST_DEBUG=0 MACON_REQUIRE_GPU=1 MACON_LEAK_HARDWARE=1 MACON_LEAK_CAP_MIB=512 MACON_LEAK_ROUNDS=30; cargo test -p macon-engine --lib --locked --no-run || exit 1; bad=0; for b in dx12 vulkan; do for c in no_loss lost_while_idle lost_in_a_frame; do echo CASE \$b \$c; WGPU_BACKEND=\$b timeout 180 cargo test -p macon-engine --lib --locked -- --exact offscreen::leak_measure_tests::\$c --ignored --nocapture || { echo CASE_FAILED \$b \$c; bad=1; }; done; done; exit \$bad" 3600
+```
+
+Mỗi ca dừng khi RSS, bộ nhớ riêng hoặc bộ nhớ card tăng quá 512 MiB, hoặc sau 180 giây; cả lượt có hạn 3.600 giây. Kết quả ở `pm/macon-engine/results/gpu-eng-311d-leak.log`:
+
+- `CARD` phải là card thật, đúng backend. `GPU_EXIT=0` và không có `CASE_FAILED` thì lượt chạy hợp lệ.
+- Mức rò là `MEAN` của ca mất GPU trừ `MEAN` của `no_loss`, cho `private` và `gpu`. `gpu` toàn 0 nghĩa là Windows không cho đọc bộ đếm, không phải là không rò.
+- `STOPPED ... quá trần` là bình thường khi mỗi lần rò lớn; khi đó dùng `MEAN`, vì dưới 18 lần thì không có `FIT`.
+- Nhân mức rò với 8 để ra tổng tối đa. Quá 1 GiB bộ nhớ card thì nên hạ `MAX_KEPT`, hoặc xin khối bộ nhớ nhỏ hơn lúc tạo device.
 
 ## Kiểm trên máy thật (chưa làm)
 
@@ -104,4 +120,5 @@ Không có cách gây ca 1 theo ý muốn trên máy thật; nó chỉ được 
 
 ## Câu hỏi cần quyết
 
-1. **Báo wgpu để `Queue::drop` không `abort()`?** Khuyến nghị: có, đó là cách duy nhất bịt hết ca 1. Cần chủ dự án đồng ý vì là đăng ra ngoài.
+1. **Trần 8 lần rò rồi dừng hẳn?** Trên Android, mỗi lần chuyển ứng dụng có thể mất GPU một lần, nên ứng dụng có thể chạm trần sau 8 lần chuyển. Cách khác: quá trần thì thả `Queue` như cũ, chịu lại rủi ro `abort()`.
+2. **Báo wgpu để `Queue::drop` không `abort()`?** Khuyến nghị: có, đó là cách duy nhất bịt hết ca 1. Cần chủ dự án đồng ý vì là đăng ra ngoài.

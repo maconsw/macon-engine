@@ -11,6 +11,7 @@
   - Mục 9.11 — **Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`**: huỷ device thất bại đưa registry vào trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1); G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi gói một PR riêng — ADR vẫn là một quyết định, chỉ triển khai theo giai đoạn (9.11.2). Không đổi quyết định 6.1.
   - Mục 9.12 — **Sửa đổi vòng 6 — chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết**: chủ dự án duyệt đánh đổi chính của M-13, ba điểm con (a), (b), (c) vẫn chờ (9.12.1; ghi vào 6.1 #17); khe "`Arc` cuối thả giữa lần kiểm và `request_device`" có thật, đã xử lý trong thiết kế bằng ghim mọi mục trong một lượt (I-3) và FS-1, FS-2 (9.12.2); X-L (iv) cần console theo quy ước cột, chủ dự án có thể nới (9.12.3); soát độ ổn định: đề xuất M-14 (panic khi huỷ `Creation`/`GateScoped` cũng `Poisoned`, không panic trước khi có gate; chờ xác nhận), các điểm còn mở CM-1…CM-6 (9.12.4); sửa sau QC vòng 6 (9.12.7); chỉ dẫn 9.11.2 ở lần nhắc G2.x đầu mỗi mục, danh sách mã bắt buộc của nhánh fail-safe tối thiểu trong G2.2 (9.12.5). Không đổi các quyết định 6.1 #1–#16.
   - Mục 9.13 — **Sửa đổi 2026-12-22 — tự phục hồi khi mất GPU [Chấp nhận 2026-12-23; cửa sổ và headless đã có mã]**: cửa sổ và headless tự tạo lại bộ vẽ; hai sự kiện công khai mới. **Thay** quyết định 6.1 #4 cho đường cửa sổ và headless.
+  - Mục 9.14 — **Sửa đổi 2026-12-25 — để rò `Queue` của GPU đã mất [chủ dự án chấp nhận]**: `Queue::drop` không chạy khi GPU đã mất; được tạo device mới khi device chết còn bị rò, có trần. Sửa 9.11.1 và 9.13 cho đường cửa sổ và headless.
 - Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`, và từ sửa đổi vòng 2: `wgpu-core-31.0.1`, `wgpu-hal-31.0.1`), chưa thử chạy.
 - Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
 
@@ -892,7 +893,7 @@ Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách 
 
 **Handle đang sống trên device KHÁC (đề xuất, [chờ xác nhận M-13 (b)]).** `Arc<SharedGpu>` đã cấp trước đó cho device khác tiếp tục hoạt động bình thường (vẽ, submit, `poll`, `set_budget`, `create_surface` khi resume, huỷ khi thả), dưới gate độc quyền khi `live_devices ≥ 2`. Không có device mới, không phục hồi. Khi bộ vẽ cuối trên device đó được thả, device huỷ theo LD-2 như thường; cuối cùng `live_devices` = số mục `Failed`. Lý do: các device đó được tạo và kiểm trước sự cố; dừng chúng không làm giảm rủi ro của device hỏng mà chỉ mở rộng phần mất khả dụng. Phương án khác để chủ dự án chọn: (b2) sau `Poisoned`, mọi thao tác GPU trên mọi device trả `Error::Device`; (b3) abort tiến trình ngay khi huỷ thất bại.
 
-**Không tự phục hồi trong G2.** Không có đường đưa `RegistryHealth` về `Healthy`, không tạo lại device sau `Poisoned`. Phục hồi (tạo lại device sau khi registry hỏng) nằm ngoài phạm vi cho tới khi có một cơ chế đã kiểm chứng — tức có bằng chứng wgpu/driver đã trả device cũ, hiện không quan sát được (giả định 26). Việc đó thuộc phần **tự phục hồi** của G9, mà kế hoạch phạm vi dự án đã tách khỏi phần **báo lỗi có kiểm soát** (Beta); `Poisoned` thuộc phần báo lỗi có kiểm soát. **[Chấp nhận 2026-12-23, chưa có mã]** Tự phục hồi của 9.13 không vượt rào này: nó phải đi qua registry, gặp `Poisoned` thì phát `GpuUnavailable` (9.13.5).
+**Không tự phục hồi trong G2.** Không có đường đưa `RegistryHealth` về `Healthy`, không tạo lại device sau `Poisoned`. Phục hồi (tạo lại device sau khi registry hỏng) nằm ngoài phạm vi cho tới khi có một cơ chế đã kiểm chứng — tức có bằng chứng wgpu/driver đã trả device cũ, hiện không quan sát được (giả định 26). Việc đó thuộc phần **tự phục hồi** của G9, mà kế hoạch phạm vi dự án đã tách khỏi phần **báo lỗi có kiểm soát** (Beta); `Poisoned` thuộc phần báo lỗi có kiểm soát. **[Chấp nhận 2026-12-23, chưa có mã]** Tự phục hồi của 9.13 không vượt rào này: nó phải đi qua registry, gặp `Poisoned` thì phát `GpuUnavailable` (9.13.5). **[Sửa 2026-12-25]** Device đã mất mà bị để rò **có chủ đích** (9.14) không phải là lần huỷ thất bại: nó không đặt `Poisoned` và không cản device mới. Huỷ hỏng (panic, hết hạn, hết bộ nhớ) vẫn theo mục này.
 
 **Quan sát.**
 - Nội bộ (đề xuất, không đổi API công khai; sửa sau QC vòng 6: cài ở G2.2 vì test của G2.2 đọc nó, 9.12.5): `pub(crate) fn registry_health() -> RegistryHealth` (bản sao); bộ đếm `teardown_failed_total`, số lần `acquire` bị từ chối vì `Poisoned` và nội dung `RegistryHealth` lộ cho `tests/` qua module `#[doc(hidden)]` của build thử nghiệm (4.10), chỉ số nguyên, cờ và chuỗi.
@@ -1207,6 +1208,7 @@ GpuUnavailable(Error),
 - **Ở Ngừng:** giữ cửa sổ, thử lại đúng một lần mỗi khi cửa sổ được focus lại hoặc hiện lại. Lần này tính như lần thử cuối: nhận cả card phần mềm. Kết quả báo theo 9.13.2. Trên di động, chạy lại và focus trong 5 giây sau đó là **một** lần quay lại, chỉ thử một lần (issue #316).
 - **Thả bộ vẽ cũ mà wgpu panic (issue #311, đã duyệt theo ủy quyền của chủ dự án, 2026-12-23):** engine bắt panic, phát `GpuUnavailable(Error::Device(..))` và **không bao giờ** tạo device nữa trong lần chạy đó, kể cả khi focus lại: device cũ có thể còn sống (cùng lý do với `Poisoned`, 9.11.1). Không đỡ được: panic thứ hai trong cùng lần thả, bản dựng `panic = "abort"`. Chưa kiểm với driver thật.
 - **Thả bộ vẽ cũ mà wgpu abort hoặc driver treo (issue #311, đã có mã 2026-12-24; cơ chế chưa duyệt, mới quyết hai điểm ở gạch kế):** `Queue::drop` của wgpu-core 31 gọi `abort()` khi lần chờ cuối trả lỗi khác "mất device", và chờ không hạn; bắt panic không đỡ được hai ca này. Engine hỏi `Device::poll` có hạn trước khi thả: hết hạn hoặc hết bộ nhớ thì để rò device. Vulkan và D3D12 trên desktop thả ở luồng riêng, vòng lặp vẫn chạy; bộ vẽ mới chỉ được tạo sau khi thả xong. Thả hỏng hoặc quá 30 giây (số tạm) thì như ca panic: `GpuUnavailable(Error::Device(..))`, không tạo device nữa. Phần còn hở, cách kiểm trên máy thật và câu hỏi: `changes/ISSUE-311.md`.
+- **[Sửa 2026-12-25, chủ dự án chấp nhận]** Khi câu hỏi trên trả lời tốt mà GPU đã mất, `Queue` của device cũ bị để rò thay vì huỷ, và phục hồi vẫn chạy tiếp. Cái giá, trần và ngoại lệ D3D12: 9.14.
 - **Quyết (review độc lập theo ủy quyền của chủ dự án, 2026-12-24):**
   - Thả xong muộn, sau hạn 30 giây, thì **không** thử tạo lại bộ vẽ.
   - Issue #311 để mở, và chặn #280 (DX12 mặc định) tới khi phần kiểm máy thật trong `changes/ISSUE-311.md` đạt cả DX12 lẫn Vulkan trên ít nhất một card.
@@ -1279,6 +1281,57 @@ Q1 do chủ dự án duyệt. Q2–Q8 do Opus quyết theo ủy quyền của ch
 | Q6 | Bước "mất GPU" trong kịch bản headless công khai? | Không, ở đợt này: chỉ có bản `pub(crate)` cho test của engine. **Đề xuất đổi (issue #299):** có, Experimental, `InputScript::with_gpu_loss` (9.13.3) | Opus, theo ủy quyền | Công khai khi chưa có thiết kế API thì khó rút lại |
 | Q7 | Sau phục hồi GPU chạy bằng backend khác hoặc card thật khác? | Chấp nhận, ghi nhật ký. Điều kiện: cùng hàm chọn card lúc mở cửa sổ; thiếu 4 mẫu trên card khác là một lần thử hỏng; SDK không hứa giữ card hay backend | Opus, theo ủy quyền | Chờ đúng card cũ: có thể hết lượt thử dù còn card dùng được |
 | Q8 | `GpuRestored` được phép tới sau `GpuUnavailable`; thử hỏng không phát lại? | Có | Opus, theo ủy quyền | Ứng dụng không biết GPU đã trở lại, hoặc bị báo lỗi lặp mỗi lần focus |
+
+### 9.14 Sửa đổi 2026-12-25 — để rò `Queue` của GPU đã mất [chủ dự án chấp nhận]
+
+**Trạng thái: chủ dự án chấp nhận — 2026-12-25** (PM chuyển lời): không để `wgpu::Queue::drop` chạy khi GPU đã mất, chịu rò một ít bộ nhớ mỗi lần, đổi lại ứng dụng không bị tắt ngang. Ba điểm sau do người viết mã chọn, **chờ xác nhận**: con số của trần, việc dừng hẳn khi chạm trần, và ngoại lệ D3D12.
+
+**Vì sao.** `Queue::drop` gọi `std::process::abort()` khi lần chờ cuối trả lỗi khác "mất device" (wgpu-core-31.0.1 `src/device/queue.rs:271`, `:293`). Hỏi `Device::poll` trước (9.13.3) chưa đủ: driver có thể trả lời tốt rồi mới lỗi đúng lúc thả.
+
+**Đổi gì** (`release_gpu`, `gpu/release.rs`; chung cho cửa sổ và headless):
+
+- Trước khi thả, giữ một bản sao `wgpu::Queue`. Thả bề mặt, rồi bộ vẽ và mọi tài nguyên. Sau cùng mới xét: GPU đã mất thì `forget` bản sao đó, còn tốt thì thả nó như thường. Device mất ngay trong lúc thả bề mặt cũng được đỡ.
+- 9.11.1 và 9.13.3: device đã mất còn bị rò kiểu này **không** cản tạo device mới. Thả hỏng (panic, hết hạn 5 giây, hết bộ nhớ lúc hỏi, quá 30 giây) vẫn là không tạo device nữa.
+- 9.13.6: vật canh không còn chết sau khi thả. Test kiểm hai điều thay thế: vật canh còn sống, và thả đúng một `Queue` bị rò thì nó chết, tức là không ai khác giữ device.
+
+**Bản sao đó giữ sống những gì** (đọc mã 31.0.1):
+
+| Thứ | Còn sống? | Nguồn |
+|---|---|---|
+| Hàng đợi của driver, device wgpu-core và device của driver | Có | `Queue.raw`, `Queue.device: Arc<Device>`: wgpu-core `src/device/queue.rs:49-55`; `Device.raw`: `src/device/resource.rs:325` |
+| Adapter và instance | Có | `Device.adapter`: `src/device/resource.rs:326`; `Adapter.instance`: `src/instance.rs:1098` |
+| Khối bộ nhớ cuối của mỗi loại bộ nhớ, dù đã rỗng | Có | gpu-allocator-0.28.0 `src/vulkan/mod.rs:667-673`, `src/d3d12/mod.rs:488`. Cỡ khối tối thiểu ở cấu hình engine đang dùng: 128 MiB phía card, 64 MiB phía máy; kho tạm của Vulkan bằng một phần tư (wgpu-hal `src/lib.rs:465`, `:507`) |
+| Dữ liệu ghi chưa gửi, và tài nguyên của các lệnh đã gửi mà wgpu chưa thấy xong | Có | `Queue.pending_writes`, `Queue.life_tracker`. Mất GPU thật thì `maintain` trả lỗi trước khi dọn (`src/device/resource.rs:1095`, `:1109`), nên phần này có thể gồm ảnh và buffer của khung cuối |
+| Bề mặt và swapchain | Không | `Queue` không trỏ tới chúng; `Surface::drop` gỡ swapchain khỏi cửa sổ và bỏ qua lỗi mất device (`src/instance.rs:1081`; wgpu-hal `src/dx12/mod.rs:1360`) |
+| Texture, buffer, pipeline khác của bộ vẽ | Không | Bị thả cùng `Gpu` |
+
+**Swapchain mới trên cùng cửa sổ ở D3D12.** Đọc mã: swapchain gắn với `present_queue` của device (wgpu-hal `src/dx12/mod.rs:1221`), và hàng đợi đó còn sống, nhưng chính swapchain đã được nhả. `a_lost_gpu_is_replaced_on_the_same_window` nay đòi khung mới được present **trong khi** `Queue` cũ còn sống, cả khi mất lúc rảnh lẫn giữa khung. Test đó cần cửa sổ thật nên chỉ chạy đủ trên CI Windows (WARP); **chưa có kết quả**.
+
+**Ngoại lệ D3D12.** `D3D12CreateDevice` thất bại chừng nào device đã bị gỡ còn ai giữ (9.13.1, lý do 1). Rò trong ca đó là mất hẳn đường phục hồi trên card ấy. Vì vậy, khi backend là D3D12 và lý do mất là "Device is lost" (chính driver báo gỡ), engine vẫn thả `Queue` như trước. Suy từ mã: `Signal` trên device đã gỡ trả `DXGI_ERROR_DEVICE_REMOVED`, wgpu đổi thành `Lost`, và `Queue::drop` coi đó là bình thường. Mất vì lý do khác (hết bộ nhớ, lỗi lạ) thì D3D12 cũng rò: đó mới là ca `abort()`.
+
+**Cái giá, đo ngày 2026-12-25** (home1, llvmpipe LLVM 20.1.2, Vulkan; `offscreen/leak_measure_tests.rs`; mỗi vòng: tạo bộ vẽ, 3 khung 640×480 có ảnh 1 MiB và chữ, kết thúc, thả; bỏ 10 lần đầu khỏi hồi quy):
+
+| Ca | N | RSS mỗi lần (± sai số chuẩn) | R² | Nửa đầu / nửa sau | Luồng mỗi lần | Device, `Queue` còn sống |
+|---|---|---|---|---|---|---|
+| Không mất GPU | 100 | 0,306 ± 0,007 MiB | 0,953 | 0,357 / 0,186 MiB | 0 | 0, 0 |
+| Mất lúc rảnh | 80 | 25,469 ± 0,016 MiB | 1,000 | 25,76 / 25,28 MiB | +40 | 80, 80 |
+| Mất giữa khung | 79 | 25,765 ± 0,006 MiB | 1,000 | 25,84 / 25,66 MiB | +40 | 79, 79 |
+
+- Mức rò **tuyến tính**, khoảng 25,5 MiB và 40 luồng mỗi lần. Hai ca mất GPU dừng ở trần 2 GiB của phép đo, trước 100 lần. Ca không mất GPU tăng chậm dần, không phải rò theo device.
+- Bộ nhớ riêng cho cùng độ dốc, trừ ca giữa khung: 25,458 ± 0,055 MiB.
+- Bộ cấp phát của wgpu còn giữ 80 MiB cho mỗi device, phần lớn chưa bị chạm nên không nằm trong RSS. Trên card thật đó là bộ nhớ card.
+- Thả hết 80 `Queue` thì RSS chỉ về 1.234 MiB, không về mức đầu: một phần đáng kể là vùng nhớ mà bộ cấp phát của tiến trình giữ lại.
+
+**Trần.** Chặn lặp có sẵn (3 lần phục hồi mỗi 5 phút, 9.13.3) chỉ giới hạn **tốc độ**: ứng dụng mở nhiều ngày, hay lần mất được miễn vì chuyển ứng dụng, vẫn rò mãi. Vì vậy thêm trần cho cả tiến trình: `MAX_KEPT` = **8** (số tạm). Tới lần rò thứ 8, `Queue` vẫn không bị huỷ, nhưng engine phát `GpuUnavailable(Error::Device(..))` và không tạo lại GPU nữa; người dùng phải mở lại ứng dụng. Tối đa trên llvmpipe: khoảng 204 MiB RSS và 320 luồng. Nếu mỗi device giữ đủ các khối tối thiểu ở bảng trên thì cỡ 240 MiB mỗi lần, 1,9 GiB cho 8 lần; đó là phép cộng từ mã, chưa đo.
+
+**Chưa chứng minh:**
+
+- Mức rò trên card thật, D3D12 lẫn Vulkan. Lệnh đo ở `changes/ISSUE-311.md`.
+- Mất GPU thật. Mọi số ở trên dùng `device.destroy()`, driver vẫn khoẻ. Driver có thể thu lại bộ nhớ của device bị gỡ (rò ít hơn), hoặc wgpu giữ thêm tài nguyên của khung cuối (rò nhiều hơn).
+- Vulkan có cho tạo device mới khi device đã mất thật còn bị giữ hay không.
+- Chưa gây được `abort()` thật để thấy nó hết. Test chỉ chứng minh `Queue::drop` không chạy.
+
+**Còn hở:** ngoại lệ D3D12 ở trên; `OffscreenRenderer` do ứng dụng tự huỷ sau khi mất GPU; và cửa sổ OpenGL, Metal, Android bị đóng khi GPU đã mất mà chưa được thay. Ba đường này vẫn chạy `Queue::drop`.
 
 ---
 
