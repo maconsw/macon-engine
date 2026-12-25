@@ -3252,45 +3252,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 39,
+          "line": 86,
           "methods": [
             {
               "class": "production",
-              "line": 42,
-              "name": "rect",
-              "vis": "pub(super)"
-            }
-          ],
-          "path": "src/gpu/batch.rs",
-          "trait": null,
-          "type": "BatchKind"
-        },
-        {
-          "class": "production",
-          "impl": "inherent",
-          "line": 97,
-          "methods": [
-            {
-              "class": "production",
-              "line": 99,
+              "line": 88,
               "name": "has_path",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 105,
+              "line": 94,
               "name": "push_image",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 114,
+              "line": 103,
               "name": "image_source",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 110,
+              "name": "push_rect",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 120,
               "name": "push",
               "vis": "pub(super)"
             }
@@ -3302,17 +3292,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 249,
+          "line": 251,
           "methods": [
             {
               "class": "production",
-              "line": 252,
+              "line": 254,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 277,
+              "line": 279,
               "name": "draw",
               "vis": "pub(super)"
             }

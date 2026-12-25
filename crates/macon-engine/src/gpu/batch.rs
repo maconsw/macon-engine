@@ -14,7 +14,7 @@ pub(super) enum BatchKind {
     /// Hình tô màu đặc, không hình nào có cạnh dưới 1 px.
     Rect,
     /// Hình tô màu đặc, có ít nhất một hình có cạnh dưới 1 px (issue #263): cùng buffer instance với `Rect`, pipeline hình
-    /// có thêm nhánh hình mỏng. Đẩy bằng [`BatchKind::rect`]; gộp được với `Rect` ([`BatchKind::merged`]).
+    /// có thêm nhánh hình mỏng. Đẩy bằng [`BatchPlan::push_rect`].
     ThinRect,
     /// Hình tô gradient (pipeline `paint_rect`, instance và buffer paint riêng).
     PaintRect,
@@ -37,23 +37,12 @@ pub(super) enum BatchKind {
 }
 
 impl BatchKind {
-    /// Loại lượt của hình màu đặc có quad instance rộng `w`, cao `h` pixel. Cùng điều kiện với `is_thin` của `rect.wgsl`;
-    /// NaN là `ThinRect`, pipeline đúng cho mọi hình.
-    pub(super) fn rect(w: f32, h: f32) -> Self {
-        if w >= 1.0 && h >= 1.0 {
-            Self::Rect
-        } else {
-            Self::ThinRect
-        }
-    }
-
-    /// Loại của lượt gộp `self` với lệnh `next` liền sau, `None` nếu không gộp được. Hình mỏng không chặt lượt hình: cả lượt
-    /// chuyển sang `ThinRect`, vẽ hình thường ra cùng pixel như `Rect`.
-    fn merged(self, next: Self) -> Option<Self> {
-        match (self, next) {
-            (Self::Viewport, Self::Viewport) => None,
-            (Self::Rect, Self::ThinRect) | (Self::ThinRect, Self::Rect) => Some(Self::ThinRect),
-            _ => (self == next).then_some(self),
+    /// Lệnh loại `next` có gộp được vào lượt loại `self` liền trước không. Hình mỏng không chặt lượt hình.
+    fn merges(self, next: Self) -> bool {
+        match next {
+            Self::Viewport => false,
+            Self::Rect => matches!(self, Self::Rect | Self::ThinRect),
+            _ => self == next,
         }
     }
 }
@@ -115,6 +104,19 @@ impl BatchPlan {
         self.image_sources.get(source as usize).copied()
     }
 
+    /// Thêm một hình màu đặc có quad instance rộng `w`, cao `h` pixel. Cùng điều kiện với `is_thin` của `rect.wgsl`; NaN là
+    /// hình mỏng, pipeline đúng cho mọi hình. Hình mỏng đổi loại của cả lượt chứa nó: hình thường vẫn ra cùng pixel.
+    #[inline]
+    pub(super) fn push_rect(&mut self, w: f32, h: f32, clip: ClipState) {
+        self.push(BatchKind::Rect, 1, clip);
+        if !(w >= 1.0 && h >= 1.0)
+            && let Some(last) = self.batches.last_mut()
+        {
+            last.kind = BatchKind::ThinRect;
+        }
+    }
+
+    #[inline]
     pub(super) fn push(&mut self, kind: BatchKind, count: u32, clip: ClipState) {
         if count == 0 {
             return;
@@ -131,22 +133,22 @@ impl BatchPlan {
         };
         let first = *total;
         *total += count;
-        if let Some(last) = self.batches.last_mut()
-            && last.scissor == clip.scissor
-            && last.clip == clip.set
-            && let Some(merged) = last.kind.merged(kind)
-        {
-            last.kind = merged;
-            last.count += count;
-            return;
+        match self.batches.last_mut() {
+            Some(last)
+                if last.kind.merges(kind)
+                    && last.scissor == clip.scissor
+                    && last.clip == clip.set =>
+            {
+                last.count += count;
+            }
+            _ => self.batches.push(Batch {
+                kind,
+                first,
+                count,
+                scissor: clip.scissor,
+                clip: clip.set,
+            }),
         }
-        self.batches.push(Batch {
-            kind,
-            first,
-            count,
-            scissor: clip.scissor,
-            clip: clip.set,
-        });
     }
 }
 
@@ -326,16 +328,18 @@ mod tests {
     #[test]
     fn thin_rects_change_only_the_kind_of_their_batch() {
         use BatchKind::{Glyph, Rect, ThinRect};
-        for (pushed, merged) in [
-            ([Rect, Rect, Rect], Rect),
-            ([ThinRect, Rect, Rect], ThinRect),
-            ([Rect, ThinRect, Rect], ThinRect),
-            ([Rect, Rect, ThinRect], ThinRect),
+        for (sides, merged) in [
+            ([5.0, 5.0, 5.0], Rect),
+            ([0.5, 5.0, 5.0], ThinRect),
+            ([5.0, 0.5, 5.0], ThinRect),
+            ([5.0, 5.0, 0.5], ThinRect),
         ] {
             let mut plan = BatchPlan::default();
-            for kind in pushed.into_iter().chain([Glyph, Rect]) {
-                plan.push(kind, 1, FULL);
+            for side in sides {
+                plan.push_rect(side, 5.0, FULL);
             }
+            plan.push(Glyph, 1, FULL);
+            plan.push_rect(5.0, 5.0, FULL);
             let got: Vec<_> = plan
                 .batches
                 .iter()
@@ -356,7 +360,9 @@ mod tests {
             (f32::NAN, 9.0, BatchKind::ThinRect),
             (9.0, f32::NAN, BatchKind::ThinRect),
         ] {
-            assert_eq!(BatchKind::rect(w, h), kind, "{w} x {h}");
+            let mut plan = BatchPlan::default();
+            plan.push_rect(w, h, FULL);
+            assert_eq!(plan.batches[0].kind, kind, "{w} x {h}");
         }
     }
 

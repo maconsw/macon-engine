@@ -406,9 +406,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BackdropPipelines` (`src/gpu/backdrop_pass.rs:119`): `new` L121
   - `ReadRule` (`src/gpu/backdrop_plan.rs:74`): `texel` L76
   - `BackdropRank` (`src/gpu/backdrop_plan.rs:152`): `enter` L155
-  - `BatchKind` (`src/gpu/batch.rs:39`): `rect` L42
-  - `BatchPlan` (`src/gpu/batch.rs:97`): `has_path` L99, `push_image` L105, `image_source` L114, `push` L118
-  - `InstanceBuffers` (`src/gpu/batch.rs:249`): `create` L252, `draw` L277
+  - `BatchPlan` (`src/gpu/batch.rs:86`): `has_path` L88, `push_image` L94, `image_source` L103, `push_rect` L110, `push` L120
+  - `InstanceBuffers` (`src/gpu/batch.rs:251`): `create` L254, `draw` L279
   - `ClipSetId` (`src/gpu/clip.rs:13`): `offset` L23
   - `ClipState` (`src/gpu/clip.rs:37`): `scissor_only` L39
   - `PixelRect` (`src/gpu/clip.rs:75`): `new` L77 (test-only), `full` L82, `from_clip` L96, `pixel_box` L132, `intersect` L142, `scissor` L151
