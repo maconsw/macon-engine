@@ -2524,51 +2524,120 @@ const GOLDEN: [[&str; 7]; 3] = [
     ],
 ];
 
-/// G-B4: ảnh golden CPU không đổi. Mọi giá trị trước làm tròn cách điểm hoà `x,5` ít nhất `1e-9` mã, nên `exp`/`powf` khác
-/// nhau giữa các OS không đổi được ảnh (quyết định PM 2026-12-21, phương án (a)).
-#[test]
-fn blur_golden_scenes_pinned() {
+/// Một cảnh golden CPU (G-B4): rect 64 × 64 màu `fill` trong lớp có chuỗi `chain`, ghép trên `bg`. Trả dòng báo khi sha256
+/// của ảnh khác `pin`. Mọi giá trị trước làm tròn phải cách điểm hoà `x,5` ít nhất `1e-9` mã, nên `exp`/`powf` khác nhau
+/// giữa các OS không đổi được ảnh (quyết định PM 2026-12-21, phương án (a)).
+fn golden_scene(
+    name: &str,
+    fill: [u8; 3],
+    bg: Code,
+    chain: &[StepPx],
+    pin: &str,
+) -> Option<String> {
     let kd = IRect::new(-4096, -4096, 4096, 4096);
-    let mut wrong = Vec::new();
-    for (&(name, fg, bg), pins) in pairs(&PAIRS, &GOLDEN) {
-        let bg = [bg, bg, bg].map(|v| (v * 255.0).round() as u8);
-        let bg = [bg[0], bg[1], bg[2], 255];
-        for (&sigma, &pin) in pairs(&[1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0], pins) {
-            let step = StepPx::Blur { sigma };
-            let t = target(IRect::new(0, 0, 64, 64), kd, step.insets(), [0, 0]).expect("T");
-            let (w, h) = (t.width() as usize, t.height() as usize);
-            let (x, y) = ((-t.x0) as usize, (-t.y0) as usize);
-            let content = rect_image(w, h, [x, y, x + 64, y + 64], opaque(fg));
-            let steps = [(step, step.full_level())];
-            let run = run(&Bounds::exact(content), None, &steps, Store::Exact).expect("mô hình");
-            let image = composite(bg, &run.image, 1.0, Store::Exact).expect("ghép");
-            let below = layer_ref::load(bg);
-            for i in 0..w * h {
-                for c in 0..4 {
-                    let layer = &run.image.lo;
-                    let v = layer[c].v[i] + (1.0 - layer[3].v[i]) * below[c];
-                    let pre = pre_code(v, c == 3);
-                    let gap = (pre - pre.floor() - 0.5).abs();
-                    assert!(
-                        gap >= 1e-9,
-                        "{name} σ {sigma}: pixel {i} kênh {c} ở điểm hoà ({pre})"
-                    );
-                }
-            }
-            let bytes: Vec<u8> = image.lo.iter().flatten().copied().collect();
-            let got = sha256(&bytes);
-            // PNG để PM duyệt (Q-B5: không commit): khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`.
-            if got != pin || std::env::var_os("MACON_BLUR_GOLDEN_PNG").is_some() {
-                let name = format!("{}_sigma{sigma}.png", name.replace('/', "-"));
-                let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/blur-golden");
-                let path = std::path::Path::new(dir).join(name);
-                crate::graphics::golden_cpu::write_png(&path, w as u32, h as u32, &bytes);
-            }
-            if got != pin {
-                wrong.push(format!("GOLDEN {name} σ {sigma} T {w} x {h}: {got}"));
-            }
+    let t = target(IRect::new(0, 0, 64, 64), kd, chain_insets(chain), [0, 0]).expect("T");
+    let (w, h) = (t.width() as usize, t.height() as usize);
+    let (x, y) = ((-t.x0) as usize, (-t.y0) as usize);
+    let content = rect_image(w, h, [x, y, x + 64, y + 64], opaque(fill));
+    let steps: Vec<_> = chain.iter().map(|s| (*s, s.full_level())).collect();
+    let run = run(&Bounds::exact(content), None, &steps, Store::Exact).expect("mô hình");
+    let image = composite(bg, &run.image, 1.0, Store::Exact).expect("ghép");
+    let below = layer_ref::load(bg);
+    for i in 0..w * h {
+        for c in 0..4 {
+            let layer = &run.image.lo;
+            let v = layer[c].v[i] + (1.0 - layer[3].v[i]) * below[c];
+            let pre = pre_code(v, c == 3);
+            let gap = (pre - pre.floor() - 0.5).abs();
+            assert!(gap >= 1e-9, "{name}: pixel {i} kênh {c} ở điểm hoà ({pre})");
         }
     }
+    let bytes: Vec<u8> = image.lo.iter().flatten().copied().collect();
+    let got = sha256(&bytes);
+    // PNG để PM duyệt (Q-B5: không commit): khi ảnh đổi, hoặc khi đặt `MACON_BLUR_GOLDEN_PNG`.
+    if got != pin || std::env::var_os("MACON_BLUR_GOLDEN_PNG").is_some() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/blur-golden");
+        let path = std::path::Path::new(dir).join(format!("{}.png", name.replace('/', "-")));
+        crate::graphics::golden_cpu::write_png(&path, w as u32, h as u32, &bytes);
+    }
+    (got != pin).then(|| format!("GOLDEN {name} T {w} x {h}: {got}"))
+}
+
+/// Mã của nền xám `v` (tuyến tính 0 hoặc 1).
+fn golden_bg(v: f64) -> Code {
+    let c = (v * 255.0).round() as u8;
+    [c, c, c, 255]
+}
+
+/// G-B4: ảnh golden CPU của `Blur` không đổi.
+#[test]
+fn blur_golden_scenes_pinned() {
+    let mut wrong = Vec::new();
+    for (&(name, fg, bg), pins) in pairs(&PAIRS, &GOLDEN) {
+        for (&sigma, &pin) in pairs(&[1.0, 4.0, 8.0, 12.0, 24.0, 48.0, 128.0], pins) {
+            let name = format!("{name}_sigma{sigma}");
+            let chain = [StepPx::Blur { sigma }];
+            wrong.extend(golden_scene(&name, fg, golden_bg(bg), &chain, pin));
+        }
+    }
+    assert!(wrong.is_empty(), "ảnh golden đổi:\n{}", wrong.join("\n"));
+}
+
+/// Màu nội dung của các cảnh golden có bóng (`offscreen::layer_tests::effect_tests::shadow_tests` dùng cùng màu).
+const SHADOW_FILL: [u8; 3] = [40, 80, 200];
+
+/// G-B4 của bl6: bóng sắc và ba bậc × ba cặp (màu bóng, nền), offset lẻ; cuối cùng là chuỗi bốn bước trên nền trắng.
+const SHADOW_GOLDEN: [[&str; 4]; 3] = [
+    [
+        "3746077cdf648745640aee63f0d8f32cb95ea1226249be7468085928ae588f1c",
+        "25f495e363d00a60b5e4c9c961c0e3b303267af7a4c6e3daf87e4fe525f8d166",
+        "7f395c5ba68f41c8bd36f58e1751e4fed26d9b61817d772ee30f3b14e9b9ad02",
+        "9480a21ed220030bb97fd276020dce4355719d19f9f5e3aa9cc2369f848d1c8a",
+    ],
+    [
+        "4a63fa71286a9da1052d1afa3e9d7868397a6c3a2f68cc89075b56fd5ab2e4b6",
+        "e7fd8bbe190df06e5e357b7b403577407cbba534609730018c070de2e5f64c16",
+        "027e7bff58f0d9318a814b9a183b66424cc03d69c8d783e960e173af6bb1ddcb",
+        "ea6f2cbc62562b4e8a1e87f33e3356914068b67cd050146e938236a23b127eca",
+    ],
+    [
+        "4046028c4a26bc6518314a8bbf2021ca2809829a5f9b8d26fd22eb272b86e514",
+        "33b56902f4b24b5c154a741d73f74198068c5673d58ed7dc09ddd62d1c198f3c",
+        "ca3b41264b5f8e7ce8dccb334d20125cd57ea543e596dfddd6f5d5d3a736458c",
+        "f75cf42079cba80f3810480b2867014ac59ff3c817953bd387de1022d9a064ba",
+    ],
+];
+const CHAIN_GOLDEN: &str = "c77a297a637a0f69323a83be301b3c4606ab8bcd55b6133bae5fc681a0039b4f";
+
+/// G-B4: ảnh golden CPU của `DropShadow` không đổi.
+#[test]
+fn dropshadow_golden_scenes_pinned() {
+    let shadow = |offset: [f64; 2], sigma: f64, color: Lin| StepPx::DropShadow {
+        offset,
+        sigma,
+        color,
+    };
+    let mut wrong = Vec::new();
+    for (&(name, shade, bg), pins) in pairs(&PAIRS, &SHADOW_GOLDEN) {
+        for (&sigma, &pin) in pairs(&[0.0, 4.0, 12.0, 48.0], pins) {
+            let name = format!("bóng_{name}_sigma{sigma}");
+            let chain = [shadow([5.5, -3.25], sigma, opaque(shade))];
+            wrong.extend(golden_scene(&name, SHADOW_FILL, golden_bg(bg), &chain, pin));
+        }
+    }
+    let chain = [
+        StepPx::Blur { sigma: 2.0 },
+        shadow([3.0, 4.0], 5.0, opaque([0; 3])),
+        StepPx::Blur { sigma: 12.0 },
+        shadow([-6.5, 0.0], 0.0, layer_ref::scale(opaque(RED), 0.6)),
+    ];
+    wrong.extend(golden_scene(
+        "chuỗi_bốn_bước_trắng",
+        SHADOW_FILL,
+        WHITE,
+        &chain,
+        CHAIN_GOLDEN,
+    ));
     assert!(wrong.is_empty(), "ảnh golden đổi:\n{}", wrong.join("\n"));
 }
 
