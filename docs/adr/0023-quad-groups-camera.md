@@ -4,7 +4,7 @@
   đây không phải lời của chủ dự án. Chữ ký còn đổi được tới khi bỏ nhãn Experimental.
 - **Phạm vi:** issue #459, mục E2 (camera trên một nhóm giữ lại) và E3 (hàng loạt tứ giác xoay, mỗi cái một màu; đổi vài cái không
   dựng lại nhóm). Đích: 100.000 tứ giác, 60 khung/giây.
-- **Ngoài phạm vi:** viền, bo góc, nét đứt, tứ giác không phải hình chữ nhật, chữ theo camera, chọn hình trên GPU, thêm bớt phần tử
+- **Ngoài phạm vi:** viền (xem mục 7), bo góc, nét đứt, tứ giác không phải hình chữ nhật, chữ theo camera, chọn hình trên GPU, thêm bớt phần tử
   trong nhóm, bỏ phần ngoài khung nhìn trên CPU.
 - **Liên quan:** ADR 0013 (tay cầm, lỗi), 0015 (sổ ngân sách, vòng đời), 0017 (damage), 0018 (web), 0020 (kho lưới 3D).
 
@@ -196,6 +196,69 @@ Số của mô hình CPU `changes/ENG-MAP-seam/model.py`, màu tuyến tính 0�
   dưới 1 px thì dùng khối phố.
 - Không chữa vân moiré ở toàn cảnh. Lưới 0,3 px nhiều màu đổi khi dịch nhiều hơn hiện nay (0,08 so với 0,03). Khối phố khi thu nhỏ vẫn cần.
 
+## 7. Cỡ nhỏ nhất trên màn và viền
+
+- **Trạng thái: ĐỀ NGHỊ 2026-12-26 (issue #481), chờ soát.** API Experimental, mặc định tắt. Tên và công thức còn đổi được.
+- **Vấn đề:** game phải vẽ thêm đường chính bằng path để đường không biến mất khi thu nhỏ, và phải lót thêm một tứ giác dưới mỗi lô để
+  có viền.
+
+### API cộng thêm
+
+```rust
+// graphics::quads::QuadGroupPrimitive (đã #[non_exhaustive])
+pub min_size: f32,        // dp, mặc định 0: tắt
+pub outline_width: f32,   // dp, mặc định 0: tắt
+pub outline_color: Color,
+pub const fn with_min_size(self, size: f32) -> Self;
+pub const fn with_outline(self, width: f32, color: Color) -> Self;
+```
+
+Cả hai là tham số của lệnh vẽ, như `seamless`: đổi theo mức phóng mà không tải lại gì, không thêm byte mỗi hình. Số đi trong ô trống của
+bản ghi camera 256 byte.
+
+### Cỡ nhỏ nhất
+
+- Mỗi cạnh của hình trên màn là `max(cạnh × zoom, min_size)`, tính riêng từng cạnh, tâm và góc giữ nguyên. Đường dài và mảnh chỉ dày lên.
+- Đơn vị là dp như `zoom` và độ dày nét của path, nên trông như nhau ở mọi tỷ lệ màn hình.
+- Hình có một cạnh bằng 0 vẫn ẩn (hợp đồng ở mục 4). Hình alpha 0 cũng vậy.
+- **Bấm trúng hình:** engine không dò hình. Ứng dụng dò theo cỡ thấy được thì so với `max(size, min_size / zoom)` theo đơn vị bản đồ.
+- **Cái giá:** hình to lên thì đè hàng xóm. Nhóm lô ở toàn cảnh sẽ dính thành mảng, nên tuỳ chọn này dành cho đường và điểm mốc; lô vẫn
+  thay bằng khối phố. Khúc cong ghép từ nhiều thanh ngắn phình ra, vì cạnh ngắn của mỗi thanh cũng được nới.
+
+### Viền
+
+- Dải rộng `outline_width` nằm **bên trong** mép, bốn cạnh như nhau. Hình không to ra. Hình hẹp hơn hai lần bề rộng thì toàn màu viền.
+- Màu viền phủ **lên** màu của hình, theo alpha của viền; alpha của hình giữ nguyên. Vậy hình ẩn vẫn ẩn, hình mờ có viền mờ.
+- `RectPrimitive` thì khác: viền ở đó thay màu nền. Vì vậy không dùng lại kiểu `Border`.
+- **Một màu mỗi lệnh vẽ là đủ cho game.** Mã của game lấy màu viền của nhà bằng cách làm sẫm màu nhà 35 %; viền đen mờ cho đúng kiểu đó từ
+  một màu chung. Chỉ cửa hàng trống cần màu và bề rộng khác: tách thành nhóm riêng.
+
+| Phương án | Giá | Kết luận |
+|---|---|---|
+| **Một màu, một bề rộng mỗi lệnh vẽ, phủ lên màu hình** | 0 byte mỗi hình | **Chọn** |
+| Màu riêng mỗi hình | 4 byte mỗi hình (0,4 MB cho 100.000), thêm một buffer và một hàm cập nhật màu | Chưa cần |
+| Bật tắt từng cạnh | 4 bit mỗi hình, cần thêm một thuộc tính đỉnh | Chưa cần; xem giới hạn dưới |
+| Viền nằm ngoài hay giữa mép | 0 byte | Loại: hình sau đè mất viền hình trước khi chung cạnh |
+
+- **Giới hạn:** hai hình chung cạnh có vạch dày gấp đôi ở giữa, và nhà gồm nhiều lô có vạch bên trong. Muốn liền thì gộp thành một hình,
+  hoặc giữ cách lót hiện nay cho nhà đó.
+
+### Hoà với phần đã có
+
+- **`seamless`:** cỡ nhỏ nhất áp trước, dải mờ tính theo cỡ mới. Mép ngoài theo công thức không khe, mép trong của viền theo diện tích, nên
+  viền không làm lộ nền ở cạnh chung.
+- **Độ phủ:** phần viền trong pixel là diện tích hình trừ diện tích phần ruột, nên viền mảnh hơn 1 px nhạt dần, không nhấp nháy khi dịch.
+- **1 và 4 mẫu, xoay:** phần nới của hình tính từ cỡ sau khi áp cỡ nhỏ nhất, nên quy tắc `margin_reaches` giữ nguyên.
+- **Damage, clip:** lệnh vẽ vẫn bị cắt theo `rect` và làm hỏng cả `rect` khi tham số đổi. Hình to ra không ra khỏi đó.
+- **Số âm hay không hữu hạn:** bỏ lệnh vẽ và đếm `quad_groups_skipped`, như camera sai. Kênh màu viền kẹp như màu hình.
+
+### Nét đứt trong nhóm: chỉ phân tích, không đề nghị làm
+
+- **Giá thấp nhất:** hai số (nét, khoảng hở) mỗi lệnh vẽ, 0 byte mỗi hình. Shader tính vị trí dọc chu vi cho mỗi pixel viền.
+- **Phần khó:** chia nét cho tròn mỗi cạnh để góc không vỡ, khử răng cưa ở đầu nét, và nét dưới 1 px phải về màu trung bình để không nhấp nháy.
+- **Không khớp nhu cầu:** game chỉ vẽ nét đứt ở cạnh ngoài của công trường nhiều lô, nên còn cần chọn cạnh cho từng hình, tức thêm byte. Số
+  công trường ít, tứ giác nhỏ cho từng nét hay `StrokeStyle::with_dash` của path là đủ.
+
 ## Lịch sử
 
 - 2026-12-25: Chấp nhận cùng bản cài đặt đầu.
@@ -205,3 +268,4 @@ Số của mô hình CPU `changes/ENG-MAP-seam/model.py`, màu tuyến tính 0�
 - 2026-12-25: Thêm mục 6 (lúc đó là đề nghị): `QuadGroupPrimitive::seamless`, mặc định tắt; ghi thêm mức lộ nền ở góc chung và hình
   dưới 1 px.
 - 2026-12-25: Chấp nhận mục 6 sau soát độc lập; ghi thêm giới hạn `f32`, chấm đậm ở mép ngoài, khi nào bật và tắt. Mã không đổi.
+- 2026-12-26: Thêm mục 7 (đề nghị, issue #481): `min_size` và viền trong nhóm, mặc định tắt; phân tích nét đứt.
