@@ -705,8 +705,9 @@ pub struct SegmentKey(pub u64);
 /// segment con của cùng một segment (hoặc của gốc list), kể cả những segment nằm trong nhóm clip của mức
 /// đó. Còn khoá trùng trong một mức thì MỌI khung vẽ list đó là toàn khung, kể cả khi dãy khoá không đổi
 /// so với khung trước và khi khoá trùng nằm trong nhánh không đổi (số khoá trùng ở
-/// `FrameStats::duplicate_segment_keys`). Hiện engine CHỈ BÁO damage qua `FrameStats` (`full_redraw`,
-/// `damage_rects` sau gộp vùng, `damage_px`, `damage_px_merged`); mọi khung vẫn được vẽ toàn bộ.
+/// `FrameStats::duplicate_segment_keys`). Engine báo damage qua `FrameStats` (`full_redraw`,
+/// `damage_rects` sau gộp vùng, `damage_px`, `damage_px_merged`). Mọi khung vẫn được vẽ toàn bộ, trừ
+/// `OffscreenRenderer` bật `OffscreenConfig::with_retained_target`: nó có thể chỉ vẽ lại vùng damage.
 ///
 /// # So sánh
 /// Hai segment bằng nhau khi cùng khoá và cùng con trỏ `Arc` hoặc nội dung bằng nhau (`==`). Cùng con trỏ

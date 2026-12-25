@@ -218,6 +218,15 @@ impl NodeKind {
         }
     }
 
+    /// Số target tạm mà nút khai trong kế hoạch, không kể attachment 2D dùng chung.
+    pub(crate) const fn targets(self) -> usize {
+        match self {
+            Self::Viewport | Self::Layer => 1,
+            // Ảnh kết quả, depth, và attachment riêng của ô.
+            Self::Scene3d(slots) => 2 + slots.attachment.is_some() as usize,
+        }
+    }
+
     /// Nút vẽ bằng pipeline 2D, nên dùng chung số mẫu và attachment của khung. Ô 3D thì không.
     pub(crate) const fn is_2d(self) -> bool {
         match self {

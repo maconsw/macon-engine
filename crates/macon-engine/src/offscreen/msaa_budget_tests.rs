@@ -35,8 +35,12 @@ pub(super) fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer
         .with_prefer_software(true)
         .with_retained_target(retained)
         .with_msaa(if samples == 1 { Msaa::Off } else { Msaa::X4 });
+    // Các test dùng hàm này nói về đường F và ngân sách của nó; P và C có oracle riêng (`partial_tests`).
     match OffscreenRenderer::new(config) {
-        Ok(renderer) => Some(renderer),
+        Ok(mut renderer) => {
+            renderer.gpu.path_caps = crate::gpu::PathCaps::default();
+            Some(renderer)
+        }
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
             eprintln!("SKIPPED: {e}");
             None

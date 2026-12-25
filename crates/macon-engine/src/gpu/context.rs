@@ -129,6 +129,8 @@ pub(crate) struct Gpu {
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
     /// `gpu_bytes_held` nhưng KHÔNG trong phần giữ dùng để dựng instance (`R` bị bỏ trước primitive).
     pub(crate) retained: Retained,
+    /// Đường P của `R` (E-D3b): pipeline xoá vùng, tạo lười.
+    pub(super) partial: super::partial::ClearState,
     /// Damage của lần vẽ gần nhất có ghi damage (mức đo khác `Off`): chỉ test đọc các hình chữ nhật ở
     /// đây (`FrameStats` chỉ có tổng).
     #[cfg(test)]
@@ -149,9 +151,12 @@ pub(crate) struct Gpu {
     /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
     #[cfg(test)]
     pub(crate) target_ids: Option<usize>,
-    /// Năng lực đường P, C mà bộ chọn nhận (chỉ test; mã sản phẩm luôn `PathCaps::default()`, E-D3a).
+    /// Năng lực đường P, C mà bộ chọn nhận (chỉ test: tắt P, C để ép F).
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
+    /// Việc GPU của lớp chính ở lần vẽ gần nhất (chỉ test): vẽ cả list, và thật sự vẽ theo đường đã đi.
+    #[cfg(test)]
+    pub(crate) draw_cost: [super::partial::Cost; 2],
     /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
     #[cfg(test)]
     pub(crate) scene_pinned_frames: u64,
@@ -263,6 +268,7 @@ impl Gpu {
             attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
             retained: Retained::new(output),
+            partial: super::partial::ClearState::new(format),
             #[cfg(test)]
             last_damage: Damage::default(),
             #[cfg(test)]
@@ -276,7 +282,9 @@ impl Gpu {
             #[cfg(test)]
             target_ids: None,
             #[cfg(test)]
-            path_caps: super::retained::policy::PathCaps::default(),
+            path_caps: super::retained::policy::PathCaps::ALL,
+            #[cfg(test)]
+            draw_cost: Default::default(),
             #[cfg(test)]
             scene_pinned_frames: 0,
             #[cfg(test)]

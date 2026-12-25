@@ -298,10 +298,19 @@ impl Gpu {
         true
     }
 
-    /// Đếm ô bị bỏ và ô hạ mẫu của khung theo kế hoạch cuối (`skipped`: nút không có trong kế hoạch).
-    pub(super) fn count_scene3d(&mut self, children: &[ChildLayer], skipped: &[bool]) {
+    /// Đếm ô bị bỏ và ô hạ mẫu của khung theo kế hoạch cuối (`skipped`: nút không có trong kế hoạch). Ô trong `culled` không
+    /// được vẽ vì `R` đã có nó: không phải ô bị bỏ, và không đếm gì.
+    pub(super) fn count_scene3d(
+        &mut self,
+        children: &[ChildLayer],
+        skipped: &[bool],
+        culled: &[bool],
+    ) {
         let wanted = self.scene3d_samples();
-        for (child, &skip) in children.iter().zip(skipped) {
+        for ((child, &skip), &culled) in children.iter().zip(skipped).zip(culled) {
+            if culled {
+                continue;
+            }
             let NodeKind::Scene3d(slots) = child.kind else {
                 continue;
             };

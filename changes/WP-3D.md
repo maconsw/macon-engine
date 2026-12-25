@@ -421,17 +421,15 @@ Sau `#[cfg(test)]`, không API công khai. Bản ghi ở `damage/cells.rs`, cùn
   này thì C chép mãi một `R` thiếu nội dung. Đường P thật phải lùi về F trong ca này.
 - Kế hoạch C bị từ chối thì khung lùi về D với đủ mọi nút, không nút nào bị đánh dấu bỏ.
 - **Đường C** nay nhận khung có nút con (viewport, ô 3D): không nút nào có pass. Trước đây kế hoạch bị từ chối. Đây là thay đổi ở mã dùng chung với 2D,
-  nhưng sản phẩm chưa bật C (`PathCaps::default()`), nên bản phát hành không đổi hành vi.
+  và có hiệu lực ở bản phát hành từ khi E-D3b bật P và C.
 
-**Giới hạn:** "không vẽ lại ô" chỉ có hiệu lực ở đường C, tức khi cả khung không đổi và năng lực C được bật (hiện chỉ trong test). Khung có thứ khác đổi vẫn
-vẽ lại mọi ô, vì đường P chưa có bộ vẽ thật (E-D3b). Vế P của "P == F == D" vì vậy được kiểm bằng định nghĩa: ảnh khung trước, vá bằng ảnh mới trong
-damage đã gộp, bằng ảnh vẽ toàn bộ từng byte.
+**Với đường P thật (E-D3b, `changes/E-D3.md` mục 10.8):** khung có thứ khác đổi chỉ vẽ lại ô nằm trong vùng hỏng. "P == D" được kiểm bằng bộ vẽ thật, ở
+chuỗi ngẫu nhiên của ô và ở oracle P/C chung với mọi loại lệnh 2D; phép vá theo định nghĩa vẫn giữ, để kiểm riêng damage.
 
 **Đã kiểm.** Bộ ngẫu nhiên gồm cả đổi scale, lần thử lỗi sau khi damage đã tính, mất device (bộ vẽ và lưới tạo lại), huỷ rồi tạo lại lưới giữa hai khung liền
 nhau. Viewport qua đường C: `a_rejected_copy_plan_redraws_every_node` và `content_lost_by_the_plan_is_never_copied`.
 
-**Chưa kiểm:** mọi ca có lớp 2D (mục 17). Điều kiện khi bật C hay P: đầu test
-`partial_and_copy_paths_stay_off_until_they_are_proven`.
+**Chưa kiểm:** mọi ca có lớp 2D (mục 17). Việc PR #379 phải làm khi gộp với P và C: `changes/E-D3.md` mục 10.9.
 
 ## 17. Để lại khi tách khỏi PR #379
 

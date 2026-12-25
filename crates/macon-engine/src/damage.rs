@@ -1,8 +1,9 @@
 //! Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung
 //! trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).
 //!
-//! E-D1/E-D2 CHỈ BÁO damage (qua `FrameStats::{full_redraw, damage_rects, damage_px,
-//! damage_px_merged}`); cách vẽ không đổi, mọi khung vẫn vẽ toàn bộ. Dữ liệu thuần: không
+//! Mọi bộ vẽ báo damage qua `FrameStats::{full_redraw, damage_rects, damage_px, damage_px_merged}`. Bộ vẽ có `R` (offscreen,
+//! E-D3b) còn dùng nó để vẽ: damage rỗng thì chỉ chép `R`, damage nhỏ thì chỉ vẽ lại các vùng đã gộp, nên một vùng THIẾU ở đây
+//! là ảnh sai, không chỉ là số đo sai. Bộ vẽ khác vẽ toàn bộ mọi khung. Dữ liệu thuần: không
 //! `wgpu`/`winit`, không import `gpu`. Bộ vẽ (`gpu/draw.rs`) gọi [`DamageTracker`] trong lúc dựng
 //! instance: mỗi quad nó phát ra đi qua [`quad_box`] (ĐIỂM DUY NHẤT định nghĩa biên pixel của một
 //! primitive), nên biên damage là biên của chính các quad đã vẽ.
