@@ -40,7 +40,7 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 ### Cửa sổ và nhập liệu
 
 - Mỗi ứng dụng một cửa sổ. Không nhận tệp kéo thả (bản sau có API thử nghiệm: mục "Chưa phát hành").
-- Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên có tác dụng, như chuột. Vuốt không cuộn; không có đa chạm hay lực bút. Chưa thử trên máy có màn cảm ứng (issue #242).
+- Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên (hoặc đầu bút) có tác dụng, như chuột; bản sau có chụm hai ngón thử nghiệm (mục "Chưa phát hành"). Vuốt không cuộn, giữ lâu không thành nút phụ, không có lực bút; khung tự vẽ không kéo hay đổi cỡ được bằng ngón. Chưa thử trên máy có màn cảm ứng (issue #242).
 - Cỡ nhỏ nhất, cửa sổ không đổi cỡ, biểu tượng và theme hệ thống: chưa thử trên cửa sổ thật.
 - Chưa thử (tính tới 2026-12-25): tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
 - Một lần, khi UniKey đang chạy, ứng dụng không nhận sự kiện nhả của phím Shift. Chưa tái hiện được (issue #116).
