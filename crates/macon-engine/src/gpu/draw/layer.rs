@@ -40,6 +40,7 @@
 //! phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
 
 use crate::damage::{PixelBox, union_opt};
+use crate::display_list::Primitive;
 use crate::display_list::layer::LayerPrimitive;
 use crate::geometry::Color;
 use crate::gpu::batch::BatchKind;
@@ -171,6 +172,16 @@ struct Content {
 }
 
 impl Gpu {
+    /// Đếm viewport hay lớp `leaf` bị bỏ vì lồng trong nội dung lớp (3.1), và các ô 3D mất theo nó. `clip`: clip của lá.
+    pub(super) fn skip_nested(&mut self, leaf: &Primitive, scale: f32, clip: PixelRect) {
+        self.layer_counts.nested_skipped += 1;
+        match leaf {
+            Primitive::Viewport(viewport) => self.count_viewport_scene3d(viewport, scale, clip),
+            Primitive::Layer(layer) => self.count_layer_scene3d(layer, scale, clip),
+            _ => {}
+        }
+    }
+
     /// Một lớp gặp trong `build` với clip tổ tiên `clip` (toạ độ khung), theo bảng D-L; ghi đúng MỘT lá damage với
     /// biên kết quả `Out(L)` (3.14, I-L5): `None` khi cull, target cuối khi có target, mực đã phát khi làm phẳng hay
     /// lùi.
@@ -185,6 +196,7 @@ impl Gpu {
         debug_assert!(!build.in_layer, "lớp lồng trong lớp đã bị bỏ ở add_list");
         if !build.allow_viewports {
             self.layer_counts.nested_skipped += 1;
+            self.count_layer_scene3d(layer, build.scale, clip.scissor);
             self.record_leaf(build, || None);
             return;
         }
@@ -248,8 +260,13 @@ impl Gpu {
                     // dung được vẽ (L4–L10 qua `add_list`), dù L3 không dựng (Codex layerb4-r6 mục 2). L1 (`o = 0`) và
                     // L2 (ngoài vùng vẽ) không duyệt nội dung: vẽ thẳng cũng không thấy gì.
                     if let Some(inner) = inner {
-                        self.layer_counts.nested_skipped +=
-                            nested_skipped(layer.content(), scale, inner.scissor, DRAW_NESTING);
+                        nested_skipped(
+                            layer.content(),
+                            scale,
+                            inner.scissor,
+                            DRAW_NESTING,
+                            &mut |leaf, clip| self.skip_nested(leaf, scale, clip),
+                        );
                     }
                     Row::L3
                 };

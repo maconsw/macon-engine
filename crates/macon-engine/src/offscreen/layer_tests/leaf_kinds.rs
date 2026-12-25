@@ -485,3 +485,130 @@ fn switching_text_systems_keeps_glyphs_when_a_layer_is_rebuilt() {
     // Hệ thứ nhất: A g b c d h k m; hệ thứ hai: x y z A g u v.
     assert_eq!(entries, 15);
 }
+
+/// Viewport và lớp lồng bị bỏ (b4): ô 3D nhìn thấy được trong đó đếm vào `scenes_skipped` công khai đúng một lần mỗi khung,
+/// ở mọi dòng của bảng D-L; ô không nhìn thấy thì không đếm.
+#[test]
+fn cells_lost_with_nested_content_are_counted() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let mesh = rig.r.create_mesh(&cube(1.0)).expect("lưới");
+    let seen = rect(30.0, 8.0, 60.0, 40.0);
+    let outside = rect(200.0, 8.0, 230.0, 40.0);
+    let cell = |at: Rect| {
+        let mut list = DisplayList::new();
+        list.push(scene3d(small_scene(mesh, at, 0.3)));
+        list
+    };
+    let viewport = |at: Rect| {
+        let mut content = cell(rect(0.0, 0.0, 12.0, 12.0));
+        let more = cell(rect(12.0, 0.0, 24.0, 12.0));
+        content.push_segment(SegmentPrimitive::new(SegmentKey(3), more));
+        ViewportPrimitive::new(at, Color::WHITE, content)
+    };
+    let in_viewport = |at: Rect| {
+        let mut list = DisplayList::new();
+        list.push_viewport(viewport(at));
+        list
+    };
+    let shaped = |at: Rect| {
+        let shape = LayerShape::rounded_rect(at, 0.0).expect("hình lớp");
+        let mut list = DisplayList::new();
+        list.push_layer(layer(cell(seen), 0.5).with_shape(shape));
+        list
+    };
+    let in_clip = |at: Rect, content: DisplayList| {
+        let mut list = DisplayList::new();
+        list.push_clip(clipped(at, content));
+        list
+    };
+    let cases = [
+        ("viewport", in_viewport(seen), 2),
+        ("viewport rỗng", in_viewport(rect(30.0, 8.0, 30.0, 8.0)), 2),
+        ("viewport trong clip", in_clip(seen, in_viewport(seen)), 2),
+        ("lớp con", layered(cell(seen), 0.5), 1),
+        ("lớp con chứa viewport", layered(in_viewport(seen), 0.5), 2),
+        (
+            "viewport chứa lớp",
+            {
+                let mut list = DisplayList::new();
+                let content = layered(cell(rect(0.0, 0.0, 12.0, 12.0)), 0.5);
+                list.push_viewport(ViewportPrimitive::new(seen, Color::WHITE, content));
+                list
+            },
+            1,
+        ),
+        ("viewport ngoài đích", in_viewport(outside), 0),
+        (
+            "viewport ngoài clip",
+            in_clip(rect(2.0, 2.0, 8.0, 8.0), in_viewport(seen)),
+            0,
+        ),
+        ("clip ngoài đích", in_clip(outside, in_viewport(seen)), 0),
+        ("lớp con opacity 0", layered(cell(seen), 0.0), 0),
+        ("lớp con có hình", shaped(seen), 1),
+        ("lớp con có hình ngoài đích", shaped(outside), 0),
+    ];
+    let mut check = |list: &DisplayList, row: Option<LayerRow>, lost: u32, what: &str| {
+        let before = rig.r.resource_stats().diagnostics;
+        rig.draw(list, SIZE, 1.0, Color::WHITE);
+        if let Some(row) = row {
+            assert_eq!(only_record(what).row, row, "{what}");
+        }
+        let after = rig.r.resource_stats().diagnostics;
+        let counted = after.scenes_skipped - before.scenes_skipped;
+        assert_eq!(counted, u64::from(lost), "{what}: scenes_skipped");
+        assert_eq!(after.over_budget, before.over_budget, "{what}");
+        let counts = SceneCounters {
+            skipped: lost,
+            ..SceneCounters::default()
+        };
+        assert_eq!(rig.r.gpu.scene_counts, counts, "{what}");
+    };
+    for (name, nested, lost) in &cases {
+        // Chỉ có nội dung lồng: biên rỗng, lớp bị cull ở L3 mà không dựng.
+        let what = format!("{name} L3");
+        layer_hooks::reset();
+        check(
+            &layered(nested.clone(), 0.5),
+            Some(LayerRow::L3),
+            *lost,
+            &what,
+        );
+        check(&layered(nested.clone(), 0.0), Some(LayerRow::L1), 0, name);
+        let mut content = list_of(&[solid(rect(6.0, 6.0, 20.0, 26.0), color(lr::RED))]);
+        for primitive in nested.iter() {
+            content.push(primitive.clone());
+        }
+        for (row, opacity, px, denied) in [
+            (LayerRow::L4, 1.0, None, None),
+            (LayerRow::L7, 0.5, None, None),
+            (LayerRow::L9, 0.5, Some(4), None),
+            (LayerRow::L5, 0.5, None, Some(LayerCheck::Pre)),
+            (LayerRow::L8, 0.5, None, Some(LayerCheck::Final)),
+            (LayerRow::L10, 0.5, Some(4), Some(LayerCheck::Rebuilt)),
+        ] {
+            let what = format!("{name} {row:?}");
+            layer_hooks::set_shrink(px.and_then(shrink));
+            // `TooLarge`: lùi mà không tính là thiếu ngân sách.
+            layer_hooks::set_deny(denied.and_then(|at| deny(at, LayerDenial::TooLarge)));
+            check(&layered(content.clone(), opacity), Some(row), *lost, &what);
+        }
+    }
+    // Lớp trong viewport của lớp chính cũng bị bỏ (b4).
+    layer_hooks::reset();
+    for (opacity, lost) in [(1.0, 1), (0.5, 1), (0.0, 0)] {
+        let content = layered(cell(rect(0.0, 0.0, 12.0, 12.0)), opacity);
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(seen, Color::WHITE, content));
+        check(
+            &list,
+            None,
+            lost,
+            &format!("viewport chứa lớp opacity {opacity}"),
+        );
+    }
+}

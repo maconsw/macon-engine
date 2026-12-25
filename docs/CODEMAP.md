@@ -461,11 +461,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context/replay.rs:73`): `replay_mark` L76, `begin_replay` L177, `end_replay` L209, `refund_frame_stops` L227
   - `Gpu` (`src/gpu/draw.rs:506`) (test-only): `path_room_base` L509, `probe_path_room` L519, `probe_add_path` L551
   - `Gpu` (`src/gpu/draw.rs:804`): `draw` L811, `draw_frame` L838
-  - `LayerCounters` (`src/gpu/draw/layer.rs:120`): `begin_draw` L122, `begin_replay` L132, `denied` L154 (test-only)
-  - `Gpu` (`src/gpu/draw/layer.rs:173`): `add_layer` L177
+  - `LayerCounters` (`src/gpu/draw/layer.rs:121`): `begin_draw` L123, `begin_replay` L133, `denied` L155 (test-only)
+  - `Gpu` (`src/gpu/draw/layer.rs:174`): `skip_nested` L176, `add_layer` L188
   - `QuadDraws` (`src/gpu/draw/quads.rs:23`): `bytes` L25
   - `Gpu` (`src/gpu/draw/quads.rs:66`): `add_quads` L68, `prepare_quads` L123, `draw_quads` L158
-  - `Gpu` (`src/gpu/draw/scene3d.rs:93`): `add_scene3d` L96, `release_cells` L170, `settle_scene3d` L285, `count_scene3d` L347, `count_lost_scene3d` L371, `encode_scene3d` L376, `scene3d_used` L418 (test-only), `targets_created` L424 (test-only)
+  - `Gpu` (`src/gpu/draw/scene3d.rs:96`): `add_scene3d` L99, `release_cells` L173, `settle_scene3d` L288, `count_scene3d` L350, `count_lost_scene3d` L374, `count_viewport_scene3d` L379, `count_layer_scene3d` L396, `encode_scene3d` L410, `scene3d_used` L452 (test-only), `targets_created` L458 (test-only)
   - `Insets` (`src/gpu/effect_bounds.rs:65`): `uniform` L70, `plus` L80, `swapped` L90, `grow` L100
   - `EffectStep` (`src/gpu/effect_bounds.rs:153`): `box_shadow_outer` L155, `insets` L164
   - `ShapeBounds` (`src/gpu/effect_bounds.rs:271`): `paint` L274
@@ -795,7 +795,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:115`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 448
+- Test đơn vị trong module (`#[test]`): 449
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -914,9 +914,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` [L424](../crates/macon-engine/src/resource/mod.rs#L424), `AccountingMark` [L444](../crates/macon-engine/src/resource/mod.rs#L444), `Demand` [L480](../crates/macon-engine/src/resource/mod.rs#L480), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L356](../crates/macon-engine/src/resource/mod.rs#L356), `Handover` [L318](../crates/macon-engine/src/resource/mod.rs#L318), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L202](../crates/macon-engine/src/resource/mod.rs#L202)
-  - enum: `Admission` [L499](../crates/macon-engine/src/resource/mod.rs#L499)
-  - fn: `admission_calls` [L634](../crates/macon-engine/src/resource/mod.rs#L634) (test-only), `surface_bytes_estimate` [L327](../crates/macon-engine/src/resource/mod.rs#L327)
+  - struct: `Accounting` [L425](../crates/macon-engine/src/resource/mod.rs#L425), `AccountingMark` [L445](../crates/macon-engine/src/resource/mod.rs#L445), `Demand` [L481](../crates/macon-engine/src/resource/mod.rs#L481), `Diagnostics` [L116](../crates/macon-engine/src/resource/mod.rs#L116), `GpuHealth` [L357](../crates/macon-engine/src/resource/mod.rs#L357), `Handover` [L319](../crates/macon-engine/src/resource/mod.rs#L319), `ResourceBudget` [L58](../crates/macon-engine/src/resource/mod.rs#L58), `ResourceStats` [L203](../crates/macon-engine/src/resource/mod.rs#L203)
+  - enum: `Admission` [L500](../crates/macon-engine/src/resource/mod.rs#L500)
+  - fn: `admission_calls` [L635](../crates/macon-engine/src/resource/mod.rs#L635) (test-only), `surface_bytes_estimate` [L328](../crates/macon-engine/src/resource/mod.rs#L328)
   - const: `BYTES_PER_QUAD` [L19](../crates/macon-engine/src/resource/mod.rs#L19), `FLOATS_PER_QUAD` [L17](../crates/macon-engine/src/resource/mod.rs#L17)
   - mod: `ledger` [L11](../crates/macon-engine/src/resource/mod.rs#L11), `table` [L13](../crates/macon-engine/src/resource/mod.rs#L13)
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -932,11 +932,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1373`): `gpu_bytes` L1389, `cpu_scratch_bytes` L1394, `soft_quota_bytes` L1399, `release_scratch` L1404, `object_created` L1416, `abort_before_object` L1424
   - `HeldGrant` (`src/resource/ledger.rs:1455`): `gpu_bytes` L1457, `cpu_scratch_bytes` L1462, `soft_quota_bytes` L1467, `release_scratch` L1472, `commit` L1479, `begin_release` L1486
   - `ResourceBudget` (`src/resource/mod.rs:65`): `new` L75, `with_max_gpu_bytes` L84, `with_max_cpu_bytes` L91
-  - `ResourceStats` (`src/resource/mod.rs:242`): `continuing` L245
-  - `GpuHealth` (`src/resource/mod.rs:362`): `record_lost` L370, `on_lost` L385, `is_lost` L396, `lost_message` L401, `record_uncaptured` L409, `uncaptured_count` L416
-  - `Accounting` (`src/resource/mod.rs:448`): `replay_mark` L451, `begin_replay` L472
-  - `Demand` (`src/resource/mod.rs:487`): `instance` L489
-  - `Accounting` (`src/resource/mod.rs:512`): `admission` L522, `checked_admission` L543, `gpu_short` L564, `fits` L571, `headroom` L595, `headroom_split` L603, `gpu_over_budget` L615, `clear_reservations` L620
+  - `ResourceStats` (`src/resource/mod.rs:243`): `continuing` L246
+  - `GpuHealth` (`src/resource/mod.rs:363`): `record_lost` L371, `on_lost` L386, `is_lost` L397, `lost_message` L402, `record_uncaptured` L410, `uncaptured_count` L417
+  - `Accounting` (`src/resource/mod.rs:449`): `replay_mark` L452, `begin_replay` L473
+  - `Demand` (`src/resource/mod.rs:488`): `instance` L490
+  - `Accounting` (`src/resource/mod.rs:513`): `admission` L523, `checked_admission` L544, `gpu_short` L565, `fits` L572, `headroom` L596, `headroom_split` L604, `gpu_over_budget` L616, `clear_reservations` L621
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:

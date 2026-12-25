@@ -181,7 +181,8 @@ pub struct Diagnostics {
     pub mesh_draws_skipped: u64,
     /// **Experimental.** 3D cells ([`Primitive::Scene3d`](crate::display_list::Primitive::Scene3d)) left out, counted at
     /// every draw: the cell is empty or larger than a texture may be, `ResourceBudget` has no room for it even at 1 sample,
-    /// the frame needs more targets than a frame plan can hold, or the viewport around it was left out. It is **not** added to
+    /// the frame needs more targets than a frame plan can hold, or the viewport or layer around it was left out (for example
+    /// because it is nested in a layer, where viewports and layers are not drawn yet). It is **not** added to
     /// `over_budget`, even when the budget is the reason, and offscreen rendering still returns `Ok`. A cell that cannot be
     /// seen (outside the clip or the target), or that did not change and was not redrawn, is not counted.
     pub scenes_skipped: u64,

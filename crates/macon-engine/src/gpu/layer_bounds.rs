@@ -89,22 +89,23 @@ impl Nesting {
     }
 }
 
-/// Số lá của `list` mà đường vẽ nội dung lớp (`Gpu::add_list`, `in_layer`) bỏ và đếm `nested_skipped` khi vẽ trong clip
-/// `clip`: cùng cách duyệt (nhóm clip giao rỗng không duyệt, segment như nội dung tại chỗ). Lớp mà D-L cull ở L3 (biên
-/// rỗng vì chỉ chứa lá như vậy) không dựng nên đếm bằng hàm này: cùng số như khi nội dung được vẽ (Codex layerb4-r6 mục 2).
+/// Gọi `skip` với mỗi lá của `list` mà đường vẽ nội dung lớp (`Gpu::add_list`, `in_layer`) bỏ khi vẽ trong clip `clip`,
+/// kèm clip của lá: cùng cách duyệt (nhóm clip giao rỗng không duyệt, segment như nội dung tại chỗ). Lớp mà D-L cull ở L3
+/// (biên rỗng vì chỉ chứa lá như vậy) không dựng nên đếm bằng hàm này: cùng số như khi nội dung được vẽ (Codex layerb4-r6
+/// mục 2).
 pub(crate) fn nested_skipped(
     list: &DisplayList,
     scale: f32,
     clip: PixelRect,
     nesting: Nesting,
-) -> u32 {
-    let mut count = 0;
+    skip: &mut dyn FnMut(&Primitive, PixelRect),
+) {
     for primitive in list.iter() {
         if !nesting.draws(primitive) {
-            count += 1;
+            skip(primitive, clip);
             continue;
         }
-        count += match primitive {
+        match primitive {
             Primitive::Clip(group) => {
                 let area = match group.shape() {
                     ClipShape::Rect(rect) => PixelRect::from_clip(rect, scale),
@@ -112,15 +113,16 @@ pub(crate) fn nested_skipped(
                         clip_px(rect, *radius, scale).outer_box()
                     }
                 };
-                clip.intersect(area).map_or(0, |inner| {
-                    nested_skipped(group.content(), scale, inner, nesting)
-                })
+                if let Some(inner) = clip.intersect(area) {
+                    nested_skipped(group.content(), scale, inner, nesting, skip);
+                }
             }
-            Primitive::Segment(segment) => nested_skipped(segment.content(), scale, clip, nesting),
-            _ => 0,
-        };
+            Primitive::Segment(segment) => {
+                nested_skipped(segment.content(), scale, clip, nesting, skip);
+            }
+            _ => {}
+        }
     }
-    count
 }
 
 #[cfg(test)]

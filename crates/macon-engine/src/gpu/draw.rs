@@ -2098,7 +2098,7 @@ impl Gpu {
                 // Nội dung lớp (target, làm phẳng hay lùi): lá lồng mà b4 không vẽ (3.1; b6 vẽ được) bị bỏ, đếm, ghi
                 // một lá damage rỗng. Cùng một quy tắc với lượt biên (`gpu/layer_bounds.rs`), nên lá bị bỏ ở đây
                 // không bao giờ góp biên của lớp.
-                self.layer_counts.nested_skipped += 1;
+                self.skip_nested(primitive, build.scale, clip.scissor);
                 self.record_leaf(build, || None);
                 continue;
             }

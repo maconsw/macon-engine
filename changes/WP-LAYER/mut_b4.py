@@ -118,7 +118,7 @@ MUTATIONS = [
         #[cfg(test)]
         let squeeze = hooks::squeeze(replay.is_some());"""),
     ("M13", "Viewport trong lớp bị bỏ mà không đếm", DRAW,
-     """                self.layer_counts.nested_skipped += 1;
+     """                self.skip_nested(primitive, build.scale, clip.scissor);
                 self.record_leaf(build, || None);
                 continue;""",
      """                self.record_leaf(build, || None);
@@ -247,8 +247,8 @@ MUTATIONS = [
      "            let kept = cached.order < *entries;",
      "            let kept = cached.order <= *entries;"),
     ("M40", "r6-2: lớp cull ở L3 không đếm nội dung lồng", LAYER,
-     "self.layer_counts.nested_skipped +=\n                            nested_skipped(",
-     "let _ =\n                            nested_skipped("),
+     "&mut |leaf, clip| self.skip_nested(leaf, scale, clip),",
+     "&mut |_, _| {},"),
     # Codex layerb4-r7 (fix7).
     ("M41", "r7-1: cổng cache đầy đòi thêm cờ atlas_full (đổi đường không lớp, như fix6)", TEXT,
      "        if self.cache_entries() >= MAX_CACHE_ENTRIES {\n            self.atlas_full = true;\n            self.texts_skipped",
@@ -351,6 +351,15 @@ MUTATIONS = [
     ("M70", "Lần phát lại không dùng lại ô 3D đã nhận chỗ", SCENE,
      "build.spare_cells.iter().position(same)?;",
      "build.spare_cells.iter().position(same).filter(|_| false)?;"),
+    ("M71", "Ô 3D mất theo viewport lồng trong lớp không đếm", LAYER,
+     "Primitive::Viewport(viewport) => self.count_viewport_scene3d(viewport, scale, clip),",
+     "Primitive::Viewport(_) => {}"),
+    ("M72", "Ô 3D trong lớp nằm trong viewport không đếm", LAYER,
+     "            self.count_layer_scene3d(layer, build.scale, clip.scissor);\n",
+     ""),
+    ("M73", "Viewport lồng nằm ngoài clip vẫn đếm ô 3D", SCENE,
+     "            || clip.intersect(placed).is_some()\n",
+     "            || placed != clip\n            || placed == clip\n"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
