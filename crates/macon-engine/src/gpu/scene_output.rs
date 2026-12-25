@@ -59,6 +59,15 @@ impl SceneOutput {
             outputs: (0, 0),
         }
     }
+
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline có thể hỏng, lần blit sau tạo lại. Giữ nó thì mọi khung blit về sau đều lỗi.
+    pub(super) fn distrust(&mut self) {
+        #[cfg(test)]
+        if mutated(Mutation::KeepBrokenBlit) {
+            return;
+        }
+        self.kit = None;
+    }
 }
 
 impl BlitKit {
@@ -68,6 +77,14 @@ impl BlitKit {
             label: Some("scene blit"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene_blit.wgsl").into()),
         });
+        let samples = 1;
+        // Lỗi tiêm: 3 mẫu không hợp lệ.
+        #[cfg(test)]
+        let samples = if super::frame_fault::hit(super::frame_fault::Stage::SceneBlit, device) {
+            3
+        } else {
+            samples
+        };
         let pipeline_layout = pipeline_layout(device, "scene blit", &[&layout], None);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("scene blit"),
@@ -90,7 +107,7 @@ impl BlitKit {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: multisample(1),
+            multisample: multisample(samples),
             multiview_mask: None,
             cache: None,
         });
@@ -246,6 +263,8 @@ pub(super) enum Mutation {
     IgnoreFailure,
     /// Đích trung gian bị từ chối thay vì `R` nhường chỗ.
     StagingKeepsScene,
+    /// Giữ pipeline blit tạo trong một khung lỗi.
+    KeepBrokenBlit,
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod timing_tests;
 use super::context::Gpu;
 use super::frame_fault::{FrameFault, Stage, arm, disarm, lose};
 use super::partial::{MUTATION as PARTIAL_MUTATION, Mutation as PartialMutation};
+use super::retained::policy::RETRY_AFTER_FRAMES;
 use super::scene_output::{MUTATION, Mutation, surface_usage};
 use super::scope::with_frame_scopes;
 use super::surface::{acquire_within_budget, begin_attempt, settle_frame};
@@ -640,6 +641,27 @@ fn after_a_broken_clear_color(gpu: &(wgpu::Device, wgpu::Queue)) -> Option<Strin
     partial.error
 }
 
+/// Pipeline blit hỏng ở khung đầu tiên dùng nó: khung lỗi đó không được làm hỏng lần blit sau. Trả lỗi của lần blit sau.
+fn after_a_broken_blit(gpu: &(wgpu::Device, wgpu::Queue)) -> Option<String> {
+    let mut side = Side::new(gpu, true, Kind::Blit, FORMATS[0]);
+    let list = mark(4.0);
+    let health = side.gpu.textures.health();
+    arm(Stage::SceneBlit, FrameFault::Validation, health);
+    // `frame` gỡ lỗi chưa dùng, nên `error` cho biết lỗi đã tới.
+    let broken = side.frame(Turn::Draw, shot(&list), None);
+    assert!(broken.error.is_some(), "lỗi tiêm không tới lần blit");
+    assert_eq!(side.gpu.scene_output.outputs, (0, 1));
+    // `R` cấp trong khung lỗi cũng bị thả: vài khung vẽ thẳng rồi nó mới trở lại và được blit.
+    for _ in 0..=RETRY_AFTER_FRAMES {
+        let next = side.frame(Turn::Draw, shot(&list), None);
+        if side.gpu.scene_output.outputs == (0, 2) {
+            return next.error;
+        }
+        assert_eq!(next.error, None);
+    }
+    panic!("`R` không trở lại sau khung lỗi");
+}
+
 #[test]
 fn a_hidden_window_drops_the_scene_of_a_lost_device() {
     let _gpu = test_gpu();
@@ -659,6 +681,14 @@ fn a_broken_clear_color_is_not_kept() {
     let _gpu = test_gpu();
     if let Some(gpu) = software_device() {
         assert_eq!(after_a_broken_clear_color(&gpu), None);
+    }
+}
+
+#[test]
+fn a_broken_blit_pipeline_is_not_kept() {
+    let _gpu = test_gpu();
+    if let Some(gpu) = software_device() {
+        assert_eq!(after_a_broken_blit(&gpu), None);
     }
 }
 
@@ -691,6 +721,9 @@ fn every_window_mutation_is_caught() {
     with(Mutation::StagingKeepsScene, &|| {
         let drawn = a_larger_staging_needs_the_room_of_the_scene(&gpu);
         holds(drawn, "khung bị từ chối")
+    });
+    with(Mutation::KeepBrokenBlit, &|| {
+        after_a_broken_blit(&gpu).map_or(Ok(()), Err)
     });
     PARTIAL_MUTATION.with(|c| c.set(PartialMutation::KeepBrokenClear));
     let error = after_a_broken_clear_color(&gpu);

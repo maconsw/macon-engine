@@ -802,6 +802,7 @@ impl Gpu {
     pub(crate) fn distrust_frame_resources(&mut self) {
         self.release_idle_viewports();
         self.partial.distrust();
+        self.scene_output.distrust();
         self.text.distrust();
         if let Some(timer) = self.frame_timer.take() {
             self.work.gpu_samples_dropped += timer.in_flight();
