@@ -5112,12 +5112,18 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 270,
+          "line": 276,
           "methods": [
             {
               "class": "production",
-              "line": 271,
+              "line": 277,
               "name": "new",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "test-only",
+              "line": 306,
+              "name": "built",
               "vis": "pub(super)"
             }
           ],
@@ -5128,17 +5134,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 299,
+          "line": 338,
           "methods": [
             {
               "class": "production",
-              "line": 302,
+              "line": 341,
               "name": "effect_uniforms",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 349,
+              "line": 398,
               "name": "encode_effect",
               "vis": "pub(super)"
             }
@@ -9469,7 +9475,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 754
+        "unit": 755
       },
       "used_by": [
         "offscreen",
@@ -18072,7 +18078,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 26,
+          "line": 27,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         }
@@ -18093,7 +18099,7 @@
         {
           "class": "production",
           "item": "WGSL",
-          "line": 26,
+          "line": 27,
           "module": "gpu",
           "path": "src/gpu/effect_draw.rs"
         },
@@ -18568,7 +18574,7 @@
       ]
     }
   ],
-  "src_tests": 2532,
+  "src_tests": 2533,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",
