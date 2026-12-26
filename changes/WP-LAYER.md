@@ -4788,38 +4788,46 @@ review 379p. **Mục này không có số đếm lệnh hay số đo thời gian
   `glyphs_dropped`. Không tìm thấy lỗi ở mã đang có. Khi một khung không bao giờ vừa atlas thì offscreen trả lỗi, nên ở ca đó chỉ so các bộ đếm.
 - Đột biến mới M71 tới M74; neo của M13 và M40 đổi theo `skip_nested`.
 
-### Đăng ký N-1 trên cây gộp (**trạng thái: ĐỀ NGHỊ, chờ PM đăng ký; ghi TRƯỚC mọi số đếm và số đo của cây này**)
+### Đăng ký N-1 và N-2 trên cây gộp (ghi TRƯỚC mọi số đo thời gian của cây này)
 
-- **Cây:** nhánh A = `f6c7195c`; đối chứng B = `42569e35`, đúng main đã gộp (đã có bản sửa bộ đếm `436ba417`); A2 = A. Commit sau
-  `f6c7195c` chỉ đổi tài liệu. Main đi tiếp hay mã engine của nhánh đổi thì đăng ký lại.
-- **Tám số:** trung vị chênh A so B của `encode` và `render`, ở cảnh `direct` và `s0`, trong hai nhị phân: bản test (`n1-test`) và example release
-  (`n1-exe`).
-- **Luật cho mỗi số** (hàm `conclude` của `changes/WP-LAYER-perf/run.py`, không đổi): 36 vòng, chỉ loại vòng vì tải ngoài, cần ít nhất 30 vòng. ĐẠT khi cận
-  trên của khoảng tin cậy 95 % ≤ +2 %; CHƯA ĐẠT khi cận dưới > +2 %; còn lại là KHÔNG KẾT LUẬN ĐƯỢC. Khoảng tin cậy của A so A2 phải nằm trong ±2 %,
-  nếu không thì cũng KHÔNG KẾT LUẬN ĐƯỢC.
-- **N-1 đạt chỉ khi cả tám số ĐẠT (8 trên 8).** Một lượt CHƯA ĐẠT thì dừng, không đo tiếp. Lượt không kết luận được, hay bị ngắt vì máy bận, thì chạy lại
-  đúng lượt đó từ đầu; không gộp số giữa các lượt và không chọn lượt đẹp hơn.
-- **Đếm lệnh trước, làm điều kiện để đo:** `encode` của A hơn B quá 1 %, hay `render` hơn quá 2 %, ở bất kỳ dòng nào thì dừng để tìm nguyên nhân, chưa đo
-  thời gian. Số lệnh không thay được kết luận thời gian: đạt điều kiện này không phải là đạt N-1.
-- **Phải nêu cùng kết quả:** số lệnh khi tắt `BuildSpare` (cây S), vì đó là tối ưu chung chỉ nhánh có. Cột này để đọc, không có trần.
-- **Quan hệ với luật 16 số cũ:** chuỗi đang chạy vẫn cho mốc cũ `4d8ff350` trên cây `54637aaf`, theo đăng ký của nó. Tám số này không so với `4d8ff350`,
-  nên không nói gì về phần main tự chậm đi. PM quyết có nhận cách chia này không.
-- N-2 (trần đã đăng ký, một lượt trên cây gộp) không thuộc tám số này.
+**Trạng thái: Chấp nhận 2026-12-26: Opus quyết, PM đồng ý.** Đoạn dưới là nguyên văn câu đăng ký, chỉ điền SHA và các số đã biết.
 
-### Lệnh cho PM (chưa chạy lệnh đếm hay đo nào)
+Luật này **nới** 16/16 còn 8/8, quyết ngày 2026-12-26 khi đã biết `main-test` của `54637aaf` đạt 4/4 (`encode` −8,18 % và −4,47 %, `render` +0,10 % và −0,26 %) và chưa biết ba lượt N-1 còn lại; số nào có thêm trước commit này: `old-test` cũng ĐẠT lúc 05:24 ngày 2026-12-26 (direct encode −6,15 %, direct render +0,06 %, s0 encode −1,89 %, s0 render −0,01 %); `main-exe` cũng ĐẠT lúc 07:03 ngày 2026-12-26 (direct encode −8,71 %, direct render −0,06 %, s0 encode −3,70 %, s0 render −0,02 %); `old-exe` cũng ĐẠT lúc 08:43 ngày 2026-12-26 (direct encode −13,47 %, direct render −0,08 %, s0 encode −8,45 %, s0 render −0,27 %). Lý do: so với `4d8ff350` thì trộn thay đổi của main; so với đúng main đã gộp thì chỉ còn phần của nhánh. (1) Chỉ dùng khi chuỗi b4r4 xong cả năm lượt, N-1 đạt 16/16 và N-2 đạt; một lượt CHƯA ĐẠT thì bỏ đường này, cây sau khi sửa phải đo đủ 16 số. Không đo cây gộp trước khi chuỗi xong. (2) A = `1add3d1d55e70b687e4b7f1d01d711554361fbc4`, B = `cbff781d946f9d7e4ab27bb872f52cfbdf3ea529`, đúng commit main đã gộp vào A; A' = A dựng lần nữa. (3) Một lượt `n1-test`, một lượt `n1-exe`: đạt chỉ khi cả 8 số có cận trên KTC 95 % ≤ +2 % và A/A' nằm trọn trong ±2 %. Cảnh, 36 vòng, cần ≥ 30 vòng, điều kiện loại vòng và công cụ không đổi (SHA-256: `run.py` `88ee01af…`, `s20_measure.rs` `14b1a270…`, `guard.py` `6b3feafa…`). Thêm một lượt N-2 trên A theo trần đã đăng ký. (4) Lượt **hỏng** chỉ gồm: `MEASURE_BUSY`, mất kết nối, lỗi công cụ hoặc PM dừng trước khi có `VERDICT` và chưa ai xem số thời gian; hoặc dưới 30 vòng dùng được. Lượt hỏng thì giữ log, ghi lý do, chạy lại từ vòng 0, không gộp số. (5) Lượt đủ vòng là lượt cuối: TRƯỢT, hay KTC ôm trần, đều là **chưa đạt** và không chạy lại. Ngoại lệ: chỉ A/A' ra ngoài mức cho phép và không số nào trượt hay ôm trần thì chạy lại đúng một lần, lấy lượt sau. (6) Trước khi đo, ghi số lệnh của A, A tắt `BuildSpare`, B, `436ba417` và `4d8ff350`; chỉ để báo. Main tự chậm đi thì mở issue riêng. Kết quả đạt phải nêu phần do `BuildSpare`.
 
-Công cụ ở `<pm>/tmp`, ngoài repo: cách đếm của nhật ký eng-379-main2 (lần gọi thứ 26, bỏ `[vdso]`). Repo không có iai hay callgrind.
+- **B đổi so với câu gốc:** câu gốc ghi `42569e35bbeb29e1c63d07dd8091c04be04aaa16`. #485 đã vào main sau đó và đổi mã engine (nhóm tứ giác, thả tệp, cảm ứng), nên B là
+  `cbff781d946f9d7e4ab27bb872f52cfbdf3ea529`, đúng commit main đã gộp vào A. Main đứng về mã tại B.
+- **Chưa có số nào của A:** không số thời gian, không số lệnh. Đếm lệnh chỉ để báo, không phải điều kiện để đo.
+- Chuỗi b4r4: bốn lượt N-1 đã đạt 16/16. `n2` bắt đầu lúc 08:43 ngày 2026-12-26 và **chưa có kết luận** lúc ghi mục này, nên điều kiện (1) chưa đủ.
+
+Số đã biết của `54637aaf` trước commit này, ngoài `main-test` (chép từ log của chuỗi b4r4):
+
+| lượt | số đo | vòng dùng | trung vị A/B % | KTC A/B % | KTC A/A' % | kết luận |
+|---|---|---:|---:|---:|---:|---|
+| `old-test` | direct encode | 36 | −6,15 | −6,24..−6,08 | −0,07..+0,14 | ĐẠT |
+| `old-test` | direct render | 36 | +0,06 | −0,01..+0,16 | −0,11..+0,10 | ĐẠT |
+| `old-test` | s0 encode | 36 | −1,89 | −2,10..−1,68 | −0,25..+0,08 | ĐẠT |
+| `old-test` | s0 render | 36 | −0,01 | −0,20..+0,21 | −0,10..+0,21 | ĐẠT |
+| `main-exe` | direct encode | 36 | −8,71 | −8,86..−8,63 | −0,21..+0,02 | ĐẠT |
+| `main-exe` | direct render | 36 | −0,06 | −0,20..+0,08 | −0,15..+0,05 | ĐẠT |
+| `main-exe` | s0 encode | 36 | −3,70 | −3,83..−3,41 | −0,42..+0,05 | ĐẠT |
+| `main-exe` | s0 render | 36 | −0,02 | −0,31..+0,41 | −0,19..+0,23 | ĐẠT |
+| `old-exe` | direct encode | 31 | −13,47 | −13,55..−13,38 | +0,00..+0,20 | ĐẠT |
+| `old-exe` | direct render | 31 | −0,08 | −0,15..+0,00 | −0,09..+0,12 | ĐẠT |
+| `old-exe` | s0 encode | 31 | −8,45 | −8,71..−8,17 | −0,48..+0,28 | ĐẠT |
+| `old-exe` | s0 render | 31 | −0,27 | −0,48..+0,17 | −0,29..+0,24 | ĐẠT |
+
+### Lệnh cho PM (chưa chạy lệnh nào)
+
+Công cụ ở `<pm>/tmp`, ngoài repo. Cây đo đã dựng bằng `b4r5-prepare.sh`, chưa biên dịch. Kịch bản kiểm SHA của A và B, SHA-256 của kit, và từ chối chạy khi chuỗi b4r4 chưa đạt đủ năm lượt.
 
 ```sh
-# 1. đã chạy: dựng cây b4r5-count (A, B, S) và b4r5-n1 (A, B, A2)
-bash /d/maconsw/pm/tmp/b4r5-prepare.sh D:/maconsw/wt/eng-379-prep f6c7195c 42569e35
-# 2. đếm lệnh trên home1; in bảng và COUNT_OK, hay DỪNG
-bash /d/maconsw/pm/tmp/b4r5-measure.sh count
-# 3. hai lượt n1-test, n1-exe, độc quyền home1; từ chối chạy khi chưa có COUNT_OK
-bash /d/maconsw/pm/tmp/b4r5-measure.sh n1
+bash /d/maconsw/pm/tmp/b4r5-measure.sh check     # vài giây, tại máy dev
+bash /d/maconsw/pm/tmp/b4r5-measure.sh smoke     # dựng và chạy thử ba lượt, không ra số
+bash /d/maconsw/pm/tmp/b4r5-measure.sh count     # số lệnh của năm cây, chỉ để báo
+bash /d/maconsw/pm/tmp/b4r5-measure.sh measure   # n1-test, n1-exe (khoảng 2 giờ mỗi lượt), n2 (khoảng 4,2 giờ); độc quyền home1
 ```
 
-Mỗi lượt N-1 mất khoảng 2 giờ (lượt `main-test` ngày 2026-12-26 mất đúng 2 giờ).
+Mỗi lượt một log. Chuỗi dừng ở lượt đầu tiên không đạt, và kịch bản không chạy lại lượt đã đủ vòng, trừ ngoại lệ A/A' ở mục (5).
 
 ### Kiểm (2026-12-26)
 
@@ -4831,3 +4839,23 @@ Mỗi lượt N-1 mất khoảng 2 giờ (lượt `main-test` ngày 2026-12-26 m
 - Test của kit (`changes/WP-LAYER/test_mut_b4.py`) chỉ chạy trên Windows: 10 test mã thoát trượt vì kit từ chối hệ không phải POSIX; test neo đạt.
 - Mã đo biên dịch được trên cả ba cây A, B, S (`cargo check --release`, lib test và example `layer_probe`); chưa chạy nhị phân nào.
 - Chưa làm: đếm lệnh, N-1, N-2, A/B I-L1 trên cây gộp, adapter thật, `cargo deny`.
+
+## Nhật ký eng-379-freeze (2026-12-26, nhánh `prep/layers-on-main`)
+
+Gộp `origin/main` `cbff781d` (#485) thành A = `1add3d1d55e70b687e4b7f1d01d711554361fbc4`. **Mục này không có số đếm lệnh hay số đo thời gian nào của A.**
+
+- **Xung đột thật ở bản ghi camera của nhóm tứ giác:** main thêm viền và cỡ nhỏ nhất, nhánh thêm `alpha`. Bản ghi nay có 19 số, `alpha` ở byte 72; phần
+  dùng là 80 byte như main, bước 256 byte không đổi. Màu dải viền nhân `alpha` của lớp lùi như màu hình; trình biên dịch không báo chỗ này.
+- **Biên:** hình to ra vẫn bị cắt theo ô nhìn, và biên của lớp lấy cả ô nhìn, nên không phải sửa `content_bounds`.
+- **Test:** `leaf_kinds.rs` thêm loại lá `GrownQuads` (cỡ nhỏ nhất, viền bán trong suốt) ở mọi đường, và `quads_grown_into_the_view_of_a_layer_are_kept` (tâm hình
+  ở ngoài ô nhìn, chỉ phần to ra lọt vào). Đột biến mới M75 (viền không nhân `alpha`), M76 (biên hụt mép trái).
+
+### Kiểm (2026-12-26, llvmpipe)
+
+- fmt, clippy `-D warnings`, `cargo doc -D warnings`, hai lệnh wasm, ranh giới, CODEMAP, tài liệu người dùng, test Python của `tools`: đạt.
+- `MACON_REQUIRE_GPU=1`, chia phần: `offscreen::` 468 đạt; phần còn lại của workspace 2.634 đạt; 0 trượt. Gồm golden, không tạo golden mới. Bỏ hai test
+  OOM (`gpu_out_of_memory_is_an_error_not_a_panic`, `texture_out_of_memory_fails_the_texture`).
+- Kit đột biến b4 đầy đủ, laptop, sáu phần: 74/74 bị bắt. M4 cũ không còn biên dịch được (tham số đổi kiểu), đã viết lại cùng ý nghĩa và chạy lại.
+- Wasm, `cargo doc`, A/B và phần ngoài `offscreen::` chạy trước lần sửa cuối, chỉ thêm một khung đệm vào một test của `leaf_kinds.rs`; `offscreen::`, clippy và kit chạy sau.
+- A/B I-L1 (Phụ lục B, bản vá v3, laptop, LLVM 20.1.2; A = `cbff781d`, B = mã engine của A): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906`.
+- Chưa làm: đếm lệnh, N-1, N-2, adapter thật, `cargo deny`.
