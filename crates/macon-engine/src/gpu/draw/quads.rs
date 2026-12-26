@@ -32,20 +32,22 @@ impl QuadDraws {
 /// Vị trí của bề rộng viền (px) trong bản ghi camera.
 const OUTLINE_WIDTH: usize = 16;
 
-/// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin`; `None` nếu cỡ nhỏ nhất hay bề rộng
-/// viền âm, hoặc có số tràn `f32`.
+/// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin` vẽ vào target của `build`; `None` nếu cỡ nhỏ nhất hay bề
+/// rộng viền âm, hoặc có số tràn `f32`.
 fn camera_record(
     quads: &QuadGroupPrimitive,
     origin: [f64; 2],
-    scale: f32,
-    target: (u32, u32),
-) -> Option<[f32; 18]> {
+    build: &LayerBuild<'_>,
+) -> Option<[f32; 19]> {
+    let (scale, target) = (build.scale, build.physical);
+    let corner = [build.origin.0 as f64, build.origin.1 as f64];
     let (camera, rect) = (&quads.camera, quads.rect);
     let center = [0, 1].map(|axis| camera.center[axis] - origin[axis]);
     let high = center.map(|c| c as f32);
     let low = [0, 1].map(|axis| (center[axis] - f64::from(high[axis])) as f32);
     let (sin, cos) = camera.rotation.sin_cos();
-    let screen = middle(rect).map(|c| (c * f64::from(scale)) as f32);
+    let middle = middle(rect);
+    let screen = [0, 1].map(|axis| (middle[axis] * f64::from(scale) - corner[axis]) as f32);
     let outline = color_bytes(quads.outline_color).map(|c| f32::from(c) / 255.0);
     // Viền trong suốt là không viền: shader không tính dải viền.
     let outline_width = if outline[3] > 0.0 || !quads.outline_width.is_finite() {
@@ -75,6 +77,7 @@ fn camera_record(
         outline[3],
         outline_width * scale,
         quads.min_size * scale / 2.0,
+        build.alpha,
     ];
     record.iter().all(|v| v.is_finite()).then_some(record)
 }
@@ -113,7 +116,7 @@ impl Gpu {
             .drawable(quads.group)
             .filter(|_| quads.camera.is_valid());
         let placed = group.and_then(|group| {
-            let record = camera_record(quads, group.origin(), build.scale, build.physical)?;
+            let record = camera_record(quads, group.origin(), build)?;
             // Không viền thì cạnh không có tác dụng: pipeline thường.
             Some((record, group.has_edges() && record[OUTLINE_WIDTH] > 0.0))
         });
@@ -139,8 +142,11 @@ impl Gpu {
             draws.needs.plain = true;
             BatchKind::QuadGroup
         };
-        build.plan.push(kind, 1, ClipState { scissor, ..clip });
-        Some(scissor.pixel_box())
+        let local = build.local(ClipState { scissor, ..clip });
+        build.plan.push(kind, 1, local);
+        let ink = Some(scissor.pixel_box());
+        build.note_ink(ink);
+        ink
     }
 
     /// Các pipeline `samples` mẫu lớp cần, buffer bản ghi camera và bind group của lớp. `None` khi lớp không vẽ nhóm nào: không tạo gì.
@@ -161,7 +167,7 @@ impl Gpu {
                     .buffers_created
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let usage = wgpu::BufferUsages::UNIFORM;
-                let buffer = filled_buffer(device, "quad cameras", &draws.records, usage);
+                let buffer = filled_buffer(device, "quad cameras", &[&draws.records], usage);
                 Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("quad cameras"),
                     layout,

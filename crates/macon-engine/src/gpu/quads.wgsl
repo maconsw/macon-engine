@@ -12,6 +12,7 @@ struct QuadCamera {
     outline: vec4<f32>, // màu viền: sRGB, alpha thẳng
     outline_width: f32, // px; 0: không viền
     min_extent: f32,    // nửa cỡ nhỏ nhất của mỗi cạnh (px); 0: tắt
+    alpha: f32,         // nhân vào alpha mọi hình (nội dung lớp vẽ thẳng vào cha); 1 ở mọi chỗ khác
 };
 
 @group(0) @binding(0) var<uniform> camera: QuadCamera;
@@ -73,6 +74,7 @@ fn placed(index: u32, inst: QuadInstance) -> QuadOut {
     let offset = (inst.center - camera.center_high) - camera.center_low;
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
+    let alpha = inst.color.a * camera.alpha;
     var extent = inst.extent * camera.scale;
     // Hình cỡ 0 phải ẩn.
     if all(inst.extent > vec2(0.0)) {
@@ -81,7 +83,7 @@ fn placed(index: u32, inst: QuadInstance) -> QuadOut {
     var fade = vec2(0.0);
     var margin = vec2(margin_reaches * pixel_reach(turn) + SNAP);
     // Hình bán trong suốt sẽ đậm lên ở chỗ hai dải chồng nhau, hình cỡ 0 phải ẩn: cả hai giữ diện tích chính xác.
-    if camera.seamless > 0.0 && inst.color.a >= 1.0 && all(extent > vec2(0.0)) {
+    if camera.seamless > 0.0 && alpha >= 1.0 && all(extent > vec2(0.0)) {
         // Cạnh từ 2 px: dải 0,5 px, mép ngoài to thêm ít nhất. Cạnh tới 1 px: dải 1 px, để dịch camera không nhấp nháy.
         fade = 1.0 - 0.5 * clamp(2.0 * extent - 1.0, vec2(0.0), vec2(1.0));
         // Phủ mọi tâm pixel có màu; ở 4 mẫu thì phủ trọn các pixel đó.
@@ -93,11 +95,11 @@ fn placed(index: u32, inst: QuadInstance) -> QuadOut {
     out.center = center;
     out.turn = turn;
     out.extent = extent;
-    out.color = vec4(to_linear(inst.color.rgb) * inst.color.a, inst.color.a);
+    out.color = vec4(to_linear(inst.color.rgb) * alpha, alpha);
     out.fade = fade;
     // Viền phủ lên màu hình, alpha của hình giữ nguyên.
-    let ink = to_linear(camera.outline.rgb) * inst.color.a;
-    out.edge = vec4(mix(out.color.rgb, ink, camera.outline.a), inst.color.a);
+    let ink = to_linear(camera.outline.rgb) * alpha;
+    out.edge = vec4(mix(out.color.rgb, ink, camera.outline.a), alpha);
     return out;
 }
 

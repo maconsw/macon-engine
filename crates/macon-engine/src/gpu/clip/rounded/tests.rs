@@ -268,6 +268,29 @@ fn rounded_clips_outside_the_domain_use_the_box() {
     }
 }
 
+/// Bản ghi của một target có gốc ghi hình đã trừ gốc, cỡ và bán kính giữ nguyên; gốc 0 ghi đúng từng bit, kể cả `-0`.
+#[test]
+fn records_are_written_relative_to_the_target_origin() {
+    let written = |origin, x: f32, y: f32| {
+        let set = enter(px([x, y, 40.0, 30.0, 9.0]), ALL).1;
+        let mut records = ClipRecords::at(origin);
+        records.push(set, u64::MAX).expect("trong giới hạn");
+        let (_, bytes) = records.parts().next().expect("một bản ghi");
+        let word = |i: usize| f32::from_ne_bytes(bytes[4 * i..4 * i + 4].try_into().expect("4 B"));
+        let radius = word(4 * MAX_ROUNDED_CLIP_DEPTH);
+        [word(0), word(1), word(2), word(3), radius].map(f32::to_bits)
+    };
+    let bits = |v: [f32; 5]| v.map(f32::to_bits);
+    assert_eq!(
+        written((20, 15), 35.25, 27.5),
+        bits([15.25, 12.5, 40.0, 30.0, 9.0])
+    );
+    assert_eq!(
+        written((0, 0), -0.0, 27.3),
+        bits([-0.0, 27.3, 40.0, 30.0, 9.0])
+    );
+}
+
 /// Bản ghi liền trước có cùng giá trị thì dùng lại; khác một bit thì bản ghi mới.
 #[test]
 fn equal_neighbour_sets_share_a_record() {
