@@ -35,6 +35,18 @@ jobs:
       - run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+      # Cờ `tray` (ADR 0024) tắt mặc định, nên các bước trên không biên dịch nó. `tray_dbus` (chỉ Linux) cần `dbus-run-session`:
+      # máy thiếu thì test đỏ, không bỏ qua.
+      - name: Icon khay (cờ `tray`)
+        shell: bash
+        run: |
+          cargo clippy --workspace --all-targets --locked --features macon-engine/tray -- -D warnings
+          cargo test -p macon-engine --locked --features tray --lib platform::tray
+          cargo test -p macon-engine --locked --features tray --test tray_dbus
+          cargo test -p macon-engine --locked --features tray --doc platform::tray
+          cargo doc --workspace --no-deps --locked --features macon-engine/tray
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ADR 0018 E-W0 (chủ dự án duyệt 2026-12-14, issue #115): engine phải BIÊN DỊCH sạch cho web. Chỉ kiểm biên dịch,
   # không chạy gì trên trình duyệt (smoke test trình duyệt là E-W1, cần duyệt riêng). RUSTFLAGS -D warnings: cảnh báo
@@ -51,6 +63,7 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
       - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
+      - run: cargo check -p macon-engine --features tray --target wasm32-unknown-unknown --locked
 
   # Issue #323 (changes/WP-MOBILE.md M3): engine phải BIÊN DỊCH sạch cho Android và iOS. Chỉ `cargo check`: không link
   # (không cần NDK hay Xcode, nên iOS chạy được trên ubuntu), không chạy gì trên thiết bị hay giả lập.
@@ -70,6 +83,7 @@ jobs:
       - run: rustup target add ${{ matrix.target }}
       - run: cargo check -p macon-engine --target ${{ matrix.target }} --locked
       - run: cargo check -p macon-engine --tests --target ${{ matrix.target }} --locked
+      - run: cargo check -p macon-engine --features tray --target ${{ matrix.target }} --locked
 
   deny:
     name: cargo-deny

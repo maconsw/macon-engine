@@ -1,6 +1,7 @@
 # WP-TRAY: icon khay hệ thống
 
-- **Trạng thái:** thiết kế, 2026-12-26, chờ chủ dự án trả lời mục 8. Chưa có mã, chưa thêm phụ thuộc.
+- **Trạng thái:** đã viết mã cho Windows và Linux, 2026-12-27 (T2, T3, T4). Chủ dự án bảo làm theo đề xuất ở mục 8; ADR 0024 đang chờ duyệt.
+  **Chưa ai chạy trên khay thật**: T1 bị bỏ qua vì chưa có người kiểm, nên các bước tay ở mục 6 còn nguyên. Mục 9 ghi kết quả và chỗ khác thiết kế.
 - **Issue:** macon-engine#500. Chủ dự án đã nhận vào kế hoạch: làm sau Layer (#379) và mờ nền cơ bản; Windows trước, Linux sau.
 - **Cần có (theo issue):** icon có tooltip đổi được; bấm để mở ứng dụng; menu nhỏ do ứng dụng định nghĩa; chạy được trong tiến trình
   không có cửa sổ.
@@ -289,18 +290,40 @@ dịch được trên cả năm đích của CI.
 - `check_boundaries.py`: thêm `tray_icon`, `muda`, `winmsg_executor`, `ksni` vào danh sách API chỉ dùng trong `platform`, và vào phép kiểm kiểu lộ ra API
   công khai. Có test cho cả hai.
 
-**Kiểm tay** (`cargo run -p macon-engine --example tray`, tiến trình không cửa sổ), Windows 10 và 11:
+**Kiểm tay.** Biên dịch trước, để mục "Mở" có gì mà mở:
 
-1. Icon hiện, tooltip đổi mỗi giây; đúng dấu tiếng Việt; nét ở tỷ lệ 100 %, 150 %, 200 %.
-2. Bấm trái: đúng một `Activated`. Bấm phải: menu hiện cạnh icon, bấm ra ngoài thì đóng.
-3. Icon nằm trong vùng ẩn (mũi tên): menu vẫn mở.
-4. Giữ menu mở 10 giây trong lúc tooltip đổi: không treo; đóng menu thì tooltip nhảy tới giá trị mới nhất.
-5. Kết thúc rồi mở lại Explorer trong Task Manager: icon trở lại với tooltip mới nhất.
-6. Mục "Mở" khởi động một ví dụ cửa sổ: cửa sổ lên trước. Bấm lần nữa khi cửa sổ đã mở: ghi lại kết quả.
-7. Chọn "Thoát": icon mất ngay.
-8. Chạy khay cùng `platform::run` trong một tiến trình: kéo cửa sổ khi menu khay mở, hoạt ảnh không đứng.
+```sh
+cargo build -p macon-engine --example runtime_window
+cargo run -p macon-engine --features tray --example tray
+```
 
-Linux: KDE Plasma (Wayland, X11) và GNOME có rồi không có phần mở rộng AppIndicator; mục 1, 2, 6, 7, và khởi động lại khay (`plasmashell --replace`).
+Mỗi sự kiện in một dòng ra terminal. Windows 10 và 11:
+
+| # | Làm gì | Phải thấy |
+|---|---|---|
+| W1 | Nhìn khay (icon có thể nằm sau mũi tên), rê chuột lên icon và để yên | Hình tròn xanh viền trắng, nền trong suốt. Tooltip `Khay Macon: chạy được N giây`, đúng dấu, N tăng mỗi giây. Ghi lại độ nét ở tỷ lệ 100 %, 150 %, 200 % |
+| W2 | Bấm trái một lần | Đúng một dòng `Activated`; `runtime_window` mở và lên trước |
+| W3 | Bấm trái lần nữa khi cửa sổ đó còn mở | Thêm một cửa sổ. Ghi lại: lên trước, hay chỉ nháy trên thanh tác vụ |
+| W4 | Nhấp đúp trái | Đúng một dòng `Activated` |
+| W5 | Bấm phải; rồi bấm ra ngoài | Menu hiện cạnh icon: `Đang chạy & lắng nghe` mờ, `Mở`, `Tạm_dừng`, `Tooltip dài`, `Thoát`; đủ dấu `&` và `_`. Bấm ra ngoài thì đóng, không in gì |
+| W6 | Làm lại W5 khi icon nằm trong vùng ẩn (mũi tên) | Menu vẫn mở |
+| W7 | Chọn `Tạm_dừng`; mở lại menu; chọn lần nữa | Lần đầu: icon thành cam, menu có dấu chọn. Lần sau: icon xanh, mất dấu |
+| W8 | Mở menu, giữ 10 giây, chọn `Tạm_dừng` | Không treo, lựa chọn được in ra. Đóng menu thì tooltip nhảy tới số giây mới nhất |
+| W9 | Chọn `Tooltip dài`, rê lên icon | Tooltip bị cắt gọn, không có ký tự hỏng ở cuối |
+| W10 | Task Manager: kết thúc Windows Explorer, đợi 5 giây, chạy lại `explorer.exe` | Chỉ một icon trở lại, tooltip đúng số giây hiện tại, menu còn dùng được |
+| W11 | Chọn `Thoát` | Icon mất ngay, không cần rê chuột; chương trình kết thúc |
+| W12 | Chạy lại với `-- --window`; mở menu khay rồi kéo cửa sổ; chọn `Tạm_dừng` | Màu cửa sổ không đứng khi menu mở; số khung in mỗi giây không tụt về 0. `Thoát` đóng cả cửa sổ |
+
+Linux, cùng hai lệnh trên:
+
+| # | Ở đâu | Làm gì | Phải thấy |
+|---|---|---|---|
+| L1 | KDE Plasma, Wayland rồi X11 | Rê chuột; bấm trái; bấm phải; `Tạm_dừng` hai lần | Như W1, W2, W5, W7. Ở Wayland dòng `Activated` có `activation_token: Some(..)`; cửa sổ có thể chưa lên trước vì engine chưa đọc token |
+| L2 | KDE Plasma | `plasmashell --replace &` | In `AvailabilityChanged { available: false }` rồi `true`; icon trở lại với tooltip hiện tại |
+| L3 | KDE Plasma | Chọn `Thoát` | Icon mất ngay |
+| L4 | GNOME, chưa có phần mở rộng AppIndicator | Chạy ví dụ | Chương trình không lỗi, in `AvailabilityChanged { available: false }`, không có icon |
+| L5 | GNOME, như trên | Bật phần mở rộng khi ví dụ đang chạy | In `available: true`, icon hiện. Ghi lại bấm trái cho `Activated` hay mở menu |
+| L6 | GNOME, có phần mở rộng | Khoá màn hình rồi mở khoá | Icon còn hoặc trở lại; ghi lại các dòng in ra |
 
 ## 7. Các bước
 
@@ -336,3 +359,32 @@ sáng/tối, cuộn trên icon, icon nhấp nháy.
 
 **Có cần ADR không:** có. Việc này thêm phụ thuộc gốc hệ điều hành, một module công khai và một luồng nền sống lâu; clipboard (ADR 0016) và cây
 trợ năng (ADR 0021) cũng đi qua ADR vì lý do tương tự. Tệp này là bản nháp nội dung, ADR chỉ chép phần đã chốt.
+
+## 9. Kết quả làm (2026-12-27)
+
+| Bước | Kết quả |
+|---|---|
+| T0 | ADR 0024, chờ chủ dự án duyệt |
+| T1 | **Chưa làm:** cần một người trên máy Windows |
+| T2, T3, T4 | Đã viết. Các test mục 6 có đủ, trừ các dòng dưới đây |
+| T5 | Chưa làm (repo khác) |
+
+**Mức đã kiểm:**
+
+- Linux: `tests/tray_dbus.rs` chạy `ksni` thật với một desktop giả trong `dbus-run-session`: icon, tooltip, menu, bấm, token, khay biến mất rồi trở lại, gỡ.
+- Windows: máy kiểm không cài target Windows. `windows.rs` đã qua clippy trên Linux trong một cây tạm (`tray-icon` thật, `winmsg-executor` giả cùng
+  chữ ký). Biên dịch thật và test vòng thông điệp chạy lần đầu ở CI.
+- `cargo deny`: máy kiểm không có; CI chạy. Đã tra tay 29 crate mới của `Cargo.lock`: giấy phép khai trên crates.io chỉ có `ksni` ngoài danh sách; cơ sở dữ
+  liệu OSV không có cảnh báo nào cho đúng các bản đó (2026-12-27).
+- Đột biến ở mục 7: 12 bản sửa sai `worker.rs` và `rules.rs` đều bị test bắt.
+
+**Khác hoặc thêm so với thiết kế:**
+
+- Nhấp đúp trái trên Windows chỉ tính một `Activated`: Windows gửi nhả, nhấp đúp, nhả.
+- Ký tự điều khiển trong nhãn thành dấu cách (Windows coi phần sau dấu tab là phím tắt); ký tự NUL bị bỏ khỏi tooltip (D-Bus từ chối cả chuỗi).
+- Luồng khay nhường vòng thông điệp một lượt sau mỗi bước. Windows gửi lựa chọn trong menu vào hàng đợi trước khi menu đóng; thay menu ngay lúc đó thì
+  mất lựa chọn.
+- Menu rỗng thì bấm phải không làm gì.
+- Không dựng lại được icon sau khi hệ thống từ chối cập nhật thì khay đóng (`Closed`).
+- Cửa sổ của engine chưa đọc `XDG_ACTIVATION_TOKEN`, nên token mới có ích cho giao diện viết bằng thứ khác.
+- Phân sự kiện theo mã icon (`windows.rs`) chỉ có test cho phần tách mã; phần còn lại cần khay thật.

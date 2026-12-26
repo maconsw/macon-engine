@@ -170,6 +170,9 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   trước mỗi `Resized` và ở `about_to_wait`, phát `SafeAreaChanged` khi giá trị khác lần báo trước; `Context` giữ bản chụp.
 - Tuỳ chọn cửa sổ (Experimental): `WindowConfig::check` chặn giá trị xấu trước khi tạo vòng lặp, `platform/window_options.rs` đổi
   `WindowConfig` thành thuộc tính của winit. Theme hệ thống: `platform/theme.rs`, đọc ở `Runner::start` rồi theo sự kiện của winit.
+- Icon khay (Experimental, cờ `tray`, ADR 0024): `platform/tray.rs` không đi qua `Runner` hay `Context`. Một luồng riêng
+  (`tray/worker.rs`: `drive`) sở hữu icon, áp trạng thái mong muốn mới nhất và gọi hàm của ứng dụng; `tray/windows.rs` và
+  `tray/linux.rs` là phần nối, `tray/rules.rs` là luật thuần. Nơi khác trả `Unsupported`.
 - Kéo thả tệp (Experimental): `platform/file_drop.rs` gom các sự kiện từng tệp của winit; `Runner` phát danh sách trước sự kiện kế tiếp của
   cửa sổ hoặc ở `about_to_wait`.
 - Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
@@ -250,6 +253,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Profiler khung, thời gian GPU | Hoạt động | `FrameStats`, `ProfileLevel::GpuTimings`, `FrameReport`; profiler cửa sổ mới kiểm tay | `tests/headless.rs`, `src/offscreen/stats_tests.rs`; SDK "Profiler khung", "Cần kiểm tay" |
 | Ngân sách tài nguyên, áp lực bộ nhớ | Hoạt động | Trần cứng `ResourceBudget`; `MemoryLedger` hợp tác | `tests/budget.rs`, `tests/resource_snapshot.rs`, `src/memory/tests.rs`; SDK mục 7, 7.1 |
 | Clipboard | Hoạt động (native) | Chỉ văn bản UTF-8; `wasm32` không có clipboard hệ thống | `tests/headless_clipboard.rs`; SDK "Clipboard" |
+| Icon khay | Experimental, cờ `tray` | Windows và Linux; chưa chạy trên khay thật; chưa ẩn cửa sổ xuống khay | `platform/tray/tests.rs`, `tests/tray_dbus.rs`; SDK "Icon khay" |
 | Bề mặt `PostMultiplied` | Một phần | Pass cuối `unpremultiply.wgsl`; mới kiểm trên texture đại diện, chưa xem trên cửa sổ thật | `src/gpu/window_msaa_tests.rs`, test trong `src/gpu/unpremultiply.rs`; `changes/WP-ALPHA.md` |
 | Web (`wasm32`, E-W0, WP-WEB) | Experimental, mới thử khởi tạo và cảnh đầu trong Chrome/Windows | `platform::run_on_canvas` (WebGPU trên canvas), `platform::stop_on_canvas` (gỡ, chưa mở trong trình duyệt); CI chỉ `cargo check`; `platform::run`, `OffscreenRenderer::new`, headless thời gian thật trả lỗi trên `wasm32` | job `wasm` của CI; SDK mục 9; ví dụ `web_canvas`, `web_map`; `changes/E-W0.md`, `changes/WP-WEB.md` |
 

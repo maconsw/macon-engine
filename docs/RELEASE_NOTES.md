@@ -94,6 +94,10 @@ Không có trong `v0.1.0-beta.1`.
 - **Experimental:** kéo thả tệp vào cửa sổ (issue #467): `PlatformEvent::FilesHovered { paths }`, `FilesDropped { paths }`, `FilesHoverCancelled`. Mỗi lần rê vào hoặc thả là một sự kiện, dù có nhiều tệp. Có trên Windows, X11 và macOS; không có trên Wayland (winit 0.30 chưa hỗ trợ), web và di động. Không có vị trí thả. Chỉ cộng thêm. Mới kiểm bằng test, chưa kéo tệp thật (`docs/SDK.md` mục 2, "Kéo thả tệp").
 - **Experimental:** `WindowConfig::with_app_id(id)` (issue #467): mã ứng dụng cho Linux, là `app_id` trên Wayland và `WM_CLASS` trên X11, để màn hình nền tìm đúng tệp `.desktop`. Tên sai quy tắc làm `platform::run` trả `Error::Window`. Không đặt thì như cũ. Chưa kiểm trên màn hình nền thật.
 - **Experimental:** đọc danh sách tệp từ clipboard (issue #467): `Context::request_clipboard_files()`, `PlatformEvent::ClipboardFiles(..)`, `ClipboardError::NoFiles`, cùng cổng cử chỉ và focus với văn bản. Trên X11, lời gọi có thể chặn khoảng 4 giây khi ứng dụng giữ clipboard không trả lời. Đọc ảnh từ clipboard: hoãn. Chưa thử với trình quản lý tệp thật (`docs/SDK.md` mục 2, "Clipboard").
+- **Experimental:** icon khay hệ thống (issue #500), sau cờ `tray` tắt mặc định. Module `platform::tray`: `Tray`, `TrayConfig`, `TrayMenu`, `TrayEvent`, `TrayError`. Icon có tooltip đổi được và một menu nhỏ, dùng được trong tiến trình không có cửa sổ. Có trên Windows và Linux (KDE Plasma; GNOME cần phần mở rộng AppIndicator); macOS, web, Android và iOS trả `TrayError::Unsupported`.
+  - **Chưa kiểm trên khay thật:** phần Linux mới chạy với một desktop giả qua D-Bus; phần Windows chưa chạy với icon thật.
+  - Chưa ẩn được cửa sổ xuống khay trong cùng tiến trình: để tiến trình nền giữ khay và mở giao diện là tiến trình riêng.
+  - Bật cờ trên Linux kéo `ksni`, giấy phép Unlicense: nếu bạn chạy `cargo deny`, có thể phải thêm ngoại lệ cho crate đó.
 
 **Sửa lỗi**
 - Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
