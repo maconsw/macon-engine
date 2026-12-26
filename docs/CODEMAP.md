@@ -648,7 +648,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Camera3d` (`src/graphics/scene3d.rs:615`): `new` L626
   - `Light3d` (`src/graphics/scene3d.rs:668`): `new` L670
   - `Object3d` (`src/graphics/scene3d.rs:717`): `new` L719, `with_transform` L729
-  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:790`): `new` L792, `with_background` L809
+  - `Scene3dPrimitive` (`src/graphics/scene3d.rs:791`): `new` L793, `with_background` L810
 - `impl Trait for Type`:
   - `From<Blur> for Effect` (`src/graphics/effect.rs:217`): `from`
   - `From<DropShadow> for Effect` (`src/graphics/effect.rs:223`): `from`

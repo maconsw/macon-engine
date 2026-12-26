@@ -10891,17 +10891,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 790,
+          "line": 791,
           "methods": [
             {
               "class": "production",
-              "line": 792,
+              "line": 793,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 809,
+              "line": 810,
               "name": "with_background",
               "vis": "pub"
             }
