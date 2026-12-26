@@ -8360,125 +8360,125 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 269,
+          "line": 274,
           "methods": [
             {
               "class": "production",
-              "line": 270,
+              "line": 275,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 334,
+              "line": 339,
               "name": "ensure_pipelines",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 365,
+              "line": 370,
               "name": "color_atlas_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 373,
+              "line": 378,
               "name": "color_bind_group",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 377,
+              "line": 382,
               "name": "glyphs_dropped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 381,
+              "line": 386,
               "name": "glyphs_unsupported",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 385,
+              "line": 390,
               "name": "texts_skipped",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 390,
+              "line": 395,
               "name": "uploaded_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 394,
+              "line": 399,
               "name": "set_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 402,
+              "line": 407,
               "name": "replay_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 457,
+              "line": 462,
               "name": "begin_replay",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 503,
+              "line": 508,
               "name": "end_replay",
               "vis": "pub(super)"
             },
             {
               "class": "test-only",
-              "line": 509,
+              "line": 514,
               "name": "stale_glyphs",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 514,
+              "line": 519,
               "name": "cache_entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 537,
+              "line": 542,
               "name": "reset_if_overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 550,
+              "line": 555,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 588,
+              "line": 593,
               "name": "distrust",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 595,
+              "line": 600,
               "name": "overflowed",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 602,
+              "line": 607,
               "name": "fill_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 615,
+              "line": 620,
               "name": "queue_text",
               "vis": "pub(crate)"
             }
@@ -12526,7 +12526,7 @@
             "tests": 4
           }
         ],
-        "unit": 462
+        "unit": 463
       },
       "used_by": [
         "headless"
@@ -18476,7 +18476,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 346,
+          "line": 351,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -18522,7 +18522,7 @@
         {
           "class": "production",
           "item": "TextRenderer::ensure_pipelines",
-          "line": 357,
+          "line": 362,
           "module": "gpu",
           "path": "src/gpu/text_render.rs"
         },
@@ -18568,7 +18568,7 @@
       ]
     }
   ],
-  "src_tests": 2533,
+  "src_tests": 2534,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

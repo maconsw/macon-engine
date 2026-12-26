@@ -34,6 +34,21 @@ fn scene(text: &str, size: f32, color: Color) -> DisplayList {
     list
 }
 
+/// 300 emoji cỡ khác nhau (mỗi cỡ là một khoá cache riêng) ~ 60..135 px: tổng diện tích lớn hơn atlas màu 1024². Vẽ trên
+/// đích 800 × 640 dp.
+fn more_emoji_than_the_atlas_holds() -> DisplayList {
+    let mut many = DisplayList::new();
+    for i in 0..300 {
+        many.push_text(TextPrimitive::new(
+            Point::new((i % 20) as f32 * 40.0, (i / 20) as f32 * 40.0),
+            "😀",
+            Color::BLACK,
+            TextStyle::new(60.0 + i as f32 * 0.25),
+        ));
+    }
+    many
+}
+
 /// Cỡ đích của `render` và của golden emoji (dp).
 const SIZE: Size = Size::new(160.0, 64.0);
 
@@ -194,12 +209,19 @@ fn check_systems_sharing_a_renderer(cases: &[(&str, &[u8], &str)], entries: usiz
     let mut cached = Vec::new();
     for round in 0..3 {
         if round == 2 {
-            // Glyph lớn hơn atlas buộc xoá atlas: phải quên glyph của MỌI hệ, vì chúng chung atlas.
-            let big = scene("😀", 256.0, Color::BLACK);
-            let size = Size::new(400.0, 400.0);
-            let full = shared.render(&big, size, 8.0, WHITE, Some(&mut only_font(EMOJI)));
+            // Atlas màu đầy buộc xoá atlas: phải quên glyph của MỌI hệ, vì chúng chung atlas.
+            let many = more_emoji_than_the_atlas_holds();
+            let size = Size::new(800.0, 640.0);
+            let full = shared.render(&many, size, 1.0, WHITE, Some(&mut only_font(EMOJI)));
             assert!(full.is_err(), "atlas phải đầy");
-            assert_eq!(shared.resource_stats().glyph_cache_entries, 0);
+            // Chỉ còn glyph của lần vẽ lại, như ở bộ vẽ chưa từng vẽ hệ nào khác.
+            let mut fresh = common::renderer(true).expect("bộ vẽ riêng");
+            let full = fresh.render(&many, size, 1.0, WHITE, Some(&mut only_font(EMOJI)));
+            assert!(full.is_err(), "atlas phải đầy");
+            assert_eq!(
+                shared.resource_stats().glyph_cache_entries,
+                fresh.resource_stats().glyph_cache_entries
+            );
         }
         for (name, system, list, expected, unsupported) in &mut cases {
             let before = shared.resource_stats().diagnostics.glyphs_unsupported;
@@ -479,8 +501,9 @@ fn colour_emoji_matches_golden_at_2x() {
     check_golden("emoji_2x.png", 2.0);
 }
 
-/// Atlas màu là 1024x1024 (4 MiB) và KHÔNG tự lớn lên. Cảnh không vừa thì phải thất bại xác định:
-/// `Err`, glyph bị đếm là bỏ, không treo, bộ nhớ GPU giữ nguyên; cảnh vừa vẽ sau đó vẫn đúng.
+/// Atlas màu là 1024x1024 (4 MiB) và KHÔNG tự lớn lên. Cảnh có quá nhiều glyph thì phải thất bại xác định:
+/// `Err`, glyph bị đếm là bỏ, không treo, bộ nhớ GPU giữ nguyên; cảnh vừa vẽ sau đó vẫn đúng. Riêng glyph lớn hơn cả
+/// atlas thì để trống và đếm, phần còn lại của cảnh vẫn vẽ.
 mod atlas_limits {
     use super::*;
 
@@ -489,7 +512,7 @@ mod atlas_limits {
     }
 
     #[test]
-    fn glyph_larger_than_the_atlas_is_dropped_deterministically_and_renderer_recovers() {
+    fn glyph_larger_than_the_atlas_is_left_blank_and_the_frame_is_drawn() {
         let _watchdog = common::watchdog!();
         let Some(mut r) = common::renderer(true) else {
             return;
@@ -499,11 +522,15 @@ mod atlas_limits {
         let big = scene("😀", 256.0, Color::BLACK);
         for round in 1..=2u64 {
             let res = r.render(&big, Size::new(400.0, 400.0), 8.0, WHITE, Some(&mut system));
-            assert!(full_error(&res), "{res:?}");
+            assert!(
+                res.is_ok(),
+                "một glyph quá cỡ không làm mất cả ảnh: {res:?}"
+            );
             let stats = r.resource_stats();
-            assert_eq!(stats.diagnostics.glyphs_dropped, round, "{stats:?}");
+            assert_eq!(stats.diagnostics.glyphs_unsupported, round, "{stats:?}");
+            assert_eq!(stats.diagnostics.glyphs_dropped, 0, "atlas không đầy");
             assert_eq!(stats.diagnostics.over_budget, 0, "không phải lỗi ngân sách");
-            assert_eq!(stats.gpu_bytes_held, 8 * MIB, "bộ nhớ không phình");
+            assert_eq!(stats.gpu_bytes_held, 4 * MIB, "không tạo atlas màu vô ích");
         }
         // Cảnh vừa atlas vẫn vẽ đúng ngay sau đó (không có trạng thái hỏng/handle cũ).
         let ok = scene("😀", 48.0, Color::BLACK);
@@ -519,16 +546,7 @@ mod atlas_limits {
             return;
         };
         let mut system = only_font(EMOJI);
-        // 300 cỡ khác nhau (mỗi cỡ là một khoá cache riêng) ~ 60..135 px: tổng diện tích > 1024².
-        let mut many = DisplayList::new();
-        for i in 0..300 {
-            many.push_text(TextPrimitive::new(
-                Point::new((i % 20) as f32 * 40.0, (i / 20) as f32 * 40.0),
-                "😀",
-                Color::BLACK,
-                TextStyle::new(60.0 + i as f32 * 0.25),
-            ));
-        }
+        let many = more_emoji_than_the_atlas_holds();
         let mut dropped = 0;
         for _ in 0..3 {
             let res = r.render(

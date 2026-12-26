@@ -205,6 +205,11 @@ struct Cached {
     order: usize,
 }
 
+/// Ảnh glyph có vừa một atlas rỗng cạnh `side` không.
+fn fits_atlas(bitmap: &GlyphBitmap, side: u32) -> bool {
+    bitmap.width <= side && bitmap.height <= side
+}
+
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
 
@@ -214,8 +219,8 @@ const MAX_CACHE_ENTRIES: usize = 4096;
 struct GlyphTable {
     /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
     slots: HashMap<CacheKey, Cached>,
-    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font, không ở atlas, và
-    /// khi atlas đầy thì `slots` bị xoá ở mọi khung. Dọn ở `TextRenderer::remember_unsupported`.
+    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font và cỡ chữ, không ở chỗ
+    /// còn lại của atlas, và khi atlas đầy thì `slots` bị xoá ở mọi khung. Dọn ở `TextRenderer::remember_unsupported`.
     unsupported: HashSet<CacheKey>,
 }
 
@@ -794,8 +799,8 @@ impl TextRenderer {
             }
         };
         let (bitmap, color) = match raster {
-            Raster::Mask(bitmap) => (bitmap, false),
-            Raster::Color(bitmap) => (bitmap, true),
+            Raster::Mask(bitmap) if fits_atlas(&bitmap, ATLAS_SIZE) => (bitmap, false),
+            Raster::Color(bitmap) if fits_atlas(&bitmap, COLOR_ATLAS_SIZE) => (bitmap, true),
             Raster::Empty => {
                 // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy
                 // (không mất gì vì không có gì để vẽ).
@@ -804,8 +809,9 @@ impl TextRenderer {
                 }
                 return None;
             }
-            Raster::Unsupported => {
-                // Glyph màu không vẽ được (vd. SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
+            Raster::Mask(_) | Raster::Color(_) | Raster::Unsupported => {
+                // Glyph màu không vẽ được (vd. SVG), hoặc ảnh lớn hơn cả atlas rỗng: xoá atlas không giúp được, nên không đánh
+                // dấu atlas đầy. Không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
                 self.remember_unsupported(key);
                 self.glyphs_unsupported += 1;
                 return None;
