@@ -97,7 +97,7 @@ These need no code change to compile, but can change what an application sees.
 
 ## Known limits
 
-The limits listed for `v0.1.0-beta.1` still apply, except for the text system mix-up fixed above and the features listed under "New". The most important ones:
+The limits listed for `v0.1.0-beta.1` still apply, except where "Fixed" or "New" above says otherwise. The most important ones:
 
 - **AMD and Intel GPUs have not been tried on Windows.** All real-window runs on Windows used one machine with an NVIDIA RTX 5060.
 - **Memory grows by about 4 MiB per hour** when drawing continuously at 60 frames per second on Windows with Vulkan and NVIDIA (#283).
