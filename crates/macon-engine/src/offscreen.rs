@@ -1452,6 +1452,8 @@ mod idle_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
+mod layer_tests;
+#[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]
 mod msaa_random_tests;
@@ -2142,38 +2144,6 @@ mod tests {
                 let want = if frame < 2 { expected } else { 0 };
                 assert_eq!(counted, want, "hạt {seed}, khung {frame}");
             }
-        }
-    }
-
-    /// WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 vẽ). Nhánh `Layer` tối thiểu bỏ qua cả lớp: ảnh từng byte bằng list không có
-    /// lớp, khung `Ok`, mỗi lần vẽ đếm một ở bộ đếm chỉ test `layers_not_drawn`. Ngoài crate không dựng được lớp.
-    #[test]
-    fn offscreen_layer_b2_is_skipped_and_counted() {
-        use crate::display_list::Primitive;
-        use crate::display_list::layer::LayerPrimitive;
-        let _watchdog = crate::gpu::test_watchdog();
-        let Some(mut renderer) = software_renderer() else {
-            return;
-        };
-        let size = Size::new(32.0, 16.0);
-        let mut plain = DisplayList::new();
-        plain.push_rect(small_rect(2.0, Color::rgb(0.2, 0.5, 0.9)));
-        let mut content = DisplayList::new();
-        content.push_rect(small_rect(12.0, Color::WHITE));
-        let mut layered = plain.clone();
-        layered.push(Primitive::Layer(
-            LayerPrimitive::new(content).unwrap().with_opacity(0.5),
-        ));
-        let want = renderer
-            .render(&plain, size, 1.0, Color::BLACK, None)
-            .unwrap();
-        for frame in 1..=2 {
-            let before = renderer.gpu.layers_not_drawn;
-            let image = renderer
-                .render(&layered, size, 1.0, Color::BLACK, None)
-                .unwrap();
-            assert_eq!(renderer.gpu.layers_not_drawn - before, 1, "khung {frame}");
-            assert!(image.rgba == want.rgba, "khung {frame}: lớp không được vẽ");
         }
     }
 

@@ -197,7 +197,7 @@ fn scene_samples(plan: &FramePlan) -> Vec<u32> {
         .collect()
 }
 
-fn last_samples(r: &OffscreenRenderer) -> Vec<u32> {
+pub(super) fn last_samples(r: &OffscreenRenderer) -> Vec<u32> {
     scene_samples(r.gpu.last_plan.as_ref().unwrap())
 }
 

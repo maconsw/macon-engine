@@ -454,7 +454,7 @@ fn image_builders_follow_the_contract() {
 #[test]
 fn layer_bounds_cover_the_image_quad() {
     use crate::display_list::{ClipGroup, ClipShape, DisplayList};
-    use crate::gpu::layer_bounds::content_bounds;
+    use crate::gpu::layer_bounds::{DRAW_NESTING, content_bounds};
 
     let target = PixelRect::new(0, 0, 100, 100);
     let bounds = |image: ImagePrimitive| {
@@ -463,7 +463,8 @@ fn layer_bounds_cover_the_image_quad() {
         let clip = ClipShape::Rect(rect(0.0, 0.0, 20.0, 60.0));
         let mut list = DisplayList::new();
         list.push_clip(ClipGroup::new(clip, content).expect("clip"));
-        content_bounds(&list, 1.5, target.pixel_box(), None).proven
+        let room = (u64::MAX, u64::MAX);
+        content_bounds(&list, 1.5, target.pixel_box(), None, room, DRAW_NESTING).proven
     };
     let image = ImagePrimitive::new(TextureHandle::fake(0), rect(4.3, 5.0, 40.0, 7.1));
     let clip = PixelRect::new(0, 0, 30, 90);
