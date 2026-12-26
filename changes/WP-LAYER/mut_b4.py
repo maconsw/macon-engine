@@ -75,7 +75,7 @@ MUTATIONS = [
      "instance[0] -= self.origin.0 as f32 + 1.0;"),
     ("M4", "Làm phẳng bỏ clip (nội dung cắt theo đích thay K ∩ S)", LAYER,
      "self.layer_into_parent(build, layer, inner, 1.0, None, Vec::new())",
-     "self.layer_into_parent(build, layer, PixelBox::full(build.physical), 1.0, None, Vec::new())"),
+     "self.layer_into_parent(build, layer, Some(ClipState::scissor_only(PixelRect::full(build.physical))), 1.0, None, Vec::new())"),
     ("M5", "PL-18: lùi không nhân alpha_scale", LAYER,
      "let out = self.layer_into_parent(build, layer, inner, layer.opacity(), replay, cells);",
      "let out = self.layer_into_parent(build, layer, inner, 1.0, replay, cells);"),
