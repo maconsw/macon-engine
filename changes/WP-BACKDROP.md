@@ -1446,10 +1446,10 @@ thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy:
 - **Đếm trước.** `gpu/scene_reads.rs` duyệt danh sách bằng đúng quy tắc của đường vẽ (`nested_skipped`), chỉ khi `backdrop_count > 0`. Không
   tính: opacity 0, ngoài clip hay ngoài đích, trong viewport, lồng trong lớp. Tấm trong clip bo góc **được** tính dù lùi đặc tới `bb6`: tới
   đó `R` của nó thừa.
-- **Đường đi.** Cửa sổ và offscreen có `R` khi cờ bật **hoặc** khung có tấm đọc cảnh. Khung có tấm luôn F; khung ngay sau nó, nếu cờ bật và có
-  thay đổi, cũng F. Cờ tắt thì khung không tấm đi D ngay cả khi `R` còn giữ. Khung đổi cỡ có tấm cấp `R` ở cỡ mới (Q-K13).
+- **Đường đi.** Cửa sổ và offscreen có `R` khi cờ bật **hoặc** khung có tấm đọc cảnh. Khung có tấm vẽ F (cờ bật mà không gì đổi: C). Khung ngay sau
+  nó, nếu cờ bật và có thay đổi, không bao giờ P: nó vẽ F, hoặc D khi đủ chuỗi khung hỏng lớn. Cờ tắt thì khung không tấm đi D ngay cả khi `R` còn giữ. Khung đổi cỡ có tấm cấp `R` ở cỡ mới (Q-K13).
 - **Không thả giữa khung (Q-K14).** Ba phép nhận chỗ (bước dựng qua `Admit`, attachment nhiều mẫu, ô 3D) coi `R` là phần đang giữ. Attachment và ô 3D hạ
-  mẫu. Bước dựng chỉ vừa khi thả `R` thì cả khung dựng lại một lần không có `R` (`Gpu::draw_with_scene`), rồi chờ `T_RETRY(n)` theo đồng hồ. Atlas glyph đầy ở
+  mẫu. Bước dựng (kể cả ô 3D ở 1 mẫu) chỉ vừa khi thả `R` thì cả khung dựng lại một lần không có `R` (`Gpu::draw_with_scene`), rồi chờ `T_RETRY(n)` theo đồng hồ. Atlas glyph đầy ở
   offscreen dùng chung lượt dựng lại đó.
 - **Sổ từ chối `R` trước khi dựng** không vào hạn chờ: khung đi D, khung sau hỏi lại.
 - **Thả.** `K_SCENE` = 60 khung hoặc `T_SCENE` = 1 giây sau khung đọc cảnh cuối, mốc nào đến trước (cả hai chưa đo). Cửa sổ thả ở hẹn bảo trì,
@@ -1457,6 +1457,10 @@ thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy:
   không tấm mà vượt trần thì `R` nhường ngay.
 - **Khác bảng 2.1 của bản cơ bản:** `debug_assert` "không `output` thì không `R`" giữ nguyên, vì mọi đường còn giữ `R` đều đưa `output`.
 - **BB-4 chỉ kiểm gián tiếp:** test đếm mọi khung lên bề mặt bằng blit khi cờ tắt; không test nào thấy lần cấu hình lại của một bề mặt thật.
+- **Review cuối sửa hai lỗi mất nội dung khi ngân sách sát:** ô 3D bị từ chối vì `R` không ghi phần thiếu nên mất ở mọi khung có tấm; atlas đầy
+  ở khung offscreen không tấm tiêu mất lượt dựng lại của khung có tấm sau đó.
+- **Biết trước, chưa đo:** ngân sách không bao giờ đủ cho `R` thì mỗi khung có tấm vẫn hỏi lại và thả ô rảnh của pool trước khi dựng, nên
+  target của viewport được tạo lại mỗi khung. Ảnh đúng.
 - **Chưa đổi:** tấm vẽ như lớp thường. Nền đặc là `bb3`, mờ là `bb5`.
 
 ### 11.9 Hạng và nền đặc (`bb3`, 2026-12-26)
@@ -1470,6 +1474,8 @@ thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy:
   `backdrop_rank_skipped` và cũng ra nền đặc.
 - **Tấm trong viewport** không xếp hạng và có nền đặc. Nội dung vẽ thẳng vào viewport, opacity nhân ở
   từng lá (chỗ lá chồng nhau khác ảnh của target); có nội dung thì cộng thêm một `effects_skipped`.
+- **Target của nội dung bị từ chối:** nền và nội dung vẽ thẳng vào cha với hệ số `o` ở từng lá, đếm hai `effects_skipped`. Biên của tấm luôn gồm
+  hộp hình nên lớp không bao giờ phải dựng lại (L9, L10).
 - **`R` vẫn cấp dù chưa ai đọc:** `bb2` đã cấp theo khung có tấm, nền đặc không cần `R`. Phần thừa này hết ở `bb5`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")

@@ -5,6 +5,8 @@ use super::*;
 use crate::display_list::layer::{LayerPrimitive, LayerShape};
 use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
+use crate::gpu::layer_hooks::{self, Deny, Select};
+use crate::gpu::{LayerCheck, LayerDenial, LayerRow};
 use crate::graphics::effect::{BackdropFilter, EffectEntry};
 use crate::profile::{DirectReason, RenderPath};
 use crate::resource::ResourceBudget;
@@ -313,4 +315,36 @@ fn a_panel_inside_a_viewport_is_solid_and_takes_no_rank() {
     let (got, work) = draw(&mut r, &in_viewport(hidden), 1.0);
     assert!(got.rgba == draw(&mut r, &in_viewport(DisplayList::new()), 1.0).0.rgba);
     assert_eq!(work.effects_skipped, 0);
+}
+
+/// Target của nội dung bị từ chối, trước khi dựng (L5) hay sau khi dựng (L8, phát lại từng lá): nền đặc vẫn nằm dưới nội dung.
+/// Đếm một lần lùi cho nền và một cho nội dung. Biên của tấm luôn gồm hộp hình nên L9, L10 (dựng lại) không xảy ra.
+#[test]
+fn a_panel_whose_content_target_is_refused_keeps_its_background() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    for (check, row) in [
+        (LayerCheck::Pre, LayerRow::L5),
+        (LayerCheck::Final, LayerRow::L8),
+    ] {
+        layer_hooks::set_deny(Some(Deny {
+            check,
+            cause: LayerDenial::Demand,
+            select: Select::All,
+        }));
+        let (want, plain) = draw(&mut r, &over([reference(&content(), AT, 7.0, 0.5)]), 1.0);
+        let (got, work) = draw(&mut r, &over([panel(content(), AT, 7.0, 0.5)]), 1.0);
+        let rows: Vec<LayerRow> = layer_hooks::records().iter().map(|r| r.row).collect();
+        layer_hooks::reset();
+        assert_eq!(rows, [row]);
+        assert_eq!(
+            (plain.effects_skipped, work.effects_skipped),
+            (1, 2),
+            "{row:?}"
+        );
+        assert!(got.rgba == want.rgba, "{row:?}");
+        assert_eq!(ranks(&r), (1, 0, 0), "{row:?}");
+    }
 }

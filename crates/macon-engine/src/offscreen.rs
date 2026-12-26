@@ -1248,7 +1248,10 @@ impl OffscreenRenderer {
             // nên `R` Cũ, lần này gieo lại).
             self.gpu.discard_frame(now);
             self.gpu.restore_diagnostics(diagnostics_before);
-            self.gpu.retained.spend_rebuild();
+            // Khung không qua máy trạng thái không có lượt dựng lại, và không có ai xoá dấu này cho khung sau.
+            if through_scene {
+                self.gpu.retained.spend_rebuild();
+            }
             needs_redraw = draw(&mut self.gpu, text);
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;

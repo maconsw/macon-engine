@@ -248,9 +248,9 @@ impl Gpu {
         );
         let Some(room) = room else {
             self.targets.unhold_depth(size);
-            // `R` đi trước khi khung mất nội dung, nếu nó góp vào phần thiếu (ADR 0015 QĐ-4).
+            // `R` đi trước khi khung mất nội dung, nếu nó góp vào phần thiếu (ADR 0015 QĐ-4). Khung có tấm giữ `R`: phép
+            // nhận chỗ ghi phần thiếu để cả khung dựng lại không có `R` (`Retained::take_rebuild`).
             if build.live()
-                && !scene_reads
                 && let Some(demand) = cell.least_demand()
             {
                 let fits = self.admit(Item::Viewport, live, demand);
