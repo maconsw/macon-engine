@@ -730,6 +730,8 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 
   - Tên cạnh theo trục của hình **trước khi xoay**: `TOP` là phía `-y`, `RIGHT` là phía `+x`; hình xoay thì cạnh xoay theo. Bản đồ có y hướng lên đã đổi dấu y thì kiểm lại `TOP` và `BOTTOM`.
   - Góc chỉ có một cạnh viền: dải viền chạy thẳng tới hết hình, nên viền của hai lô cạnh nhau nối liền.
+  - `with_seamless` chỉ có tác dụng với hình **đục** (alpha 1): nhà có màu mờ vẫn còn vạch nền ở cạnh chung.
+  - Lô được `with_min_size` nới ra thì đè lên nhau, nên cạnh chung và viền gần đó lệch khỏi chỗ thật.
   - Tải 4 byte mỗi hình được nêu. Lần đầu bỏ một cạnh, cả nhóm tốn thêm 4 byte GPU **mỗi hình** (0,4 MB cho 100.000) tới khi huỷ nhóm; thiếu ngân sách ⇒ `Error::Budget`. Nhóm không dùng thì không tốn gì.
   - **Nhà hình L hay bậc thang:** mỗi cạnh chỉ có hai lựa chọn, có viền trọn hoặc không. Cạnh chỉ chung **một phần** với lô kia thì phải tách hình tại chỗ hết chung, nếu không sẽ thừa vạch bên trong hoặc thiếu viền bên ngoài. Ở góc lõm, viền thiếu một ô vuông cạnh bằng bề rộng viền; viền dày thì đặt thêm một hình vuông nhỏ ở đó.
 - `with_min_size` và `with_outline` đổi được ở từng khung, dùng cùng `with_seamless`, không thêm pass, bộ nhớ hay byte tải. Số âm hay không hữu hạn thì lệnh vẽ bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`. Mới kiểm trên bộ vẽ phần mềm.
