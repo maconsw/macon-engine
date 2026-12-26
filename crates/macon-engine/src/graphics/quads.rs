@@ -366,9 +366,9 @@ impl QuadGroupPrimitive {
     /// quad with `set_quad_edges` ([`QuadEdges`]). The outline of an edge runs straight to both ends of that edge, so it
     /// joins the outline of the next quad.
     ///
-    /// The group has one outline for all quads; put quads that need another one in another group. A width of 0 or an alpha of 0 draws no outline. The width must be finite and
-    /// not negative, otherwise the group is skipped and counted in `Diagnostics::quad_groups_skipped`. It costs no extra
-    /// pass or upload, and no memory unless `set_quad_edges` was used.
+    /// The group has one outline for all quads; put quads that need another one in another group. A width of 0 or an alpha
+    /// of 0 draws no outline. The width must be finite and not negative, otherwise the group is skipped and counted in
+    /// `Diagnostics::quad_groups_skipped`. It costs no extra pass or upload, and no memory unless `set_quad_edges` was used.
     ///
     /// Four lots of one building, outlined only on the outside. `with_seamless` hides the background between them:
     ///
