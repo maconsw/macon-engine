@@ -166,11 +166,12 @@ impl Gpu {
                     .is_some_and(|node| node.scene == *scene)
         };
         let at = build.spare_cells.iter().position(same)?;
-        Some(build.spare_cells.remove(at))
+        // Cùng thứ tự nên ô cần tìm ở đầu hàng: lấy ra không dời các ô còn lại.
+        build.spare_cells.remove(at)
     }
 
     /// Trả phần giữ của các ô `cells` đã nhận chỗ mà không vẽ. Ô kết quả vẫn bị pin tới hết khung.
-    pub(super) fn release_cells(&mut self, cells: Vec<ChildLayer>) {
+    pub(super) fn release_cells(&mut self, cells: impl IntoIterator<Item = ChildLayer>) {
         for cell in cells {
             self.targets.unhold_depth(cell.size);
             self.acct.pending_instance = self.acct.pending_instance.saturating_sub(cell.used());

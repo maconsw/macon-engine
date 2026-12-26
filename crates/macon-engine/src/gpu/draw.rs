@@ -43,6 +43,8 @@
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
+use std::collections::VecDeque;
+
 use crate::damage::{
     ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad, union_opt,
 };
@@ -223,7 +225,7 @@ struct LayerBuild<'a> {
     layer_target: bool,
     /// Ô 3D của lần dựng vừa bị bỏ của lớp đang phát lại, theo thứ tự danh sách ([`Gpu::reuse_cell`]): target của chúng
     /// không bỏ pin được trong khung, nên lần phát lại dùng tiếp thay vì xin thêm chỗ. Rỗng ở mọi lúc khác.
-    spare_cells: Vec<ChildLayer>,
+    spare_cells: VecDeque<ChildLayer>,
 }
 
 impl<'a> LayerBuild<'a> {
@@ -264,7 +266,7 @@ impl<'a> LayerBuild<'a> {
             ink: None,
             in_layer: false,
             layer_target: false,
-            spare_cells: Vec::new(),
+            spare_cells: VecDeque::new(),
         }
     }
 
