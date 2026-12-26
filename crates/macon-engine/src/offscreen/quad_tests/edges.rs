@@ -45,6 +45,44 @@ fn chosen_edges_match_the_cpu_reference() {
     }
 }
 
+/// Viền của MỘT cạnh rộng bằng hay hơn cả hình một chút, `seamless`: toàn màu viền, kể cả pixel ở cạnh đối diện không viền.
+#[test]
+fn one_wide_edge_covers_the_whole_seamless_quad() {
+    for msaa in [Msaa::Off, Msaa::X4] {
+        let Some(mut r) = renderer_with(false, msaa) else {
+            return;
+        };
+        for turn in [0.0, 0.3] {
+            let quads = [Quad::new([48.3, 32.2], [4.0, 4.0], BLUE).with_rotation(turn)];
+            let group = r.create_quads(&quads).expect("create");
+            for (side, edges) in SIDES.into_iter().zip([
+                (|_| QuadEdges::TOP) as fn(usize) -> QuadEdges,
+                |_| QuadEdges::RIGHT,
+                |_| QuadEdges::BOTTOM,
+                |_| QuadEdges::LEFT,
+            ]) {
+                r.set_quad_edges(group, 0, &[side]).expect("edges");
+                for width in [3.5, 4.0, 4.5, 5.9] {
+                    let look = Look {
+                        outline: Some((width, RED)),
+                        seamless: true,
+                        edges: Some(edges),
+                        ..Look::default()
+                    };
+                    let camera = Camera2d::new([48.0, 32.0], 1.0);
+                    let image = draw(&mut r, &list_of(draw_with(group, camera, look)));
+                    let expected = reference_with(&quads, full(), &camera, 1.0, Color::WHITE, look);
+                    let diff = image.max_channel_diff(&expected);
+                    assert!(
+                        diff.is_some_and(|d| d <= 2),
+                        "{msaa:?} {side:?} rộng {width} xoay {turn}: {diff:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Tên cạnh đúng phía, và xoay theo hình: `TOP` ở trên khi chưa xoay, sang phải khi xoay 90° theo chiều kim đồng hồ.
 #[test]
 fn each_name_is_its_own_side() {
