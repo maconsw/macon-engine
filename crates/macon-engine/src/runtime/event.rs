@@ -56,6 +56,29 @@ fn app_id_is_valid(id: &str) -> bool {
     id.len() <= APP_ID_MAX && id.split('.').all(part)
 }
 
+/// Vì sao `icon` không dùng làm biểu tượng được; `None` nếu được. Dùng chung cho cửa sổ và icon khay.
+pub(crate) fn icon_problem(icon: &DecodedImage) -> Option<String> {
+    (icon.width() != icon.height() || !ICON_EDGE.contains(&icon.width())).then(|| {
+        format!(
+            "icon must be square, {} to {} pixels on each side (got {}x{})",
+            ICON_EDGE.start(),
+            ICON_EDGE.end(),
+            icon.width(),
+            icon.height()
+        )
+    })
+}
+
+/// Vì sao `id` không dùng làm mã ứng dụng được; `None` nếu được.
+pub(crate) fn app_id_problem(id: &str) -> Option<String> {
+    (!app_id_is_valid(id)).then(|| {
+        format!(
+            "invalid app id {id:?}: use dot-separated parts of ASCII letters, digits, '-' and '_', none starting with a \
+             digit, at most {APP_ID_MAX} bytes"
+        )
+    })
+}
+
 /// Cấu hình cửa sổ.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
@@ -303,24 +326,11 @@ impl WindowConfig {
                 min.width, min.height
             )));
         }
-        if let Some(icon) = &self.icon
-            && (icon.width() != icon.height() || !ICON_EDGE.contains(&icon.width()))
-        {
-            return Err(Error::InvalidSize(format!(
-                "window icon must be square, {} to {} pixels on each side (got {}x{})",
-                ICON_EDGE.start(),
-                ICON_EDGE.end(),
-                icon.width(),
-                icon.height()
-            )));
+        if let Some(problem) = self.icon.as_ref().and_then(icon_problem) {
+            return Err(Error::InvalidSize(format!("window {problem}")));
         }
-        if let Some(id) = &self.app_id
-            && !app_id_is_valid(id)
-        {
-            return Err(Error::Window(format!(
-                "invalid app id {id:?}: use dot-separated parts of ASCII letters, digits, '-' and '_', none starting with a \
-                 digit, at most {APP_ID_MAX} bytes"
-            )));
+        if let Some(problem) = self.app_id.as_deref().and_then(app_id_problem) {
+            return Err(Error::Window(problem));
         }
         Ok(())
     }

@@ -10,7 +10,8 @@
 //!
 //! # Bản đồ module
 //!
-//! - [`platform`]: cửa sổ và vòng lặp sự kiện (`App`, `Context`, `PlatformEvent`, `platform::run`).
+//! - [`platform`]: cửa sổ và vòng lặp sự kiện (`App`, `Context`, `PlatformEvent`, `platform::run`); icon khay ở
+//!   `platform::tray` (cờ `tray`).
 //! - [`headless`]: chạy cùng một `App` không cửa sổ, có thể bằng thời gian ảo.
 //! - [`offscreen`]: vẽ display list ra ảnh RGBA (`OffscreenRenderer`, `Image`).
 //! - [`display_list`]: dữ liệu mô tả những gì cần vẽ (rect, chữ, viewport, clip).

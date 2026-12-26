@@ -57,7 +57,11 @@ ENGINE = "macon-engine"
 PLATFORM_MODULE = "platform"
 # Đường dẫn Rust (đứng trước `::`) coi là API OS. `winit::platform::` là phần mở rộng theo nền tảng của winit;
 # `raw_window_handle::` (kể cả `winit::raw_window_handle::`) là handle thô của cửa sổ/display.
-OS_PATHS = ("windows", "windows_sys", "winapi", "objc2", "ndk", "jni", "web_sys", "raw_window_handle")
+OS_PATHS = (
+    "windows", "windows_sys", "winapi", "objc2", "ndk", "jni", "web_sys", "raw_window_handle",
+    # Icon khay (ADR 0024): Win32 và D-Bus.
+    "tray_icon", "muda", "winmsg_executor", "ksni",
+)
 
 # Giới hạn chờ `cargo metadata --no-deps` (giây): không đọc mạng, bình thường xong trong vài giây.
 CARGO_METADATA_TIMEOUT = 120
@@ -212,8 +216,10 @@ def check_module_cycles(src, today=None, allow=None):
 _PUB_DECL = re.compile(
     r"^[ \t]*pub[ \t]+(?:(?:async|const|unsafe)[ \t]+)*(fn|struct|enum|trait|type|const|static|use)[ \t]+(\w+)", re.M
 )
-# Crate ngoài mà kiểu của nó không được lộ ở API công khai. `glam`: ADR 0020 QĐ-10 (ma trận là `[[f32; 4]; 4]`).
-_EXTERNAL_CRATES = ("wgpu", "winit", "glam")
+# Crate ngoài mà kiểu của nó không được lộ ở API công khai. `glam`: ADR 0020 QĐ-10 (ma trận là `[[f32; 4]; 4]`). Bốn crate
+# cuối: icon khay, ADR 0024 QĐ-4.
+_EXTERNAL_CRATES = ("wgpu", "winit", "glam", "tray_icon", "muda", "winmsg_executor", "ksni")
+_EXTERNAL_LABEL = "/".join(_EXTERNAL_CRATES)
 _EXTERNAL = "(?:" + "|".join(_EXTERNAL_CRATES) + ")"
 _EXTERNAL_PATH = re.compile(rf"\b{_EXTERNAL}::|\buse\s+{_EXTERNAL}\b")
 _EXTERN_CRATE = re.compile(r"(?:\b(pub)\s+)?\bextern\s+crate\s+(?:r#)?(\w+)(?:\s+as\s+(\w+))?\s*;")
@@ -333,7 +339,7 @@ _ANY_PATH = re.compile(r"(?:r#)?[^\W\d]\w*(?:\s*::\s*(?:r#)?[^\W\d]\w*)*")
 
 
 class _Names:
-    """Tên ở cấp module của cả crate, để thấy kiểu wgpu/winit/glam đi qua `use`, `pub use` hay `type` khai ở tệp khác.
+    """Tên ở cấp module của cả crate, để thấy kiểu của crate ngoài đi qua `use`, `pub use` hay `type` khai ở tệp khác.
 
     `walk(scope, segments)` lần theo đường dẫn viết ở module `scope`: trả None nếu nó dẫn tới crate ngoài, ngược lại
     trả đường dẫn module tuyệt đối (tuple). `type` trong `impl`/`fn` không tính (kiểu liên kết, kiểu cục bộ)."""
@@ -542,7 +548,7 @@ def check_public_api(src, allow=None):
             line = text.count("\n", 0, start) + 1
             errors.append(
                 f"{paths[rel].as_posix()}:{line}: API công khai `{kind} {name}` lộ kiểu `{hit}` "
-                "của wgpu/winit/glam trong chữ ký"
+                f"của {_EXTERNAL_LABEL} trong chữ ký"
             )
 
     for rel, path in paths.items():
@@ -567,14 +573,14 @@ def check_public_api(src, allow=None):
         scope_at = lambda pos: None if test_only else table.scope(crate, rel, pos)
         if not test_only:
             for pos, target in globs:
-                errors.append(f"{at(pos)}: glob `{target}` của wgpu/winit/glam không kiểm được: nhập từng tên")
+                errors.append(f"{at(pos)}: glob `{target}` của {_EXTERNAL_LABEL} không kiểm được: nhập từng tên")
         reported = set()
         for pos, public, bound, target in imports:
             if not public or pos in reported or f"{path.name}:{bound}" in allow:
                 continue
             if mod == "lib" or mod in public_mods or bound in lib_names or scope_at(pos) in exposed:
                 reported.add(pos)
-                errors.append(f"{at(pos)}: `pub` re-export `{target}` của wgpu/winit/glam")
+                errors.append(f"{at(pos)}: `pub` re-export `{target}` của {_EXTERNAL_LABEL}")
         name_pat = _name_pattern(external)
         if not test_only:
             per_file.append((rel, text, allowed_names, name_pat))

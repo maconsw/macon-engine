@@ -21,6 +21,14 @@ test = true
 name = "cube"
 test = true
 
+# Icon khay hệ thống (ADR 0024). Cần crate riêng của hệ điều hành mà đa số ứng dụng không dùng, nên tắt mặc định.
+[features]
+tray = ["dep:tray-icon", "dep:winmsg-executor", "dep:ksni"]
+
+[[example]]
+name = "tray"
+required-features = ["tray"]
+
 [dependencies]
 cosmic-text = "0.19"
 # Trực tiếp chỉ để `match` kiểu thật trên `swash::scale::Source` (cosmic-text không re-export); cùng bản 0.2.x mà cosmic-text kéo.
@@ -47,6 +55,20 @@ gltf = { version = "1.4.1", default-features = false }
 # Clipboard văn bản (ADR 0016 QĐ-9, phương án A). Tắt `image-data` (kéo `image`); KHÔNG bật `wayland-data-control`.
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
+
+# Khay trên Windows (cờ `tray`): icon và menu; vòng thông điệp Win32 mà icon đòi. Tắt mặc định của `tray-icon` (GTK).
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.29", default-features = false, optional = true }
+winmsg-executor = { version = "0.3.2", optional = true }
+
+# Khay trên Linux (cờ `tray`): StatusNotifierItem qua D-Bus, thuần Rust. Unlicense: ngoại lệ theo tên crate trong `deny.toml`.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"], optional = true }
+
+# Khay giả trên D-Bus của `tests/tray_dbus.rs`; cùng bản mà `ksni` kéo. Dev-dependency không theo cờ được, nên test engine trên Linux luôn
+# biên dịch nó; ứng dụng dùng engine thì không.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 # Chỉ Android (WP-MOBILE M1): winit bắt chọn một loại Activity, thiếu thì `android-activity` dừng bằng `compile_error!`.
 # NativeActivity không cần Java hay Kotlin. Cargo gộp feature này với khai báo `winit` ở trên.

@@ -61,6 +61,10 @@ class OsApi(unittest.TestCase):
             "let _ = winapi::um::winuser::GetDC;",
             "use windows_sys::Win32::X;",
             "use objc2::rc::Id;",
+            "use tray_icon::TrayIcon;",
+            "use muda::Menu;",
+            "fn f() { winmsg_executor::block_on(async {}) }",
+            "impl ksni::Tray for T {}",
             "use ndk::native_window::NativeWindow;",
             "use jni::JNIEnv;",
             "use web_sys::Window;",
@@ -407,6 +411,18 @@ class PublicApiLeaks(unittest.TestCase):
         for stmt in ("pub use glam::Mat4;", "pub use glam;"):
             errs = self.check({"lib.rs": self.LIB + stmt})
             self.assertEqual(len(errs), 1, (stmt, errs))
+
+    def test_tray_crates_are_a_leak_too(self):
+        for crate, ty in (("tray_icon", "Icon"), ("muda", "Menu"), ("winmsg_executor", "MessageLoop"), ("ksni", "Icon")):
+            for text in (
+                f"pub fn f(m: {crate}::{ty}) {{}}",
+                f"use {crate}::{ty};\npub struct S {{ pub m: {ty} }}",
+                f"pub use {crate}::{ty};",
+            ):
+                errs = self.check({"api.rs": text})
+                self.assertEqual(len(errs), 1, f"{text!r}: {errs}")
+                self.assertIn(crate, errs[0])
+            self.assertEqual(self.check({"api.rs": f"use {crate}::{ty};\npub struct S {{ m: {ty} }}"}), [])
 
     def test_glam_inside_the_engine_is_not_a_leak(self):
         text = "use glam::Mat4;\npub struct S { m: Mat4, pub n: u8 }\npub(crate) fn f(m: Mat4) {}\npub fn g() { let _ = Mat4::IDENTITY; }"

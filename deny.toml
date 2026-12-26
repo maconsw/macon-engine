@@ -23,6 +23,9 @@ confidence-threshold = 0.9
 exceptions = [
     { name = "clipboard-win", allow = ["BSL-1.0"] },
     { name = "error-code", allow = ["BSL-1.0"] },
+    # `ksni` (icon khay trên Linux, chỉ khi bật cờ `tray`): Unlicense, phạm vi công cộng, không bắt ghi công. Chỉ cho riêng
+    # crate này, không thêm Unlicense vào `allow` chung (ADR 0024 QĐ-2).
+    { name = "ksni", allow = ["Unlicense"] },
 ]
 
 [bans]

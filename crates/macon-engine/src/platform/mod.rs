@@ -33,6 +33,8 @@ mod suspend;
 mod teardown;
 mod theme;
 mod touch;
+#[cfg(feature = "tray")]
+pub mod tray;
 #[cfg(target_arch = "wasm32")]
 mod web;
 mod window_frame;

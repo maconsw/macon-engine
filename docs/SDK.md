@@ -354,6 +354,39 @@ match event {
 - Lời đọc chặn vòng lặp: trên X11 tối đa khoảng 4 giây khi ứng dụng giữ clipboard không trả lời, lâu hơn nếu xin cả chữ. Linux có thể thiếu tệp mà không báo (tên không phải UTF-8, `file://máy/...`). `Debug` in đường dẫn, đừng log.
 - Windows, macOS, X11 (Wayland qua XWayland). Web và di động: `Err(Unavailable)`; headless: `Err(NoFiles)`. Chưa thử với trình quản lý tệp thật.
 
+### Icon khay (Experimental)
+
+Cần cờ `tray` (tắt mặc định): `macon-engine = { ..., features = ["tray"] }`. API có thể đổi ở bản sau. Chưa kiểm trên khay thật.
+
+```rust,ignore
+use macon_engine::platform::tray::{Tray, TrayConfig, TrayEvent, TrayMenu};
+
+let menu = TrayMenu::new().item("open", "Mở").separator().item("quit", "Thoát");
+let config = TrayConfig::new("org.example.App", icon).with_tooltip("Đang chạy").with_menu(menu);
+let (send, events) = std::sync::mpsc::channel();
+let tray = Tray::new(config, move |event| { let _ = send.send(event); })?;
+for event in events {
+    match event {
+        TrayEvent::Activated { .. } => open_window(),
+        TrayEvent::MenuItem { id, .. } if id == "open" => open_window(),
+        TrayEvent::MenuItem { id, .. } if id == "quit" => break,
+        _ => {}
+    }
+}
+```
+
+- **Không cần cửa sổ.** `Tray` có luồng riêng, không tạo vòng lặp sự kiện, GPU hay font. Thả nó ra thì icon mất.
+- **Hàm gọi lại** chạy trên luồng của khay, từng sự kiện một. Hãy trả về nhanh: gửi vào kênh rồi thôi. Trong đó gọi `set_tooltip`, `set_icon`, `set_menu` hay thả `Tray` đều được. Nó panic thì chỉ khay dừng, và các hàm `set_*` trả `TrayError::Closed`; ứng dụng biên dịch với `panic = "abort"` thì cả tiến trình dừng.
+- **Khay tự dừng:** hệ thống từ chối một lần cập nhật rồi từ chối cả icon mới thì ứng dụng nhận `Stopped { error }`, là sự kiện cuối cùng. Muốn thử lại thì thả `Tray` và tạo cái mới. Trên Linux, mất kết nối D-Bus giữa chừng thì engine **không biết**: icon mất, `set_*` vẫn trả `Ok`, không có `Stopped`.
+- **Có cửa sổ trong cùng tiến trình:** gửi vào kênh rồi gọi `Proxy::wake`, đọc kênh khi nhận `PlatformEvent::Woken`. Chưa ẩn được cửa sổ xuống khay, và `platform::run` chỉ gọi được một lần: muốn icon còn sau khi đóng cửa sổ thì để tiến trình nền giữ khay, giao diện là tiến trình riêng.
+- **Luôn có mục "Mở" trong menu:** vài desktop Linux mở menu khi bấm trái thay vì gửi `Activated`.
+- **Linux có thể không có khay** (GNOME cần phần mở rộng AppIndicator). Khi đó `Tray::new` vẫn thành công và ứng dụng nhận `AvailabilityChanged { available: false }`; đừng ẩn giao diện lúc này. Không có D-Bus phiên thì là `TrayError::Unavailable`.
+- **Dấu chọn** của `check_item` là của ứng dụng: bấm vào không tự đổi, muốn đổi thì gọi `set_menu`. Mã mục phải khác rỗng và không trùng.
+- **Icon** vuông, cạnh 16 đến 256 pixel. **Tooltip** là chữ thuần; Windows hiện tối đa 127 đơn vị UTF-16.
+- `activation_token` (chỉ Linux, Wayland): đặt vào biến `XDG_ACTIVATION_TOKEN` của tiến trình mở cửa sổ. Cửa sổ của engine chưa đọc biến này.
+- Windows: tiến trình không cửa sổ nên khai "DPI aware" trong manifest của mình, nếu không icon và menu có thể mờ ở tỷ lệ trên 100 %. Tiến trình bị giết có thể để lại icon tới khi rê chuột qua.
+- macOS, web, Android, iOS: `TrayError::Unsupported`.
+
 ### Android (Experimental)
 
 Trên Android, `platform::run` trả `Error::EventLoop`: vòng lặp cần `AndroidApp`. Ứng dụng là thư viện `cdylib` xuất `android_main(android_app: AndroidApp)` và gọi `platform::android::run(android_app, config, app)`; `AndroidApp` nằm ở `platform::android`. Engine bật `NativeActivity`. Module này chỉ có khi biên dịch cho Android. Đã chạy trên một điện thoại arm64, Android 13, từ mã trong repo, không vá thêm (2026-12-24, #410): khởi động, chữ sans và đơn cách, dấu tiếng Việt và chữ số đúng, khoảng 145 khung/giây trên màn hình 144 Hz (ghi ở PR #418). Chưa xem chữ serif và bộ nhớ khi nạp phông. iOS chưa chạy lần nào (`changes/WP-MOBILE.md`).
@@ -1191,6 +1224,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   6. Biểu tượng: hình tròn cam, góc trong suốt, ở thanh tác vụ và Alt+Tab; với `--system` thì cả ở góc trái thanh tiêu đề. Nét ở tỷ lệ 100 % và 150 %.
   7. Theme: console in `Theme lúc mở` đúng với Settings > Personalization > Colors > "Choose your default app mode". Đổi chế độ khi ví dụ đang chạy: đúng một `SystemThemeChanged` mỗi lần đổi, kể cả khi cửa sổ đang thu nhỏ. Màu của ví dụ không đổi.
   8. Trên Linux: console in `None`; ghi tên trình quản lý cửa sổ cùng kết quả bước 1 đến 6.
+- **Icon khay** (Windows 10 và 11, KDE Plasma, GNOME), qua `cargo run -p macon-engine --features tray --example tray`: các bước ở `changes/WP-TRAY.md` mục 6. Chưa kiểm mục nào.
 - **Kéo thả tệp, mã ứng dụng, tệp từ clipboard** (Windows 11, Linux X11 và Wayland, macOS), qua `cargo run -p macon-engine --example clipboard_probe`: các bước ở `changes/ISSUE-467-DESKTOP.md`. Chưa kiểm mục nào.
 - **Thanh tiêu đề tự vẽ (`WindowFrame::Custom`), Windows 11**, qua `cargo run -p macon-engine --example custom_frame` (in sự kiện chuột ra console; `-- --system` để so với khung gốc). Đã đạt ngày 2026-12-24 (`4d8ff350`, [`research/core-acceptance-status.md`](research/core-acceptance-status.md)): không chớp trắng lúc mở; kéo, nhấp đúp, menu chuột phải; đổi cỡ bằng mép và góc; ba nút; Alt+Space > Close. Trên `0ff74dc1` (#116): các bước 1-4 dưới đây đạt, bước 5-6 chưa kết luận. Các điểm chi tiết khác dưới đây chưa có kết quả ghi lại:
   - Bóng, góc bo, vạch 1 px ở mép trên; hàng pixel cuối.
@@ -1222,6 +1256,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | `custom_frame` | `cargo run -p macon-engine --example custom_frame` | Cửa sổ không khung: thanh tiêu đề và ba nút tự vẽ, kéo, nhấp đúp, menu, đổi cỡ ở mép; `-- --system` để so với khung gốc, `-- --fixed` để kiểm cửa sổ không đổi cỡ. Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
+| `tray` | `cargo run -p macon-engine --features tray --example tray` | Kiểm tay icon khay, tiến trình không cửa sổ: tooltip đổi mỗi giây, menu có dấu chọn, `Mở` chạy `runtime_window`; `-- --window` để chạy cùng một cửa sổ. Cần khay thật; CI chỉ biên dịch. |
 | `texture_window` | `cargo run -p macon-engine --example texture_window` | Kiểm tay texture của ứng dụng: mỗi phím một thao tác (tạo, cập nhật, huỷ, bản blocking, ảnh từ luồng nền); in sự kiện `TextureStatus` và `gpu_bytes_held`. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |
 | `image_window` | `cargo run -p macon-engine --example image_window` | Kiểm tay `Primitive::Image` ở cửa sổ: một texture vẽ bốn cách (`Linear`, `Nearest`, vùng nguồn, opacity); `U` cập nhật, `D` huỷ, `C` tạo lại. Bảng kỳ vọng ở đầu tệp. Cần màn hình; CI chỉ biên dịch. |
 | `map_quads` | `cargo run --release -p macon-engine --example map_quads` | Bản đồ 100.000 lô bằng nhóm tứ giác: kéo để dịch, lăn chuột để phóng, nhấn phải để xoay, nhấn trái một lô để tô. Cùng mã chạy trên web (`index.html` cạnh tệp). Cần màn hình; CI chỉ biên dịch. |

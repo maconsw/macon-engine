@@ -1,6 +1,7 @@
 # WP-TRAY: icon khay hệ thống
 
-- **Trạng thái:** thiết kế, 2026-12-26, chờ chủ dự án trả lời mục 8. Chưa có mã, chưa thêm phụ thuộc.
+- **Trạng thái:** đã viết mã cho Windows và Linux, 2026-12-27 (T2, T3, T4). Chủ dự án bảo làm theo đề xuất ở mục 8; ADR 0024 đang chờ duyệt.
+  **Chưa ai chạy trên khay thật**: T1 bị bỏ qua vì chưa có người kiểm, nên các bước tay ở mục 6 còn nguyên. Mục 9 ghi kết quả và chỗ khác thiết kế.
 - **Issue:** macon-engine#500. Chủ dự án đã nhận vào kế hoạch: làm sau Layer (#379) và mờ nền cơ bản; Windows trước, Linux sau.
 - **Cần có (theo issue):** icon có tooltip đổi được; bấm để mở ứng dụng; menu nhỏ do ứng dụng định nghĩa; chạy được trong tiến trình
   không có cửa sổ.
@@ -265,7 +266,9 @@ dịch được trên cả năm đích của CI.
 | Linux có D-Bus nhưng desktop chưa có khay | Không lỗi; `AvailabilityChanged` |
 | Windows, Explorer chưa chạy | Không lỗi; icon hiện khi Explorer sẵn sàng. `tray-icon` không báo ra nên engine không biết |
 | `set_*` sau khi luồng đã chết | `Closed` |
-| Hàm của ứng dụng panic | Luồng khay dừng, icon được gỡ, `set_*` sau đó trả `Closed`. Phần còn lại của tiến trình không bị kéo theo |
+| Hàm của ứng dụng panic | Luồng khay dừng, icon được gỡ, `set_*` sau đó trả `Closed`. Phần còn lại của tiến trình không bị kéo theo, trừ khi ứng dụng biên dịch với `panic = "abort"` |
+| Hệ thống từ chối cập nhật, rồi từ chối cả icon mới | `Stopped { error }` là sự kiện cuối, sau đó `Closed` |
+| Linux, mất kết nối D-Bus khi khay đang chạy | **Không báo được:** `ksni` 0.4.0 bỏ qua lỗi gửi, nên `set_*` vẫn trả `Ok` |
 
 `TrayError` là kiểu riêng, như `ClipboardError`; `macon_engine::Error` không đổi.
 
@@ -283,24 +286,47 @@ dịch được trên cả năm đích của CI.
 
 **Tự động, theo hệ điều hành:**
 
-- Windows CI: `block_on` trên luồng phụ nhận lệnh từ luồng khác rồi kết thúc, chạy cùng lúc một luồng khác. Không tạo icon: chưa biết máy CI có Explorer không.
+- Windows CI: `block_on` trên luồng phụ nhận lệnh từ luồng khác rồi kết thúc, chạy cùng lúc một luồng khác. Icon thật được dựng, cập nhật và gỡ; không có Explorer thì
+  `tray-icon` vẫn dựng được. Sự kiện của `tray-icon` và `muda` được gọi thẳng vào phần định tuyến với hai khay.
 - Linux CI: chạy trong `dbus-run-session`, một khay giả đăng ký trên D-Bus và gọi `Activate`, bấm menu, rồi biến mất và trở lại. Cần
   `dbus-run-session` trên máy CI (chưa kiểm); thiếu thì test phải đỏ, không được bỏ qua im lặng.
 - `check_boundaries.py`: thêm `tray_icon`, `muda`, `winmsg_executor`, `ksni` vào danh sách API chỉ dùng trong `platform`, và vào phép kiểm kiểu lộ ra API
   công khai. Có test cho cả hai.
 
-**Kiểm tay** (`cargo run -p macon-engine --example tray`, tiến trình không cửa sổ), Windows 10 và 11:
+**Kiểm tay.** Biên dịch trước, để mục "Mở" có gì mà mở:
 
-1. Icon hiện, tooltip đổi mỗi giây; đúng dấu tiếng Việt; nét ở tỷ lệ 100 %, 150 %, 200 %.
-2. Bấm trái: đúng một `Activated`. Bấm phải: menu hiện cạnh icon, bấm ra ngoài thì đóng.
-3. Icon nằm trong vùng ẩn (mũi tên): menu vẫn mở.
-4. Giữ menu mở 10 giây trong lúc tooltip đổi: không treo; đóng menu thì tooltip nhảy tới giá trị mới nhất.
-5. Kết thúc rồi mở lại Explorer trong Task Manager: icon trở lại với tooltip mới nhất.
-6. Mục "Mở" khởi động một ví dụ cửa sổ: cửa sổ lên trước. Bấm lần nữa khi cửa sổ đã mở: ghi lại kết quả.
-7. Chọn "Thoát": icon mất ngay.
-8. Chạy khay cùng `platform::run` trong một tiến trình: kéo cửa sổ khi menu khay mở, hoạt ảnh không đứng.
+```sh
+cargo build -p macon-engine --example runtime_window
+cargo run -p macon-engine --features tray --example tray
+```
 
-Linux: KDE Plasma (Wayland, X11) và GNOME có rồi không có phần mở rộng AppIndicator; mục 1, 2, 6, 7, và khởi động lại khay (`plasmashell --replace`).
+Mỗi sự kiện in một dòng ra terminal. Windows 10 và 11:
+
+| # | Làm gì | Phải thấy |
+|---|---|---|
+| W1 | Nhìn khay (icon có thể nằm sau mũi tên), rê chuột lên icon và để yên | Hình tròn xanh viền trắng, nền trong suốt. Tooltip `Khay Macon: chạy được N giây`, đúng dấu, N tăng mỗi giây. Ghi lại độ nét ở tỷ lệ 100 %, 150 %, 200 % |
+| W2 | Bấm trái một lần | Đúng một dòng `Activated`; `runtime_window` mở và lên trước |
+| W3 | Bấm trái lần nữa khi cửa sổ đó còn mở | Thêm một cửa sổ. Ghi lại: lên trước, hay chỉ nháy trên thanh tác vụ |
+| W4 | Nhấp đúp trái | Đúng một dòng `Activated` |
+| W5 | Bấm phải; rồi bấm ra ngoài | Menu hiện cạnh icon: `Đang chạy & lắng nghe` mờ, `Mở`, `Tạm_dừng`, `Tooltip dài`, `Thoát`; đủ dấu `&` và `_`. Bấm ra ngoài thì đóng, không in gì |
+| W6 | Làm lại W5 khi icon nằm trong vùng ẩn (mũi tên) | Menu vẫn mở |
+| W7 | Chọn `Tạm_dừng`; mở lại menu; chọn lần nữa | Lần đầu: icon thành cam, menu có dấu chọn. Lần sau: icon xanh, mất dấu |
+| W8 | Mở menu, giữ 10 giây, chọn `Tạm_dừng` | Không treo, lựa chọn được in ra. Đóng menu thì tooltip nhảy tới số giây mới nhất |
+| W9 | Chọn `Tooltip dài`, rê lên icon | Tooltip bị cắt gọn, không có ký tự hỏng ở cuối |
+| W10 | Task Manager: kết thúc Windows Explorer, đợi 5 giây, chạy lại `explorer.exe` | Chỉ một icon trở lại, tooltip đúng số giây hiện tại, menu còn dùng được |
+| W11 | Chọn `Thoát` | Icon mất ngay, không cần rê chuột; chương trình kết thúc |
+| W12 | Chạy lại với `-- --window`; mở menu khay rồi kéo cửa sổ; chọn `Tạm_dừng` | Màu cửa sổ không đứng khi menu mở; số khung in mỗi giây không tụt về 0. `Thoát` đóng cả cửa sổ |
+
+Linux, cùng hai lệnh trên:
+
+| # | Ở đâu | Làm gì | Phải thấy |
+|---|---|---|---|
+| L1 | KDE Plasma, Wayland rồi X11 | Rê chuột; bấm trái; bấm phải; `Tạm_dừng` hai lần | Như W1, W2, W5, W7. Ở Wayland dòng `Activated` có `activation_token: Some(..)`; cửa sổ có thể chưa lên trước vì engine chưa đọc token |
+| L2 | KDE Plasma | `plasmashell --replace &` | In `AvailabilityChanged { available: false }` rồi `true`; icon trở lại với tooltip hiện tại |
+| L3 | KDE Plasma | Chọn `Thoát` | Icon mất ngay |
+| L4 | GNOME, chưa có phần mở rộng AppIndicator | Chạy ví dụ | Chương trình không lỗi, in `AvailabilityChanged { available: false }`, không có icon |
+| L5 | GNOME, như trên | Bật phần mở rộng khi ví dụ đang chạy | In `available: true`, icon hiện. Ghi lại bấm trái cho `Activated` hay mở menu |
+| L6 | GNOME, có phần mở rộng | Khoá màn hình rồi mở khoá | Icon còn hoặc trở lại; ghi lại các dòng in ra |
 
 ## 7. Các bước
 
@@ -309,10 +335,10 @@ Mỗi bước một PR. Cỡ theo số dòng mã kể cả test: S dưới 300, 
 | Bước | Việc | Cỡ | Xong khi | Cần |
 |---|---|---|---|---|
 | **T0** | ADR 0024 từ mục 2–5 và câu trả lời mục 8 | S | chủ dự án duyệt | Q1–Q4 |
-| **T1** | Thử Windows, bỏ đi sau khi dùng: mã mục 3.4 chạy thật trên khay, kiểm tay mục 2–5, 8 | S | cả năm mục đạt; trượt thì sửa ADR trước khi viết mã thật | T0, **một người trên máy Windows** |
+| **T1** | Thử Windows, bỏ đi sau khi dùng: mã mục 3.4 chạy thật trên khay, kiểm tay W2, W4–W6, W8, W10, W12 | S | cả bảy bước đạt; trượt thì sửa ADR trước khi viết mã thật | T0, **một người trên máy Windows** |
 | **T2** | `platform/tray.rs`, phần nối giả, mọi test "không cần khay thật", luật `check_boundaries.py`. Còn `pub(crate)` | M | test xanh trên năm đích | T0 |
-| **T3** | Phần nối Windows, manifest, ví dụ `tray`, công khai API, `SDK.md`, CODEMAP, ghi chú phát hành | M | CI xanh, kiểm tay Windows đủ 8 mục | T1, T2 |
-| **T4** | Phần nối Linux, ngoại lệ `deny.toml`, test D-Bus | M | CI xanh, kiểm tay KDE và GNOME | T3, Q2 |
+| **T3** | Phần nối Windows, manifest, ví dụ `tray`, công khai API, `SDK.md`, CODEMAP, ghi chú phát hành | M | CI xanh, kiểm tay Windows đủ W1–W12 | T1, T2 |
+| **T4** | Phần nối Linux, ngoại lệ `deny.toml`, test D-Bus | M | CI xanh, kiểm tay KDE và GNOME đủ L1–L6 | T3, Q2 |
 | **T5** | macon-ui nâng rev; macon-sdk mở `macon::tray`, ví dụ, `GUIDE.md` | S | CI hai repo xanh | T3 (Windows); lặp lại sau T4 |
 
 - Đường găng: T0 → T1 → T3 → T5. T2 song song với T1. Sau T3 là dùng được trên Windows.
@@ -336,3 +362,33 @@ sáng/tối, cuộn trên icon, icon nhấp nháy.
 
 **Có cần ADR không:** có. Việc này thêm phụ thuộc gốc hệ điều hành, một module công khai và một luồng nền sống lâu; clipboard (ADR 0016) và cây
 trợ năng (ADR 0021) cũng đi qua ADR vì lý do tương tự. Tệp này là bản nháp nội dung, ADR chỉ chép phần đã chốt.
+
+## 9. Kết quả làm (2026-12-27)
+
+| Bước | Kết quả |
+|---|---|
+| T0 | ADR 0024, chờ chủ dự án duyệt |
+| T1 | **Bị bỏ qua:** chưa có người kiểm trên máy Windows. Kết quả kiểm tay sau này có thể buộc sửa ADR |
+| T2, T3, T4 | Đã viết. Các test tự động ở mục 6 có đủ; kiểm tay chưa ai làm |
+| T5 | Chưa làm (repo khác) |
+
+**Mức đã kiểm:**
+
+- Linux: `tests/tray_dbus.rs` chạy `ksni` thật với một desktop giả trong `dbus-run-session`: icon, tooltip, menu, bấm, token, khay biến mất rồi trở lại, gỡ.
+- Windows: `windows.rs` đã biên dịch thật, và test vòng thông điệp đã xanh ở CI (#521, bản trước lần soát). Máy kiểm không cài target Windows, nên phần thêm sau
+  lần soát mới chạy trên Linux trong một cây tạm (`tray-icon` thật, `winmsg-executor` giả cùng chữ ký): test định tuyến xanh, và 10 bản sửa sai (đảo nút, gửi
+  nhầm khay, tính cả lúc nhấn, không báo `Stopped`...) đều bị bắt. Test dựng icon thật chỉ có ở Windows: chạy lần đầu ở CI.
+- `cargo deny`: máy kiểm không có; CI chạy. Đã tra tay 29 crate mới của `Cargo.lock`: giấy phép khai trên crates.io chỉ có `ksni` ngoài danh sách; cơ sở dữ
+  liệu OSV không có cảnh báo nào cho đúng các bản đó (2026-12-27).
+- Đột biến ở mục 7: 12 bản sửa sai `worker.rs` và `rules.rs` đều bị test bắt.
+
+**Khác hoặc thêm so với thiết kế:**
+
+- Nhấp đúp trái trên Windows chỉ tính một `Activated`: Windows gửi nhả, nhấp đúp, nhả.
+- Ký tự điều khiển trong nhãn thành dấu cách (Windows coi phần sau dấu tab là phím tắt); ký tự NUL bị bỏ khỏi tooltip (D-Bus từ chối cả chuỗi).
+- Luồng khay nhường vòng thông điệp một lượt sau mỗi bước. Windows gửi lựa chọn trong menu vào hàng đợi trước khi menu đóng; thay menu ngay lúc đó thì
+  mất lựa chọn.
+- Menu rỗng thì bấm phải không làm gì.
+- Không dựng lại được icon sau khi hệ thống từ chối cập nhật thì khay đóng: ứng dụng nhận `Stopped { error }` (thêm sau lần soát), rồi `set_*` trả `Closed`.
+- Cửa sổ của engine chưa đọc `XDG_ACTIVATION_TOKEN`, nên token mới có ích cho giao diện viết bằng thứ khác.
+- Cờ tắt thì ứng dụng không biên dịch crate mới nào. Test chính engine trên Linux thì vẫn biên dịch `zbus`: dev-dependency của `tests/tray_dbus.rs`.
