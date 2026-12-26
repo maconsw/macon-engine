@@ -119,7 +119,15 @@ impl Case<'_> {
     fn choose(&self, max_gpu: u64, max_cpu: u64) -> SampleChoice {
         let a = self.acct(max_gpu, max_cpu);
         let wanted = one_per_size(self.wanted);
-        choose_samples(&a, self.book, self.pins, self.outside, self.live, &wanted)
+        choose_samples(
+            &a,
+            self.book,
+            self.pins,
+            self.outside,
+            self.live,
+            &wanted,
+            false,
+        )
     }
 }
 
@@ -231,7 +239,15 @@ fn choose_samples_overflow_falls_back_to_one_sample() {
     let (empty, pins) = book(&[], &[], false);
     let a = acct(u64::MAX, u64::MAX);
     let choose = |a: &Accounting, outside, live, wanted: &[TargetDesc]| {
-        choose_samples(a, &empty, &pins, outside, live, &one_per_size(wanted))
+        choose_samples(
+            a,
+            &empty,
+            &pins,
+            outside,
+            live,
+            &one_per_size(wanted),
+            false,
+        )
     };
     let half = (1 << 63) - 1;
     // Đối chứng: không tràn thì vừa trần `u64::MAX`.
@@ -259,11 +275,11 @@ fn choose_samples_overflow_falls_back_to_one_sample() {
     assert_eq!(choose(&cpu, 0, 1, &[A]), single, "reserved_cpu");
     // Tổng ô tạm của chính sổ tràn: `bytes_transient` bão hoà, nên phép trừ ô rảnh sẽ sai nếu không kiểm.
     let (full, pins) = book(&[big, other], &[], false);
-    let got = choose_samples(&a, &full, &pins, 0, 0, &[A]);
+    let got = choose_samples(&a, &full, &pins, 0, 0, &[A], false);
     assert_eq!(got, single, "tổng ô tạm");
     // `R` tràn cùng phần khác nhưng thả được: vẫn 1 mẫu (tràn ở bất kỳ phép nào, I-11).
     let (scene, pins) = book(&[], &[], true);
-    let got = choose_samples(&a, &scene, &pins, half, 0, &[big]);
+    let got = choose_samples(&a, &scene, &pins, half, 0, &[big], false);
     assert_eq!(got, single, "R");
 }
 

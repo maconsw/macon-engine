@@ -5,8 +5,8 @@
 //!
 //! Không wgpu, không cấp target: phép kiểm ngân sách do người gọi đưa vào. Mọi hộp là pixel vật lý, toạ độ khung. Phần
 //! bộ lọc nội dung dùng `gpu/effect_plan.rs`, quyết định nội dung dùng `gpu/layer_decide.rs`. Chưa có `Refraction`
-//! (`m_Δ = 0`), nên thang chưa có bước 2. Test so với mô hình liệt kê `graphics/backdrop_ref.rs`. Chưa có bộ vẽ gọi
-//! (bk5 trở đi).
+//! (`m_Δ = 0`), nên thang chưa có bước 2. Test so với mô hình liệt kê `graphics/backdrop_ref.rs`. Bộ vẽ mới dùng
+//! [`BackdropRank`] (`gpu/draw/layer.rs`); phần còn lại chờ đường mờ (bk6).
 
 #![cfg_attr(not(test), allow(dead_code))]
 
@@ -30,9 +30,8 @@ pub(crate) const MAX_BACKDROPS: u32 = 8;
 /// Cạnh ô lưới của vùng thu (px): bội của bậc thô nhất, nên `A / d` nguyên ở mọi bậc.
 const GRID_PX: i64 = blur_plan::MAX_DIVISOR as i64;
 
-/// Định dạng của cặp target mờ: `Rgba16Float`, 8 byte mỗi pixel (ADR 0019 mục 12). Kế hoạch chỉ cần số byte; định dạng thật
-/// của target do bộ vẽ khai (bk6).
-const BLUR_FORMAT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
+/// Định dạng của cặp target mờ (ADR 0019 mục 12).
+const BLUR_FORMAT: TargetFormat = TargetFormat::Rgba16Float;
 
 /// Nấc hạ thô nhất của thang.
 const MAX_LEVEL: u32 = blur_plan::MAX_DIVISOR.ilog2();
@@ -149,12 +148,18 @@ pub(crate) enum Admission {
 }
 
 /// Bộ đếm hạng của một khung (3.3, Q-K5): gọi [`Self::enter`] theo thứ tự tiền tố, trước nội dung của lớp.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct BackdropRank {
     seen: u32,
 }
 
 impl BackdropRank {
+    /// Số lớp đã được xếp hạng.
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> u32 {
+        self.seen
+    }
+
     /// Xếp hạng lớp backdrop kế tiếp. `eligible` là điều kiện của 3.3 (`o > 0`, `Ŝ ≠ ∅`, gốc đọc được) và không được
     /// phụ thuộc kết quả ngân sách của lớp nào trong khung: hạng trước lùi không nhường chỗ cho hạng sau.
     pub(crate) fn enter(&mut self, eligible: bool) -> Admission {

@@ -154,6 +154,13 @@ pub(crate) struct Gpu {
     /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
     #[cfg(test)]
     pub(crate) target_ids: Option<usize>,
+    /// Chỗ cắt pass của lớp chính ở đường F (chỉ test, tới khi bb5 cắt tại tấm): lượt vẽ và hộp của `R` được chép. Bản chép có
+    /// thêm `COPY_SRC` để đọc ngược.
+    #[cfg(test)]
+    pub(crate) test_cuts: Vec<(u32, super::clip::PixelRect)>,
+    /// Mọi pass không bị cắt chỉ vẽ chừng này lượt vẽ đầu của lớp (`None`: vẽ hết).
+    #[cfg(test)]
+    pub(crate) test_stop: Option<u32>,
     /// Năng lực đường P, C mà bộ chọn nhận (chỉ test: tắt P, C để ép F).
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
@@ -288,6 +295,10 @@ impl Gpu {
             plan_fallbacks: 0,
             #[cfg(test)]
             target_ids: None,
+            #[cfg(test)]
+            test_cuts: Vec::new(),
+            #[cfg(test)]
+            test_stop: None,
             #[cfg(test)]
             path_caps: super::retained::policy::PathCaps::ALL,
             #[cfg(test)]
@@ -669,14 +680,17 @@ impl Gpu {
     }
 
     /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
-    /// (Q-P16). `None`: không cần thức.
+    /// (Q-P16), hoặc khi `R` ở lại sau tấm nền cuối cùng mà cờ tắt (`Retained::release_at`). `None`: không cần thức.
     pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
-        self.targets.maintenance_deadline(&self.core.queue, now)
+        let targets = self.targets.maintenance_deadline(&self.core.queue, now);
+        let scene = self.retained.release_at(now);
+        targets.into_iter().chain(scene).min()
     }
 
     /// Hẹn bảo trì đã tới: hỏi GPU một lần, không chờ, và trả byte của target đã thả mà GPU đã xong. Chưa tới thì không làm gì.
     /// Không vẽ, không xin khung.
     pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.release_due_scene(now);
         self.targets
             .maintain_idle(&self.core.device, &self.core.queue, now)
     }
@@ -726,6 +740,12 @@ impl Gpu {
             },
         };
         Admit::new(&self.acct, &mut scene, held, used_here).admit(item, demand)
+    }
+
+    /// Thả `R` ở lại sau tấm nền cuối cùng khi đã tới hạn (`Retained::release_due`), ngoài khung.
+    pub(crate) fn release_due_scene(&mut self, now: Instant) {
+        let (retained, pool) = self.scene_pool();
+        retained.release_due(now, pool);
     }
 
     /// Sự kiện đầu lần thử của `R` (mất device, `ResourceBudget` hiện tại, hạn mức tụt, cờ tắt; ADR 0017

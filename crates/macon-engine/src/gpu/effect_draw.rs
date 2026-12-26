@@ -16,6 +16,7 @@ use super::pipeline::multisample;
 use super::plan::{
     EffectPass, EffectPassKind, FramePlan, PassDesc, PassGroup, PassWork, TargetRef,
 };
+use super::targets::TargetPool;
 
 #[cfg(test)]
 mod backdrop_tests;
@@ -146,7 +147,8 @@ impl UniformSlots {
     }
 }
 
-/// Bốn pipeline của pass hiệu ứng (một shader, bốn entry), 1 mẫu, ghi đè đích. Nhóm 0 là tham số, nhóm 1 là ảnh nguồn.
+/// Bốn pipeline của pass hiệu ứng (một shader, bốn entry) cho một định dạng target, 1 mẫu, ghi đè đích. Nhóm 0 là tham
+/// số, nhóm 1 là ảnh nguồn.
 struct EffectPipelines {
     params: wgpu::BindGroupLayout,
     /// Một ảnh nguồn.
@@ -261,30 +263,68 @@ impl EffectPipelines {
     }
 }
 
-/// Trạng thái hiệu ứng của một bộ vẽ: pipeline tạo ở khung đầu tiên có pass hiệu ứng (khung không hiệu ứng không tạo gì).
+/// Trạng thái hiệu ứng của một bộ vẽ: mỗi định dạng target một bộ pipeline, tạo ở khung đầu tiên có pass hiệu ứng ghi vào
+/// target định dạng đó (khung không hiệu ứng không tạo gì).
 pub(super) struct EffectState {
     format: wgpu::TextureFormat,
-    pipelines: Option<EffectPipelines>,
+    /// Bộ của định dạng đích `format`.
+    output: Option<EffectPipelines>,
+    /// Bộ của target mờ nửa số thực (ADR 0019 mục 12); đích vốn đã là `Rgba16Float` thì dùng `output`.
+    half: Option<EffectPipelines>,
 }
 
 impl EffectState {
     pub(super) fn new(format: wgpu::TextureFormat) -> Self {
         Self {
             format,
-            pipelines: None,
+            output: None,
+            half: None,
         }
     }
 
-    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại (cả hai bộ).
     pub(super) fn distrust(&mut self) {
-        self.pipelines = None;
+        self.output = None;
+        self.half = None;
     }
 
-    fn ensure(&mut self, device: &wgpu::Device) -> &EffectPipelines {
-        let format = self.format;
-        self.pipelines
-            .get_or_insert_with(|| EffectPipelines::new(device, format))
+    /// Bộ của target định dạng `format`, tạo nếu chưa có.
+    fn ensure(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> &EffectPipelines {
+        let set = if format == self.format {
+            &mut self.output
+        } else {
+            &mut self.half
+        };
+        set.get_or_insert_with(|| EffectPipelines::new(device, format))
     }
+
+    /// Bộ đã tạo của target định dạng `format`.
+    fn get(&self, format: wgpu::TextureFormat) -> Option<&EffectPipelines> {
+        if format == self.format {
+            self.output.as_ref()
+        } else {
+            self.half.as_ref()
+        }
+    }
+
+    /// Bộ nào đã tạo: của đích, của nửa số thực (chỉ test).
+    #[cfg(test)]
+    pub(super) fn built(&self) -> [bool; 2] {
+        [self.output.is_some(), self.half.is_some()]
+    }
+}
+
+/// Định dạng wgpu của target mà `pass` ghi; `None` khi đó không phải target tạm của `plan` (PL-1).
+fn target_format(
+    targets: &TargetPool,
+    plan: &FramePlan,
+    pass: &PassDesc,
+) -> Option<wgpu::TextureFormat> {
+    let TargetRef::Transient(id) = pass.target else {
+        return None;
+    };
+    let decl = plan.transients().get(usize::from(id.0))?;
+    Some(targets.texture_format(decl.desc.format))
 }
 
 /// Khối uniform đã ghi của một khung.
@@ -310,7 +350,7 @@ impl Gpu {
             .iter()
             .filter_map(|pass| match pass.work {
                 PassWork::Effect(effect) => Some(effect),
-                PassWork::Draw(_) | PassWork::Copy { .. } => None,
+                PassWork::Draw(_) | PassWork::Segment(_) | PassWork::Copy { .. } => None,
                 PassWork::Scene3d(_) => None,
             })
             .peekable();
@@ -324,7 +364,17 @@ impl Gpu {
             |work| &mut work.upload_ns,
             |gpu| {
                 let device = &gpu.core.device;
-                let layout = &gpu.effects.ensure(device).params;
+                let mut formats = plan
+                    .passes()
+                    .iter()
+                    .filter(|pass| matches!(pass.work, PassWork::Effect(_)))
+                    .filter_map(|pass| target_format(&gpu.targets, plan, pass));
+                let first = formats.next().unwrap_or(gpu.effects.format);
+                for format in formats {
+                    gpu.effects.ensure(device, format);
+                }
+                // Hai bộ có layout tham số như nhau, nên một bind group dùng được với pipeline của cả hai.
+                let layout = &gpu.effects.ensure(device, first).params;
                 let group = |bytes: &Vec<u8>| {
                     let usage = wgpu::BufferUsages::UNIFORM;
                     let buffer = filled_buffer(device, "effect uniforms", &[bytes], usage);
@@ -377,7 +427,7 @@ impl Gpu {
             view(pass.target),
             sources.filter(|s| s.len() == wanted),
             uniforms.and_then(|u| u.at(effect.uniform_slot)),
-            &self.effects.pipelines,
+            target_format(&self.targets, plan, pass).and_then(|format| self.effects.get(format)),
         ) else {
             debug_assert!(false, "pass hiệu ứng thiếu target hay tham số (PL-1)");
             self.acct.diagnostics.effects_skipped += 1;

@@ -16,7 +16,7 @@ pub(crate) use crate::gpu::{Card, CreateError}; // Cho `headless`, vốn không 
 pub(crate) use crate::gpu::{Fault, FaultPoint, REFUSE_DROP, arm_fault}; // Cho test của `headless`, vốn không import `gpu`.
 use crate::gpu::{
     Gpu, Released, check_card, checked_target_size, lock_gpu, lock_gpu_unless_stuck, require_msaa,
-    safe_to_drop, wgpu_instance,
+    safe_to_drop, scene_readers, wgpu_instance,
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
@@ -604,7 +604,13 @@ impl OffscreenRenderer {
         // Lần thử đi qua máy trạng thái của `R` khi cờ bật, hoặc cờ vừa tắt mà `R` còn (khung này bỏ `R`).
         // Quyết MỘT lần, trước mọi bước có thể thả `R`: cờ tắt và `R` vắng ⇒ `R` không thể xuất hiện trong
         // lần thử, lần thử không chạm máy trạng thái (như trước E-D3).
-        let through_scene = self.gpu.retained.enabled() || self.gpu.holds_scene();
+        // Khung có tấm nền đọc cảnh cũng đi qua nó, kể cả khi cờ tắt. Cờ tắt thì `R` ở lại sau tấm nền chỉ tới hạn của nó.
+        if !self.gpu.retained.enabled() && self.gpu.retained.in_use() {
+            self.gpu.release_due_scene(now());
+        }
+        let through_scene = self.gpu.retained.enabled()
+            || self.gpu.holds_scene()
+            || self.reads_scene(list, size, scale_factor);
         // Sự kiện đầu lần thử của `R` (mất device, hạn mức tụt, ngân sách, cờ tắt) qua điểm duy nhất
         // `Gpu::scene_events`, TRƯỚC mọi đường trả sớm của `render_locked` (thiếu `TextSystem`, kích thước sai,
         // thiếu ngân sách): lần thử lỗi vẫn thả `R` và trả sổ (Codex ed3a-r4 #2). Cờ tắt và `R` vắng: không gọi.
@@ -1141,6 +1147,16 @@ impl OffscreenRenderer {
         self.gpu.textures.max_dimension()
     }
 
+    /// Khung có tấm nền đọc cảnh ([`scene_readers`]). Cỡ sai: không, `render_locked` báo lỗi cỡ.
+    fn reads_scene(&self, list: &DisplayList, size: Size, scale_factor: f32) -> bool {
+        if list.backdrop_count() == 0 {
+            return false;
+        }
+        let max = self.gpu.core.device.limits().max_texture_dimension_2d;
+        checked_target_size(size, scale_factor, max)
+            .is_ok_and(|physical| scene_readers(list, scale_factor, physical) > 0)
+    }
+
     /// Một lần thử vẽ (đã giữ khoá GPU). `through_scene`: lần thử đi qua máy trạng thái của `R` (xem
     /// `render`). `now`: nguồn thời gian của host cho pool target (xem `render_attempt`).
     #[allow(clippy::too_many_arguments)]
@@ -1207,10 +1223,9 @@ impl OffscreenRenderer {
         self.gpu.acct.reserved_cpu = pixel_bytes;
         let diagnostics_before = self.gpu.stats().diagnostics;
         let over_before = diagnostics_before.over_budget;
-        // Có `R` thì đích nhận bản chép của `R` (`COPY_DST`); cờ tắt thì usage y như trước.
-        let retained = self.gpu.retained.enabled();
+        // Có `R` thì đích nhận bản chép của `R` (`COPY_DST`); không thì usage y như trước.
         let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
-        if retained {
+        if through_scene {
             usage |= wgpu::TextureUsages::COPY_DST;
         }
         let device = &self.gpu.core.device;
@@ -1235,16 +1250,24 @@ impl OffscreenRenderer {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // Cờ vừa tắt mà còn `R` lúc bắt đầu lần thử: `Gpu::scene_events` (đầu lần thử) đã bỏ `R` và hủy đăng ký
         // cache; khung vẫn đi qua máy trạng thái một lần (đường D `Disabled`).
-        let output = through_scene.then_some(&texture);
-        let mut needs_redraw = self.gpu.draw_frame(
-            &view,
-            output,
-            clear,
-            list,
-            text.as_deref_mut(),
-            scale_factor,
-            (width, height),
-        );
+        let physical = (width, height);
+        let draw = |gpu: &mut Gpu, text: Option<&mut TextSystem>| {
+            if through_scene {
+                gpu.draw_with_scene(
+                    &view,
+                    &texture,
+                    clear,
+                    list,
+                    text,
+                    scale_factor,
+                    physical,
+                    now,
+                )
+            } else {
+                gpu.draw_frame(&view, None, clear, list, text, scale_factor, physical)
+            }
+        };
+        let mut needs_redraw = draw(&mut self.gpu, text.as_deref_mut());
         if needs_redraw {
             // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại. Lần vẽ đầu bị bỏ
             // TRƯỚC submit (WP-RT1 3.4: encoder huỷ, vòng timestamp quay về, ô của pool nhả) nên không tính
@@ -1252,15 +1275,11 @@ impl OffscreenRenderer {
             // nên `R` Cũ, lần này gieo lại).
             self.gpu.discard_frame(now);
             self.gpu.restore_diagnostics(diagnostics_before);
-            needs_redraw = self.gpu.draw_frame(
-                &view,
-                output,
-                clear,
-                list,
-                text,
-                scale_factor,
-                (width, height),
-            );
+            // Khung không qua máy trạng thái không có lượt dựng lại, và không có ai xoá dấu này cho khung sau.
+            if through_scene {
+                self.gpu.retained.spend_rebuild();
+            }
+            needs_redraw = draw(&mut self.gpu, text);
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
         let outcome = crate::gpu::drawn_outcome(false, needs_redraw, dropped);
@@ -1493,6 +1512,8 @@ mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
+mod panel_tests;
+#[cfg(test)]
 pub(crate) mod partial_tests;
 #[cfg(test)]
 mod path_msaa_tests;
@@ -1514,6 +1535,8 @@ mod scene_pool_tests;
 mod shadow_random_tests;
 #[cfg(test)]
 mod shadow_tests;
+#[cfg(test)]
+mod solid_panel_tests;
 #[cfg(test)]
 mod stats_tests;
 #[cfg(test)]

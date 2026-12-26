@@ -31,18 +31,25 @@
 //! Ô 3D là nút con của lớp trong cây target (pass của nó chạy trước pass của lớp), hoặc của lớp chính khi lớp làm phẳng
 //! hay lùi. Target của ô đã cấp ở một lần dựng bị bỏ được lần phát lại dùng tiếp (`LayerBuild::spare_cells`).
 //!
+//! # Tấm nền (lớp có `Backdrop`; WP-BACKDROP 3.6, 3.8, `bb3`)
+//! Chưa có đường mờ (`bb5`): mọi tấm lùi về nền đặc. Nền đặc là hình của lớp tô `effective_fallback`, vẽ như lá ĐẦU TIÊN của
+//! nội dung lớp ([`Gpu::add_slab`]), nên `o · (C' + (1 − a) · M · F)` có từ đường vẽ lớp thường, kể cả opacity nhóm, clip, phát
+//! lại và damage. Tấm không nội dung không cần target. Tấm trong nội dung viewport cũng được vẽ, thẳng vào viewport với hệ số
+//! `o` ở từng lá (lớp trong viewport chưa có target), không chiếm hạng.
+//!
 //! # Hạn chế của b4 (3.1)
 //! Một tầng: lớp chỉ vẽ ở lớp chính. Viewport hay lớp trong nội dung lớp (dù lớp có target, làm phẳng hay lùi), và lớp
-//! trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
+//! không phải tấm nền trong nội dung viewport, bị bỏ và đếm ở [`LayerCounters::nested_skipped`]; b6 vẽ được. Lá nào trong nội dung lớp
 //! được vẽ do một định nghĩa quyết (`layer_bounds::DRAW_NESTING`), dùng chung cho đường vẽ và lượt biên: nội dung lồng
 //! bị bỏ không góp biên, nên không làm `V` (và lần kiểm ngân sách trước dựng) lớn ra. Lớp có hình cần target ghép
 //! không mặt nạ (nội dung đã cắt theo hộp hình `S`); mặt nạ SDF ở b5. Phép kiểm ngân sách dùng `Item::Viewport` của
 //! phép nhận chỗ (b7 thêm `Item::Layer` và thả target lớp rảnh riêng); `B_eff` (bước 0) là vô hạn tới b10.
 
 use crate::damage::{PixelBox, union_opt};
-use crate::display_list::Primitive;
-use crate::display_list::layer::LayerPrimitive;
+use crate::display_list::layer::{LayerPrimitive, LayerShape};
+use crate::display_list::{Primitive, RectPrimitive};
 use crate::geometry::Color;
+use crate::gpu::backdrop_plan::{Admission, BackdropRank};
 use crate::gpu::batch::BatchKind;
 use crate::gpu::clip::rounded::ClipRecords;
 use crate::gpu::clip::{ClipState, PixelRect};
@@ -116,6 +123,12 @@ pub(crate) struct LayerCounters {
     pub(crate) reused: u32,
     /// Lớp lùi vì ngân sách (không gồm `TooLarge`), cộng dồn qua mọi lần vẽ: góp `Gpu::drop_mark` (3.14).
     pub(crate) budget_fallbacks: u64,
+    /// Hạng của các tấm nền đã gặp trong lần vẽ (ADR 0019 QĐ-8).
+    pub(crate) backdrop_rank: BackdropRank,
+    /// Tấm nền mờ thật. 0 tới `bb5`.
+    pub(crate) backdrops: u32,
+    /// Tấm lùi đặc vì quá [`MAX_BACKDROPS`](crate::gpu::backdrop_plan::MAX_BACKDROPS).
+    pub(crate) backdrop_rank_skipped: u32,
 }
 
 impl LayerCounters {
@@ -146,6 +159,10 @@ impl LayerCounters {
             denials: _,
             reused: _,
             budget_fallbacks: _,
+            // Tấm nền được xếp hạng một lần, trước lần dựng đầu.
+            backdrop_rank: _,
+            backdrops: _,
+            backdrop_rank_skipped: _,
         } = self;
         *nested_skipped = mark.nested_skipped;
     }
@@ -195,6 +212,10 @@ impl Gpu {
         // (`DRAW_NESTING`, cùng quy tắc với lượt biên); lớp trong nội dung viewport bị bỏ ở đây.
         debug_assert!(!build.in_layer, "lớp lồng trong lớp đã bị bỏ ở add_list");
         if !build.allow_viewports {
+            if layer.backdrop().is_some() {
+                self.add_viewport_panel(build, layer, clip);
+                return;
+            }
             self.layer_counts.nested_skipped += 1;
             self.count_layer_scene3d(layer, build.scale, clip.scissor);
             self.record_leaf(build, || None);
@@ -246,8 +267,27 @@ impl Gpu {
                 scissor: PixelRect::from_box(Some(b)),
                 ..clip
             });
+        // Tấm nền: nền đặc là lá đầu tiên của nội dung. Đếm trước mọi bản chụp phát lại.
+        let mut slab_only = false;
+        if layer.backdrop().is_some() {
+            let visible = opacity != OpacityClass::Zero && facts.geometry().skd.is_some();
+            if self.layer_counts.backdrop_rank.enter(visible) == Admission::OverRank {
+                self.layer_counts.backdrop_rank_skipped += 1;
+            }
+            if visible {
+                self.acct.diagnostics.effects_skipped += 1;
+                slab_only = facts.geometry().v.is_none() && !facts.bounds.has_text;
+                facts.bounds.proven = union_opt(facts.bounds.proven, shape.pixel_box());
+            }
+        }
         let mut log = LayerLog::new(layer, facts.geometry().v);
         let out = match decide(&facts) {
+            _ if slab_only => {
+                // Một lá duy nhất: opacity nhân vào lá cho đúng ảnh của target.
+                self.layer_counts.flattened += 1;
+                log.row = Row::L4;
+                self.layer_into_parent(build, layer, inner, layer.opacity(), None, Vec::new())
+            }
             Step::Cull => {
                 self.layer_counts.culled += 1;
                 let g = facts.geometry();
@@ -288,6 +328,50 @@ impl Gpu {
         log.out = out;
         log.finish();
         self.record_leaf(build, || out);
+    }
+
+    /// Tấm nền trong nội dung viewport: nền đặc rồi nội dung, thẳng vào `build` với hệ số `o` ở từng lá (ADR 0019 QĐ-5, QĐ-8 hàng
+    /// "Cả `Layer`"). Không chiếm hạng. Đếm một lần lùi cho nền, thêm một cho nội dung nếu có.
+    fn add_viewport_panel(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        layer: &LayerPrimitive,
+        clip: ClipState,
+    ) {
+        let k = clip.scissor.pixel_box();
+        let inner = layer_shape_box(layer.shape(), build.scale)
+            .pixel_box()
+            .and_then(|s| k.intersect(s))
+            .filter(|_| OpacityClass::of(layer.opacity()) != OpacityClass::Zero)
+            .map(|b| ClipState {
+                scissor: PixelRect::from_box(Some(b)),
+                ..clip
+            });
+        let mut out = None;
+        if inner.is_some() {
+            out = self.layer_into_parent(build, layer, inner, layer.opacity(), None, Vec::new());
+            self.acct.diagnostics.effects_skipped += 1;
+            if layer.content().is_empty() {
+                self.layer_counts.flattened += 1;
+            } else {
+                self.layer_counts.fallbacks += 1;
+                self.acct.diagnostics.effects_skipped += 1;
+            }
+        } else {
+            self.layer_counts.culled += 1;
+        }
+        self.record_leaf(build, || out);
+    }
+
+    /// Nền đặc của tấm nền `layer` (không phải tấm: không gì): hình của lớp tô màu lùi đục, vào build của nội dung lớp.
+    fn add_slab(&mut self, build: &mut LayerBuild<'_>, layer: &LayerPrimitive, clip: ClipState) {
+        if let (Some(filter), Some(LayerShape::RoundedRect { rect, radius })) =
+            (layer.backdrop(), layer.shape())
+        {
+            let mut slab = RectPrimitive::new(*rect, filter.effective_fallback());
+            slab.corner_radius = *radius;
+            self.add_layer_leaf(build, &slab, clip);
+        }
     }
 
     /// Lớp cần target (`G` của D-L) từ bước `Build { v }` của giai đoạn A: kiểm trước, dựng, quyết giai đoạn B (và C
@@ -437,11 +521,9 @@ impl Gpu {
         content.rect_bytes =
             Vec::with_capacity(layer.content().len().min(RESERVED_QUADS) * BYTES_PER_QUAD);
         if let Some(inner) = inner {
-            self.add_list(
-                &mut content,
-                layer.content(),
-                ClipState::scissor_only(inner.scissor),
-            );
+            let clip = ClipState::scissor_only(inner.scissor);
+            self.add_slab(&mut content, layer, clip);
+            self.add_list(&mut content, layer.content(), clip);
         }
         let ink = content.ink;
         let unused = std::mem::take(&mut content.spare_cells);
@@ -651,6 +733,7 @@ impl Gpu {
         build.alpha *= factor;
         build.tracks_ink = true;
         build.ink = None;
+        self.add_slab(build, layer, inner);
         self.add_list(build, layer.content(), inner);
         let ink = build.ink;
         let (records_damage, in_layer, alpha, tracks_ink, outer_ink) = saved;

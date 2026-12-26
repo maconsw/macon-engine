@@ -51,7 +51,7 @@ impl SampleChoice {
 
 /// Chọn nhánh cho khung cần các attachment `attachments`: mỗi CỠ một mô tả, tăng dần theo cỡ ([`distinct`]), vì các pass
 /// cùng cỡ dùng chung một ô (mỗi attachment chỉ sống trong pass của nó). `outside`: byte GPU bộ vẽ giữ ngoài pool
-/// (`held_without_scene` trừ ô tạm); `live`: byte instance của lớp chính (của viewport con đã nằm trong `pending_instance`). Mọi phép so đi qua
+/// (`held_without_scene` trừ ô tạm); `live`: byte instance của lớp chính (của viewport con đã nằm trong `pending_instance`). `scene_reads`: xem [`room_for`]. Mọi phép so đi qua
 /// [`Accounting::checked_admission`], nên gồm cả `reserved_gpu`, `pending_instance` và phía CPU. Chỉ đọc.
 ///
 /// Không đi qua `Admit::admit`: hàm đó thả `R` cả khi từ chối (đúng cho primitive, vì bỏ primitive là mất nội dung);
@@ -70,12 +70,14 @@ pub(crate) fn choose_samples<Q: Quota>(
     outside: u64,
     live: u64,
     attachments: &[TargetDesc],
+    scene_reads: bool,
 ) -> SampleChoice {
     debug_assert!(
         attachments.is_sorted_by(|a, b| a.size < b.size),
         "mỗi cỡ một mô tả, tăng dần: {attachments:?}"
     );
-    room_for(acct, book, pins, outside, live, attachments, false).unwrap_or(SampleChoice::Single)
+    room_for(acct, book, pins, outside, live, attachments, scene_reads)
+        .unwrap_or(SampleChoice::Single)
 }
 
 /// Các phần tử khác nhau của `items`, tăng dần: `O(n log n)` phép so, không so từng đôi (3.5: số viewport của một khung
