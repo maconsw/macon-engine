@@ -17,7 +17,7 @@ use glam::Mat4;
 use crate::damage::{CellId, PixelBox, quad_box};
 use crate::display_list::layer::LayerPrimitive;
 use crate::display_list::{DisplayList, Primitive, ViewportPrimitive};
-use crate::geometry::Color;
+use crate::geometry::{Color, Rect};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::{Object3d, Scene3dPrimitive};
 use crate::profile::add_ns;
@@ -28,7 +28,7 @@ use super::super::batch::BatchKind;
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
-use super::super::layer_bounds::layer_shape_box;
+use super::super::layer_bounds::{clip_area, layer_shape_box};
 use super::super::plan::{FramePlan, NodeKind, PassDesc, Scene3dSlots};
 use super::super::samples::SampleChoice;
 use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame, SceneObject};
@@ -78,19 +78,57 @@ fn scene_object(object: &Object3d) -> SceneObject {
     }
 }
 
-/// Số ô 3D trong nội dung `list` của một viewport hay lớp bị bỏ, trừ ô trong lớp có opacity 0. Nội dung chưa được dựng nên không
-/// biết ô nào nằm ngoài vùng thấy được: mọi ô khác đều tính.
-fn cells_in(list: &DisplayList) -> u32 {
-    list.iter()
-        .map(|primitive| match primitive {
-            Primitive::Scene3d(_) => 1,
-            Primitive::Clip(group) => cells_in(group.content()),
-            Primitive::Segment(segment) => cells_in(segment.content()),
-            Primitive::Viewport(viewport) => cells_in(&viewport.content),
-            Primitive::Layer(layer) if layer.opacity() > 0.0 => cells_in(layer.content()),
+/// Đếm ô 3D mất theo một viewport hay lớp bị bỏ mà không dựng nội dung của nó, theo cùng quy tắc với [`Gpu::add_scene3d`]: ô
+/// không nhìn thấy (ngoài clip, ngoài đích, trong lớp có opacity 0) không tính.
+#[derive(Clone, Copy)]
+struct LostCells {
+    scale: f32,
+    /// Cạnh texture lớn nhất.
+    limit: u32,
+}
+
+impl LostCells {
+    /// Số ô trong `list`, `clip` là vùng nhìn thấy trong hệ toạ độ của `list`.
+    fn in_list(self, list: &DisplayList, clip: PixelBox) -> u32 {
+        list.iter()
+            .map(|primitive| match primitive {
+                Primitive::Scene3d(scene) => u32::from(
+                    viewport_placement(&scene.rect, self.scale, self.limit).is_none()
+                        || self.sees(clip, &scene.rect),
+                ),
+                Primitive::Clip(group) => clip
+                    .intersect(clip_area(group.shape(), self.scale).pixel_box())
+                    .map_or(0, |inner| self.in_list(group.content(), inner)),
+                Primitive::Segment(segment) => self.in_list(segment.content(), clip),
+                Primitive::Viewport(viewport) => self.in_viewport(viewport, clip),
+                Primitive::Layer(layer) => self.in_layer(layer, clip),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Viewport rỗng hay quá cỡ không có vùng nhìn thấy để xét: mọi ô trong đó mất theo nó.
+    fn in_viewport(self, viewport: &ViewportPrimitive, clip: PixelBox) -> u32 {
+        let inside = match viewport_placement(&viewport.rect, self.scale, self.limit) {
+            None => PixelBox::EVERYTHING,
+            Some(_) if !self.sees(clip, &viewport.rect) => return 0,
+            Some((_, size)) => PixelRect::full(size).pixel_box(),
+        };
+        self.in_list(&viewport.content, inside)
+    }
+
+    fn in_layer(self, layer: &LayerPrimitive, clip: PixelBox) -> u32 {
+        let shape = layer_shape_box(layer.shape(), self.scale).pixel_box();
+        match shape.and_then(|shape| shape.intersect(clip)) {
+            Some(seen) if layer.opacity() > 0.0 => self.in_list(layer.content(), seen),
             _ => 0,
-        })
-        .sum()
+        }
+    }
+
+    fn sees(self, clip: PixelBox, rect: &Rect) -> bool {
+        let placed = PixelRect::from_clip(rect, self.scale).pixel_box();
+        clip.intersect(placed).is_some()
+    }
 }
 
 impl Gpu {
@@ -371,40 +409,33 @@ impl Gpu {
         self.work.effects_degraded += u64::from(self.scene_counts.degraded);
     }
 
-    /// Viewport có nội dung `content` bị bỏ khi dựng: mọi ô 3D trong đó mất theo.
-    pub(super) fn count_lost_scene3d(&mut self, content: &DisplayList) {
-        self.scene_counts.skipped += cells_in(content);
+    fn lost_cells(&self, scale: f32) -> LostCells {
+        LostCells {
+            scale,
+            limit: scene_texture_limit(&self.core.device.limits()),
+        }
     }
 
-    /// Viewport `viewport` bị bỏ vì nằm trong lớp: đếm các ô 3D mất theo, trừ khi viewport nằm ngoài `clip` (không nhìn thấy).
+    /// Viewport `viewport` bị bỏ khi dựng: đếm các ô 3D nhìn thấy được mất theo.
     pub(super) fn count_viewport_scene3d(
         &mut self,
         viewport: &ViewportPrimitive,
         scale: f32,
         clip: PixelRect,
     ) {
-        let limit = scene_texture_limit(&self.core.device.limits());
-        let placed = PixelRect::from_clip(&viewport.rect, scale);
-        if viewport_placement(&viewport.rect, scale, limit).is_none()
-            || clip.intersect(placed).is_some()
-        {
-            self.count_lost_scene3d(&viewport.content);
-        }
+        self.scene_counts.skipped += self
+            .lost_cells(scale)
+            .in_viewport(viewport, clip.pixel_box());
     }
 
-    /// Lớp `layer` bị bỏ vì nằm trong lớp hay viewport khác: đếm các ô 3D mất theo, trừ khi lớp có opacity 0 hay hình của nó nằm
-    /// ngoài `clip` (không nhìn thấy).
+    /// Lớp `layer` bị bỏ vì nằm trong lớp hay viewport khác: đếm các ô 3D nhìn thấy được mất theo.
     pub(super) fn count_layer_scene3d(
         &mut self,
         layer: &LayerPrimitive,
         scale: f32,
         clip: PixelRect,
     ) {
-        let shape = layer_shape_box(layer.shape(), scale).pixel_box();
-        let seen = shape.and_then(|shape| shape.intersect(clip.pixel_box()));
-        if layer.opacity() > 0.0 && seen.is_some() {
-            self.count_lost_scene3d(layer.content());
-        }
+        self.scene_counts.skipped += self.lost_cells(scale).in_layer(layer, clip.pixel_box());
     }
 
     /// Ghi pass 3D `pass` của `plan` và cộng bộ đếm của khung.

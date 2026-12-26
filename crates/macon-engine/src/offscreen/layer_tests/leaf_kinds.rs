@@ -658,11 +658,14 @@ fn cells_lost_with_nested_content_are_counted() {
     let mesh = rig.r.create_mesh(&cube(1.0)).expect("lưới");
     let seen = rect(30.0, 8.0, 60.0, 40.0);
     let outside = rect(200.0, 8.0, 230.0, 40.0);
+    let corner = rect(2.0, 2.0, 8.0, 8.0);
     let cell = |at: Rect| {
         let mut list = DisplayList::new();
         list.push(scene3d(small_scene(mesh, at, 0.3)));
         list
     };
+    let mut both = cell(seen);
+    both.push(scene3d(small_scene(mesh, outside, 0.3)));
     let viewport = |at: Rect| {
         let mut content = cell(rect(0.0, 0.0, 12.0, 12.0));
         let more = cell(rect(12.0, 0.0, 24.0, 12.0));
@@ -711,6 +714,28 @@ fn cells_lost_with_nested_content_are_counted() {
         ("lớp con opacity 0", layered(cell(seen), 0.0), 0),
         ("lớp con có hình", shaped(seen), 1),
         ("lớp con có hình ngoài đích", shaped(outside), 0),
+        // Phần bị bỏ nhìn thấy được, nhưng ô bên trong thì không.
+        ("lớp con, một ô ngoài đích", layered(both.clone(), 0.5), 1),
+        ("lớp con có hình, ô ngoài hình", shaped(corner), 0),
+        (
+            "lớp con, ô ngoài clip",
+            layered(in_clip(corner, cell(seen)), 0.5),
+            0,
+        ),
+        (
+            "viewport, một ô ngoài viewport",
+            {
+                let mut content = cell(rect(0.0, 0.0, 12.0, 12.0));
+                content.push_segment(SegmentPrimitive::new(
+                    SegmentKey(4),
+                    cell(rect(40.0, 0.0, 52.0, 12.0)),
+                ));
+                let mut list = DisplayList::new();
+                list.push_viewport(ViewportPrimitive::new(seen, Color::WHITE, content));
+                list
+            },
+            1,
+        ),
     ];
     let mut check = |list: &DisplayList, row: Option<LayerRow>, lost: u32, what: &str| {
         let before = rig.r.resource_stats().diagnostics;

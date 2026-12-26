@@ -2170,7 +2170,7 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         continue;
                     }
                     let Some((dst, size)) = viewport_placement(
@@ -2179,7 +2179,7 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.record_leaf(build, || None);
                         continue;
                     };
@@ -2205,7 +2205,7 @@ impl Gpu {
                     let fits = self.target_room(build, demand);
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
@@ -2219,7 +2219,7 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
