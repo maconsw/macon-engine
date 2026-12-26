@@ -860,17 +860,17 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Waker for WinitWaker` (`src/platform/mod.rs:390`): `wake`
   - `std::task::Wake for WinitWaker` (`src/platform/mod.rs:400`): `wake`
   - `Drop for Gfx` (`src/platform/mod.rs:434`): `drop`
-  - `GpuHost for WindowHost` (`src/platform/mod.rs:1144`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
-  - `StopHost for WindowHost` (`src/platform/mod.rs:1184`): `stop_requested`, `opening`, `running`, `ended`, `tell_app`, `leave`
-  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1212`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
-  - `MessageHost for WindowHost` (`src/platform/mod.rs:1249`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1290`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `exiting`, `window_event`
+  - `GpuHost for WindowHost` (`src/platform/mod.rs:1148`): `slot`, `now`, `exiting`, `create`, `dispatch`, `request_frame`
+  - `StopHost for WindowHost` (`src/platform/mod.rs:1188`): `stop_requested`, `opening`, `running`, `ended`, `tell_app`, `leave`
+  - `SuspendHost for WindowHost` (`src/platform/mod.rs:1216`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
+  - `MessageHost for WindowHost` (`src/platform/mod.rs:1253`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:1294`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `exiting`, `window_event`
   - `Drop for Ended` (`src/platform/web.rs:146`): `drop`
   - `Drop for WheelPosition` (`src/platform/web.rs:210`): `drop`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 302
+- Test đơn vị trong module (`#[test]`): 304
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
@@ -1002,8 +1002,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextDedup` (`src/runtime/input.rs:756`): `accept_key` L757, `accept_ime` L761, `key_released` L766, `may_drop_key_text` L773
   - `LoopState` (`src/runtime/loop_state.rs:99`): `apply` L102, `admit_redraw` L124, `frame_attempted` L140, `frame_refused` L158, `app_released` L205, `set_window_size` L214, `surface_renewed` L242, `held_until` L249, `take_held_redraw` L254, `leave` L261, `is_leaving` L266, `has_exited` L271, `is_continuous` L275, `wants_continuous_frame` L279, `set_surface_stalled` L287, `is_hidden` L292, `set_occluded` L298, `set_minimized` L311, `set_suspended` L318, `is_suspended` L328, `memory_pressure` L343, `hidden_wakeup` L356, `alarm_deadline` L366, `sync_hidden` L410
   - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
-  - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
-  - `Proxy` (`src/runtime/scheduler.rs:259`): `new` L260, `wake` L340, `request_redraw` L345, `device_lost` L350, `gpu_done` L356, `stop` L363, `stop_requested` L377, `take` L382, `close` L393
+  - `Timers` (`src/runtime/scheduler.rs:151`): `after` L152, `at` L163, `cancel` L169, `next_deadline` L174, `peek` L179, `pop_next` L184, `issued` L190, `take_due` L196, `fire` L201
+  - `Proxy` (`src/runtime/scheduler.rs:251`): `new` L252, `wake` L332, `request_redraw` L337, `device_lost` L342, `gpu_done` L348, `stop` L355, `stop_requested` L369, `take` L374, `close` L385
   - `WindowCommand` (`src/runtime/window.rs:89`): `show_menu` L100
 - `impl Trait for Type`:
   - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:87`): `fmt`
@@ -1013,10 +1013,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Shareable for T` (`src/runtime/resources.rs:17`): (không có `fn`)
   - `Shareable for T` (`src/runtime/resources.rs:22`): (không có `fn`)
   - `ResourceService for LostGpu` (`src/runtime/resources.rs:127`): `create_texture`, `update_texture`, `destroy_texture`, `texture_info`, `texture_status`, `max_texture_dimension`, `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads`, `create_texture_blocking`, `update_texture_blocking`, `create_mesh`, `destroy_mesh`, `mesh_status`
-  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:244`): `fmt`
+  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:236`): `fmt`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 104
+- Test đơn vị trong module (`#[test]`): 105
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 18 test)
   - `headless.rs` (theo import; 8 test)

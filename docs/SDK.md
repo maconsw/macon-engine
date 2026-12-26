@@ -82,7 +82,7 @@ Phương thức của `Context`:
 | `request_redraw()` | Yêu cầu thêm một khung `RedrawRequested`. |
 | `request_redraw_after(delay)` / `request_redraw_at(deadline)` | Hẹn một khung; trả `Result<TimerId, Error>`. |
 | `set_timer_after(delay)` / `set_timer_at(deadline)` | Hẹn một `PlatformEvent::Timer(id)` (một lần; muốn lặp thì hẹn lại); trả `Result<TimerId, Error>`. |
-| `cancel_timer(id)` | Huỷ hẹn chưa bắn; `false` nếu id lạ, đã bắn hoặc đã huỷ. |
+| `cancel_timer(id)` | Huỷ hẹn chưa bắn, có hiệu lực ngay, kể cả với hẹn đã đến hạn cùng loạt mà chưa được phát; `false` nếu id lạ, đã bắn hoặc đã huỷ. |
 | `proxy()` | `Proxy` để luồng nền gọi `wake()` hoặc `request_redraw()`. |
 | `set_redraw_mode(mode)` | Đổi `OnDemand`/`Continuous`; giữ cho tới khi đổi lại. |
 | `draw(list)` / `clear(color)` | Đặt nội dung khung hiện tại (xem hợp đồng ở mục 1). |
