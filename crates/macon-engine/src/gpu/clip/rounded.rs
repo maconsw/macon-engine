@@ -127,12 +127,14 @@ impl ClipSet {
         )
     }
 
-    /// Bản ghi của tập theo bố cục `ClipShapes` của `clip.wgsl`. Ô không dùng để 0.
-    fn record(&self) -> [u8; RECORD_BYTES as usize] {
+    /// Bản ghi của tập theo bố cục `ClipShapes` của `clip.wgsl`, toạ độ hình trừ `origin`. Ô không dùng để 0.
+    fn record(&self, origin: (i64, i64)) -> [u8; RECORD_BYTES as usize] {
         let mut record = [0; RECORD_BYTES as usize];
         let mut words = [0_u32; RECORD_BYTES as usize / 4];
+        let (gx, gy) = (origin.0 as f32, origin.1 as f32);
         for (i, s) in self.shapes().iter().enumerate() {
-            words[4 * i..4 * i + 4].copy_from_slice(&[s.x, s.y, s.w, s.h].map(f32::to_bits));
+            let shape = [s.x - gx, s.y - gy, s.w, s.h];
+            words[4 * i..4 * i + 4].copy_from_slice(&shape.map(f32::to_bits));
             words[4 * MAX_ROUNDED_CLIP_DEPTH + i] = s.r.to_bits();
         }
         words[5 * MAX_ROUNDED_CLIP_DEPTH] = self.len as u32;
@@ -187,9 +189,20 @@ impl ClipSet {
 #[derive(Debug, Default)]
 pub(crate) struct ClipRecords {
     sets: Vec<ClipSet>,
+    /// Gốc của target trong toạ độ khung (pixel nguyên, WP-LAYER 3.6), trừ khỏi mọi hình lúc ghi buffer. Tập giữ toạ độ
+    /// khung để so với scissor chưa dời. `(0, 0)` ngoài target của lớp.
+    origin: (i64, i64),
 }
 
 impl ClipRecords {
+    /// Bản ghi rỗng của một target có gốc `origin` (toạ độ khung).
+    pub(crate) fn at(origin: (i64, i64)) -> Self {
+        Self {
+            origin,
+            ..Self::default()
+        }
+    }
+
     /// Số của tập `set` trong lớp: [`ClipSetId::NONE`] nếu rỗng, bản ghi cuối nếu cùng giá trị, còn lại là bản ghi mới.
     /// `None` khi bản ghi mới không vừa buffer ([`records_fit`]): người gọi xử lý như thiếu ngân sách.
     pub(crate) fn push(&mut self, set: ClipSet, max_buffer_size: u64) -> Option<ClipSetId> {
@@ -224,7 +237,7 @@ impl ClipRecords {
     /// shader không đọc nên không có ở đây (#367).
     pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, [u8; RECORD_BYTES as usize])> + '_ {
         let offsets = (0..).step_by(RECORD_STRIDE as usize);
-        offsets.zip(self.sets.iter().map(ClipSet::record))
+        offsets.zip(self.sets.iter().map(|set| set.record(self.origin)))
     }
 }
 

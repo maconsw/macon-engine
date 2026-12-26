@@ -35,8 +35,15 @@ fn holding(layer: LayerPrimitive) -> DisplayList {
     list
 }
 
+/// Chỗ cho chữ: không giới hạn (test không có chữ).
+const ROOM: (u64, u64) = (u64::MAX, u64::MAX);
+
+fn anchor(layer: &LayerPrimitive, scale: f32) -> (i64, i64) {
+    effect_anchor(layer, scale, None, ROOM, Nesting::Full)
+}
+
 fn proven(list: &DisplayList, scale: f32, clip: PixelBox) -> Option<PixelBox> {
-    let bounds = content_bounds(list, scale, clip, None);
+    let bounds = content_bounds(list, scale, clip, None, ROOM, Nesting::Full);
     assert_eq!((bounds.text_estimate, bounds.has_text), (None, false));
     bounds.proven
 }
@@ -118,7 +125,7 @@ fn effect_bounds_respect_rounded_clips() {
 
     // Trong lớp: nở `reach = 51` từ hộp ngoài [110, 131) × [100, 111), không từ nội dung; gốc neo cũng theo hộp đó.
     let inside = layer(rounded(rect(110.5, 90.5, 20.0, 20.0), base), &[blur]);
-    assert_eq!(effect_anchor(&inside, 1.0, None), (110, 100));
+    assert_eq!(anchor(&inside, 1.0), (110, 100));
     assert_eq!(
         proven(&holding(inside), 1.0, far),
         Some(px(59, 49, 182, 162))
@@ -131,13 +138,13 @@ fn effect_anchor_follows_the_layer() {
     let blur: Effect = Blur::new(10.0).into();
     let content = filled(rect(-7.5, 20.25, 50.0, 20.0));
     let bare = layer(content.clone(), &[blur]);
-    assert_eq!(effect_anchor(&bare, 1.0, None), (-8, 20));
-    assert_eq!(effect_anchor(&bare, 2.0, None), (-15, 40));
+    assert_eq!(anchor(&bare, 1.0), (-8, 20));
+    assert_eq!(anchor(&bare, 2.0), (-15, 40));
     let shape = LayerShape::rounded_rect(rect(3.5, -4.5, 10.0, 10.0), 2.0).expect("hình");
     let shaped = layer(content, &[blur]).with_shape(shape);
-    assert_eq!(effect_anchor(&shaped, 1.0, None), (3, -5));
+    assert_eq!(anchor(&shaped, 1.0), (3, -5));
     let empty = layer(DisplayList::new(), &[blur]);
-    assert_eq!(effect_anchor(&empty, 1.0, None), (0, 0));
+    assert_eq!(anchor(&empty, 1.0), (0, 0));
 }
 
 /// Ảnh trong lớp có hiệu ứng nở và neo như hình chữ nhật cùng chỗ, kể cả khi nằm ngoài clip mà bóng rơi vào trong; ảnh
@@ -153,7 +160,7 @@ fn effect_layer_bounds_include_images() {
     };
     let blur: Effect = Blur::new(10.0).into();
     let blurred = layer(content(1.0), &[blur]);
-    assert_eq!(effect_anchor(&blurred, 1.0, None), (100, 100));
+    assert_eq!(anchor(&blurred, 1.0), (100, 100));
     assert_eq!(
         proven(&holding(blurred), 1.0, far),
         Some(px(49, 49, 201, 171))

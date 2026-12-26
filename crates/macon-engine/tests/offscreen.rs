@@ -18,6 +18,9 @@ mod rt1_ab;
 /// Số đo hiện trạng trước WP-RT1 (`#[ignore]`, chỉ in `MEASURED`).
 #[path = "offscreen/rt1_baseline.rs"]
 mod rt1_baseline;
+/// Đo thời gian GPU của khung có ô 3D ở bản dựng không `cfg(test)` (issue #506).
+#[path = "offscreen/scene3d_timings.rs"]
+mod scene3d_timings;
 /// Mép của hình rỗng và hình rất dài, clip rất lớn (issue #236, #237, #238).
 #[path = "offscreen/shape_edges.rs"]
 mod shape_edges;

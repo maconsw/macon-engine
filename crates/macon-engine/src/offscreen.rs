@@ -20,7 +20,7 @@ use crate::gpu::{
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
@@ -453,6 +453,14 @@ impl OffscreenRenderer {
             self.gpu
                 .fit_memory(move || t.or_else(|| clock.map(|now| now())).expect("đồng hồ"));
         }
+    }
+
+    /// Trả mọi target rảnh của pool cho GPU, dưới khoá GPU: thả texture ngoài khoá có thể chạy cùng lúc với một luồng khác
+    /// đang tạo device (`gpu/lock.rs`).
+    #[cfg(test)]
+    fn release_idle_targets(&mut self) {
+        let _gpu = lock_gpu();
+        self.gpu.release_idle_viewports();
     }
 
     /// Đổi mức đo của profiler cho các lần `render` sau (như [`OffscreenConfig::with_profile_level`]).
@@ -967,6 +975,25 @@ impl OffscreenRenderer {
         self.gpu.set_quad_colors(group, first, colors)
     }
 
+    /// Chooses which edges of the quads of `group` get the outline, starting at index `first` (**Experimental**). See
+    /// [`QuadEdges`] and [`QuadGroupPrimitive::with_outline`](crate::graphics::quads::QuadGroupPrimitive::with_outline).
+    ///
+    /// Quads that were never named here have all four edges, and [`update_quads`](Self::update_quads) keeps the edges. It
+    /// uploads 4 bytes per quad named. The first call that leaves out an edge also takes 4 bytes for **every** quad of the
+    /// group from the [`ResourceBudget`], until the group is destroyed; a group that never needs it takes nothing.
+    ///
+    /// Errors as in [`update_quads`](Self::update_quads), and `Error::Budget` when those bytes do not fit; an error changes
+    /// no edge.
+    pub fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.set_quad_edges(group, first, edges)
+    }
+
     /// Destroys `group` (**Experimental**), also after the GPU was lost. The handle is dead at once; its bytes return to
     /// the budget when the GPU is done with it. A second call gives `Error::InvalidHandle`.
     pub fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
@@ -1436,6 +1463,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 #[cfg(test)]
 mod clip_tests;
 #[cfg(test)]
+mod cull_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod frame_cost_tests;
@@ -1451,6 +1480,8 @@ mod idle_budget_tests;
 mod idle_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod layer_tests;
 #[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]
@@ -2142,38 +2173,6 @@ mod tests {
                 let want = if frame < 2 { expected } else { 0 };
                 assert_eq!(counted, want, "hạt {seed}, khung {frame}");
             }
-        }
-    }
-
-    /// WP-LAYER b2: bộ vẽ chưa vẽ lớp (b4 vẽ). Nhánh `Layer` tối thiểu bỏ qua cả lớp: ảnh từng byte bằng list không có
-    /// lớp, khung `Ok`, mỗi lần vẽ đếm một ở bộ đếm chỉ test `layers_not_drawn`. Ngoài crate không dựng được lớp.
-    #[test]
-    fn offscreen_layer_b2_is_skipped_and_counted() {
-        use crate::display_list::Primitive;
-        use crate::display_list::layer::LayerPrimitive;
-        let _watchdog = crate::gpu::test_watchdog();
-        let Some(mut renderer) = software_renderer() else {
-            return;
-        };
-        let size = Size::new(32.0, 16.0);
-        let mut plain = DisplayList::new();
-        plain.push_rect(small_rect(2.0, Color::rgb(0.2, 0.5, 0.9)));
-        let mut content = DisplayList::new();
-        content.push_rect(small_rect(12.0, Color::WHITE));
-        let mut layered = plain.clone();
-        layered.push(Primitive::Layer(
-            LayerPrimitive::new(content).unwrap().with_opacity(0.5),
-        ));
-        let want = renderer
-            .render(&plain, size, 1.0, Color::BLACK, None)
-            .unwrap();
-        for frame in 1..=2 {
-            let before = renderer.gpu.layers_not_drawn;
-            let image = renderer
-                .render(&layered, size, 1.0, Color::BLACK, None)
-                .unwrap();
-            assert_eq!(renderer.gpu.layers_not_drawn - before, 1, "khung {frame}");
-            assert!(image.rgba == want.rgba, "khung {frame}: lớp không được vẽ");
         }
     }
 

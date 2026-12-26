@@ -29,7 +29,7 @@
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
 //! - `meshes` (ADR 0020): kho lưới 3D của ứng dụng, byte qua sổ của chính kho;
 //!   `scene3d`: pass 3D có depth, vẽ các lưới đó vào target tạm (`scene3d.wgsl`).
-//! - `quads` (ADR 0023): kho nhóm tứ giác của ứng dụng và pipeline của chúng (`quads.wgsl`); lệnh vẽ ở `draw/quads.rs`.
+//! - `quads` (ADR 0023): kho nhóm tứ giác của ứng dụng và pipeline của chúng (`quads.wgsl`, `quads_edges.wgsl`); lệnh vẽ ở `draw/quads.rs`.
 //! - `reclaim`: kho texture và kho nhóm tứ giác lấy lại byte chờ GPU của nhau khi thiếu ngân sách.
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
@@ -41,13 +41,14 @@
 //!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `samples` (WP-MSAA b4): chọn số mẫu của khung theo ngân sách (nhánh N1–N4, thuần CPU) và thời gian chờ sau khi cấp
 //!   attachment lỗi.
-//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU, chưa nối vào bộ vẽ): lượt biên nội dung của một lớp
-//!   (`content_bounds`) và bảng quyết định D-L (`decide`); `layer_plan_tests` (chỉ test): cây target hậu tố của kế
-//!   hoạch so với mô hình CPU độc lập và số đo lượt biên.
+//! - `layer_bounds`, `layer_decide` (WP-LAYER b3, thuần CPU): lượt biên nội dung của một lớp (`content_bounds`) và
+//!   bảng quyết định D-L (`decide`); bộ vẽ gọi chúng ở `draw::layer` (b4: vẽ lớp một tầng); `layer_plan_tests` (chỉ
+//!   test): cây target hậu tố của kế hoạch so với mô hình CPU độc lập và số đo lượt biên.
 //! - `retry` (WP-LAYER b9, thuần CPU, chưa nối vào khung): lịch thử lại chất lượng của lớp bị lùi hay hạ (bảng R-L);
 //!   `retry::book` (WP-LAYER-POOL pc0): lịch theo từng phần tử (bảng R-E).
 //! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
 //!   (`B_eff`, ADR 0019 8.2).
+//! - `web`: hai luật mà các kho theo khi chạy trên WebGPU của trình duyệt (không chờ GPU, huỷ đối tượng ngay).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -76,7 +77,7 @@ mod backdrop_plan;
 mod backend;
 mod batch;
 #[cfg(test)]
-pub(crate) use batch::MAPPED_BYTES;
+pub(crate) use batch::{MAPPED_BYTES, ROOT_RECT_ALLOCS};
 mod blur_plan;
 mod clip;
 mod compose;
@@ -144,6 +145,7 @@ mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
+mod web;
 #[cfg(test)]
 mod window_fault_tests;
 #[cfg(test)]
@@ -164,12 +166,16 @@ pub(crate) use admit::probe as admit_probe;
 pub(crate) use backend::wgpu_instance;
 pub(crate) use context::Gpu;
 #[cfg(test)]
-pub(crate) use draw::{PlanFault, SceneCounters, set_test_blit_tint};
+pub(crate) use draw::{
+    LayerCheck, LayerDenial, PlanFault, SceneCounters, layer_hooks, set_test_blit_tint,
+};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
     presented_attempt_outcome, surface_attempt_outcome, surface_failure_outcome,
 };
+#[cfg(test)]
+pub(crate) use layer_decide::Row as LayerRow;
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
 #[cfg_attr(target_arch = "wasm32", allow(unused_imports))]
@@ -180,7 +186,9 @@ pub(crate) use paint::PaintFallback;
 pub(crate) use partial::{MUTATION as PARTIAL_MUTATION, Mutation as PartialMutation};
 pub(crate) use path::FRAME_TESSELLATION_UNITS;
 #[cfg(test)]
-pub(crate) use path::{MAX_CHAIN_RESTARTS, PathCounters, effective_tolerance, write_mesh};
+pub(crate) use path::{
+    MAX_CHAIN_RESTARTS, PathCounters, RedrawValve, effective_tolerance, write_mesh,
+};
 #[cfg(test)]
 pub(crate) use plan::{FramePlan, PassWork, TargetRef};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).

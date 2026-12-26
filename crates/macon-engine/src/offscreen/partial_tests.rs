@@ -1,7 +1,7 @@
 //! Đường P (chỉ vẽ lại vùng hỏng) và C (chỉ chép `R`) trên adapter thật (E-D3b, ADR 0017 QĐ-9, QĐ-10): mỗi khung phải bằng
 //! TỪNG BYTE ảnh của bộ vẽ cờ tắt vẽ cả list. Cảnh ngẫu nhiên có mọi loại lệnh: hình, viền, bóng ngoài/trong, gradient, path,
 //! ảnh, chữ, chữ màu, clip chữ nhật và bo góc, viewport (có path trong đó), segment lồng, ô 3D (ở lớp chính và
-//! trong viewport).
+//! trong viewport), lớp (có target, làm phẳng, và lớp chứa viewport cùng ô 3D mà bộ vẽ một tầng bỏ).
 //!
 //! Đột biến ([`PartialMutation`], và đột biến damage) chứng minh oracle bắt được vùng hỏng thiếu. Mỗi test bật `test_watchdog` ở
 //! dòng đầu.
@@ -10,6 +10,7 @@ use super::path_tests::polygon;
 use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
 use crate::damage::model::{Rng, Scene};
+use crate::display_list::layer::{LayerPrimitive, LayerShape};
 use crate::display_list::{
     ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, RectPrimitive, SegmentKey,
     SegmentPrimitive, TextPrimitive, ViewportPrimitive,
@@ -31,7 +32,7 @@ use crate::text::TextStyle;
 const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
 const AREA: Size = Size::new(260.0, 200.0);
 /// Số loại phần tử của [`Extra`].
-const KINDS: usize = 12;
+const KINDS: usize = 15;
 
 fn renderer(retained: bool, msaa: Msaa) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
@@ -51,6 +52,12 @@ fn renderer(retained: bool, msaa: Msaa) -> Option<OffscreenRenderer> {
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+fn layer(content: DisplayList, opacity: f32) -> LayerPrimitive {
+    LayerPrimitive::new(content)
+        .expect("độ sâu lớp")
+        .with_opacity(opacity)
 }
 
 /// Phần tử nhỏ của mọi loại lệnh, đặt trong segment riêng để damage của nó nhỏ.
@@ -154,6 +161,43 @@ impl Extra {
                     Color::rgb(0.2, 0.1, 0.3),
                     content,
                 ));
+            }
+            // Lớp có target: hai hình chồng nhau, path (4 mẫu ở `Auto`), chữ. Đổi màu đổi cả độ mờ.
+            12 => {
+                let mut content = DisplayList::new();
+                content.push_rect(shape.rounded(4.0));
+                content.push_path(corners(x + 5.0, y + 3.0));
+                content.push_text(text(x + 2.0, y + 1.0));
+                list.push_layer(layer(content, 0.2 + 0.6 * color.r));
+            }
+            // Lớp làm phẳng, cắt theo hình của lớp.
+            13 => {
+                let mut content = DisplayList::new();
+                content.push_rect(shape);
+                let image = ImagePrimitive::new(texture, rect(x + 9.0, y + 4.0, 22.7, 17.2));
+                content.push_image(image);
+                let cut = LayerShape::rounded_rect(rect(x + 3.0, y + 2.0, 24.0, 15.0), 0.0);
+                list.push_layer(layer(content, 1.0).with_shape(cut.expect("hình của lớp")));
+            }
+            // Lớp dưới clip bo góc, chứa viewport và ô 3D: cả hai bị bỏ (`DRAW_NESTING`), hình mỏng và ảnh thì vẽ.
+            14 => {
+                let mut content = DisplayList::new();
+                content.push_rect(shape);
+                content.push_rect(RectPrimitive::new(
+                    rect(x, y + 9.0, 40.0, 0.4),
+                    Color::WHITE,
+                ));
+                content.push_image(ImagePrimitive::new(texture, rect(x + 6.0, y, 14.0, 12.0)));
+                content.push(scene3d(small_scene(mesh, rect(x, y, 20.0, 14.0), color.g)));
+                content.push_viewport(ViewportPrimitive::new(
+                    rect(x, y, 12.0, 12.0),
+                    Color::WHITE,
+                    DisplayList::new(),
+                ));
+                let mut layered = DisplayList::new();
+                layered.push_layer(layer(content, 0.7));
+                let clip = ClipShape::rounded_rect(rect(x + 2.4, y + 1.7, 27.0, 16.0), 6.0);
+                list.push_clip(ClipGroup::new(clip, layered).expect("clip"));
             }
             _ => {
                 let mut content = DisplayList::new();
@@ -712,6 +756,181 @@ fn a_refused_partial_plan_draws_every_viewport() {
         assert_eq!(first_difference(&now, &want), None, "khung {frame}");
         assert_eq!(on.r.resource_stats().diagnostics.viewports_skipped, 0);
     }
+}
+
+// ------------------------------------------------------------------ lớp (WP-LAYER, việc 1–4 của E-D3 mục 10.9)
+
+/// Vẽ xen kẽ viewport và lớp mờ (hai hình chồng nhau) ở từng `x` của `xs`, rồi một dấu nhỏ ở `mark`.
+fn layers(xs: &[f32], mark: (f32, f32), shade: f32) -> DisplayList {
+    let mut parts = Vec::new();
+    for &x in xs {
+        let mut inner = DisplayList::new();
+        inner.push_rect(RectPrimitive::new(rect(3.0, 3.0, 12.0, 9.0), Color::WHITE));
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(
+            rect(x, 60.0, 30.0, 20.0),
+            Color::rgb(0.1, 0.2, 0.6),
+            inner,
+        ));
+        parts.push(list);
+        let mut content = DisplayList::new();
+        let red = Color::rgb(0.9, 0.1, 0.1);
+        content.push_rect(RectPrimitive::new(rect(x, 20.0, 24.0, 20.0), red));
+        content.push_rect(RectPrimitive::new(
+            rect(x + 8.0, 26.0, 24.0, 20.0),
+            Color::WHITE,
+        ));
+        let mut list = DisplayList::new();
+        list.push_layer(layer(content, 0.5));
+        parts.push(list);
+    }
+    parts.push(only(RectPrimitive::new(
+        rect(mark.0, mark.1, 9.0, 9.0),
+        Color::rgb(shade, 0.4, 0.2),
+    )));
+    segments(parts)
+}
+
+/// Khung P chỉ vẽ lại lớp nằm trong vùng hỏng, khung C không vẽ lớp nào, và lớp không vẽ lại không phải là nội dung mất: khung
+/// sau vẫn là P hay C.
+#[test]
+fn a_partial_frame_leaves_the_layers_outside_the_damage_alone() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (
+        Twin::new(true, Msaa::Off, FONT),
+        Twin::new(false, Msaa::Off, FONT),
+    ) else {
+        return;
+    };
+    let away = (150.0, 150.0);
+    // (vị trí dấu, màu dấu, số pass (P có thêm pass ghi màu xoá), đường).
+    let frames = [
+        (away, 0.0, 5, RenderPath::RetainedFull),
+        (away, 0.5, 2, RenderPath::RetainedPartial),
+        (away, 0.5, 0, RenderPath::RetainedCopyOnly),
+        // Dấu chạm lớp thứ hai: chỉ pass của lớp đó, không pass của viewport nào.
+        ((90.0, 30.0), 0.5, 3, RenderPath::RetainedPartial),
+        ((90.0, 65.0), 0.5, 4, RenderPath::RetainedPartial),
+    ];
+    for (i, (mark, shade, passes, path)) in frames.into_iter().enumerate() {
+        let list = layers(&[20.0, 80.0], mark, shade);
+        let now = on.render(&list, 1.0, Color::BLACK).expect("render");
+        let want = off.render(&list, 1.0, Color::BLACK).expect("render");
+        let stats = on.r.last_frame_stats();
+        assert_eq!(stats.render_path, Some(path), "khung {i}");
+        assert_eq!(stats.passes, passes, "khung {i}");
+        assert_eq!(on.r.last_damage().full.is_some(), i == 0, "khung {i}");
+        assert_eq!(on.r.gpu.layer_counts.layers, 2, "khung {i}");
+        assert_eq!(first_difference(&now, &want), None, "khung {i}");
+    }
+}
+
+/// Lớp ngoài vùng hỏng lùi vì ngân sách ở khung 2 và hết lùi ở khung 3: ảnh của nó đổi mà danh sách thì không, nên cả hai khung
+/// phải vẽ đủ.
+#[test]
+fn a_layer_fallback_outside_the_damage_redraws_everything() {
+    use crate::gpu::{LayerCheck, LayerDenial, layer_hooks};
+    let _watchdog = crate::gpu::test_watchdog();
+    for check in [LayerCheck::Pre, LayerCheck::Final] {
+        let (Some(mut on), Some(mut off)) = (
+            Twin::new(true, Msaa::Off, FONT),
+            Twin::new(false, Msaa::Off, FONT),
+        ) else {
+            return;
+        };
+        let (full, partial) = (RenderPath::RetainedFull, RenderPath::RetainedPartial);
+        let mut images = Vec::new();
+        for (i, path) in [full, partial, full, full, partial].into_iter().enumerate() {
+            let list = layers(&[20.0], (150.0, 150.0), i as f32 / 8.0);
+            layer_hooks::set_deny((i == 2).then_some(layer_hooks::Deny {
+                check,
+                cause: LayerDenial::Demand,
+                select: layer_hooks::Select::All,
+            }));
+            let now = on.render(&list, 1.0, Color::BLACK);
+            let want = off.render(&list, 1.0, Color::BLACK);
+            layer_hooks::reset();
+            let (now, want) = (now.expect("render"), want.expect("render"));
+            let stats = on.r.last_frame_stats();
+            assert_eq!(first_difference(&now, &want), None, "{check:?} khung {i}");
+            assert_eq!(stats.render_path, Some(path), "{check:?} khung {i}");
+            let fallbacks = on.r.gpu.layer_counts.fallbacks;
+            assert_eq!(fallbacks, u32::from(i == 2), "{check:?} khung {i}");
+            assert_eq!(stats.effects_degraded, 0, "{check:?} khung {i}");
+            images.push(now);
+        }
+        // Tiền đề: phần chồng nhau của lớp thật sự khác khi lùi.
+        assert_ne!(
+            images[1].pixel(32, 30),
+            images[2].pixel(32, 30),
+            "{check:?}"
+        );
+    }
+}
+
+/// Kế hoạch làm mất lớp trong vùng hỏng: khung sau vẽ đủ. Kế hoạch P bị từ chối cả lớp chính: khung lùi về D với mọi lớp.
+#[test]
+fn a_partial_plan_that_loses_a_layer_is_followed_by_a_full_frame() {
+    use crate::gpu::PlanFault;
+    let _watchdog = crate::gpu::test_watchdog();
+    for (fault, path, lost) in [
+        (PlanFault::FirstLayer, RenderPath::RetainedPartial, true),
+        (PlanFault::Root, RenderPath::Direct, false),
+    ] {
+        let (Some(mut on), Some(mut off)) = (
+            Twin::new(true, Msaa::Off, FONT),
+            Twin::new(false, Msaa::Off, FONT),
+        ) else {
+            return;
+        };
+        let list = |shade| layers(&[20.0, 80.0], (90.0, 30.0), shade);
+        on.render(&list(0.0), 1.0, Color::BLACK).expect("render");
+        let want = off.render(&list(0.5), 1.0, Color::BLACK).expect("render");
+
+        on.r.gpu.plan_fault = Some(fault);
+        let now = on.render(&list(0.5), 1.0, Color::BLACK).expect("render");
+        let stats = on.r.last_frame_stats();
+        assert_eq!(stats.render_path, Some(path), "{fault:?}");
+        assert_eq!(first_difference(&now, &want).is_some(), lost, "{fault:?}");
+
+        let back = on.render(&list(0.5), 1.0, Color::BLACK).expect("render");
+        let path = on.r.last_frame_stats().render_path;
+        assert_eq!(path, Some(RenderPath::RetainedFull), "{fault:?}");
+        assert_eq!(first_difference(&back, &want), None, "{fault:?}");
+    }
+}
+
+/// Target của lớp nằm trong sổ của pool (`EffectTransient`) như mọi ô khác, tách khỏi viewport, `R`, và rời sổ khi bị thả.
+#[test]
+fn layer_targets_are_in_the_pool_ledger() {
+    use crate::resource::ledger::ResourceKind;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut twin) = Twin::new(true, Msaa::Off, FONT) else {
+        return;
+    };
+    let held = |twin: &Twin| {
+        let held = twin.r.gpu.pool_ledger_held();
+        [
+            ResourceKind::EffectTransient,
+            ResourceKind::ViewportTarget,
+            ResourceKind::SceneTarget,
+        ]
+        .map(|kind| held[kind.index()])
+    };
+    let frame = AREA.width as u64 * AREA.height as u64 * 4;
+    for i in 0..3 {
+        let list = layers(&[20.0, 80.0], (150.0, 150.0), i as f32 / 4.0);
+        twin.render(&list, 1.0, Color::BLACK).expect("render");
+        assert_eq!(twin.r.gpu.layer_counts.layers, 2, "khung {i}");
+        // Mỗi lớp 32 x 26 pixel (hợp của hai hình), có thể nới một pixel mỗi phía cho viền khử răng cưa.
+        let [layer, view, scene] = held(&twin);
+        assert_eq!((view, scene), (2 * 30 * 20 * 4, frame), "khung {i}");
+        let (least, most) = (2 * 32 * 26 * 4, 2 * 34 * 28 * 4);
+        assert!((least..=most).contains(&layer), "khung {i}: {layer}");
+        assert_eq!(twin.r.gpu.pool_bytes().2, layer + view + scene, "khung {i}");
+    }
+    twin.r.release_idle_targets();
+    assert_eq!(held(&twin), [0, 0, frame]);
 }
 
 // ------------------------------------------------------------------ số đo tất định

@@ -7,11 +7,12 @@
 //! `gpu/window_msaa_tests.rs`.
 
 use super::msaa_budget_tests::{
-    EMOJI, QUAD, Rng, SIZE, attachment_bytes, draw, fixed_bytes, image, rects, target_bytes, text,
-    viewport, with,
+    EMOJI, QUAD, Rng, SIZE, attachment_bytes, draw, fixed_bytes, image, long_text, rects,
+    target_bytes, text, viewport, with,
 };
 use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
+use crate::display_list::layer::LayerPrimitive;
 use crate::display_list::{
     ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, Primitive, RectPrimitive, TextPrimitive,
     ViewportPrimitive,
@@ -83,7 +84,7 @@ impl Bench {
 
     /// Bỏ mọi texture rảnh: pool như của bộ vẽ mới.
     fn forget(&mut self) {
-        self.r.gpu.release_idle_viewports();
+        self.r.release_idle_targets();
     }
 
     /// Byte GPU mà `scene` cần khi không có gì thừa: phần giữ cố định, đích, instance và texture viewport.
@@ -162,7 +163,9 @@ const PATH_GRADIENT: u64 = 5;
 const IMAGE: u64 = 6;
 const CLIP: u64 = 7;
 const VIEWPORT: u64 = 8;
-const KINDS: u64 = 9;
+/// Lớp nửa trong suốt: target của nó cũng là texture của pool, vừa xin chỗ vừa rảnh ở khung sau.
+const LAYER: u64 = 9;
+const KINDS: u64 = 10;
 /// Ô 3D ([`cell`]): không thuộc [`KINDS`], chỉ bộ ca có ô 3D dùng.
 const CELL: u64 = KINDS;
 
@@ -209,6 +212,12 @@ fn push(list: &mut DisplayList, kind: u64, (x, y, s): (f32, f32, f32), texture: 
             let blue = Color::rgb(0.0, 0.0, 1.0);
             list.push_viewport(ViewportPrimitive::new(at(x, y, s, s), blue, content));
         }
+        LAYER => {
+            let mut content = DisplayList::new();
+            content.push_rect(rect);
+            let layer = LayerPrimitive::new(content).expect("lớp");
+            list.push(Primitive::Layer(layer.with_opacity(0.5)));
+        }
         _ => list.push_rect(rect),
     }
 }
@@ -226,9 +235,9 @@ fn idle_viewports_yield_before_anything_is_dropped() {
             list
         })
     };
-    let cases: [(&str, &[u8], Box<Scene>); 11] = [
+    let cases: [(&str, &[u8], Box<Scene>); 12] = [
         ("nhiều hình", FONT, Box::new(|_, _| rects(600))),
-        ("chữ dài", FONT, Box::new(|_, _| text(&"Đ".repeat(400)))),
+        ("chữ dài", FONT, Box::new(|_, _| long_text(400))),
         ("chữ màu", EMOJI, Box::new(|_, _| text("😀😀"))),
         ("chữ", FONT, one(TEXT)),
         ("bóng", FONT, one(SHADOW)),
@@ -238,6 +247,7 @@ fn idle_viewports_yield_before_anything_is_dropped() {
         ("ảnh", FONT, one(IMAGE)),
         ("clip bo góc", FONT, one(CLIP)),
         ("viewport", FONT, one(VIEWPORT)),
+        ("lớp", FONT, one(LAYER)),
     ];
     for (name, font, scene) in &cases {
         let Some(mut free) = Bench::new(Msaa::Off, false, font) else {

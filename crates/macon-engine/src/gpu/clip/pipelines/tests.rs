@@ -2,6 +2,7 @@
 
 use super::clipped_source;
 use crate::gpu::pipeline::{LAYER_WGSL, PAINT_RECT_WGSL, PATH_WGSL, SHADOW_WGSL};
+use crate::gpu::quads::EDGES_WGSL;
 
 const RECT: &str = include_str!("../../rect.wgsl");
 const CLIP: &str = include_str!("../../clip.wgsl");
@@ -32,6 +33,7 @@ fn clipped_sources_replace_exactly_one_entry() {
         ("lớp có hình", LAYER_WGSL, "fs_main"),
         ("ảnh", include_str!("../../image.wgsl"), "fs_image"),
         ("nhóm tứ giác", include_str!("../../quads.wgsl"), "fs_quads"),
+        ("nhóm có cạnh riêng", EDGES_WGSL, "fs_quads_edges"),
     ];
     for (name, wgsl, entry) in shaders {
         let unix = wgsl.replace("\r\n", "\n");

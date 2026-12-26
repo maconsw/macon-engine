@@ -169,6 +169,111 @@ fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
     assert!(result.is_err(), "không được báo thành công khi mất glyph");
 }
 
+/// Font cố định của các ca trần cache glyph: mỗi chữ cái của [`LETTERS`] là một glyph khác rỗng.
+const FONT: &[u8] = include_bytes!("fonts/BeVietnamPro-Regular.ttf");
+
+/// 52 chữ cái khác nhau.
+const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Chữ đen tại (8, 6) dp có đúng `glyphs` khoá cache glyph khác nhau (mỗi đoạn một cỡ từ 6 dp, bước 1/16 dp, tối đa 52
+/// chữ cái khác nhau, như `glyph_cache_content` của `src/offscreen/layer_tests.rs`) và đoạn "AB" cỡ 6 dp tại (8, 28)
+/// dp: hai glyph đã nạp ở đoạn đầu, ở vùng không chồng chữ nào khác. `tail_first`: "AB" đứng đầu list thay vì cuối.
+fn glyph_cap_scene(glyphs: usize, tail_first: bool) -> DisplayList {
+    let tail = || {
+        TextPrimitive::new(
+            Point::new(8.0, 28.0),
+            "AB",
+            Color::BLACK,
+            TextStyle::new(6.0),
+        )
+    };
+    let mut list = DisplayList::new();
+    if tail_first {
+        list.push_text(tail());
+    }
+    let mut left = glyphs;
+    let mut size = 6.0;
+    while left > 0 {
+        let n = left.min(LETTERS.len());
+        list.push_text(TextPrimitive::new(
+            Point::new(8.0, 6.0),
+            &LETTERS[..n],
+            Color::BLACK,
+            TextStyle::new(size),
+        ));
+        left -= n;
+        size += 0.0625;
+    }
+    if !tail_first {
+        list.push_text(tail());
+    }
+    list
+}
+
+/// I-L1 của WP-LAYER (Codex layerb4-r7 mục 1): khung KHÔNG có lớp mà cache glyph chạm trần 4.096 mục giữ đúng quyết
+/// định của `main`: primitive chữ bắt đầu khi cache đã có 4.096 mục bị bỏ nguyên khối (`texts_skipped`), kể cả khi mọi
+/// glyph của nó đã nạp, và khung (vẽ lại một lần) báo `Error::Device`. Cảnh có 4.095, 4.096 hay 4.097 khoá rồi "AB"
+/// (glyph đã nạp): 4.095 vẽ "AB" (ảnh bằng ảnh của cảnh có "AB" đứng đầu, từng byte), 4.096 bỏ "AB", 4.097 bỏ một glyph
+/// rồi bỏ "AB". Số mong đợi suy từ mã của `main` (`TextRenderer::queue_text`, `OffscreenRenderer::render`); tệp này
+/// chạy nguyên văn trên `origin/main` cho cùng kết quả (`changes/WP-LAYER.md`, nhật ký layerb4-fix7).
+#[test]
+fn glyph_cache_cap_without_layers_matches_main() {
+    let _watchdog = common::watchdog!(300);
+    let _serial = serial();
+    let size = Size::new(48.0, 40.0);
+    // (khoá, khung vẽ được, glyphs_dropped, texts_skipped, số mục cache)
+    for (glyphs, ok, dropped, skipped, entries) in [
+        (4_095, true, 0, 0, 4_095),
+        (4_096, false, 0, 1, 4_096),
+        (4_097, false, 1, 1, 4_096),
+    ] {
+        let what = format!("{glyphs} khoá");
+        let Some(mut r) = renderer() else { return };
+        let mut text = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+        let scene = glyph_cap_scene(glyphs, false);
+        let result = r.render(&scene, size, 1.0, Color::WHITE, Some(&mut text));
+        let stats = r.resource_stats();
+        let d = stats.diagnostics;
+        assert_eq!(
+            (
+                d.glyphs_dropped,
+                d.texts_skipped,
+                d.glyphs_unsupported,
+                d.over_budget,
+                stats.glyph_cache_entries
+            ),
+            (dropped, skipped, 0, 0, entries),
+            "{what}: glyphs_dropped, texts_skipped, glyphs_unsupported, over_budget, số mục cache"
+        );
+        if !ok {
+            assert!(
+                matches!(result, Err(Error::Device(_))),
+                "{what}: {:?}",
+                result.map(|_| ())
+            );
+            continue;
+        }
+        let image = result.unwrap_or_else(|e| panic!("{what}: {e}"));
+        let Some(mut reference) = renderer() else {
+            return;
+        };
+        let mut text = TextSystem::with_font_data(FONT.to_vec()).expect("font thử");
+        let want = reference
+            .render(
+                &glyph_cap_scene(glyphs, true),
+                size,
+                1.0,
+                Color::WHITE,
+                Some(&mut text),
+            )
+            .unwrap_or_else(|e| panic!("{what}, \"AB\" đứng đầu: {e}"));
+        assert!(
+            image.rgba == want.rgba,
+            "{what}: ảnh khác ảnh của cảnh có \"AB\" đứng đầu"
+        );
+    }
+}
+
 #[test]
 fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
     let _watchdog = common::watchdog!(300);

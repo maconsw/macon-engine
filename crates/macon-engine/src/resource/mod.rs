@@ -121,9 +121,9 @@ pub struct Diagnostics {
     /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
     pub texts_skipped: u64,
     /// Glyphs left blank because they cannot be drawn, counted at every appearance: colour glyphs in an
-    /// unsupported format (SVG, unknown content), COLR v1 glyphs that are broken, larger than 1024 pixels or
-    /// too complex, and glyphs whose nested components exceed the fixed work limit (a broken or hostile
-    /// font). Bitmap emoji (CBDT, sbix) and COLR (v0, v1) are drawn and NOT counted here.
+    /// unsupported format (SVG, unknown content), COLR v1 glyphs that are broken or too complex, glyphs larger
+    /// than their atlas (2048 pixels on a side, 1024 for colour glyphs), and glyphs whose nested components
+    /// exceed the fixed work limit (a broken or hostile font). Bitmap emoji (CBDT, sbix) and COLR (v0, v1) are drawn and NOT counted here.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
     pub viewports_skipped: u64,
@@ -181,7 +181,8 @@ pub struct Diagnostics {
     pub mesh_draws_skipped: u64,
     /// **Experimental.** 3D cells ([`Primitive::Scene3d`](crate::display_list::Primitive::Scene3d)) left out, counted at
     /// every draw: the cell is empty or larger than a texture may be, `ResourceBudget` has no room for it even at 1 sample,
-    /// the frame needs more targets than a frame plan can hold, or the viewport around it was left out. It is **not** added to
+    /// the frame needs more targets than a frame plan can hold, or the viewport or layer around it was left out (for example
+    /// because it is nested in a layer, where viewports and layers are not drawn yet). It is **not** added to
     /// `over_budget`, even when the budget is the reason, and offscreen rendering still returns `Ok`. A cell that cannot be
     /// seen (outside the clip or the target), or that did not change and was not redrawn, is not counted.
     pub scenes_skipped: u64,
@@ -436,6 +437,43 @@ pub(crate) struct Accounting {
     pub(crate) diagnostics: Diagnostics,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
+}
+
+/// Phần của [`Accounting`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v); bảng
+/// phân loại ở `gpu/context/replay.rs`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AccountingMark {
+    diagnostics: Diagnostics,
+}
+
+impl Accounting {
+    /// Chụp trước lần dựng đầu của một lớp cần target. Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục
+    /// hay giữ) là lỗi biên dịch.
+    pub(crate) fn replay_mark(&self) -> AccountingMark {
+        let Self {
+            // Khôi phục: mọi chẩn đoán là số đếm của nội dung (cả trường thêm sau này của `Diagnostics`).
+            diagnostics,
+            // Giữ: cấu hình và byte giữ ngoài lần dựng (đặt ngoài phần dựng instance).
+            budget: _,
+            reserved_gpu: _,
+            reserved_cpu: _,
+            surface_bytes: _,
+            staging_bytes: _,
+            // Giữ: chỗ đang giữ thật của build cha (cộng rồi trừ cân bằng quanh mỗi lần dựng), không phải số đếm.
+            pending_instance: _,
+            // Giữ: buffer tạo thật (không tạo trong lúc dựng).
+            buffers_created: _,
+        } = self;
+        AccountingMark {
+            diagnostics: *diagnostics,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(crate) fn begin_replay(&mut self, mark: &AccountingMark) {
+        let AccountingMark { diagnostics } = *mark;
+        self.diagnostics = diagnostics;
+    }
 }
 
 /// Nhu cầu chỗ của MỘT bước sắp làm trong lúc vẽ (xem [`Accounting::admission`]).

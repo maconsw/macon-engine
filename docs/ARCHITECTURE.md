@@ -78,11 +78,11 @@ flowchart TD
    - damage: `DamageTracker::begin` (`damage.rs`), hoặc `forget` khi profiler tắt;
    - dựng instance: `build_layer` → `add_list` duyệt `Primitive`: hình và bóng, chữ (`TextRenderer::queue_text`,
      `gpu/text_render.rs`), viewport (`TargetPool::acquire` rồi dựng đệ quy một lớp con), clip, segment
-     (`DamageTracker::enter`/`leave`), path (`add_path`, cache lưới ở `gpu/path.rs`), ảnh (`gpu/image.rs`). `Primitive::Layer` bị bỏ qua cả
-     khối (WP-LAYER chưa vẽ lớp, mục 6). Primitive vẽ được (hình, bóng, chữ, viewport, path, ảnh) thêm instance vào
+     (`DamageTracker::enter`/`leave`), path (`add_path`, cache lưới ở `gpu/path.rs`), ảnh (`gpu/image.rs`). `Primitive::Layer` đi qua `add_layer`
+     (`gpu/draw/layer.rs`): làm phẳng vào cha hoặc dựng vào target riêng rồi ghép (mục 6). Primitive vẽ được (hình, bóng, chữ, viewport, path, ảnh) thêm instance vào
      `BatchPlan` (`gpu/batch.rs`; `BatchPlan::push` gộp vào lượt trước nếu cùng loại, cùng scissor và cùng tập clip bo góc, bỏ qua khi
      số instance bằng 0) và ghi một lá damage. Clip và segment không tự vẽ: chúng duyệt đệ quy nội dung (`add_list`)
-     với clip giao hoặc cùng clip. Bị bỏ qua chỉ ghi lá damage rỗng: `Primitive::Layer`, viewport không đặt được hoặc
+     với clip giao hoặc cùng clip. Bị bỏ qua chỉ ghi lá damage rỗng: viewport hay lớp lồng trong một lớp, viewport không đặt được hoặc
      vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
    - `DamageTracker::finish` cho `FrameDamage`; chỉ khi có `R`: `choose_path` (`admit`, `Retained::select`);
    - kế hoạch khung: `sealed_plan` → `frame_plan` dựng `FramePlan` (`gpu/plan.rs`: `new`, `tree`, `declare`,
@@ -136,13 +136,15 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 | Path | `rect.wgsl` + `paint_rect.wgsl` + `path.wgsl` | `PATH_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Bóng | `rect.wgsl` + `shadow.wgsl` | `SHADOW_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Ảnh | `image.wgsl` | `ImageState::ensure_pipeline` (`gpu/image.rs`), tạo lười |
-| Nhóm tứ giác | `quads.wgsl` | `create_quad_group_pipeline` (`gpu/quads.rs`), tạo lười |
+| Nhóm tứ giác | `quads.wgsl`; thêm `quads_edges.wgsl` khi nhóm chọn cạnh có viền | `create_quad_group_pipeline` (`gpu/quads.rs`), tạo lười |
 | Glyph, glyph màu | `text.wgsl`, `text_color.wgsl` | `TextRenderer::ensure_pipelines` (`gpu/text_render.rs`) |
 | Biến thể có clip bo góc của mọi hàng ở trên và của ghép viewport | shader gốc + `clip.wgsl` | `ClipPipelines::ensure` (`gpu/clip/pipelines.rs`), tạo lười ở lượt đầu có clip |
 | Ghép viewport | `blit.wgsl` | `TargetPool::ensure_pipeline` (`gpu/targets.rs`) |
 | Pass cuối bề mặt `PostMultiplied` | `unpremultiply.wgsl` | `PostMultipliedOutput::new` (`gpu/unpremultiply.rs`) |
 
-Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples` (`gpu/pipeline.rs`). Danh sách đầy đủ điểm vào
+Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples` (`gpu/pipeline.rs`). Khung gặp lỗi GPU bỏ mọi
+pipeline tạo lười và mọi biến thể 4 mẫu (`Gpu::distrust_frame_resources`), khung sau tạo lại; biến thể 1 mẫu tạo cùng bộ
+vẽ (hình, chữ, chữ màu, ghép viewport) được giữ. Danh sách đầy đủ điểm vào
 `vs_`/`fs_` và mọi chỗ `include_str!` ở mục "Shader (WGSL)" của `CODEMAP.md`.
 
 ## 4. Vòng đời tài nguyên
@@ -154,8 +156,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 | Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong submit đầu tiên sau lần huỷ **và** kho xử lý tiến độ đó: `drain_progress` (chỉ đọc ô tiến độ, đầu mỗi lần thử vẽ và ở lượt phát), `poll_progress` (thêm một `poll` không chờ, khi `create` hay `update` thiếu chỗ) hoặc `gpu_idle` (sau khi đã chờ GPU) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
 | Lưới 3D của ứng dụng (Experimental) | `MeshStore` (`gpu/meshes.rs`) | `create_mesh` | `destroy_mesh`; byte trả khi GPU xong submit đầu tiên sau lần huỷ. Thiếu chỗ thì kho lưới, kho texture và kho nhóm tứ giác đòi lại byte đang chờ của nhau (`gpu/reclaim.rs`). Mất device: mọi tay cầm cũ chết, ứng dụng tạo lại ở `GpuRestored` | byte cố định của bộ vẽ (`Gpu::fixed_bytes`), tính vào `ResourceBudget` |
 | Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
-| Nhóm tứ giác (ADR 0023) | `QuadState` (`gpu/quads.rs`) | `create_quads`; `update_quads`, `set_quad_colors` ghi đúng đoạn đổi | `destroy_quads`; byte chỉ trả khi GPU xong việc đã gửi | `ResourceLedger` của kho, cộng vào `fixed_bytes` |
-| Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
+| Nhóm tứ giác (ADR 0023) | `QuadState` (`gpu/quads.rs`) | `create_quads`; `update_quads`, `set_quad_colors`, `set_quad_edges` ghi đúng đoạn đổi | `destroy_quads`; byte chỉ trả khi GPU xong việc đã gửi | `ResourceLedger` của kho, cộng vào `fixed_bytes` |
+| Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); glyph lớn hơn cả atlas không tính là đầy (`glyphs_unsupported`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
 | Ảnh glyph COLR v1 | `GlyphImages` trong `TextRenderer` (`gpu/glyph_images.rs`), CPU, trần 16 MiB | chỉ khi atlas glyph đầy | cuối khung đầu tiên mà atlas chứa đủ; áp lực `Low` bỏ ảnh không dùng, `Hidden` xoá hết | cache `macon.glyph_image` |
 | Bố cục chữ | cache của `TextSystem` (`text/cache.rs`) | khi dàn chữ (đặt trước byte trong sổ) | đuổi LRU khi sổ từ chối | cache `macon.text_layout` (loại `TextLayout`) |
 
@@ -240,8 +242,8 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Segment và damage (E-D1, E-D2) | Hoạt động | Damage báo qua `FrameStats`; chỉ offscreen bật `R` dùng nó để vẽ một phần, nơi khác vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
 | Render target bền vững `R` (E-D3) | Một phần | API chỉ cho offscreen, tắt mặc định; đủ bốn đường: vẽ thẳng, vẽ đủ, vẽ một phần (`gpu/partial.rs`), chỉ chép; vẫn dựng instance cả list; cửa sổ có đường này sau cờ nội bộ, tắt mặc định, chưa có API (`gpu/scene_output.rs`) | `src/offscreen/partial_tests.rs`, `src/gpu/window_scene_tests.rs`, `src/offscreen/retained_tests.rs`, `tests/offscreen/rt1_ab.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
-| Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L; thuần CPU) đã merge. Bộ vẽ bỏ qua lớp (`layers_not_drawn`, chỉ test); ngoài crate không dựng được lớp. b4 trở đi chưa có | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
-| Blur, Effect API (WP-BLUR) | Chưa có | Có tham chiếu CPU (chỉ test), danh sách hiệu ứng `pub(crate)`, kế hoạch pass và phần encode pass hiệu ứng. Chưa khung thật nào lập các pass đó (chờ bộ vẽ lớp), API `Effect` chưa công khai | `src/graphics/blur_ref.rs`, `src/gpu/effect_plan.rs`, `src/gpu/effect_passes.rs`, `src/gpu/effect_draw.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
+| Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L) và b4 (vẽ lớp một tầng với opacity, `gpu/draw/layer.rs`). Ô 3D và nhóm tứ giác trong lớp được vẽ; lớp và viewport lồng trong lớp bị bỏ và được đếm; ngoài crate không dựng được lớp | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
+| Blur, Effect API (WP-BLUR) | Chưa có | Có tham chiếu CPU (chỉ test), danh sách hiệu ứng `pub(crate)`, kế hoạch pass và phần encode pass hiệu ứng. Chưa khung thật nào lập các pass đó (lớp vẽ được từ b4 nhưng chưa nối hiệu ứng), API `Effect` chưa công khai | `src/graphics/blur_ref.rs`, `src/gpu/effect_plan.rs`, `src/gpu/effect_passes.rs`, `src/gpu/effect_draw.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |
 | Texture của ứng dụng (ADR 0013) | Một phần | Tạo, cập nhật (thường và blocking), huỷ, đọc thông tin và trạng thái, `flush_resources` trên `OffscreenRenderer`; cùng các lời gọi đó trên `Context` (cửa sổ, headless), trừ `flush_resources`, kèm sự kiện `TextureStatus`; vẽ bằng `Primitive::Image`; cửa sổ thật chưa kiểm | `src/offscreen/texture_tests.rs`, `src/offscreen/texture_status_tests.rs`, `src/gpu/service_tests.rs`, `src/headless/resource_tests.rs`, `tests/texture_context.rs`, `tests/image.rs`; SDK mục 5, hai phần "Texture của ứng dụng"; `changes/WP-T1.md`, `changes/WP-T2.md`, `changes/WP-T3.md`, `changes/WP-IMG.md` |
 | Nhóm tứ giác, camera 2D (ADR 0023) | Experimental | `graphics::quads`, `Primitive::Quads`; vẽ instanced từ buffer giữ trên GPU (`gpu/quads.rs`, `gpu/draw/quads.rs`). Chưa đo trên card thật, chưa chạy trên trình duyệt | `src/offscreen/quad_tests.rs`; ví dụ `map_quads`, `quad_bench`; SDK "Nhóm tứ giác và camera 2D"; `changes/ENG-MAP.md` |
 | Cảnh 3D (ADR 0020) | Experimental | `Primitive::Scene3d`, `create_mesh`/`destroy_mesh`/`mesh_status`; kiểu công khai ở `graphics/scene3d.rs`. Kho lưới (`gpu/meshes.rs`), pass 3D có depth (`gpu/scene3d.rs`), nối vào khung ở `gpu/draw/scene3d.rs`. Khớp bộ vẽ chuẩn ở CPU (`graphics/scene3d_ref.rs`, chỉ test) trên lavapipe; chưa thử GPU thật, web mới biên dịch. Engine không đọc tệp mô hình: bộ đọc `.glb` ở ví dụ `model_viewer` | `tests/scene3d_api.rs`, `tests/image.rs` (golden), `tests/model_viewer.rs`, `src/graphics/scene3d/tests.rs`, `src/graphics/scene3d_ref/tests.rs`, `src/gpu/meshes/tests.rs`, `src/gpu/scene3d/tests.rs`, `src/offscreen/scene3d_tests.rs` |

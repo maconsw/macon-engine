@@ -114,8 +114,9 @@ pub(crate) enum PassGroup {
 }
 
 impl PassGroup {
-    /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = if cfg!(test) { 5 } else { 4 };
+    /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`), như nhau ở mọi bản dựng: `index` của mọi nhóm phải nhỏ hơn số này
+    /// (issue #506).
+    pub(crate) const COUNT: usize = 5;
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {
@@ -184,8 +185,7 @@ impl PassDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeKind {
     Viewport,
-    /// Bộ vẽ chưa dựng nút lớp (b4); chỉ test kế hoạch tạo.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Lớp có target (WP-LAYER b4, `gpu/draw/layer.rs`).
     Layer,
     /// Ô 3D (ADR 0020, `gpu/scene3d.rs`): luôn là lá, `TreeNode::slot` là ảnh kết quả 1 mẫu.
     Scene3d(Scene3dSlots),

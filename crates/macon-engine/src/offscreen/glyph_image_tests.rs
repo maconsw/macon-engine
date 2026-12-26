@@ -233,3 +233,57 @@ fn bitmap_glyphs_are_not_kept() {
         assert_eq!(kept(&ledger), (0, 0));
     }
 }
+
+/// Glyph lớn hơn cạnh atlas (màu và mặt nạ) đứng cạnh glyph thường: chỉ nó bị bỏ. Atlas không bị coi là đầy, nên các khung sau
+/// không rasterize, không tải lại gì và không vẽ lại toàn khung.
+#[test]
+fn a_glyph_larger_than_the_atlas_does_not_reset_it_every_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for (font, text, scale) in [(SBIX, EMOJI, 8.0), (MONO, "M", 16.0)] {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(true)
+            .with_profile_level(ProfileLevel::Counters);
+        let mut r = match OffscreenRenderer::new(config) {
+            Ok(r) => r,
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let mut system = TextSystem::with_font_data(font.to_vec()).unwrap();
+        let mut list = DisplayList::new();
+        for size in [256.0, 8.0] {
+            list.push_text(TextPrimitive::new(
+                Point::new(0.0, 0.0),
+                text,
+                Color::BLACK,
+                TextStyle::new(size),
+            ));
+        }
+        for frame in 1..=3_u64 {
+            let before = system.rasterized;
+            let image = r
+                .render(
+                    &list,
+                    Size::new(16.0, 16.0),
+                    scale,
+                    Color::WHITE,
+                    Some(&mut system),
+                )
+                .expect("chỉ glyph quá cỡ bị bỏ");
+            assert!(
+                image.rgba.as_chunks::<4>().0.iter().any(|p| *p != [255; 4]),
+                "glyph thường vẫn được vẽ"
+            );
+            let d = r.resource_stats().diagnostics;
+            assert_eq!((d.glyphs_unsupported, d.glyphs_dropped), (frame, 0));
+            if frame > 1 {
+                assert_eq!(system.rasterized, before, "khung {frame}: rasterize lại");
+                let stats = r.last_frame_stats();
+                assert!(!stats.full_redraw, "khung {frame}: vẽ lại toàn khung");
+                assert_eq!(stats.bytes_uploaded, stats.instance_bytes);
+            }
+        }
+    }
+}

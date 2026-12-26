@@ -1515,13 +1515,13 @@ fn failed_attachment_creates_no_four_sample_pipeline() {
 /// Lỗi GPU BẤT ĐỒNG BỘ của attachment (review pathb5-r3; ca khoá hành vi). Pool cấp ĐỒNG BỘ được cả nhóm (sổ còn chỗ,
 /// `create_texture` trả về) nên biến thể 4 mẫu của pipeline cảnh được tạo ngay sau lần cấp cuối và khung vẽ 4 mẫu; GPU chỉ
 /// báo lỗi qua error scope của lần thử, đọc SAU khi khung đã encode và submit (`Gpu::finish_attachments`; tiêm bằng
-/// `OffscreenRenderer::force_scope_error`, chỉ bật cờ lỗi của scope, ảnh vẫn trả về). Hành vi được khoá: pipeline 4 mẫu đã
-/// tạo được GIỮ, cùng số loại với bộ vẽ không lỗi (pipeline không gắn với texture attachment nào); attachment lỗi bị thả;
-/// [`RETRY_AFTER_FRAMES`] khung sau vẽ 1 mẫu (giống `Off` từng byte, đếm hạ mẫu, không tạo attachment, không thêm pipeline
-/// 4 mẫu nào); khung thử lại vẽ 4 mẫu với cùng các pipeline đó. Nhánh lỗi ĐỒNG BỘ (không tạo pipeline 4 mẫu nào) là
+/// `OffscreenRenderer::force_scope_error`, chỉ bật cờ lỗi của scope, ảnh vẫn trả về). Hành vi được khoá: pipeline 4 mẫu
+/// tạo trong khung lỗi bị BỎ (có thể hỏng cùng lỗi đó, #493), attachment lỗi cũng bị thả;
+/// [`RETRY_AFTER_FRAMES`] khung sau vẽ 1 mẫu (giống `Off` từng byte, đếm hạ mẫu, không tạo attachment hay pipeline
+/// 4 mẫu nào); khung thử lại tạo lại đủ số loại pipeline như bộ vẽ không lỗi và vẽ 4 mẫu. Nhánh lỗi ĐỒNG BỘ (không tạo pipeline 4 mẫu nào) là
 /// [`failed_attachment_creates_no_four_sample_pipeline`].
 #[test]
-fn async_attachment_error_keeps_the_four_sample_pipelines() {
+fn async_attachment_error_drops_the_four_sample_pipelines() {
     use crate::gpu::RETRY_AFTER_FRAMES;
     let _watchdog = crate::gpu::test_watchdog();
     let list = path_scene(0.0);
@@ -1556,8 +1556,8 @@ fn async_attachment_error_keeps_the_four_sample_pipelines() {
     );
     assert_eq!(
         auto.gpu.four_sample_pipelines(),
-        made,
-        "lỗi scope: pipeline 4 mẫu đã tạo trước khi biết lỗi, giữ lại"
+        0,
+        "lỗi scope: pipeline 4 mẫu tạo trong khung lỗi phải bị bỏ"
     );
     let held = auto.gpu.msaa_targets();
     assert!(
@@ -1571,7 +1571,7 @@ fn async_attachment_error_keeps_the_four_sample_pipelines() {
         assert_eq!(auto.gpu.drawn_samples, [1], "{what}");
         assert_eq!(degraded(&auto, &work), (1, i), "{what}");
         assert_eq!(work.targets_created, 0, "{what}: không tạo attachment");
-        assert_eq!(auto.gpu.four_sample_pipelines(), made, "{what}");
+        assert_eq!(auto.gpu.four_sample_pipelines(), 0, "{what}");
         same(&reference, &got, &what);
     }
     let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
@@ -1606,7 +1606,7 @@ fn degrading_to_one_sample_redraws_every_path() {
                 [MSAA_SAMPLES],
                 "{what}: khung 1 rộng chỗ"
             );
-            m.gpu.release_idle_viewports();
+            m.release_idle_targets();
             let scene = u64::from(SIZE.0) * u64::from(SIZE.1) * 4;
             for r in [&off, &m] {
                 assert_eq!(r.gpu.pool_bytes(), (scene, 0, scene), "{what}: chỉ còn R");

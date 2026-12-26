@@ -12,7 +12,8 @@ use crate::geometry::{Color, Point, Rect, Size};
 use crate::gpu::admit_log::{self, Step};
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::gpu::{
-    AdmitItem, FramePlan, PassWork, PlanFault, SceneCounters, TargetFormat, TargetRef,
+    AdmitItem, FramePlan, PassWork, PlanFault, RETRY_AFTER_FRAMES, SceneCounters, TargetFormat,
+    TargetRef,
 };
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path_ref::Mode;
@@ -197,7 +198,7 @@ fn scene_samples(plan: &FramePlan) -> Vec<u32> {
         .collect()
 }
 
-fn last_samples(r: &OffscreenRenderer) -> Vec<u32> {
+pub(super) fn last_samples(r: &OffscreenRenderer) -> Vec<u32> {
     scene_samples(r.gpu.last_plan.as_ref().unwrap())
 }
 
@@ -836,7 +837,7 @@ fn a_cell_lost_with_its_viewport_is_counted() {
     assert_eq!(r.gpu.scene_counts, lost, "kế hoạch bỏ viewport");
 
     // Đủ chỗ cho đích và buffer đọc về, không cho texture của viewport.
-    r.gpu.release_idle_viewports();
+    r.release_idle_targets();
     let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes();
     r.set_budget(ResourceBudget::new(base + 64, 1 << 30));
     let result = r.render(&list, FRAME, 1.0, Color::BLACK, None);
@@ -961,6 +962,37 @@ fn a_failed_attachment_makes_the_cell_wait_at_one_sample() {
     render(&mut r, &list);
     assert_eq!(last_samples(&r), [1]);
     assert_eq!(r.last_frame_stats().effects_degraded, 1);
+}
+
+/// #493: pipeline 3D hỏng ngay lúc tạo chỉ làm hỏng khung đó. Mọi khung sau vẽ được, kể cả khung quay lại 4 mẫu sau thời
+/// gian chờ attachment, và khung cuối giống ảnh của bộ vẽ chưa gặp lỗi.
+#[test]
+fn a_broken_3d_pipeline_is_not_kept() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for (config, samples) in [(OffscreenConfig::new(), 1), (auto(), 4)] {
+        let (Some(mut healthy), Some(mut r)) = (renderer(config), renderer(config)) else {
+            return;
+        };
+        let list_for = |r: &mut OffscreenRenderer| {
+            let mesh = r.create_mesh(&cube(1.0)).unwrap();
+            sandwich(Some(small_scene(mesh, cell_rect(), 0.3)))
+        };
+        let list = list_for(&mut healthy);
+        let reference = render(&mut healthy, &list);
+        let list = list_for(&mut r);
+        let health = r.gpu.textures.health();
+        arm(Stage::Scene3dPipeline, FrameFault::Validation, health);
+        let broken = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+        assert!(!disarm(), "khung không tạo pipeline 3D");
+        assert!(matches!(broken, Err(Error::Device(_))), "{broken:?}");
+        let mut last = None;
+        for i in 0..RETRY_AFTER_FRAMES + 2 {
+            let next = r.render(&list, FRAME, 1.0, Color::BLACK, None);
+            last = Some(next.unwrap_or_else(|e| panic!("{samples} mẫu, khung {i} sau lỗi: {e}")));
+        }
+        assert_eq!(last_samples(&r), [samples]);
+        assert_eq!(last.unwrap().max_channel_diff(&reference), Some(0));
+    }
 }
 
 /// QĐ-8, điều kiện chặn merge: khung không có 3D không tạo pipeline, target hay pass 3D nào, và một ô 3D ở khung trước không

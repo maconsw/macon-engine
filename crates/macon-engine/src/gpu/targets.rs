@@ -16,6 +16,7 @@ mod shadow;
 mod tests;
 
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
+use super::web;
 use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::resource::GpuHealth;
@@ -86,6 +87,14 @@ struct GpuTarget {
     view: wgpu::TextureView,
     /// Chỉ có khi `usage` có `SAMPLED`.
     bind_group: Option<wgpu::BindGroup>,
+}
+
+impl Drop for GpuTarget {
+    /// Mọi ô mà encoder đang mở dùng đều nằm trong `FramePins`, và pin chỉ nhả ở `end_frame` (sau submit, hoặc sau khi bỏ encoder), nên
+    /// ô bị thả không còn lệnh nào chưa gửi.
+    fn drop(&mut self) {
+        web::free_texture(&self.texture);
+    }
 }
 
 /// Pool target: sổ `PoolBook` (chính sách mục rảnh, đặt trước ở `macon.viewport_pool`) cộng đối tượng GPU.

@@ -37,6 +37,9 @@ use super::targets::{GpuDoneHook, TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::TextureStore;
 
+mod replay;
+pub(super) use replay::ReplayMark;
+
 /// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
 /// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
 /// [`Gpu::discard_frame`] bỏ (vẽ lại vì atlas đầy).
@@ -177,10 +180,11 @@ pub(crate) struct Gpu {
     /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
     #[cfg(test)]
     pub(crate) attachment_fault: Option<usize>,
-    /// Số lớp (`Primitive::Layer`) bộ vẽ gặp và bỏ qua vì chưa vẽ được lớp (chỉ test, WP-LAYER b2; b4 thay bằng bộ
-    /// đếm 3.13). Cộng dồn qua mọi khung.
-    #[cfg(test)]
-    pub(crate) layers_not_drawn: u64,
+    /// Bộ đếm lớp của lần vẽ gần nhất (WP-LAYER 3.13; đặt lại ở đầu mỗi lần vẽ, như `FrameWork::shadows`) và số lớp
+    /// lùi vì ngân sách cộng dồn (góp vào [`Gpu::drop_mark`], 3.14).
+    pub(crate) layer_counts: super::draw::LayerCounters,
+    /// `Vec` instance của lớp chính, dùng lại giữa các khung (N-1).
+    pub(super) build_spare: super::batch::BuildSpare,
     /// Kế hoạch đã encode ở lần vẽ gần nhất.
     #[cfg(test)]
     pub(crate) last_plan: Option<super::plan::FramePlan>,
@@ -298,8 +302,8 @@ impl Gpu {
             frame_timer_inits: 0,
             #[cfg(test)]
             attachment_fault: None,
-            #[cfg(test)]
-            layers_not_drawn: 0,
+            layer_counts: super::draw::LayerCounters::default(),
+            build_spare: super::batch::BuildSpare::default(),
             #[cfg(test)]
             last_plan: None,
             scene3d: super::scene3d::ScenePass::new(format),
@@ -778,9 +782,8 @@ impl Gpu {
 
     /// Kết cục của lần thử đối với attachment nhiều mẫu (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc, ở offscreen,
     /// mất device). Lần thử vừa TẠO attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
-    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
-    /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
-    /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
+    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó do
+    /// [`Gpu::distrust_frame_resources`] bỏ. `Off` không tạo attachment: không làm gì.
     pub(crate) fn finish_attachments(&mut self, failed: bool) {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(failed, budget) {
@@ -803,6 +806,23 @@ impl Gpu {
         self.partial.distrust();
         self.scene_output.distrust();
         self.quads.distrust();
+        self.scene3d.distrust();
+        self.paint.distrust();
+        self.shadow.distrust();
+        self.image.distrust();
+        self.clip.distrust();
+        self.effects.distrust();
+        self.core.thin_rect_pipelines = PerSamples::default();
+        // Bốn pipeline tạo cùng bộ vẽ: biến thể 1 mẫu không do lượt vẽ nào tạo nên giữ, biến thể 4 mẫu có thể vừa được tạo
+        // trong lượt (`Auto`); lượt sau cấp được attachment thì `msaa_attachments` tạo lại.
+        for table in [
+            &mut self.core.rect_pipelines,
+            &mut self.text.pipelines,
+            &mut self.text.color_pipelines,
+            &mut self.targets.pipelines,
+        ] {
+            table.drop_multisampled();
+        }
         self.text.distrust();
         if let Some(timer) = self.frame_timer.take() {
             self.work.gpu_samples_dropped += timer.in_flight();
@@ -1023,6 +1043,12 @@ impl Gpu {
         self.targets.book().slots_scanned()
     }
 
+    /// Byte sổ của pool theo `ResourceKind::index` (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn pool_ledger_held(&self) -> [u64; crate::resource::ledger::KIND_COUNT] {
+        self.targets.book().ledger().snapshot().held
+    }
+
     /// Byte ô `R` của pool, byte ô tạm và byte mọi ô (chỉ test, B-1).
     #[cfg(test)]
     pub(crate) fn pool_bytes(&self) -> (u64, u64, u64) {
@@ -1125,7 +1151,8 @@ impl Gpu {
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
     /// màu lùi vì ngân sách hay vì trần stop của khung, hoặc path bị hoãn (hết công của khung) hay bị bỏ vì chỗ của lớp
-    /// (buffer paint, `max_buffer_size`) (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// (buffer paint, `max_buffer_size`), hoặc lớp lùi vì ngân sách (WP-LAYER 3.14; lùi vì `TooLarge` không tính) (khung
+    /// coi như thiếu: damage toàn khung, `R` Cũ).
     /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
     /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
     /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
@@ -1147,6 +1174,7 @@ impl Gpu {
             .saturating_add(self.shadow.budget_fallbacks())
             .saturating_add(d.paths_deferred)
             .saturating_add(self.path.room_drops)
+            .saturating_add(self.layer_counts.budget_fallbacks)
     }
 
     /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None`: không giới hạn.
@@ -1186,6 +1214,18 @@ impl Gpu {
         self.path.cache.counters()
     }
 
+    /// Dấu tập khoá path của lần vẽ khung gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_frame_keys(&self) -> u64 {
+        self.path.cache.frame_keys()
+    }
+
+    /// Van redraw tự xin sau khung đã submit gần nhất (chỉ test, 3.5).
+    #[cfg(test)]
+    pub(crate) fn path_valve(&self) -> super::RedrawValve {
+        self.path.valve
+    }
+
     /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
     /// device; chỉ test).
     #[cfg(test)]
@@ -1198,6 +1238,18 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn set_paint_byte_cap(&mut self, cap: Option<u64>) {
         self.paint.set_byte_cap(cap);
+    }
+
+    /// Dung lượng byte hình giữ cho khung sau (chỉ test, N-1).
+    #[cfg(test)]
+    pub(crate) fn spare_rect_capacity(&self) -> usize {
+        self.build_spare.rects.capacity()
+    }
+
+    /// Số glyph của lần phát bị bỏ còn chờ lần phát lại dùng lại (chỉ test): 0 ngoài lần phát lại nội dung lớp.
+    #[cfg(test)]
+    pub(crate) fn stale_glyphs(&self) -> usize {
+        self.text.stale_glyphs()
     }
 
     /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
@@ -1245,6 +1297,36 @@ impl Gpu {
         [1, super::targets::book::MSAA_SAMPLES]
             .into_iter()
             .any(|samples| self.paint.pipeline(samples).is_some())
+    }
+
+    /// Tên các bảng đang giữ pipeline mà một lượt vẽ có thể đã tạo (chỉ test, #493). Bốn pipeline tạo cùng bộ vẽ chỉ tính
+    /// biến thể 4 mẫu. Không gồm pipeline hiệu ứng, blit và màu xoá (có test riêng).
+    #[cfg(test)]
+    pub(crate) fn pipelines_made_in_frames(&self) -> Vec<&'static str> {
+        let many = super::targets::book::MSAA_SAMPLES;
+        let thin = &self.core.thin_rect_pipelines;
+        let any = |made: &dyn Fn(u32) -> bool| made(1) || made(many);
+        [
+            ("rect", self.core.rect_pipelines.get(many).is_some()),
+            ("text", self.text.pipelines.get(many).is_some()),
+            ("color text", self.text.color_pipelines.get(many).is_some()),
+            ("viewport", self.targets.pipelines.get(many).is_some()),
+            ("thin rect", any(&|n| thin.get(n).is_some())),
+            ("gradient", self.paint_pipeline_created()),
+            ("path", self.path_pipeline_created()),
+            ("shadow", self.shadow_pipeline_created()),
+            ("image", any(&|n| self.image.pipeline(n).is_some())),
+            ("quads", any(&|n| self.quads.pipeline(n).is_some())),
+            (
+                "quad edges",
+                any(&|n| self.quads.edge_pipeline(n).is_some()),
+            ),
+            ("clip", self.clip.created() > 0),
+            ("3d", self.scene3d_used()),
+        ]
+        .into_iter()
+        .filter_map(|(name, made)| made.then_some(name))
+        .collect()
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

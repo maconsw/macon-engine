@@ -34,6 +34,10 @@ Kiểm thử (đỏ → xanh): mutation `due_events` bỏ qua hẹn redraw làm 
 và `many_redraw_timers_due_together_give_one_frame` FAIL; khôi phục thì PASS. Các test scheduler/proxy
 viết cùng lúc với cài đặt (không có phiên bản "code cũ" để chạy đỏ vì API chưa tồn tại).
 
+Sửa sau (2026-12-26): `due_events` gỡ mọi hẹn đến hạn rồi mới phát, nên ở cửa sổ `cancel_timer` không chặn được hẹn cùng loạt
+(headless thì chặn được). Nay là `fire_due`: từng hẹn chỉ rời bảng khi tới lượt bắn. Test
+`cancelling_a_timer_due_in_the_same_turn_stops_it` đỏ trước khi sửa.
+
 Số đo cửa sổ thật (`cargo run --release --example timer_probe`, Windows 11, máy dev, 3 lần chạy,
 chỉ để ghi nhận, không có ngưỡng):
 

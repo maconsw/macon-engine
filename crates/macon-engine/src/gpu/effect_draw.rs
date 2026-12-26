@@ -275,6 +275,11 @@ impl EffectState {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.pipelines = None;
+    }
+
     fn ensure(&mut self, device: &wgpu::Device) -> &EffectPipelines {
         let format = self.format;
         self.pipelines
@@ -322,7 +327,7 @@ impl Gpu {
                 let layout = &gpu.effects.ensure(device).params;
                 let group = |bytes: &Vec<u8>| {
                     let usage = wgpu::BufferUsages::UNIFORM;
-                    let buffer = filled_buffer(device, "effect uniforms", bytes, usage);
+                    let buffer = filled_buffer(device, "effect uniforms", &[bytes], usage);
                     gpu.acct.buffers_created.fetch_add(1, Ordering::Relaxed);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("effect uniforms"),

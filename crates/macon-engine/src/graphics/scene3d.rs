@@ -270,8 +270,11 @@ impl MeshHandle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MeshStatus {
-    /// The mesh was accepted and the GPU has not answered yet. It **can already be drawn**: draws wait for it in the GPU
-    /// queue. Native builds know the answer inside `create_mesh` and never return this value; web builds will.
+    /// The mesh was accepted and the answer of the GPU is not known. It **can already be drawn**: draws wait for it in the
+    /// GPU queue. Native builds know the answer inside `create_mesh` and never return this value.
+    ///
+    /// Web builds always return this value and it never changes, so do not wait for [`Ready`](Self::Ready) before drawing. If
+    /// the GPU refuses the mesh there, the failure is an error of a later frame that does not name the mesh.
     Pending,
     /// The GPU accepted the mesh.
     Ready,

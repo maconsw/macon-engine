@@ -1,8 +1,8 @@
 //! Ô 3D (`Primitive::Scene3d`, ADR 0020) trong khung 2D: chọn chỗ và cấp target lúc dựng, ghép ảnh kết quả vào lớp cha như
 //! ảnh của viewport, và ghi pass lúc encode.
 //!
-//! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính hoặc của một viewport. Bộ vẽ chưa vẽ
-//!   lớp (`Primitive::Layer`), nên ô trong lớp mất cùng cả lớp và không được đếm riêng.
+//! - Ô là một nút lá của cây target (`NodeKind::Scene3d`), con của lớp chính, của một viewport hoặc của một lớp có
+//!   target. Trong lớp làm phẳng hay lùi, ô là con của lớp chính. Lớp dựng lại thì dùng tiếp ô đã nhận chỗ (`Gpu::reuse_cell`).
 //! - Chỗ được xin hai bước (ADR 0015 QĐ-4: ô về 1 mẫu trước khi hình 2D nào bị bỏ). Lúc DỰNG, ô chỉ xin chỗ cho 1 mẫu: ảnh
 //!   kết quả được cấp, byte của depth 1 mẫu được giữ chỗ trong sổ của pool (`PoolBook::hold_depth`). Dựng xong và phần 2D đã xin
 //!   attachment của nó thì `Gpu::settle_scene3d` trả phần giữ chỗ và nâng từng ô lên 4 mẫu nếu còn chỗ, theo thứ tự danh sách.
@@ -15,8 +15,9 @@
 use glam::Mat4;
 
 use crate::damage::{CellId, PixelBox, quad_box};
-use crate::display_list::{DisplayList, Primitive};
-use crate::geometry::Color;
+use crate::display_list::layer::LayerPrimitive;
+use crate::display_list::{DisplayList, Primitive, ViewportPrimitive};
+use crate::geometry::{Color, Rect};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::scene3d::{Object3d, Scene3dPrimitive};
 use crate::profile::add_ns;
@@ -27,11 +28,13 @@ use super::super::batch::BatchKind;
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
+use super::super::layer_bounds::{clip_area, layer_shape_box};
 use super::super::plan::{FramePlan, NodeKind, PassDesc, Scene3dSlots};
 use super::super::samples::SampleChoice;
 use super::super::scene3d::{RECORD_BYTES, Scene, SceneCell, SceneFrame, SceneObject};
 use super::super::target::{scene_texture_limit, viewport_placement};
 use super::super::targets::book::{MSAA_SAMPLES, TargetDesc};
+use super::layer::leaf_ink;
 use super::{BLIT_TINT, BuiltLayer, ChildLayer, LayerBuild, clear_rgba};
 
 /// Bộ đếm ô 3D của một lần vẽ; lần vẽ lại (atlas đầy) đếm từ đầu.
@@ -75,18 +78,57 @@ fn scene_object(object: &Object3d) -> SceneObject {
     }
 }
 
-/// Số ô 3D trong nội dung `list` của một viewport bị bỏ. Ô trong lớp không tính (bộ vẽ chưa vẽ lớp). Nội dung chưa được
-/// dựng nên không biết ô nào nằm ngoài vùng thấy được: mọi ô đều tính.
-fn cells_in(list: &DisplayList) -> u32 {
-    list.iter()
-        .map(|primitive| match primitive {
-            Primitive::Scene3d(_) => 1,
-            Primitive::Clip(group) => cells_in(group.content()),
-            Primitive::Segment(segment) => cells_in(segment.content()),
-            Primitive::Viewport(viewport) => cells_in(&viewport.content),
+/// Đếm ô 3D mất theo một viewport hay lớp bị bỏ mà không dựng nội dung của nó, theo cùng quy tắc với [`Gpu::add_scene3d`]: ô
+/// không nhìn thấy (ngoài clip, ngoài đích, trong lớp có opacity 0) không tính.
+#[derive(Clone, Copy)]
+struct LostCells {
+    scale: f32,
+    /// Cạnh texture lớn nhất.
+    limit: u32,
+}
+
+impl LostCells {
+    /// Số ô trong `list`, `clip` là vùng nhìn thấy trong hệ toạ độ của `list`.
+    fn in_list(self, list: &DisplayList, clip: PixelBox) -> u32 {
+        list.iter()
+            .map(|primitive| match primitive {
+                Primitive::Scene3d(scene) => u32::from(
+                    viewport_placement(&scene.rect, self.scale, self.limit).is_none()
+                        || self.sees(clip, &scene.rect),
+                ),
+                Primitive::Clip(group) => clip
+                    .intersect(clip_area(group.shape(), self.scale).pixel_box())
+                    .map_or(0, |inner| self.in_list(group.content(), inner)),
+                Primitive::Segment(segment) => self.in_list(segment.content(), clip),
+                Primitive::Viewport(viewport) => self.in_viewport(viewport, clip),
+                Primitive::Layer(layer) => self.in_layer(layer, clip),
+                _ => 0,
+            })
+            .sum()
+    }
+
+    /// Viewport rỗng hay quá cỡ không có vùng nhìn thấy để xét: mọi ô trong đó mất theo nó.
+    fn in_viewport(self, viewport: &ViewportPrimitive, clip: PixelBox) -> u32 {
+        let inside = match viewport_placement(&viewport.rect, self.scale, self.limit) {
+            None => PixelBox::EVERYTHING,
+            Some(_) if !self.sees(clip, &viewport.rect) => return 0,
+            Some((_, size)) => PixelRect::full(size).pixel_box(),
+        };
+        self.in_list(&viewport.content, inside)
+    }
+
+    fn in_layer(self, layer: &LayerPrimitive, clip: PixelBox) -> u32 {
+        let shape = layer_shape_box(layer.shape(), self.scale).pixel_box();
+        match shape.and_then(|shape| shape.intersect(clip)) {
+            Some(seen) if layer.opacity() > 0.0 => self.in_list(layer.content(), seen),
             _ => 0,
-        })
-        .sum()
+        }
+    }
+
+    fn sees(self, clip: PixelBox, rect: &Rect) -> bool {
+        let placed = PixelRect::from_clip(rect, self.scale).pixel_box();
+        clip.intersect(placed).is_some()
+    }
 }
 
 impl Gpu {
@@ -112,22 +154,66 @@ impl Gpu {
         }
         let quad = [at.0 as f32, at.1 as f32, size.0 as f32, size.1 as f32];
         self.record_leaf(build, || quad_box(quad, clip.scissor.pixel_box()));
-        let record = self.record_cell(build, scene, quad_box(quad, clip.scissor.pixel_box()));
-        let Some(child) = self.scene3d_node(build, scene, size, record) else {
-            self.scene_counts.skipped += 1;
-            return;
+        let child = match self.reuse_cell(build, scene, size) {
+            Some(child) => child,
+            None => {
+                let record =
+                    self.record_cell(build, scene, quad_box(quad, clip.scissor.pixel_box()));
+                let Some(child) = self.scene3d_node(build, scene, size, record) else {
+                    self.scene_counts.skipped += 1;
+                    return;
+                };
+                // Bản ghi vật sống tới khi khung submit; `draw_frame` trừ lại.
+                self.acct.pending_instance += child.used();
+                child
+            }
         };
-        // Bản ghi vật sống tới khi khung submit; `draw_frame` trừ lại.
-        self.acct.pending_instance += child.used();
         build.children.push(child);
+        // Trong lớp: quad dời về gốc của target, hệ số lùi nhân vào alpha của lượt ghép, và ô góp mực của lớp.
+        build.note_ink(leaf_ink(quad, clip));
         let mut instance = [0.0; BYTES_PER_QUAD / size_of::<f32>()];
         instance[..4].copy_from_slice(&quad);
         instance[4..8].copy_from_slice(&[0.0, 0.0, 1.0, 1.0]);
         instance[8..12].copy_from_slice(&BLIT_TINT);
         instance[12] = build.physical.0 as f32;
         instance[13] = build.physical.1 as f32;
+        if build.in_layer {
+            instance[0] -= build.origin.0 as f32;
+            instance[1] -= build.origin.1 as f32;
+            instance[11] *= build.alpha;
+        }
         write_floats(&instance, &mut build.blit_bytes);
-        build.plan.push(BatchKind::Viewport, 1, clip);
+        let scissor = build.local(clip);
+        build.plan.push(BatchKind::Viewport, 1, scissor);
+    }
+
+    /// Ô mà lần dựng vừa bị bỏ của lớp đã nhận chỗ cho đúng cảnh này, nếu `build` đang phát lại: giữ nguyên target, phần giữ
+    /// depth, byte bản ghi vật và bản ghi damage. Lần phát lại duyệt cùng danh sách với cùng clip, nên thứ tự ô không đổi; ô bị
+    /// từ chối ở lần trước không có ở đây và được xin lại.
+    fn reuse_cell(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        scene: &Scene3dPrimitive,
+        size: (u32, u32),
+    ) -> Option<ChildLayer> {
+        let same = |child: &ChildLayer| {
+            child.size == size
+                && child
+                    .scene
+                    .as_ref()
+                    .is_some_and(|node| node.scene == *scene)
+        };
+        let at = build.spare_cells.iter().position(same)?;
+        // Cùng thứ tự nên ô cần tìm ở đầu hàng: lấy ra không dời các ô còn lại.
+        build.spare_cells.remove(at)
+    }
+
+    /// Trả phần giữ của các ô `cells` đã nhận chỗ mà không vẽ. Ô kết quả vẫn bị pin tới hết khung.
+    pub(super) fn release_cells(&mut self, cells: impl IntoIterator<Item = ChildLayer>) {
+        for cell in cells {
+            self.targets.unhold_depth(cell.size);
+            self.acct.pending_instance = self.acct.pending_instance.saturating_sub(cell.used());
+        }
     }
 
     /// Báo ô nhìn thấy ở `ink` cho damage, kể cả trong nhánh dùng lại và nội dung viewport (như [`Gpu::record_image`]). Số mẫu
@@ -323,9 +409,33 @@ impl Gpu {
         self.work.effects_degraded += u64::from(self.scene_counts.degraded);
     }
 
-    /// Viewport có nội dung `content` bị bỏ khi dựng: mọi ô 3D trong đó mất theo.
-    pub(super) fn count_lost_scene3d(&mut self, content: &DisplayList) {
-        self.scene_counts.skipped += cells_in(content);
+    fn lost_cells(&self, scale: f32) -> LostCells {
+        LostCells {
+            scale,
+            limit: scene_texture_limit(&self.core.device.limits()),
+        }
+    }
+
+    /// Viewport `viewport` bị bỏ khi dựng: đếm các ô 3D nhìn thấy được mất theo.
+    pub(super) fn count_viewport_scene3d(
+        &mut self,
+        viewport: &ViewportPrimitive,
+        scale: f32,
+        clip: PixelRect,
+    ) {
+        self.scene_counts.skipped += self
+            .lost_cells(scale)
+            .in_viewport(viewport, clip.pixel_box());
+    }
+
+    /// Lớp `layer` bị bỏ vì nằm trong lớp hay viewport khác: đếm các ô 3D nhìn thấy được mất theo.
+    pub(super) fn count_layer_scene3d(
+        &mut self,
+        layer: &LayerPrimitive,
+        scale: f32,
+        clip: PixelRect,
+    ) {
+        self.scene_counts.skipped += self.lost_cells(scale).in_layer(layer, clip.pixel_box());
     }
 
     /// Ghi pass 3D `pass` của `plan` và cộng bộ đếm của khung.

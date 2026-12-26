@@ -11,7 +11,7 @@ use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
-use crate::runtime::scheduler::Timers;
+use crate::runtime::scheduler::{TimerKind, Timers};
 use crate::runtime::window::WindowCommand;
 use crate::time::Instant;
 
@@ -482,11 +482,28 @@ pub(crate) fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
     wants_draw
 }
 
-/// Lấy các hẹn đến hạn tại `now`: các `Timer(id)` cần phát và có cần một khung redraw không.
-pub(crate) fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEvent>, bool) {
-    let due = timers.take_due(now);
-    let events = due.notify.into_iter().map(PlatformEvent::Timer).collect();
-    (events, due.redraw)
+/// Bắn lần lượt các hẹn đến hạn tại `now`: hẹn "báo" thành `Timer(id)` qua `dispatch`, mọi hẹn redraw gộp thành một khung.
+/// Ứng dụng huỷ được hẹn chưa tới lượt, như ở headless; hẹn nó đặt trong lúc phát chờ lượt sau, nên vòng lặp luôn dừng.
+/// `dispatch` trả `true` khi ứng dụng đã thoát: không phát gì nữa và trả `None`. Ngược lại trả "có cần một khung không".
+pub(crate) fn fire_due<T>(
+    target: &mut T,
+    timers: impl Fn(&mut T) -> &mut Timers,
+    now: Instant,
+    mut dispatch: impl FnMut(&mut T, PlatformEvent) -> bool,
+) -> Option<bool> {
+    let mut redraw = false;
+    let mut exited = false;
+    for id in timers(target).take_due(now) {
+        // Sau `exit` vẫn bắn phần còn lại (không phát) để bảng hẹn không giữ hẹn đã ra khỏi hàng đợi.
+        match timers(target).fire(id) {
+            Some(TimerKind::Redraw) => redraw = true,
+            Some(TimerKind::Notify) if !exited => {
+                exited = dispatch(target, PlatformEvent::Timer(id));
+            }
+            _ => {}
+        }
+    }
+    (!exited).then_some(redraw)
 }
 
 #[cfg(test)]

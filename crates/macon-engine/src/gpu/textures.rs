@@ -59,6 +59,7 @@ use crate::resource::{GpuHealth, ResourceBudget};
 
 use super::pipeline::image_texture_layout;
 use super::scope::{ScopeErrors, with_frame_scopes};
+use super::web;
 
 /// Định dạng lưu (ADR 0013 QĐ-3 (b)): sRGB 8 bit, byte đã nhân alpha tuyến tính.
 pub(crate) const TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -144,9 +145,11 @@ impl SubmitMarks {
         self.upload_total += bytes;
     }
 
-    /// Lần ghi `incoming` byte có đưa byte chờ vượt trần không. Không còn gì chờ ⇒ không, dù `incoming` lớn hơn trần.
+    /// Lần ghi `incoming` byte có đưa byte chờ vượt trần không. Không còn gì chờ ⇒ không, dù `incoming` lớn hơn trần. Trên web luôn
+    /// không: trần chỉ có nghĩa khi chờ được GPU trả staging, và bộ đệm của `writeBuffer`/`writeTexture` là của trình duyệt.
     pub(super) fn over_cap(&self, incoming: u64) -> bool {
-        self.upload_total > 0
+        web::can_wait()
+            && self.upload_total > 0
             && self.upload_total.saturating_add(incoming) > MAX_PENDING_UPLOAD_BYTES
     }
 
@@ -923,13 +926,19 @@ fn layout(width: u32, height: u32) -> wgpu::TexelCopyBufferLayout {
 /// lúc biên dịch ngay dưới. Giới hạn: bên trong module con (`make`, `write`), `self.texture.clone()` vẫn
 /// biên dịch được; phần đó giữ bằng review.
 mod sealed {
-    use super::{PixelRegion, TEXTURE_FORMAT, USAGE, extent, fault, layout};
+    use super::{PixelRegion, TEXTURE_FORMAT, USAGE, extent, fault, layout, web};
 
     /// Phần GPU của một texture. Chỉ kho giữ.
     pub(super) struct GpuTexture {
         texture: wgpu::Texture,
         /// Nhóm 0 của `image.wgsl`, tạo cùng texture nên lỗi thuộc đúng texture này.
         group: wgpu::BindGroup,
+    }
+
+    impl Drop for GpuTexture {
+        fn drop(&mut self) {
+            web::free_texture(&self.texture);
+        }
     }
 
     // Kiểm lúc biên dịch rằng `GpuTexture` không `Clone` (cách của `assert_not_impl_any!` trong
@@ -1058,6 +1067,10 @@ pub(super) fn poll_checked(
     how: wgpu::PollType,
 ) -> Result<(), Error> {
     let polled = catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(test)]
+        if !web::can_wait() && matches!(how, wgpu::PollType::Wait { .. }) {
+            return Err(wgpu::PollError::CantWait);
+        }
         let polled = device.poll(how);
         fault::hit(fault::Point::Poll, device);
         polled
@@ -1078,11 +1091,21 @@ const GPU_WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// Submit rồi đợi GPU xong mọi việc đã gửi (kể cả bản chép đang chờ của `write_texture`), tối đa
 /// [`GPU_WAIT_LIMIT`]. Không xong ⇒ [`wait_error`].
+///
+/// Trên web không chờ được: `Error::Budget` ngay, không gửi gì. Mọi lời gọi tới đây ở đó là để lấy lại byte của tài nguyên đã huỷ
+/// (trần upload không áp dụng, [`SubmitMarks::over_cap`]), và khung kế tiếp trả các byte đó.
 pub(super) fn wait_idle(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     health: &GpuHealth,
 ) -> Result<(), Error> {
+    if !web::can_wait() {
+        return Err(Error::Budget(
+            "the GPU budget is full until the GPU is done with destroyed resources, and the web cannot wait for it; \
+             draw a frame, then retry in a later event"
+                .into(),
+        ));
+    }
     queue.submit([]);
     let how = wgpu::PollType::Wait {
         submission_index: None,

@@ -19,7 +19,8 @@ pub(super) const BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA
 
 /// Các biến thể theo số mẫu của MỘT loại pipeline (WP-MSAA 3.8): khoá là số mẫu, định dạng cố định theo bộ vẽ
 /// nên không vào khoá. Chỉ 1 và [`MSAA_SAMPLES`] (luật K7 của kế hoạch từ chối đích có số mẫu khác). Mỗi biến thể
-/// được tạo đúng một lần, ở lần đầu được hỏi, và giữ tới hết đời bộ vẽ.
+/// được tạo ở lần đầu được hỏi và giữ tới hết đời bộ vẽ, trừ khi một lượt vẽ lỗi làm nó đáng ngờ
+/// (`Gpu::distrust_frame_resources`): khi đó nó bị bỏ và lần hỏi sau tạo lại.
 pub(super) struct PerSamples<T> {
     one: Option<T>,
     four: Option<T>,
@@ -56,6 +57,11 @@ impl<T> PerSamples<T> {
             return None;
         };
         Some(slot.get_or_insert_with(|| create(samples)))
+    }
+
+    /// Bỏ biến thể nhiều mẫu; lần hỏi sau tạo lại.
+    pub(super) fn drop_multisampled(&mut self) {
+        self.four = None;
     }
 
     /// Biến thể `samples`, nếu đã tạo.

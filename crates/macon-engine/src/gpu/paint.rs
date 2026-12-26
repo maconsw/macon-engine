@@ -90,13 +90,33 @@ impl PaintFallback {
 }
 
 /// Khoá dedupe trong một lớp: cùng bảng stop (cùng `Arc`), cùng loại/spread, cùng header (hình học đã đổi
-/// sang pixel của lớp, gồm phần dịch theo `offset` của path nếu có). Hai gradient cùng nội dung ở hai `Arc` khác nhau
-/// KHÔNG gộp; hai lần dịch cho cùng header thì gộp ([`encode_translated`]).
+/// sang pixel của lớp, gồm phần dịch theo `offset` của path nếu có), cùng hệ số alpha (bit `f32` của
+/// [`Place::alpha`]). Hai gradient cùng nội dung ở hai `Arc` khác nhau KHÔNG gộp; hai lần dịch cho cùng header thì
+/// gộp ([`encode_translated`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PaintKey {
     table: usize,
     flags: u32,
     header: [u32; HEADER_WORDS],
+    alpha: u32,
+}
+
+/// Chỗ đặt gradient trong target đang dựng (WP-LAYER 3.6, 3.10): gốc pixel `origin` của target trong toạ độ khung
+/// (target lớp; `[0, 0]` ở gốc và viewport) và hệ số `alpha` nhân vào màu premultiplied của mọi stop (lớp lùi; 1 ở mọi
+/// nơi khác). Gốc 0 và hệ số 1 cho đúng từng bit như trước WP-LAYER.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Place {
+    pub(super) origin: [f64; 2],
+    pub(super) alpha: f32,
+}
+
+impl Place {
+    /// Gốc 0, hệ số 1: không đổi gì (chỉ test: bộ vẽ dựng `Place` từ build, `LayerBuild::paint_place`).
+    #[cfg(test)]
+    pub(super) const IDENTITY: Self = Self {
+        origin: [0.0, 0.0],
+        alpha: 1.0,
+    };
 }
 
 /// Một gradient đã quy về pixel vật lý của lớp, chờ ghi vào buffer paint.
@@ -104,7 +124,8 @@ struct PaintKey {
 pub(super) struct EncodedPaint<'a> {
     key: PaintKey,
     stops: &'a [GradientStop],
-    colors: &'a [[f32; 4]],
+    /// Màu premultiplied của stop: mượn bảng của gradient, hoặc bản đã nhân [`Place::alpha`] khi hệ số khác 1.
+    colors: std::borrow::Cow<'a, [[f32; 4]]>,
 }
 
 impl EncodedPaint<'_> {
@@ -152,7 +173,7 @@ fn phase(t: f64, period: f64) -> f64 {
     }
 }
 
-/// Toạ độ `value` (dp) dời `by` (dp), tính `f64`; `by = 0` trả đúng `value` (giữ từng bit của [`encode`], kể cả `-0`).
+/// Toạ độ `value` (dp) dời `by` (dp), tính `f64`; `by = 0` trả đúng `value` (giữ từng bit của `encode`, kể cả `-0`).
 fn shifted(value: f32, by: f32) -> f64 {
     if by == 0.0 {
         f64::from(value)
@@ -200,26 +221,53 @@ fn radial_header(g: &RadialGradient, center: [f64; 2], scale: f64) -> [f32; HEAD
 }
 
 /// Quy gradient `paint` về pixel vật lý của lớp (`scale` = pixel/dp, hữu hạn và dương). `None` với
-/// `Paint::Solid` (bộ vẽ coi như `fill`).
+/// `Paint::Solid` (bộ vẽ coi như `fill`). Chỉ test: bộ vẽ gọi [`encode_placed`] với chỗ đặt của build.
+#[cfg(test)]
 pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
-    encode_shifted(paint, scale, [0.0, 0.0])
+    encode_shifted(paint, scale, [0.0, 0.0], Place::IDENTITY)
 }
 
-/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.1, 3.8):
+/// Như `encode` cho target có gốc và hệ số `place` (WP-LAYER 3.6, 3.10): `t` tại pixel `p` của target bằng `t` của
+/// gradient gốc tại pixel khung `p + origin`, màu mọi stop nhân `alpha`. Gốc 0 và hệ số 1 cho đúng từng bit như
+/// `encode`.
+pub(super) fn encode_placed(paint: &Paint, scale: f32, place: Place) -> Option<EncodedPaint<'_>> {
+    encode_shifted(paint, scale, [0.0, 0.0], place)
+}
+
+/// Như `encode` cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.1, 3.8):
 /// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
-/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Phần dịch nằm trong header, và khoá dedupe là
-/// (bảng stop, cờ, header đã mã hoá): hai path cùng gradient khác `offset` chỉ tải hai lần khi header khác. Header của
+/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như `encode`. Phần dịch nằm trong header, và khoá dedupe là
+/// [`PaintKey`] (bảng stop, cờ, header đã mã hoá, hệ số alpha của `place`): hai path cùng gradient, cùng `place` mà khác
+/// `offset` chỉ tải hai lần khi header khác. Header của
 /// gradient tuyến tính chỉ phụ thuộc điểm đầu qua `t0 = −(sx·dx + sy·dy) / |d|²`, nên gradient ngang (`dy = 0`) cho cùng
 /// header với hai `offset` chỉ khác nhau theo trục Y và dùng chung dữ liệu (gradient dọc: theo trục X).
+///
+/// `place`: gốc và hệ số của target như [`encode_placed`].
 pub(super) fn encode_translated(
     paint: &Paint,
     scale: f32,
     offset: crate::geometry::Point,
+    place: Place,
 ) -> Option<EncodedPaint<'_>> {
-    encode_shifted(paint, scale, [offset.x, offset.y])
+    encode_shifted(paint, scale, [offset.x, offset.y], place)
 }
 
-fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<EncodedPaint<'_>> {
+fn encode_shifted(
+    paint: &Paint,
+    scale: f32,
+    offset: [f32; 2],
+    place: Place,
+) -> Option<EncodedPaint<'_>> {
+    // Gốc của target ở dp: dời điểm đầu (tâm) đi `−origin / scale` (3.6). Gốc 0 không cộng gì (giữ từng bit).
+    let shifted = |value: f32, by: f32, origin: f64| {
+        let v = shifted(value, by);
+        if origin == 0.0 {
+            v
+        } else {
+            v - origin / f64::from(scale)
+        }
+    };
+    let [ox, oy] = place.origin;
     let scale = f64::from(scale);
     let (header, flags, table, stops, colors) = match paint {
         Paint::Solid(_) => return None,
@@ -227,8 +275,8 @@ fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<Encoded
             linear_header(
                 g,
                 [
-                    shifted(g.start().x, offset[0]),
-                    shifted(g.start().y, offset[1]),
+                    shifted(g.start().x, offset[0], ox),
+                    shifted(g.start().y, offset[1], oy),
                 ],
                 scale,
             ),
@@ -241,8 +289,8 @@ fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<Encoded
             radial_header(
                 g,
                 [
-                    shifted(g.center().x, offset[0]),
-                    shifted(g.center().y, offset[1]),
+                    shifted(g.center().x, offset[0], ox),
+                    shifted(g.center().y, offset[1], oy),
                 ],
                 scale,
             ),
@@ -252,11 +300,23 @@ fn encode_shifted(paint: &Paint, scale: f32, offset: [f32; 2]) -> Option<Encoded
             g.premultiplied(),
         ),
     };
+    // Hệ số 1 mượn nguyên bảng (không nhân gì, giữ từng bit); khác 1 thì nhân cả bốn kênh premultiplied.
+    let colors = if place.alpha == 1.0 {
+        std::borrow::Cow::Borrowed(colors)
+    } else {
+        std::borrow::Cow::Owned(
+            colors
+                .iter()
+                .map(|c| c.map(|channel| channel * place.alpha))
+                .collect(),
+        )
+    };
     Some(EncodedPaint {
         key: PaintKey {
             table,
             flags,
             header: header.map(f32::to_bits),
+            alpha: place.alpha.to_bits(),
         },
         stops,
         colors,
@@ -293,7 +353,7 @@ impl PaintLayer {
         for bits in paint.key.header {
             self.bytes.extend_from_slice(&bits.to_le_bytes());
         }
-        for (stop, color) in paint.stops.iter().zip(paint.colors) {
+        for (stop, color) in paint.stops.iter().zip(paint.colors.iter()) {
             self.bytes
                 .extend_from_slice(&stop.offset.to_bits().to_le_bytes());
             for channel in color {
@@ -331,6 +391,13 @@ impl PaintLayer {
         }
         word
     }
+}
+
+/// Phần của [`PaintState`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PaintMark {
+    frame_stops: u64,
+    fallbacks: [u64; 3],
 }
 
 /// Trạng thái buffer paint của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), layout bind group dùng chung
@@ -412,6 +479,53 @@ impl PaintState {
     /// Số lần lùi (cộng dồn) vì `reason`.
     pub(crate) fn fallbacks(&self, reason: PaintFallback) -> u64 {
         self.fallbacks[reason.index()]
+    }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> PaintMark {
+        let Self {
+            // Khôi phục: stop đã tải của khung (nội dung bị bỏ không tải) và lần lùi theo lý do (góp `drop_mark`).
+            frame_stops,
+            fallbacks,
+            // Giữ: hỗ trợ của device, giới hạn, pipeline và layout tạo lười.
+            storage: _,
+            supported: _,
+            byte_cap: _,
+            format: _,
+            layout: _,
+            pipelines: _,
+            path_pipelines: _,
+            #[cfg(test)]
+                byte_cap_override: _,
+        } = self;
+        PaintMark {
+            frame_stops: *frame_stops,
+            fallbacks: *fallbacks,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(super) fn begin_replay(&mut self, mark: &PaintMark) {
+        let PaintMark {
+            frame_stops,
+            fallbacks,
+        } = *mark;
+        self.frame_stops = frame_stops;
+        self.fallbacks = fallbacks;
+    }
+
+    /// Cull sau dựng (WP-LAYER L6): nội dung bị bỏ không được tải, stop của khung về `mark` (như lớp cull trước dựng).
+    /// Lần lùi gradient của lần dựng đó giữ: lần dựng là kết quả cuối của lớp.
+    pub(super) fn refund_stops(&mut self, mark: &PaintMark) {
+        self.frame_stops = mark.frame_stops;
+    }
+
+    /// Lượt vẽ vừa gặp lỗi GPU: layout và pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.layout = None;
+        self.pipelines = PerSamples::default();
+        self.path_pipelines = PerSamples::default();
     }
 
     /// Tạo biến thể `samples` mẫu của pipeline gradient nếu chưa có (lỗi validation rơi vào error scope của khung như
@@ -1155,7 +1269,7 @@ mod tests {
 
     /// Gradient của path dịch theo `offset` (3.8): mô hình đọc buffer tại pixel `p` khớp `sample` của gradient gốc
     /// tại `p / scale − offset` trong 3/255, trên 1.000 ca ngẫu nhiên × 8 điểm; với `offset = 0` header trùng từng
-    /// bit với [`encode`].
+    /// bit với `encode`.
     #[test]
     fn translated_gradient_header_matches_a_translated_gradient() {
         const SEED: u64 = 0x5eed_0b2a_7a45_0001;
@@ -1183,9 +1297,10 @@ mod tests {
             .expect("gradient hợp lệ");
             // `offset = 0`: đúng từng bit như `encode`.
             let plain = encode(&paint, scale).expect("g");
-            let zero = encode_translated(&paint, scale, Point::new(0.0, 0.0)).expect("g");
+            let zero =
+                encode_translated(&paint, scale, Point::new(0.0, 0.0), Place::IDENTITY).expect("g");
             assert_eq!(zero.key, plain.key, "ca {case}");
-            let encoded = encode_translated(&paint, scale, offset).expect("g");
+            let encoded = encode_translated(&paint, scale, offset, Place::IDENTITY).expect("g");
             let mut layer = PaintLayer::default();
             let header = layer.push(&encoded);
             let words = words(&layer.bytes);

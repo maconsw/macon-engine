@@ -158,6 +158,9 @@ pub(crate) const RECT_AA_PX: f32 = 1.0;
 ///
 /// Quad có toạ độ không hữu hạn (NaN, vô cực) thì không biết GPU vẽ gì: trả cả `clip` (thận trọng).
 /// Quad rộng hoặc cao `<= 0` không phủ pixel nào: `None`.
+///
+/// `#[inline]`: chạy cho mọi hình của mọi khung; không có nó, trình biên dịch lúc nhúng lúc gọi tuỳ số nơi dùng.
+#[inline]
 pub(crate) fn quad_box(quad: [f32; 4], clip: PixelBox) -> Option<PixelBox> {
     #[cfg(test)]
     GEOMETRY_CALLS.with(|n| n.set(n.get() + 1));
@@ -174,6 +177,21 @@ pub(crate) fn quad_box(quad: [f32; 4], clip: PixelBox) -> Option<PixelBox> {
     let x1 = ((x + w).ceil() as i64).saturating_add(PAD_PX);
     let y1 = ((y + h).ceil() as i64).saturating_add(PAD_PX);
     PixelBox::new(x0, y0, x1, y1)?.intersect(clip)
+}
+
+/// Quad `[x, y, rộng, cao]` nằm hẳn ngoài `clip`, kể cả phần nới [`PAD_PX`]: không pixel nào của nó hiện ra, và [`quad_box`]
+/// cũng trả `None`. Bộ vẽ hỏi trước khi ghi instance. Quad có toạ độ không hữu hạn: `false`, như `quad_box`.
+///
+/// Mọi hình của mọi khung đi qua đây, nên hình nhìn thấy chỉ tốn bốn phép so.
+#[inline]
+pub(crate) fn quad_misses(quad: [f32; 4], clip: PixelBox) -> bool {
+    let [x, y, w, h] = quad;
+    let pad = PAD_PX as f32;
+    let apart = x + w + pad <= clip.x0 as f32
+        || x - pad >= clip.x1 as f32
+        || y + h + pad <= clip.y0 as f32
+        || y - pad >= clip.y1 as f32;
+    apart && quad.iter().all(|v| v.is_finite())
 }
 
 /// Cộng quad `[x, y, rộng, cao]` của một glyph vào biên `ink` của lệnh chữ chứa nó (chưa cắt clip): ĐIỂM

@@ -57,6 +57,18 @@ fn far_axis_px(start: f32, length: f32, scale: f32, extent: u32, margin: f32) ->
     (x0, (x1.clamp(low, high) - f64::from(x0)) as f32)
 }
 
+/// Quad `[x, y, rộng, cao]` (px) của instance một hình trên đích cỡ `viewport`: bốn số đầu của [`rect_instance`].
+#[inline]
+pub(super) fn rect_quad(rect: &RectPrimitive, scale: f32, viewport: (u32, u32)) -> [f32; 4] {
+    let radius = rect.effective_corner_radius() * scale;
+    let border_width = rect.effective_border_width() * scale;
+    let margin = FAR_PX + radius + border_width;
+    let Rect { origin, size } = rect.rect;
+    let (x, w) = axis_px(origin.x, size.width, scale, viewport.0, margin);
+    let (y, h) = axis_px(origin.y, size.height, scale, viewport.1, margin);
+    [x, y, w, h]
+}
+
 /// Dữ liệu instance của một hình, đã đổi dp -> pixel vật lý (chỗ đổi đơn vị duy nhất của hình), mép ở rất xa đích
 /// được kéo về gần ([`axis_px`]).
 /// `params` = [bán kính, độ dày viền, rộng viewport, cao viewport]; viewport nằm trong instance
@@ -81,10 +93,7 @@ pub(super) fn rect_instance_filled(
     let [br, bg, bb, ba] = linear_rgba(border_color);
     let radius = rect.effective_corner_radius() * scale;
     let border_width = rect.effective_border_width() * scale;
-    let margin = FAR_PX + radius + border_width;
-    let Rect { origin, size } = rect.rect;
-    let (x, w) = axis_px(origin.x, size.width, scale, viewport.0, margin);
-    let (y, h) = axis_px(origin.y, size.height, scale, viewport.1, margin);
+    let [x, y, w, h] = rect_quad(rect, scale, viewport);
     [
         x,
         y,
