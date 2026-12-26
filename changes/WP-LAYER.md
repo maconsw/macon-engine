@@ -1440,8 +1440,8 @@ chưa nghiệm thu"; (8) SDK.md, RELEASE_NOTES.md, CODEMAP; (9) N-4 đạt: `tra
 
 | # | Hạng mục | Đề xuất | Đo ở đâu |
 |---|---|---|---|
-| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1); cây gộp `main` mới (`b9705187`): **CHƯA ĐO** (nhật ký layer-b4r) |
-| N-2 | CPU của lớp có target: `encode_ns + upload_ns` | N-2a ≤ 10 µs mỗi lớp ở 20 lớp; N-2b mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp; phải đạt cả hai (đăng ký 2026-12-24, nhật ký layer-b4r). Trần cũ `encode_ns` S20 ≤ +20 % so S20-phẳng: **KHÔNG ĐẠT** (+125 %) | home1, theo đăng ký mới: **CHƯA ĐO** |
+| N-1 | Khung **không** lớp: CPU `encode_ns` và `render` | Không chậm hơn `main` quá +2 % trung vị các vòng sạch (ABBA, 7.3) | home1: ở `2dc7ebb` `encode` **KHÔNG ĐẠT** (nhật ký layerb4-n1fix); ở `28813fb2` mọi lượt đủ đều trong trần, nhưng **CHƯA ĐỦ LƯỢT** theo đăng ký (nhật ký layer-n1); cây gộp `main` mới (`b9705187`): chưa đo (nhật ký layer-b4r). **Cây cuối `1add3d1d` so `cbff781d`: ĐẠT 8/8** (nhật ký eng-layer-numbers) |
+| N-2 | CPU của lớp có target: `encode_ns + upload_ns` | N-2a ≤ 10 µs mỗi lớp ở 20 lớp; N-2b mỗi lớp ở 40 lớp ≤ 1,25 lần ở 20 lớp; phải đạt cả hai (đăng ký 2026-12-24, nhật ký layer-b4r). Trần cũ `encode_ns` S20 ≤ +20 % so S20-phẳng: **KHÔNG ĐẠT** (+125 %) | home1, theo đăng ký mới, cây cuối `1add3d1d`: **ĐẠT** cả hai, 8,501 µs và 0,825 (nhật ký eng-layer-numbers) |
 | N-3 | GPU 20 lớp 400 × 300 dp ở 1,5x, 1080p | ≤ 0,3 ms (ADR 0019 mục 6) | RTX, chưa đo: cần RTX (#116) |
 | N-4 | Bộ nhớ đỉnh tạm của S20 (bố trí 7.2) | **Tiêu chí (Q-L1, chủ dự án duyệt (A) cho V1, 2026-12-20):** đỉnh = Σ target sống cùng lúc theo thứ tự hậu tố = mô hình CPU, tất định. Đích 4 B/pixel: 20 lớp đều có target (không lớp nào culled hay làm phẳng), mỗi target 600 × 450 × 4 = 1.080.000 B, 20 target anh em sống tới pass gốc (C-L1), nội dung không path nên không attachment: 21.600.000 B ≈ 20,6 MiB (tính, A.2). **Chênh lệch ghi nhận:** tiêu chí cũ "Σ biên lớp lồng sâu nhất" cho S20 (không lồng, chuỗi sâu nhất một lớp) trần 1.080.000 B; V1 dùng 21.600.000 B, **gấp 20 lần**. Không coi là đạt tiêu chí cũ; tối ưu tái sử dụng target (tách pass, C-L1 (B)) sau V1: issue #174. S20-phẳng: 0 B | bộ đếm, CI |
 | N-5 | Lượt biên | Báo số (µs mỗi lớp, µs mỗi lá); không trần tới khi có số | b3, b4 |
@@ -4859,3 +4859,74 @@ Gộp `origin/main` `cbff781d` (#485) thành A = `1add3d1d55e70b687e4b7f1d01d711
 - Wasm, `cargo doc`, A/B và phần ngoài `offscreen::` chạy trước lần sửa cuối, chỉ thêm một khung đệm vào một test của `leaf_kinds.rs`; `offscreen::`, clippy và kit chạy sau.
 - A/B I-L1 (Phụ lục B, bản vá v3, laptop, LLVM 20.1.2; A = `cbff781d`, B = mã engine của A): `FULL_EQUAL 170/170`, `AB_ALL_EQUAL`, bảng 82 dòng `9a148d92…5b2906`.
 - Chưa làm: đếm lệnh, N-1, N-2, adapter thật, `cargo deny`.
+
+## Nhật ký eng-layer-numbers (2026-12-26, sau khi #379 vào main)
+
+Kết quả của "Đăng ký N-1 và N-2 trên cây gộp" (nhật ký eng-379-prep2). A = `1add3d1d`, B = `cbff781d`, A' = A dựng lần nữa. home1 độc quyền, lõi 24–27,
+llvmpipe. Mã ở `crates/` của main sau khi gộp #379 (`dcf1b13b`) giống hệt A. Log: `measure-5-n1-test`, `measure-5-n1-exe`, `measure-5-n2`, `count-5`.
+
+**Kết luận: N-1 ĐẠT 8/8, N-2 ĐẠT (N-2a và N-2b).** Một phần mức giảm của `encode` là do `BuildSpare`, không phải do lớp (bảng số lệnh bên dưới).
+
+### N-1: khung không lớp, A so B (trần: cận trên KTC 95 % ≤ +2 %, A/A' trong ±2 %)
+
+| lượt | số đo | vòng dùng | trung vị A/B % | KTC A/B % | trung vị A/A' % | KTC A/A' % | B → A, µs | kết luận |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| `n1-test` | direct encode | 36 | −7,00 | −7,11..−6,86 | +0,06 | −0,06..+0,15 | 116,8 → 108,6 | ĐẠT |
+| `n1-test` | direct render | 36 | −0,01 | −0,10..+0,05 | +0,01 | −0,12..+0,10 | 19.751,3 → 19.750,2 | ĐẠT |
+| `n1-test` | s0 encode | 36 | −3,71 | −3,88..−3,67 | +0,05 | −0,05..+0,17 | 87,7 → 84,4 | ĐẠT |
+| `n1-test` | s0 render | 36 | −0,48 | −0,64..−0,22 | −0,03 | −0,23..+0,11 | 5.375,6 → 5.345,5 | ĐẠT |
+| `n1-exe` | direct encode | 36 | −9,37 | −9,45..−9,22 | −0,08 | −0,21..+0,02 | 113,7 → 103,0 | ĐẠT |
+| `n1-exe` | direct render | 36 | −0,02 | −0,09..+0,03 | −0,04 | −0,10..+0,04 | 19.785,4 → 19.775,4 | ĐẠT |
+| `n1-exe` | s0 encode | 36 | −4,47 | −4,72..−4,19 | +0,14 | −0,18..+0,43 | 86,4 → 82,6 | ĐẠT |
+| `n1-exe` | s0 render | 36 | −0,22 | −0,44..+0,16 | +0,14 | −0,18..+0,40 | 5.370,6 → 5.358,8 | ĐẠT |
+
+### N-2: lớp có target, trên A
+
+| số đo | vòng dùng | trung vị | KTC 95 % | KTC A − A' | trần | kết luận |
+|---|---:|---:|---:|---:|---:|---|
+| N-2a, µs mỗi lớp, 20 lớp | 36 | 8,501 | 8,419..8,562 | −0,031..+0,046 | 10 | ĐẠT |
+| N-2b, mỗi lớp 40 / 20 | 36 | 0,825 | 0,817..0,831 | −0,007..+0,013 | 1,25 | ĐẠT |
+| S20 − S20-thẳng, µs mỗi lớp | 36 | 10,772 | 10,725..10,834 | −0,048..+0,060 | không có | chỉ báo số |
+| `encode` S20 so S20-phẳng, % | 36 | +98,700 | 97,641..99,478 | −1,365..+0,704 | trần cũ +20 | chỉ báo số |
+
+Trần cũ +20 % vẫn **KHÔNG ĐẠT**; đăng ký mới không đổi kết quả đó.
+
+### Số lệnh và phần do `BuildSpare` (chỉ để báo, đếm trước khi đo)
+
+Cách đếm như các nhật ký trước (bỏ `[vdso]`; `render` là trung bình hai lượt). Đây là số lệnh, không phải thời gian.
+
+| nhị phân, cảnh | `4d8ff350` | `436ba417` | B | A | A tắt `BuildSpare` | A so B | A tắt `BuildSpare` so B | B so `4d8ff350` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `encode` test `s0` | 545.714 | 504.198 | 497.778 | 485.094 | 491.339 | −2,5 % | −1,3 % | −8,8 % |
+| `encode` test `direct` | 781.358 | 720.274 | 687.827 | 664.912 | 681.394 | −3,3 % | −0,9 % | −12,0 % |
+| `encode` exe `s0` | 544.436 | 475.323 | 491.211 | 474.362 | 481.325 | −3,4 % | −2,0 % | −9,8 % |
+| `encode` exe `direct` | 745.534 | 645.842 | 652.907 | 623.165 | 641.229 | −4,6 % | −1,8 % | −12,4 % |
+| `render` test `s0` | 1.039.908 | 998.063 | 995.374 | 979.587 | 984.823 | −1,6 % | −1,1 % | −4,3 % |
+| `render` test `direct` | 1.995.433 | 1.935.254 | 1.903.827 | 1.880.096 | 1.896.753 | −1,2 % | −0,4 % | −4,6 % |
+| `render` exe `s0` | 1.035.596 | 966.740 | 982.800 | 967.977 | 973.330 | −1,5 % | −1,0 % | −5,1 % |
+| `render` exe `direct` | 1.956.018 | 1.853.025 | 1.860.874 | 1.832.092 | 1.850.760 | −1,5 % | −0,5 % | −4,9 % |
+
+- **Phần do `BuildSpare`** trong số lệnh `encode` giảm so B, tính (A tắt − A) / (B − A): test `s0` 49 %, test `direct` 72 %, exe `s0` 41 %, exe `direct` 61 %.
+  Tắt `BuildSpare` thì A vẫn ít lệnh hơn B ở cả tám dòng. Phần này theo **thời gian** thì chưa đo.
+- `encode` exe của main tăng số lệnh từ `436ba417` tới B: `s0` +3,3 %, `direct` +1,1 %; bản test thì giảm. Chưa đo thời gian giữa hai commit này.
+
+### Điều kiện và lượt hỏng
+
+- Điều kiện (1) đã đủ trước khi đo: `n2` của chuỗi b4r4 (`54637aaf`) xong lúc 12:56, ĐẠT với 33 vòng dùng: N-2a 8,961 (8,920..9,016), N-2b 0,796 (0,791..0,806).
+- `n1-exe` có một lượt hỏng lúc 16:23: `MEASURE_BUSY` (6,33 lõi bận) trước khi đo, không có số nào. Giữ log, chạy lại từ vòng 0 lúc 16:31 theo mục (4).
+- Log `n2` có đủ 36 vòng, `VERDICT_N2=ĐẠT` và `RUN_DONE`, nhưng không có `REMOTE_EXIT`: kịch bản gọi từ xa báo lỗi cú pháp sau khi phép đo đã xong (mã 2).
+  Lỗi đến sau `VERDICT` nên không phải lượt hỏng theo mục (4).
+- Tải ngoài cao nhất ở `n2` là 0,221 lõi (mức loại vòng: 1 lõi).
+
+### Phép đo #476 chạy cùng chuỗi
+
+Đăng ký ở `changes/WP-PATH.md` (mục 2026-12-25, issue #474 và #476), không thuộc N-1 hay N-2. Log `measure-476`: `measure_merged_quads`, bản release, home1 độc quyền,
+`NonZero`, nhỏ nhất của 60 lần, ba vòng (ms). Log không ghi commit; worktree được đo đang ở `0c60ce3c` theo reflog, và mã path ở đó giống main hiện tại.
+
+| Lưới | 1.000 ô | trong đó hàn | 5.000 ô | trong đó hàn |
+|---|---:|---:|---:|---:|
+| hai ô chung đỉnh | 1,607..2,593 | 0,364..0,591 | 9,417..9,511 | 1,855..1,861 |
+| góc tính từ tâm từng ô | 1,615..1,617 | 0,363..0,364 | 9,500..9,505 | 1,858..1,861 |
+| có khe hở 1 px | 1,076..1,077 | 0,453..0,454 | 6,587..6,599 | 2,310..2,315 |
+
+Hàng "một path ≤ 16 ms" **đạt** ở cả ba lưới 5.000 ô (trước đó lưới chung đỉnh là 17,8 tới 17,9 ms). Phép đo này không phủ các path khác của hàng đó.
