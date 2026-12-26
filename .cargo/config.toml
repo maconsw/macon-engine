@@ -1,0 +1,6 @@
+# Bản phát hành không mang đường dẫn tuyệt đối của máy build (issue #501, test `release_paths`).
+# Đặt ở đây, KHÔNG ở `Cargo.toml` gốc: cargo cũ hơn 1.101 từ chối khoá này, và khi nó nằm trong manifest thì mọi ứng dụng phụ
+# thuộc engine cũng không build được bằng cargo cũ. Ở đây chỉ việc build trong repo này cần 1.101 trở lên.
+# Ứng dụng phải tự đặt cho mình: docs/SDK.md, mục 7.2.
+[profile.release]
+trim-paths = "object"

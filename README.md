@@ -30,7 +30,7 @@ This tree is version `0.1.0-beta.1`, the Desktop Beta. The [releases page](https
 
 ## Requirements
 
-- Rust stable with the components in [`rust-toolchain.toml`](rust-toolchain.toml) (rustfmt, clippy); edition 2024.
+- Rust stable, 1.101 or newer to build this workspace (`.cargo/config.toml` sets `trim-paths`), with the components in [`rust-toolchain.toml`](rust-toolchain.toml) (rustfmt, clippy); edition 2024.
 - A GPU with a Vulkan, DX12 or Metal driver (through wgpu), or a software adapter (WARP on Windows, lavapipe on Linux).
 - Linux, headless (as in CI): `mesa-vulkan-drivers`, `libvulkan1`, and fonts such as `fonts-dejavu-core` and `fonts-noto-core`.
 
