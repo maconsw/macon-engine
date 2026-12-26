@@ -614,7 +614,10 @@ mod atlas_limits {
 mod budget_total {
     use super::*;
 
-    const RESERVED: u64 = 32 * 1024; // đích 64x64 RGBA (16 KiB) + đọc về (16 KiB)
+    /// Đích của [`run`]: đủ rộng để mọi chữ nằm trong khung, vì chữ ngoài khung không ghi instance.
+    const WIDE: Size = Size::new(1024.0, 1024.0);
+    const RESERVED_WIDE: u64 = 8 * MIB; // đích 1024x1024 RGBA (4 MiB) + đọc về (4 MiB)
+    const RESERVED: u64 = 32 * 1024; // chỗ cho đích nhỏ của [`small`]
     const QUAD: u64 = 64;
 
     /// Một primitive = 1 emoji + `n` chữ 'W' (emoji đứng đầu hoặc cuối); trả (tổng, ngân sách, held, kết quả).
@@ -636,16 +639,16 @@ mod budget_total {
             Point::new(0.0, 0.0),
             text,
             Color::BLACK,
-            TextStyle::new(8.0)
+            TextStyle::new(2.0)
                 .with_family(FontFamily::Font(latin))
-                .with_max_width(4000.0),
+                .with_max_width(1000.0),
         ));
-        let budget = RESERVED + 8 * MIB + slack;
+        let budget = RESERVED_WIDE + 8 * MIB + slack;
         r.set_budget(ResourceBudget::new(budget, 1 << 30));
-        let res = r.render(&list, Size::new(64.0, 64.0), 1.0, WHITE, Some(&mut system));
+        let res = r.render(&list, WIDE, 1.0, WHITE, Some(&mut system));
         let s = r.resource_stats();
         let built = (n as u64 + 1).saturating_sub(s.diagnostics.over_budget);
-        let total = RESERVED + s.gpu_bytes_held + built * QUAD;
+        let total = RESERVED_WIDE + s.gpu_bytes_held + built * QUAD;
         eprintln!(
             "emoji_first={emoji_first} n={n} slack={slack}: held={} total={total} budget={budget} ok={} {:?}",
             s.gpu_bytes_held,

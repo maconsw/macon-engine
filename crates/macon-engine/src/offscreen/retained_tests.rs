@@ -1145,7 +1145,12 @@ fn dropped_rects_scenario() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     const MIB: u64 = 1024 * 1024;
     on.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
-    let big = grid(200_000, 400);
+    // Mọi hình nằm trong khung 16 × 16: hình ngoài khung không xin chỗ nên không bao giờ bị bỏ.
+    let mut big = DisplayList::new();
+    for i in 0..200_000 {
+        let (x, y) = ((i % 5) as f32 * 3.0, (i / 5 % 5) as f32 * 3.0);
+        big.push_rect(rect(x, y, 2.0, 2.0, Color::rgb(0.3, 0.7, 0.4)));
+    }
     admit_log::start();
     let result = on.render(&big, size, 1.0, Color::BLACK, None);
     let log = admit_log::take();
