@@ -4263,6 +4263,28 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - Công của path 5.000 ô nay (gồm phép tìm đỉnh chữ T, chưa gồm công hàn): chung đỉnh 12,29 triệu đơn vị (843.677 phép so), góc tính từ tâm 12,29 triệu
     (843.670), có khe hở 11,27 triệu (503.814).
 
+- 2026-12-26, **issue #482: hàn đỉnh chữ T của path vượt trần.** Thay "Giới hạn còn lại" ở mục trên. Không trần nào đổi.
+  - **Gốc:** đỉnh chữ T lệch cạnh dài tới một nút sau snap, nên hai viên kề nhau lẹm nhau và bị gom vào một phần; mỗi chỗ lẹm là
+    một cặp thật. Ở góc 0,4 rad tường 2.000 viên có 4.618 cặp, trên trần 4.096.
+  - **Chọn hướng (a)**, trong `graphics/path/tees.rs`. (b) phải viết bộ quét mới. (c) bớt được cặp nhưng các viên vẫn chung một phần, phải qua
+    lyon, và cạnh chung vẫn hở.
+  - **Cách làm:** chỉ khi lần tách đầu dừng vì đỉnh chữ T **và** tô chung vượt trần. Đỉnh cách cạnh của đa giác lồi kế bên không quá
+    1/512 px (đo trước snap) được chèn vào cạnh đó, nên hai phía có đúng cùng các cạnh. Viên có đỉnh chèn chia quạt từ tâm, không qua lyon.
+  - **Khi nào bỏ cuộc** (rồi tách như trước, có thể hở): hai hình có hộp bao cách nhau không quá 5 nút mà không cùng là đa giác lồi (≤ 16 cạnh), chồng nhau quá
+    1/512 px, hay có đỉnh cách cạnh hoặc cách đỉnh khác dưới 4 nút mà không phải chỗ chạm, hay một hình có hơn hai đỉnh chạm cùng một cạnh (hình mảnh dưới một nút: cạnh đi theo cả đỉnh ở phía xa nên lấn vào hình). Chèn và snap dời mỗi điểm chưa tới 1,3 nút, nên với
+    khoảng 4 nút không đỉnh nào vượt qua cạnh nào. Đây là lập luận, test chỉ kiểm mẫu.
+  - **Công của path** (trần 16 triệu), gồm lượt tô chung bị từ chối: 2.000 viên 5,62–6,30 triệu; 5.000 viên 13,85–15,08 triệu, nên 5.000 viên đã sát trần.
+    Công tính vào khung: 6,63–7,32 triệu và 16,4–20,6 triệu, vì hai lần thử đầu cũng tính; các đường con chỉ dựng và tính vào khung một lần
+    (trước khi dùng lại: 9,03–9,72 và 22,4–32,6 triệu). Trường hợp xấu nhất, một path tiêu tới ba lần `U_PATH` của khung (trước là hai).
+  - **Kiểm từng mẫu**, 1 và 4 mẫu, hai luật: tường so le 7 × 12 và tường viên dài ngẫu nhiên ở 31 góc, chiều vẽ cùng và xen kẽ; 2.000 và 5.000 viên ở sáu góc. Ngoài
+    dải 1/64 px quanh mạch: khớp tô riêng từng viên. Trong dải đó mốc tô riêng tự nó hở, nên đòi đúng một lần phủ ở mạch trong, không quá một ở mép ngoài.
+  - **Đột biến:** 12 cái, 11 bị bắt (đảo hướng tam giác của quạt chỉ bị bắt sau khi thêm ca; bỏ phép kiểm hướng của quạt sau snap trong `fan_with_tees`
+    bị bắt bằng hình mảnh năm đỉnh do review dựng). Một cái còn sống: bỏ khoảng 4 nút tính từ góc trong `join`: các ca gần góc đã thử vẫn bị cạnh kề
+    góc từ chối, và theo lập luận thì đỉnh bị chèn vào cả hai cạnh sẽ bị phép kiểm hướng của quạt chặn.
+  - **Còn nợ:** thời gian thật (release, home1, độc quyền), và trọng số `weights::TEE` = 50 mới là ước lượng. Đo thô `measure_tees` (release, home2, không độc quyền, tường 5.000 viên,
+    19.602 đỉnh): khoảng 113 ns mỗi đỉnh chữ T, khoảng 250 ns mỗi đường con (`CONTOUR` tính 1.200). Vậy 50 là thấp khoảng hai lần, còn hai mục cộng lại
+    tính khoảng 7,0 triệu đơn vị cho khoảng 3,5 ms. Giữ 50: riêng `TEE` quá khoảng 97 thì tường 5.000 viên lại bị từ chối, nên phải chốt cùng `CONTOUR`.
+
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
 Mỗi khối chạy bằng `python - <<'EOF' … EOF` ở gốc repo (khối có chữ tiếng Việt trong `print` cần
