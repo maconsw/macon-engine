@@ -693,7 +693,7 @@ list.push_quads(QuadGroupPrimitive::new(group, map_rect, camera));
 list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A-01", ink, style));
 ```
 
-- Lời gọi có trên cả `Context` (cửa sổ, headless) và `OffscreenRenderer`: `create_quads(&[Quad])`, `update_quads(group, first, &[Quad])`, `set_quad_colors(group, first, &[Color])`, `destroy_quads(group)`. Có hiệu lực ngay; ứng dụng tự xin khung.
+- Lời gọi có trên cả `Context` (cửa sổ, headless) và `OffscreenRenderer`: `create_quads(&[Quad])`, `update_quads(group, first, &[Quad])`, `set_quad_colors(group, first, &[Color])`, `set_quad_edges(group, first, &[QuadEdges])` (chỉ cho viền, xem dưới), `destroy_quads(group)`. Có hiệu lực ngay; ứng dụng tự xin khung.
 - `Quad`: tâm (`f64`), cỡ, góc xoay quanh tâm, màu. Toạ độ cỡ hàng triệu vẫn chính xác: engine giữ gốc riêng cho mỗi nhóm, ở giữa nhóm. Sai số tăng theo khoảng cách tới gốc: dưới 1 mm trong bán kính 8 km (đơn vị là mét), khoảng 1 cm ở 100 km. Bản đồ rộng hơn thì chia thành nhiều nhóm.
 - Hình rất lớn trên màn hình: GPU tính mép bằng `f32`, nên độ phủ ở pixel mép lệch dần theo cạnh hình sau khi phóng (px vật lý). Lệch tối đa theo mô phỏng: 0,0002 tới 1.000 px, 0,0012 tới 10⁴ px, 0,013 tới 10⁵ px, 0,14 (khoảng 36/255) tới 10⁶ px. Bên trong hình không bị ảnh hưởng. Chưa kiểm cạnh trên 10⁶ px; cần mép đẹp ở mức phóng đó thì chia hình thành nhiều hình nhỏ hơn.
 - `Camera2d::new(center, zoom)`: `center` nằm ở giữa `rect` của lệnh vẽ; `zoom` là dp cho mỗi đơn vị bản đồ; `.with_rotation(radians)`. Trục y hướng xuống, góc dương quay theo chiều kim đồng hồ. Bản đồ có y hướng lên thì đổi dấu y và góc.
@@ -714,10 +714,27 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
   - **Bấm trúng hình:** engine không dò hình. Muốn bấm trúng phần đang thấy thì so với `max(size, min_size / zoom)` cho mỗi cạnh, theo đơn vị bản đồ; bỏ qua hình cỡ 0 hay alpha 0 vì chúng bị ẩn; mã mẫu ở rustdoc của `with_min_size`.
 - `QuadGroupPrimitive::with_outline(dp, màu)` (Experimental, mặc định tắt): viền nằm bên trong mép mỗi hình, bề rộng trên màn không đổi khi phóng (muốn tính theo mét thì truyền `mét * zoom`). Hình không to ra; hình hẹp hơn hai lần bề rộng thì toàn màu viền.
   - Màu viền phủ **lên** màu của hình và hình giữ alpha của nó. Vì vậy một màu mờ chung, vd. đen alpha 0,35, cho mỗi hình một viền sẫm theo màu của chính nó. Màu trộn ở không gian tuyến tính: muốn trông như nhân các kênh sRGB với 0,65 thì dùng đen alpha khoảng 0,6. Viền của `RectPrimitive` thì khác: nó thay màu nền.
-  - Mỗi lệnh vẽ một màu và một bề rộng. Hình cần viền khác thì đặt ở nhóm khác. Hai hình chung cạnh có hai viền nằm sát nhau, nên vạch ở giữa dày gấp đôi. Vì vậy nhà ghép từ nhiều lô có vạch bên trong: muốn liền thì gộp thành một hình, hoặc không bật viền cho nhà đó mà lót dưới mỗi lô một hình lớn hơn, màu viền, và đặt mọi hình lót trước mọi lô.
-- Cả hai đổi được ở từng khung, dùng cùng `with_seamless`, không thêm pass, bộ nhớ hay byte tải. Số âm hay không hữu hạn thì lệnh vẽ bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`. Mới kiểm trên bộ vẽ phần mềm.
+  - Mỗi lệnh vẽ một màu và một bề rộng. Hình cần viền khác thì đặt ở nhóm khác. Hai hình chung cạnh có hai viền nằm sát nhau, nên vạch ở giữa dày gấp đôi. Muốn bỏ vạch đó thì chọn cạnh như dưới đây.
+- `set_quad_edges(group, first, &[QuadEdges])` (Experimental): chọn cạnh nào của từng hình có viền, để nhà ghép từ nhiều lô không hiện vạch ở giữa. Mặc định đủ bốn cạnh; `update_quads` và `set_quad_colors` không đổi cạnh.
 
-Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn; phố có cỡ nhỏ nhất, lô có viền khi phóng lớn).
+  ```rust,ignore
+  // Hai lô sát nhau của một nhà, lô số 7 bên trái và lô số 8 bên phải.
+  let edges = [QuadEdges::ALL.without(QuadEdges::RIGHT), QuadEdges::ALL.without(QuadEdges::LEFT)];
+  ctx.set_quad_edges(group, 7, &edges)?;
+  list.push_quads(
+      QuadGroupPrimitive::new(group, map_rect, camera)
+          .with_seamless(true) // không bật thì chỗ hai lô gặp nhau còn vạch nền mờ
+          .with_outline(1.0, Color::new(0.0, 0.0, 0.0, 0.6)),
+  );
+  ```
+
+  - Tên cạnh theo trục của hình **trước khi xoay**: `TOP` là phía `-y`, `RIGHT` là phía `+x`; hình xoay thì cạnh xoay theo. Bản đồ có y hướng lên đã đổi dấu y thì kiểm lại `TOP` và `BOTTOM`.
+  - Góc chỉ có một cạnh viền: dải viền chạy thẳng tới hết hình, nên viền của hai lô cạnh nhau nối liền.
+  - Tải 4 byte mỗi hình được nêu. Lần đầu bỏ một cạnh, cả nhóm tốn thêm 4 byte GPU **mỗi hình** (0,4 MB cho 100.000) tới khi huỷ nhóm; thiếu ngân sách ⇒ `Error::Budget`. Nhóm không dùng thì không tốn gì.
+  - **Nhà hình L hay bậc thang:** mỗi cạnh chỉ có hai lựa chọn, có viền trọn hoặc không. Cạnh chỉ chung **một phần** với lô kia thì phải tách hình tại chỗ hết chung, nếu không sẽ thừa vạch bên trong hoặc thiếu viền bên ngoài. Ở góc lõm, viền thiếu một ô vuông cạnh bằng bề rộng viền; viền dày thì đặt thêm một hình vuông nhỏ ở đó.
+- `with_min_size` và `with_outline` đổi được ở từng khung, dùng cùng `with_seamless`, không thêm pass, bộ nhớ hay byte tải. Số âm hay không hữu hạn thì lệnh vẽ bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`. Mới kiểm trên bộ vẽ phần mềm.
+
+Ví dụ chạy được: `map_quads` (100.000 lô, dịch, phóng, xoay, tô màu lô được nhấn; phố có cỡ nhỏ nhất, lô có viền khi phóng lớn, nhà ba lô chỉ có viền ngoài).
 
 ### Cảnh 3D (Experimental)
 

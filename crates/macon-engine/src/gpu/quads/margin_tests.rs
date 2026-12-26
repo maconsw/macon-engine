@@ -1,5 +1,5 @@
 //! Phần nới của tứ giác ở 1 mẫu (`margin_reaches` của `quads.wgsl`): bản hẹp cho ảnh giống từng byte với bản rộng dùng ở 4 mẫu,
-//! và vẽ ít fragment hơn.
+//! và vẽ ít fragment hơn. Cả pipeline có cạnh riêng.
 
 use super::super::compose::kit_tests::{Image, over};
 use super::super::pipeline_tests::software_device;
@@ -39,9 +39,32 @@ struct Scene {
 impl Scene {
     fn new(gpu: (&wgpu::Device, &wgpu::Queue), quads: &[Quad], view: View) -> Self {
         let (device, queue) = gpu;
-        let group = QuadGroup::new(device, quads.len() as u32, [0.0, 0.0]);
+        let mut group = QuadGroup::new(device, quads.len() as u32, [0.0, 0.0]);
         group.write_geometry(queue, 0, quads);
         group.write_colors(queue, 0, quads.iter().map(|quad| quad.color));
+        // Mọi tổ hợp cạnh; pipeline thường không đọc buffer này.
+        let count = quads.len() as u32;
+        group.edges = Some(instance_buffer(
+            device,
+            "margin test edges",
+            count,
+            EDGE_BYTES,
+        ));
+        let choices: Vec<_> = (0..quads.len())
+            .map(|i| {
+                [
+                    QuadEdges::TOP,
+                    QuadEdges::RIGHT,
+                    QuadEdges::BOTTOM,
+                    QuadEdges::LEFT,
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(k, _)| (i >> k) & 1 == 1)
+                .fold(QuadEdges::NONE, |all, (_, edge)| all | edge)
+            })
+            .collect();
+        group.write_edges(queue, 0, &choices);
         let [x, y] = view.screen;
         let [width, height] = view.size.map(f64::from);
         let (sin, cos) = view.turn.sin_cos();
@@ -110,8 +133,13 @@ fn pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     reaches: f64,
+    edged: bool,
 ) -> wgpu::RenderPipeline {
-    let fragment = fragment_source(include_str!("../quads.wgsl"), "fs_quads", false);
+    let program = Program {
+        source: EDGES_WGSL.into(),
+        fragment: if edged { "fs_quads_edges" } else { "fs_quads" },
+        edged,
+    };
     build_pipeline(
         device,
         format,
@@ -119,7 +147,7 @@ fn pipeline(
         1,
         None,
         reaches,
-        fragment,
+        program,
     )
 }
 
@@ -183,10 +211,11 @@ fn the_single_sample_margin_changes_no_byte() {
     let gpu = (&device, &queue);
     let mut rng = Rng::new(0x465);
     let mut wrong = Vec::new();
-    for format in [SRGB, UNORM] {
-        let narrow = create_quad_group_pipeline(&device, format, &camera_layout(&device), 1, None);
-        let wide = pipeline(&device, format, 2.0);
-        let bare = pipeline(&device, format, 0.0);
+    for (format, edged) in [(SRGB, false), (UNORM, false), (SRGB, true), (UNORM, true)] {
+        let cameras = camera_layout(&device);
+        let narrow = create_quad_group_pipeline(&device, format, &cameras, 1, None, edged);
+        let wide = pipeline(&device, format, 2.0, edged);
+        let bare = pipeline(&device, format, 0.0, edged);
         for (low, high) in [
             (0.05, 1.0),
             (1.0, 100.0),
@@ -205,7 +234,7 @@ fn the_single_sample_margin_changes_no_byte() {
                     scale: f64::from(rng.range(0.2, 5.0)),
                     screen: [0, 1].map(|_| f64::from(rng.range(0.0, SIDE as f32))),
                     size: [SIDE; 2],
-                    seamless: false,
+                    seamless: edged && round % 2 == 1,
                     // Một phần ba lượt có viền, một phần ba có cỡ nhỏ nhất.
                     outline: if round % 3 == 1 { 1.3 } else { 0.0 },
                     min_size: if round % 3 == 2 { 4.7 } else { 0.0 },
@@ -220,7 +249,7 @@ fn the_single_sample_margin_changes_no_byte() {
                 let differ = old.iter().zip(&new).filter(|(a, b)| a != b).count();
                 if differ > 0 {
                     wrong.push(format!(
-                        "{format:?} {low}..{high} px, lượt {round}: {differ} pixel"
+                        "{format:?} cạnh riêng {edged} {low}..{high} px, lượt {round}: {differ} pixel"
                     ));
                 }
                 bare_differs |= old != scene.draw(gpu, &root, format, &bare);
@@ -278,9 +307,13 @@ fn the_single_sample_margin_draws_fewer_fragments() {
         );
         let [new, old, closed] =
             [(&exact, 1.0), (&exact, 2.0), (&seamless, 1.0)].map(|(scene, reaches)| {
-                let fragment = (source.as_str().into(), "fs_count");
+                let program = Program {
+                    source: source.as_str().into(),
+                    fragment: "fs_count",
+                    edged: false,
+                };
                 let layout = camera_layout(&device);
-                let pipeline = build_pipeline(&device, UNORM, &layout, 1, None, reaches, fragment);
+                let pipeline = build_pipeline(&device, UNORM, &layout, 1, None, reaches, program);
                 let codes = scene.draw(gpu, &root, UNORM, &pipeline);
                 codes.iter().map(|code| u64::from(code[0])).sum::<u64>()
             });

@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use crate::error::Error;
 use crate::geometry::Color;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::texture::TextureHandle;
 use crate::resource::ledger::{
     NoPins, ReserveRequest, ResourceId, ResourceKind, ResourceLedger, Retention,
@@ -30,6 +30,9 @@ use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wai
 pub(super) const GEOMETRY_BYTES: u64 = 24;
 /// Byte màu mỗi tứ giác: RGBA8 sRGB, alpha thẳng.
 pub(super) const COLOR_BYTES: u64 = 4;
+/// Byte cạnh mỗi tứ giác, chỉ ở nhóm đã dùng `set_quad_edges`: một `u32` ([`QuadEdges::hidden_bits`]). WebGPU đòi bước của buffer
+/// đỉnh chia hết cho 4.
+const EDGE_BYTES: u64 = 4;
 /// Số tứ giác của một lần ghi, để bộ đệm CPU không tăng theo cỡ nhóm.
 const CHUNK: usize = 1 << 14;
 
@@ -38,6 +41,8 @@ const CHUNK: usize = 1 << 14;
 pub(super) struct QuadGroup {
     geometry: wgpu::Buffer,
     colors: wgpu::Buffer,
+    /// Cạnh bị tắt viền; `None`: chưa ai đặt, mọi hình đủ bốn cạnh.
+    edges: Option<wgpu::Buffer>,
     count: u32,
     /// Gốc (đơn vị bản đồ) mà tâm các tứ giác lưu so với nó; không đổi suốt đời nhóm.
     origin: [f64; 2],
@@ -45,17 +50,11 @@ pub(super) struct QuadGroup {
 
 impl QuadGroup {
     fn new(device: &wgpu::Device, count: u32, origin: [f64; 2]) -> Self {
-        let buffer = |label, bytes| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: u64::from(count) * bytes,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
+        let buffer = |label, bytes| instance_buffer(device, label, count, bytes);
         Self {
             geometry: buffer("quad group geometry", GEOMETRY_BYTES),
             colors: buffer("quad group colors", COLOR_BYTES),
+            edges: None,
             count,
             origin,
         }
@@ -66,10 +65,18 @@ impl QuadGroup {
         self.origin
     }
 
+    /// Có hình nào từng được đặt cạnh không.
+    pub(super) fn has_edges(&self) -> bool {
+        self.edges.is_some()
+    }
+
     /// Vẽ cả nhóm; pipeline và nhóm bind đã đặt.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.geometry.slice(..));
         pass.set_vertex_buffer(1, self.colors.slice(..));
+        if let Some(edges) = &self.edges {
+            pass.set_vertex_buffer(2, edges.slice(..));
+        }
         pass.draw(0..6, 0..self.count);
     }
 
@@ -94,6 +101,25 @@ impl QuadGroup {
         let bytes: Vec<u8> = colors.flat_map(color_bytes).collect();
         queue.write_buffer(&self.colors, first as u64 * COLOR_BYTES, &bytes);
     }
+
+    /// Không làm gì khi nhóm chưa có buffer cạnh.
+    fn write_edges(&self, queue: &wgpu::Queue, first: usize, edges: &[QuadEdges]) {
+        if let Some(buffer) = &self.edges {
+            let bits = edges.iter().map(|edges| edges.hidden_bits());
+            let bytes: Vec<u8> = bits.flat_map(u32::to_le_bytes).collect();
+            queue.write_buffer(buffer, first as u64 * EDGE_BYTES, &bytes);
+        }
+    }
+}
+
+/// Buffer `bytes` byte cho mỗi trong `count` tứ giác, ban đầu toàn số 0.
+fn instance_buffer(device: &wgpu::Device, label: &str, count: u32, bytes: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: u64::from(count) * bytes,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// Instance hình học của `quad` so với `origin`.
@@ -163,6 +189,8 @@ pub(super) fn damage_key(group: QuadGroupHandle) -> TextureHandle {
 struct Entry {
     group: QuadGroup,
     id: ResourceId,
+    /// Mục của buffer cạnh trong sổ.
+    edges_id: Option<ResourceId>,
 }
 
 /// Các nhóm của một bộ vẽ và pipeline vẽ chúng.
@@ -178,6 +206,8 @@ pub(crate) struct QuadState {
     format: wgpu::TextureFormat,
     layout: Option<wgpu::BindGroupLayout>,
     pipelines: PerSamples<wgpu::RenderPipeline>,
+    /// Pipeline của nhóm có cạnh riêng.
+    edge_pipelines: PerSamples<wgpu::RenderPipeline>,
     /// Tổng byte đã ghi vào buffer của các nhóm.
     #[cfg(test)]
     pub(super) uploaded: u64,
@@ -200,6 +230,7 @@ impl QuadState {
             format,
             layout: None,
             pipelines: PerSamples::default(),
+            edge_pipelines: PerSamples::default(),
             #[cfg(test)]
             uploaded: 0,
         }
@@ -271,7 +302,11 @@ impl QuadState {
         // GPU từ chối: buffer lỗi được thả ở đây, chỗ đã dành và ô tự trả.
         gpu_result(errors)?;
         let id = grant.object_created().commit();
-        let handle = slot.insert(Entry { group, id });
+        let handle = slot.insert(Entry {
+            group,
+            id,
+            edges_id: None,
+        });
         self.count_upload(bytes);
         Ok(QuadGroupHandle::from_raw(handle))
     }
@@ -396,14 +431,87 @@ impl QuadState {
         })
     }
 
+    /// Byte của buffer cạnh mà lời gọi [`set_edges`](Self::set_edges) này phải tạo; 0 khi không cần tạo hoặc lời gọi sai.
+    fn new_edge_bytes(&self, group: QuadGroupHandle, first: usize, edges: &[QuadEdges]) -> u64 {
+        match self.locate(group, first, edges.len()) {
+            Ok(target) if !target.has_edges() && edges.iter().any(|&e| e != QuadEdges::ALL) => {
+                u64::from(target.count) * EDGE_BYTES
+            }
+            _ => 0,
+        }
+    }
+
+    /// Đặt cạnh có viền; tạo buffer cạnh ở lần đầu có cạnh bị tắt. `budget` như [`create`](Self::create).
+    fn set_edges(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        budget: ResourceBudget,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        self.check_health()?;
+        self.locate(group, first, edges.len())?;
+        let bytes = edges.len() as u64 * EDGE_BYTES;
+        let room = self.new_edge_bytes(group, first, edges);
+        if room > 0 {
+            // Trước khi tạo buffer: hết hạn chờ ở đây thì chưa có gì đổi.
+            self.make_room(device, queue, bytes)?;
+            self.ledger.set_budget(budget);
+            self.ledger.apply_budget();
+            self.reclaim_for(device, queue, room)?;
+            self.add_edges(device, group, room)?;
+        } else if !self.table.get(group.raw())?.group.has_edges() {
+            // Mọi hình vẫn đủ bốn cạnh.
+            return Ok(());
+        }
+        self.upload(device, queue, group, bytes, |target| {
+            target.write_edges(queue, first, edges);
+        })
+    }
+
+    /// Tạo buffer cạnh `bytes` byte cho nhóm chưa có. Toàn số 0, tức đủ bốn cạnh.
+    fn add_edges(
+        &mut self,
+        device: &wgpu::Device,
+        group: QuadGroupHandle,
+        bytes: u64,
+    ) -> Result<(), Error> {
+        let entry = self.table.get_mut(group.raw())?;
+        let kind = ResourceKind::AppMesh;
+        let grant = self
+            .ledger
+            .try_reserve(
+                ReserveRequest::new(kind, Retention::Explicit, bytes),
+                &NoPins,
+            )
+            .map_err(|refusal| refusal.to_error(kind, bytes))?;
+        let count = entry.group.count;
+        let (buffer, errors) = with_frame_scopes(device, || {
+            instance_buffer(device, "quad group edges", count, EDGE_BYTES)
+        });
+        gpu_result(errors)?;
+        entry.edges_id = Some(grant.object_created().commit());
+        entry.group.edges = Some(buffer);
+        Ok(())
+    }
+
     /// Huỷ nhóm, kể cả sau mất device. Tay cầm chết ngay; byte về sổ khi GPU xong submit kế tiếp.
     fn destroy(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
-        let id = self.table.get(group.raw())?.id;
-        let ticket = self.ledger.begin_release(id, self.marks.next())?;
+        let entry = self.table.get(group.raw())?;
+        let ids = [Some(entry.id), entry.edges_id];
+        let mark = self.marks.next();
+        let mut tickets = Vec::with_capacity(ids.len());
+        for id in ids.into_iter().flatten() {
+            tickets.push(self.ledger.begin_release(id, mark)?);
+        }
         drop(self.table.remove(group.raw())?);
-        self.ledger
-            .confirm_released(ticket)
-            .map_err(|rejected| rejected.error)?;
+        for ticket in tickets {
+            self.ledger
+                .confirm_released(ticket)
+                .map_err(|rejected| rejected.error)?;
+        }
         if self.health.is_lost() {
             self.note_lost();
             self.ledger.maintain();
@@ -483,17 +591,24 @@ impl QuadState {
         }
     }
 
-    /// Tạo pipeline `samples` mẫu nếu chưa có, và trả layout bản ghi camera.
-    pub(super) fn ensure_pipeline(
+    /// Tạo các pipeline `samples` mẫu còn thiếu cho những loại nhóm trong `needs`, và trả layout bản ghi camera.
+    pub(super) fn ensure_pipelines(
         &mut self,
         device: &wgpu::Device,
         samples: u32,
+        needs: Needs,
     ) -> &wgpu::BindGroupLayout {
-        let layout = self.layout.get_or_insert_with(|| camera_layout(device));
+        let layout = &*self.layout.get_or_insert_with(|| camera_layout(device));
         let format = self.format;
-        self.pipelines.ensure(samples, |samples| {
-            create_quad_group_pipeline(device, format, layout, samples, None)
-        });
+        let create = |edged| {
+            move |samples| create_quad_group_pipeline(device, format, layout, samples, None, edged)
+        };
+        if needs.plain {
+            self.pipelines.ensure(samples, create(false));
+        }
+        if needs.edged {
+            self.edge_pipelines.ensure(samples, create(true));
+        }
         layout
     }
 
@@ -501,6 +616,7 @@ impl QuadState {
     pub(super) fn distrust(&mut self) {
         self.layout = None;
         self.pipelines = PerSamples::default();
+        self.edge_pipelines = PerSamples::default();
     }
 
     /// Pipeline `samples` mẫu, nếu đã tạo.
@@ -508,10 +624,24 @@ impl QuadState {
         self.pipelines.get(samples)
     }
 
+    /// Pipeline `samples` mẫu của nhóm có cạnh riêng, nếu đã tạo.
+    pub(super) fn edge_pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
+        self.edge_pipelines.get(samples)
+    }
+
     /// Layout bản ghi camera, nếu đã tạo.
     pub(super) fn layout(&self) -> Option<&wgpu::BindGroupLayout> {
         self.layout.as_ref()
     }
+}
+
+/// Các loại nhóm một lớp vẽ.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Needs {
+    /// Viền như nhau ở mọi hình, hoặc không viền.
+    pub(super) plain: bool,
+    /// Viền theo cạnh của từng hình.
+    pub(super) edged: bool,
 }
 
 /// Byte CPU tạm của một lần tạo: một khối [`CHUNK`], hoặc cả nhóm nếu nhỏ hơn.
@@ -546,21 +676,45 @@ pub(super) fn camera_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// Pipeline vẽ một nhóm: hai buffer theo instance (hình học, màu), nhóm bind 0 là camera, blend premultiplied.
+/// Mã nguồn của pipeline có cạnh riêng: `quads.wgsl` rồi phần thêm.
+pub(super) const EDGES_WGSL: &str =
+    concat!(include_str!("quads.wgsl"), include_str!("quads_edges.wgsl"));
+
+/// Pipeline vẽ một nhóm: buffer theo instance (hình học, màu, và cạnh khi `edged`), nhóm bind 0 là camera, blend premultiplied.
 pub(super) fn create_quad_group_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     camera: &wgpu::BindGroupLayout,
     samples: u32,
     clip: Option<&wgpu::BindGroupLayout>,
+    edged: bool,
 ) -> wgpu::RenderPipeline {
-    let fragment = fragment_source(include_str!("quads.wgsl"), "fs_quads", clip.is_some());
+    let (wgsl, entry) = if edged {
+        (EDGES_WGSL, "fs_quads_edges")
+    } else {
+        (include_str!("quads.wgsl"), "fs_quads")
+    };
+    let (source, fragment) = fragment_source(wgsl, entry, clip.is_some());
+    let program = Program {
+        source,
+        fragment,
+        edged,
+    };
     // Xem `margin_reaches` ở `quads.wgsl`.
     let reaches = if samples == 1 { 1.0 } else { 2.0 };
-    build_pipeline(device, format, camera, samples, clip, reaches, fragment)
+    build_pipeline(device, format, camera, samples, clip, reaches, program)
 }
 
-/// Phần chung của [`create_quad_group_pipeline`]: `reaches` là `margin_reaches` của shader, `fragment` là mã nguồn và entry.
+/// Shader của một pipeline nhóm.
+struct Program<'a> {
+    source: Cow<'a, str>,
+    /// Entry fragment.
+    fragment: &'a str,
+    /// Đọc buffer cạnh, bằng `vs_quads_edges`.
+    edged: bool,
+}
+
+/// Phần chung của [`create_quad_group_pipeline`]: `reaches` là `margin_reaches` của shader.
 fn build_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -568,15 +722,16 @@ fn build_pipeline(
     samples: u32,
     clip: Option<&wgpu::BindGroupLayout>,
     reaches: f64,
-    (source, entry): (Cow<'_, str>, &str),
+    program: Program<'_>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("quad group"),
-        source: wgpu::ShaderSource::Wgsl(source),
+        source: wgpu::ShaderSource::Wgsl(program.source),
     });
     let layout = pipeline_layout(device, "quad group", &[camera], clip);
     let geometry = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2];
     let color = wgpu::vertex_attr_array![3 => Unorm8x4];
+    let edges = wgpu::vertex_attr_array![4 => Uint32];
     let per_instance = |array_stride, attributes| {
         Some(wgpu::VertexBufferLayout {
             array_stride,
@@ -584,24 +739,31 @@ fn build_pipeline(
             attributes,
         })
     };
+    let buffers = [
+        per_instance(GEOMETRY_BYTES, &geometry[..]),
+        per_instance(COLOR_BYTES, &color[..]),
+        per_instance(EDGE_BYTES, &edges[..]),
+    ];
+    let (vertex, buffers) = if program.edged {
+        ("vs_quads_edges", &buffers[..])
+    } else {
+        ("vs_quads", &buffers[..2])
+    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("quad group"),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_quads"),
+            entry_point: Some(vertex),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: &[("margin_reaches", reaches)],
                 ..Default::default()
             },
-            buffers: &[
-                per_instance(GEOMETRY_BYTES, &geometry),
-                per_instance(COLOR_BYTES, &color),
-            ],
+            buffers,
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some(entry),
+            entry_point: Some(program.fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
@@ -630,12 +792,17 @@ impl Gpu {
         if self.pending_elsewhere(Store::Quads) && self.quads.helped_by_gpu_room(quads, max_cpu) {
             self.reclaim_for(Store::Quads, demand.gpu)?;
         }
+        let budget = self.quad_budget();
+        self.quads
+            .create(&self.core.device, &self.core.queue, budget, quads)
+    }
+
+    /// Phần ngân sách còn cho kho nhóm, gồm byte kho đang giữ.
+    fn quad_budget(&self) -> ResourceBudget {
         let others = self.gpu_bytes_held().saturating_sub(self.quads.bytes());
         let total = self.acct.budget;
         let room = total.max_gpu_bytes.saturating_sub(others);
-        let budget = ResourceBudget::new(room, total.max_cpu_bytes);
-        self.quads
-            .create(&self.core.device, &self.core.queue, budget, quads)
+        ResourceBudget::new(room, total.max_cpu_bytes)
     }
 
     /// Thay các tứ giác từ `first`, và báo damage của mọi ô vẽ nhóm.
@@ -662,6 +829,33 @@ impl Gpu {
             .set_colors(&self.core.device, &self.core.queue, group, first, colors)
     }
 
+    /// Đặt các cạnh có viền từ tứ giác `first`, và báo damage của mọi ô vẽ nhóm. Lần đầu cần buffer cạnh: thiếu chỗ thì `R` bị thả
+    /// trước, như [`create_quads`](Self::create_quads).
+    pub(crate) fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        self.damage.texture_changed(damage_key(group));
+        let gpu = self.quads.new_edge_bytes(group, first, edges);
+        if gpu > 0 {
+            self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });
+            if self.pending_elsewhere(Store::Quads) {
+                self.reclaim_for(Store::Quads, gpu)?;
+            }
+        }
+        let budget = self.quad_budget();
+        self.quads.set_edges(
+            &self.core.device,
+            &self.core.queue,
+            budget,
+            group,
+            first,
+            edges,
+        )
+    }
+
     /// Huỷ nhóm, và báo damage của mọi ô vẽ nó.
     pub(crate) fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
         self.damage.texture_changed(damage_key(group));
@@ -678,6 +872,12 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn quad_pipeline_created(&self) -> bool {
         self.quads.pipeline(1).is_some()
+    }
+
+    /// Đã tạo pipeline 1 mẫu của nhóm có cạnh riêng chưa.
+    #[cfg(test)]
+    pub(crate) fn quad_edge_pipeline_created(&self) -> bool {
+        self.quads.edge_pipeline(1).is_some()
     }
 }
 

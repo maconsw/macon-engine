@@ -46,6 +46,74 @@ impl Quad {
     }
 }
 
+/// The edges of a [`Quad`] that get the outline of [`QuadGroupPrimitive::with_outline`] (**Experimental**, issue #486). Set
+/// them with `set_quad_edges`, next to `create_quads`; every quad starts with [`QuadEdges::ALL`].
+///
+/// The names follow the axes of the quad **before** its rotation: `TOP` is the side towards negative y and `LEFT` the side
+/// towards negative x. They turn with the quad.
+///
+/// ```
+/// use macon_engine::graphics::quads::QuadEdges;
+///
+/// // The left one of two lots that form one building: no line where they meet.
+/// let left_lot = QuadEdges::ALL.without(QuadEdges::RIGHT);
+/// assert_eq!(left_lot, QuadEdges::TOP | QuadEdges::BOTTOM | QuadEdges::LEFT);
+/// assert!(!left_lot.contains(QuadEdges::RIGHT));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct QuadEdges(u8);
+
+impl QuadEdges {
+    /// No edge.
+    pub const NONE: Self = Self(0);
+    /// The side towards negative y.
+    pub const TOP: Self = Self(1);
+    /// The side towards positive x.
+    pub const RIGHT: Self = Self(2);
+    /// The side towards positive y.
+    pub const BOTTOM: Self = Self(4);
+    /// The side towards negative x.
+    pub const LEFT: Self = Self(8);
+    /// All four edges, the default.
+    pub const ALL: Self = Self(15);
+
+    /// These edges and those of `other`. Same as `self | other`.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// These edges except those of `other`.
+    #[must_use]
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    /// Whether every edge of `other` is among these.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Bit của các cạnh KHÔNG có viền, dạng lưu trên GPU: 0 là đủ bốn cạnh.
+    pub(crate) const fn hidden_bits(self) -> u32 {
+        (Self::ALL.0 & !self.0) as u32
+    }
+}
+
+impl Default for QuadEdges {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl std::ops::BitOr for QuadEdges {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        self.with(other)
+    }
+}
+
 /// Handle to a group of quads owned by a renderer. `Copy` and holds no data: dropping it frees nothing, call
 /// `destroy_quads`. A handle that was destroyed or belongs to another renderer gives `Error::InvalidHandle`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -294,10 +362,35 @@ impl QuadGroupPrimitive {
     /// gives each quad an outline in its own shade, for example black with an alpha of 0.35. This differs from the border of
     /// a [`RectPrimitive`](crate::display_list::RectPrimitive), which replaces the fill.
     ///
-    /// Where two quads share an edge, both outlines show, side by side. The group has one outline for all quads; put quads
-    /// that need another one in another group. A width of 0 or an alpha of 0 draws no outline. The width must be finite and
+    /// Where two quads share an edge, both outlines show, side by side. To leave them out there, choose the edges of each
+    /// quad with `set_quad_edges` ([`QuadEdges`]). The outline of an edge runs straight to both ends of that edge, so it
+    /// joins the outline of the next quad.
+    ///
+    /// The group has one outline for all quads; put quads that need another one in another group. A width of 0 or an alpha of 0 draws no outline. The width must be finite and
     /// not negative, otherwise the group is skipped and counted in `Diagnostics::quad_groups_skipped`. It costs no extra
-    /// pass, memory or upload.
+    /// pass or upload, and no memory unless `set_quad_edges` was used.
+    ///
+    /// Four lots of one building, outlined only on the outside. `with_seamless` hides the background between them:
+    ///
+    /// ```no_run
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::quads::{Camera2d, Quad, QuadEdges, QuadGroupPrimitive};
+    /// use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+    ///
+    /// let mut renderer = OffscreenRenderer::new(OffscreenConfig::new())?;
+    /// let lot = |x| Quad::new([x, 0.0], [10.0, 20.0], Color::rgb(0.2, 0.5, 0.8));
+    /// let group = renderer.create_quads(&[lot(0.0), lot(10.0), lot(20.0), lot(30.0)])?;
+    /// let middle = QuadEdges::TOP | QuadEdges::BOTTOM;
+    /// let edges = [middle | QuadEdges::LEFT, middle, middle, middle | QuadEdges::RIGHT];
+    /// renderer.set_quad_edges(group, 0, &edges)?;
+    ///
+    /// let view = Rect::new(Point::new(0.0, 0.0), Size::new(320.0, 200.0));
+    /// let building = QuadGroupPrimitive::new(group, view, Camera2d::new([15.0, 0.0], 6.0))
+    ///     .with_seamless(true)
+    ///     .with_outline(1.0, Color::new(0.0, 0.0, 0.0, 0.6));
+    /// # let _ = building;
+    /// # Ok::<(), macon_engine::Error>(())
+    /// ```
     #[must_use]
     pub const fn with_outline(mut self, width: f32, color: Color) -> Self {
         self.outline_width = width;

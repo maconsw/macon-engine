@@ -6,7 +6,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, EdgeInsets, Rect, Size};
 use crate::graphics::image::DecodedImage;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::{
@@ -311,6 +311,24 @@ impl Context<'_> {
         colors: &[Color],
     ) -> Result<(), Error> {
         self.service()?.set_quad_colors(group, first, colors)
+    }
+
+    /// Chooses which edges of the quads of `group` get the outline, starting at index `first` (**Experimental**). See
+    /// [`QuadEdges`] and [`QuadGroupPrimitive::with_outline`](crate::graphics::quads::QuadGroupPrimitive::with_outline).
+    ///
+    /// Quads that were never named here have all four edges, and [`update_quads`](Self::update_quads) keeps the edges. It
+    /// uploads 4 bytes per quad named. The first call that leaves out an edge also takes 4 bytes for **every** quad of the
+    /// group from the [`ResourceBudget`], until the group is destroyed; a group that never needs it takes nothing.
+    ///
+    /// Errors as in [`update_quads`](Self::update_quads), and `Error::Budget` when those bytes do not fit; an error changes
+    /// no edge.
+    pub fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        self.service()?.set_quad_edges(group, first, edges)
     }
 
     /// Destroys `group` (**Experimental**), also after the GPU was lost. The handle is dead at once; its bytes return to

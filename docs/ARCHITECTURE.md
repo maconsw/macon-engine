@@ -136,7 +136,7 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 | Path | `rect.wgsl` + `paint_rect.wgsl` + `path.wgsl` | `PATH_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Bóng | `rect.wgsl` + `shadow.wgsl` | `SHADOW_WGSL` (`gpu/pipeline.rs`), tạo lười |
 | Ảnh | `image.wgsl` | `ImageState::ensure_pipeline` (`gpu/image.rs`), tạo lười |
-| Nhóm tứ giác | `quads.wgsl` | `create_quad_group_pipeline` (`gpu/quads.rs`), tạo lười |
+| Nhóm tứ giác | `quads.wgsl`; thêm `quads_edges.wgsl` khi nhóm chọn cạnh có viền | `create_quad_group_pipeline` (`gpu/quads.rs`), tạo lười |
 | Glyph, glyph màu | `text.wgsl`, `text_color.wgsl` | `TextRenderer::ensure_pipelines` (`gpu/text_render.rs`) |
 | Biến thể có clip bo góc của mọi hàng ở trên và của ghép viewport | shader gốc + `clip.wgsl` | `ClipPipelines::ensure` (`gpu/clip/pipelines.rs`), tạo lười ở lượt đầu có clip |
 | Ghép viewport | `blit.wgsl` | `TargetPool::ensure_pipeline` (`gpu/targets.rs`) |
@@ -154,7 +154,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 | Texture của ứng dụng | `TextureStore` (`gpu/textures.rs`) trên kho thuần CPU `Textures` (`graphics/texture.rs`) | `create`, `update` (trạng thái `Pending` → `Ready` hoặc `Failed`) | `destroy`, `reclaim`; byte chỉ trả khi GPU xong submit đầu tiên sau lần huỷ **và** kho xử lý tiến độ đó: `drain_progress` (chỉ đọc ô tiến độ, đầu mỗi lần thử vẽ và ở lượt phát), `poll_progress` (thêm một `poll` không chờ, khi `create` hay `update` thiếu chỗ) hoặc `gpu_idle` (sau khi đã chờ GPU) | `ResourceLedger` riêng của kho (`resource/ledger.rs`) |
 | Lưới 3D của ứng dụng (Experimental) | `MeshStore` (`gpu/meshes.rs`) | `create_mesh` | `destroy_mesh`; byte trả khi GPU xong submit đầu tiên sau lần huỷ. Thiếu chỗ thì kho lưới, kho texture và kho nhóm tứ giác đòi lại byte đang chờ của nhau (`gpu/reclaim.rs`). Mất device: mọi tay cầm cũ chết, ứng dụng tạo lại ở `GpuRestored` | byte cố định của bộ vẽ (`Gpu::fixed_bytes`), tính vào `ResourceBudget` |
 | Lưới path | `PathCache` trong `PathState` (`gpu/path.rs`) | tessellate khi gặp path mới, ghim tập đang dùng của khung | `end_frame`; `set_pressure`: `Low` bỏ mục không dùng, `Hidden` xoá hết | cache `macon.path_mesh` |
-| Nhóm tứ giác (ADR 0023) | `QuadState` (`gpu/quads.rs`) | `create_quads`; `update_quads`, `set_quad_colors` ghi đúng đoạn đổi | `destroy_quads`; byte chỉ trả khi GPU xong việc đã gửi | `ResourceLedger` của kho, cộng vào `fixed_bytes` |
+| Nhóm tứ giác (ADR 0023) | `QuadState` (`gpu/quads.rs`) | `create_quads`; `update_quads`, `set_quad_colors`, `set_quad_edges` ghi đúng đoạn đổi | `destroy_quads`; byte chỉ trả khi GPU xong việc đã gửi | `ResourceLedger` của kho, cộng vào `fixed_bytes` |
 | Atlas glyph | `TextRenderer` (`gpu/text_render.rs`) | atlas R8 lúc tạo bộ vẽ; atlas RGBA8 cho glyph màu tạo lười | đầy thì đặt lại ở đầu khung sau và vẽ lại khung (`reset_if_overflowed`); sau khung lỗi GPU thì thả atlas màu và quên vị trí mọi glyph (`distrust`), khung sau nạp lại | byte cố định của bộ vẽ (`Gpu::fixed_bytes`, `gpu/context.rs`), tính vào `ResourceBudget` |
 | Ảnh glyph COLR v1 | `GlyphImages` trong `TextRenderer` (`gpu/glyph_images.rs`), CPU, trần 16 MiB | chỉ khi atlas glyph đầy | cuối khung đầu tiên mà atlas chứa đủ; áp lực `Low` bỏ ảnh không dùng, `Hidden` xoá hết | cache `macon.glyph_image` |
 | Bố cục chữ | cache của `TextSystem` (`text/cache.rs`) | khi dàn chữ (đặt trước byte trong sổ) | đuổi LRU khi sổ từ chối | cache `macon.text_layout` (loại `TextLayout`) |

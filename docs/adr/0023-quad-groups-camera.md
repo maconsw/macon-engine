@@ -240,7 +240,7 @@ bản ghi camera 256 byte.
 |---|---|---|
 | **Một màu, một bề rộng mỗi lệnh vẽ, phủ lên màu hình** | 0 byte mỗi hình | **Chọn** |
 | Màu riêng mỗi hình | 4 byte mỗi hình (0,4 MB cho 100.000), thêm một buffer và một hàm cập nhật màu | Chưa cần |
-| Bật tắt từng cạnh | 4 bit mỗi hình, cần thêm một thuộc tính đỉnh | Chưa cần; xem giới hạn dưới |
+| Bật tắt từng cạnh | 4 bit mỗi hình, cần thêm một thuộc tính đỉnh | Lúc đó chưa cần; nay là mục 8 |
 | Viền nằm ngoài hay giữa mép | 0 byte | Loại: hình sau đè mất viền hình trước khi chung cạnh |
 
 - **Giới hạn:** hai hình chung cạnh có vạch dày gấp đôi ở giữa, và nhà gồm nhiều lô có vạch bên trong. Muốn liền thì gộp thành một hình,
@@ -262,6 +262,70 @@ bản ghi camera 256 byte.
 - **Không khớp nhu cầu:** game chỉ vẽ nét đứt ở cạnh ngoài của công trường nhiều lô, nên còn cần chọn cạnh cho từng hình, tức thêm byte. Số
   công trường ít, tứ giác nhỏ cho từng nét hay `StrokeStyle::with_dash` của path là đủ.
 
+## 8. Chọn cạnh có viền
+
+- **Trạng thái: ĐỀ NGHỊ 2026-12-26 (issue #486), chưa soát độc lập; Experimental, mặc định như mục 7.**
+- **Vấn đề:** `with_outline` viền cả bốn cạnh của mọi hình, nên nhà ghép từ nhiều lô hiện vạch ở giữa. Game (`outline` và `lot_quad` ở
+  `tools/web-view/src/shapes.rs`) đã biết cạnh nào của lô là cạnh ngoài; nó chỉ thiếu chỗ để nói điều đó với engine.
+
+### API cộng thêm
+
+```rust
+// graphics::quads
+pub struct QuadEdges(/* riêng tư */); // Default: ALL
+impl QuadEdges {
+    pub const NONE, TOP, RIGHT, BOTTOM, LEFT, ALL: Self;
+    pub const fn with(self, other: Self) -> Self;    // cũng có toán tử `|`
+    pub const fn without(self, other: Self) -> Self;
+    pub const fn contains(self, other: Self) -> bool;
+}
+
+// platform::Context và offscreen::OffscreenRenderer
+pub fn set_quad_edges(&mut self, group: QuadGroupHandle, first: usize, edges: &[QuadEdges]) -> Result<(), Error>;
+```
+
+- Tên cạnh theo hệ trục của chính hình, **trước khi xoay**: `TOP` là phía `-y`, `LEFT` là phía `-x`. Hình xoay thì cạnh xoay theo.
+- Cạnh thuộc về nhóm, bề rộng và màu viền vẫn thuộc lệnh vẽ. Không bật `with_outline` thì cạnh không có tác dụng.
+- Nhóm mới có đủ bốn cạnh. `update_quads` và `set_quad_colors` không đổi cạnh.
+- Lỗi như `set_quad_colors`, thêm `Error::Budget` khi thiếu chỗ cho buffer của lần gọi đầu.
+
+### Để 4 bit ở đâu
+
+| Phương án | Byte GPU mỗi hình | Kết luận |
+|---|---|---|
+| **(A) Buffer phụ, tạo ở lần `set_quad_edges` đầu tiên** | 0 nếu không dùng; 4 nếu dùng | **Đề nghị.** Đổi cạnh tải đúng `4n` byte, không cần biết hình |
+| (B) Bit thừa của hình học: nhân (cos, sin) với 2^k, k từ 0 tới 15 | 0 | Không mất chính xác, nhưng cạnh phải là trường của `Quad` và đổi bằng `update_quads` (28 byte mỗi hình). `set_quad_edges` không làm được: 4 bit nằm chung từ 32 bit với góc xoay, mà engine không giữ bản CPU (QĐ-5) |
+| (C) Bit của màu | 0 | Loại: 32 bit đã dùng hết, lấy bớt là đổi màu; `set_quad_colors` cũng sẽ xoá cạnh |
+| (D) 1 byte hay nửa byte mỗi hình | 0,5–1 | Loại: bước của vertex buffer phải chia hết cho 4 trong WebGPU; đọc theo chỉ số thì cần storage buffer (bộ vẽ offscreen xin 0) hoặc texture |
+
+- Buffer phụ lưu cạnh **bị tắt**. WebGPU cho buffer mới toàn số 0, tức đủ bốn cạnh, nên lần đầu cũng chỉ tải đoạn được nêu.
+- Nhóm chưa có buffer phụ mà mọi cạnh nêu ra đều là `ALL` thì không tạo gì.
+- Buffer phụ là một mục riêng trong sổ của kho: 0,4 MB cho 100.000 hình, về sổ cùng nhóm khi huỷ. Nó sống tới khi huỷ nhóm.
+- (B) đáng chọn hơn nếu chủ dự án coi trọng 0 byte hơn lời gọi riêng: thêm trường `edges` vào `Quad` (đã `#[non_exhaustive]`).
+
+### Cách vẽ
+
+- Nhóm có buffer phụ **và** lệnh vẽ có viền thì dùng pipeline riêng (`quads.wgsl` nối `quads_edges.wgsl`), tạo lười. Mọi trường hợp khác dùng
+  pipeline cũ. Số pass, lượt vẽ, buffer mỗi khung và 256 byte camera không đổi.
+- Phần ruột là hình chữ nhật lùi vào `outline_width` ở cạnh có viền và **không lùi** ở cạnh không viền. Viền là hình trừ ruột, như mục 7.
+- **Góc chỉ có một cạnh viền:** dải viền của cạnh đó chạy thẳng tới hết hình, không vát. Vì vậy dải của hai lô cạnh nhau nối liền.
+- **Hình hẹp:** toàn màu viền khi tổng bề rộng viền theo một chiều phủ hết cạnh: hai lần bề rộng nếu cả hai cạnh đối có viền, một lần nếu chỉ
+  có một.
+- **`seamless`:** ở cạnh không viền, ruột kéo dài qua mép, và dải mờ ngoài cạnh đó nhân vào cả ruột lẫn viền. Nếu giữ công thức của mục 7
+  thì phần pixel ngoài mép bị tính là viền và vạch giữa hiện lại.
+- **`min_size`:** áp trước, viền tính trên hình đã nới. Hai lô được nới thì đè nhau, nên cạnh chung lệch khỏi chỗ thật như mục 7.
+- **Xoay, 1 và 4 mẫu:** cùng phép tính diện tích và cùng phần nới của hình.
+- Nhà lát kín nên bật `with_seamless(true)`. Không bật thì cạnh chung còn vạch **nền** mờ của QĐ-4; đó không phải viền.
+
+### Giới hạn: nhà hình L và bậc thang
+
+- **Đoạn chung một phần cạnh.** Bốn bit nói về cả cạnh. Khi cạnh dài của lô này chỉ chung một phần với lô kia, viền cạnh đó thì có vạch trong
+  nhà, không viền thì mất viền ở phần ngoài. Cách này không giải được. Ứng dụng phải tách hình tại chỗ hết chung cạnh, để mỗi cạnh hoặc chung
+  trọn hoặc ngoài trọn. Game hiện chỉ coi là chung khi hai cạnh trùng cả chiều dài, nên phần chung một phần vẫn có vạch.
+- **Góc lõm.** Lô ở góc lõm của chữ L có hai cạnh kề đều chung, nên không vẽ gì ở đó. Hai dải viền của hai lô bên chỉ chạm nhau ở đỉnh, thiếu
+  một ô vuông cạnh `outline_width`. Với viền 1 dp gần như không thấy; viền dày thì ứng dụng đặt thêm một hình vuông nhỏ. Mỗi hình còn 28 bit
+  trống trong buffer phụ, nên thêm bốn bit góc sau này không tốn byte.
+
 ## Lịch sử
 
 - 2026-12-25: Chấp nhận cùng bản cài đặt đầu.
@@ -273,3 +337,4 @@ bản ghi camera 256 byte.
 - 2026-12-25: Chấp nhận mục 6 sau soát độc lập; ghi thêm giới hạn `f32`, chấm đậm ở mép ngoài, khi nào bật và tắt. Mã không đổi.
 - 2026-12-26: Thêm mục 7 (đề nghị, issue #481): `min_size` và viền trong nhóm, mặc định tắt; phân tích nét đứt.
 - 2026-12-26: Chấp nhận mục 7 sau soát độc lập; sửa số nhóm viền mà game cần, ghi rõ đơn vị dp. Mã không đổi.
+- 2026-12-26: Thêm mục 8 (đề nghị, issue #486): `set_quad_edges`, chọn cạnh có viền cho từng hình.

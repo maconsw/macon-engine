@@ -579,6 +579,8 @@ mod tests {
                 "make_room",
                 "poll_progress",
                 "reclaim_for",
+                "set_edges",
+                "set_quad_edges",
                 "upload"
             ],
             "quads.rs: hàm có thể chạm tới Device::poll"
