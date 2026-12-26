@@ -1302,10 +1302,8 @@ impl DisplayList {
         self.layer_count
     }
 
-    /// Số lớp có `Backdrop` trong list, đệ quy qua mọi lệnh lồng; bão hoà ở `u32::MAX`. Khác 0: khung có pass đọc cảnh
-    /// (WP-BACKDROP 3.9).
-    // Người nhận: `scene_reads` của `Retained::begin_frame` (bk5); hôm nay chỉ test đọc.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Số lớp có `Backdrop` trong list, đệ quy qua mọi lệnh lồng; bão hoà ở `u32::MAX`. Khác 0: khung có thể có tấm
+    /// đọc cảnh, `gpu::scene_reads` đếm chính xác (WP-BACKDROP 3.9).
     pub(crate) fn backdrop_count(&self) -> u32 {
         self.backdrop_count
     }

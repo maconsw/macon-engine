@@ -680,14 +680,17 @@ impl Gpu {
     }
 
     /// Mốc vòng lặp cửa sổ phải gọi [`Gpu::maintain_idle`]: khi còn byte target đã thả mà GPU chưa xong và device còn
-    /// (Q-P16). `None`: không cần thức.
+    /// (Q-P16), hoặc khi `R` ở lại sau tấm nền cuối cùng mà cờ tắt (`Retained::release_at`). `None`: không cần thức.
     pub(crate) fn maintenance_deadline(&mut self, now: Instant) -> Option<Instant> {
-        self.targets.maintenance_deadline(&self.core.queue, now)
+        let targets = self.targets.maintenance_deadline(&self.core.queue, now);
+        let scene = self.retained.release_at(now);
+        targets.into_iter().chain(scene).min()
     }
 
     /// Hẹn bảo trì đã tới: hỏi GPU một lần, không chờ, và trả byte của target đã thả mà GPU đã xong. Chưa tới thì không làm gì.
     /// Không vẽ, không xin khung.
     pub(crate) fn maintain_idle(&mut self, now: Instant) -> u64 {
+        self.release_due_scene(now);
         self.targets
             .maintain_idle(&self.core.device, &self.core.queue, now)
     }
@@ -737,6 +740,12 @@ impl Gpu {
             },
         };
         Admit::new(&self.acct, &mut scene, held, used_here).admit(item, demand)
+    }
+
+    /// Thả `R` ở lại sau tấm nền cuối cùng khi đã tới hạn (`Retained::release_due`), ngoài khung.
+    pub(crate) fn release_due_scene(&mut self, now: Instant) {
+        let (retained, pool) = self.scene_pool();
+        retained.release_due(now, pool);
     }
 
     /// Sự kiện đầu lần thử của `R` (mất device, `ResourceBudget` hiện tại, hạn mức tụt, cờ tắt; ADR 0017

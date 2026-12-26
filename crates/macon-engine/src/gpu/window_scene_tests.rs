@@ -8,6 +8,7 @@
 //! Cửa sổ thật có cờ bật: `platform::window_loss_tests`. Phép đo thời gian: [`timing_tests`] (chạy tay).
 
 mod cut_tests;
+mod panel_tests;
 mod timing_tests;
 
 use super::context::Gpu;

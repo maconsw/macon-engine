@@ -128,6 +128,7 @@ mod retry;
 mod samples;
 mod scene3d;
 mod scene_output;
+mod scene_reads;
 mod scope;
 mod service;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -189,6 +190,8 @@ pub(crate) use path::{
 };
 #[cfg(test)]
 pub(crate) use plan::{FramePlan, PassWork, TargetRef};
+#[cfg(test)]
+pub(crate) use scene_reads::tests::{panel, plain_layer};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
@@ -208,6 +211,7 @@ pub(crate) use retained::{
     SCENE_TARGET_NAME, drop_log as scene_drop_log, select_log as scene_select_log,
     set_reserve_first,
 };
+pub(crate) use scene_reads::scene_readers;
 // Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
 #[cfg(test)]
 pub(crate) use shadow::model as shadow_model;

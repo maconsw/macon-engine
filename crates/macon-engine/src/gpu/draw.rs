@@ -92,6 +92,7 @@ use super::plan::{
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
+use super::scene_reads::scene_readers;
 use super::shadow::{BYTES_PER_SHADOW, ShadowKind, clip_quad, plan_shadow, shadow_instance};
 use super::target::viewport_placement;
 use super::targets::book::{
@@ -839,8 +840,44 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
-        while self.acct.gpu_over_budget(self.gpu_bytes_held()) && self.release_next_idle() > 0 {}
+        self.release_idle_over_budget();
         self.draw_frame(target, None, color, list, text_system, scale, physical)
+    }
+
+    /// Phần giữ vượt trần: thả từng bậc ô rảnh của pool tới khi hết vượt hoặc hết ô rảnh.
+    pub(super) fn release_idle_over_budget(&mut self) {
+        while self.acct.gpu_over_budget(self.gpu_bytes_held()) && self.release_next_idle() > 0 {}
+    }
+
+    /// [`Gpu::draw_frame`] của bộ vẽ có `R`, lên texture `output` (view `target`). Khung có tấm nền mà một bước dựng chỉ vừa
+    /// khi thả `R` (`Retained::take_rebuild`): bỏ lần vẽ đó, thả `R`, và vẽ lại một lần không có `R`, mọi tấm nền đặc (ADR 0015
+    /// QĐ-4 bước 3). `now`: nguồn thời gian của host.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_with_scene(
+        &mut self,
+        target: &wgpu::TextureView,
+        output: &wgpu::Texture,
+        color: Color,
+        list: &DisplayList,
+        mut text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        now: &dyn Fn() -> Instant,
+    ) -> bool {
+        self.retained.check_wait(physical, now);
+        let diagnostics = self.stats().diagnostics;
+        let text = text_system.as_deref_mut();
+        let output = Some(output);
+        let mut overflowed = self.draw_frame(target, output, color, list, text, scale, physical);
+        if self.retained.take_rebuild() {
+            self.discard_frame(now);
+            self.restore_diagnostics(diagnostics);
+            let (retained, pool) = self.scene_pool();
+            retained.give_way(now(), pool);
+            overflowed = self.draw_frame(target, output, color, list, text_system, scale, physical);
+        }
+        self.retained.note_drawn(now);
+        overflowed
     }
 
     /// Như [`Gpu::draw`]; `output` là texture của `target` khi bộ vẽ có `R` (bật
@@ -887,8 +924,12 @@ impl Gpu {
             // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
             // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
             self.scene_events();
+            let reads = scene_readers(list, scale, physical) > 0;
             let (retained, pool) = self.scene_pool();
-            retained.begin_frame(physical, pool);
+            retained.begin_frame(physical, reads, pool);
+            if reads {
+                self.ensure_scene();
+            }
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
@@ -914,8 +955,8 @@ impl Gpu {
         self.scene_counts = SceneCounters::default();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
-        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
-        // tắt) thì `R` không bao giờ có: không đọc.
+        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` thì
+        // không có `R`: đường cửa sổ còn giữ `R` luôn đưa `output` (`Gpu::draw_to_surface`).
         debug_assert!(
             retained || self.targets.scene_bytes() == 0,
             "R còn giữ khi không có output"
@@ -1173,6 +1214,7 @@ impl Gpu {
                 self.held_outside_pool(),
                 live,
                 attachments,
+                self.retained.scene_reads(),
             )
         };
         match choice {
@@ -1193,6 +1235,28 @@ impl Gpu {
             }
         }
         choice
+    }
+
+    /// Khung có tấm nền đọc cảnh: cấp `R` trước khi dựng và pin nó tới hết khung (Q-K14). Không cấp được thì khung không có `R`.
+    fn ensure_scene(&mut self) {
+        let rest = self
+            .held_without_scene()
+            .saturating_sub(self.targets.bytes_transient());
+        let mut room = SceneRoom {
+            acct: &self.acct,
+            pool: ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
+            rest,
+            live: 0,
+        };
+        if self
+            .retained
+            .ensure_for_scene_reads(&self.core.device, &mut room)
+        {
+            self.frame_pins.pin_scene();
+        }
     }
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.

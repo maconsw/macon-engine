@@ -10,8 +10,14 @@
 //! `R` mô tả bằng `TargetDesc::scene` (cỡ đích, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT |
 //! TEXTURE_BINDING | COPY_SRC`, ngoại lệ E-D3a); máy trạng thái không đổi (`changes/E-D3.md` mục 2, A1).
 //!
-//! Chỉ bật qua `OffscreenConfig::with_retained_target`, hoặc cờ nội bộ của cửa sổ (`gpu/scene_output.rs`); tắt (mặc định) thì không có
-//! texture, không đăng ký byte nào, khung đi D y hệt trước.
+//! Bật qua `OffscreenConfig::with_retained_target`, hoặc cờ nội bộ của cửa sổ (`gpu/scene_output.rs`). Tắt (mặc định): khung không
+//! có tấm nền không có texture, không đăng ký byte nào, đi D y hệt trước. Khung có tấm nền đọc cảnh (`gpu/scene_reads.rs`) có
+//! `R` dù cờ tắt; `R` khi đó ở lại tới `policy::K_SCENE` khung hoặc `policy::T_SCENE` sau khung đọc cảnh cuối.
+//!
+//! # `R` của khung có tấm nền (ADR 0015 QĐ-4 bước 3)
+//! `R` cấp trước khi dựng và không bị thả giữa khung: phép nhận chỗ nào chỉ vừa khi thả `R` thì bị từ chối và ghi lại
+//! (`SceneHold::keep_scene`), rồi khung được dựng lại MỘT lần không có `R`, mọi tấm nền đặc (`Gpu::draw_with_scene`). Sau đó
+//! `R` chỉ được thử lại khi hết hạn chờ, hoặc khi ngân sách hay cỡ khung đổi.
 
 pub(crate) mod policy;
 #[cfg(test)]
@@ -19,7 +25,9 @@ mod tests;
 
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::profile::{DirectReason, SceneTargetState};
+use crate::time::Instant;
 
+use super::effect_budget::{T_RETRY_MAX, T_RETRY_MIN};
 use super::targets::TargetPool;
 use super::targets::book::{Ensured, FramePins, TargetFormat};
 use policy::{Decision, FrameOutcome, SceneBudget, SceneCounters, SceneEvent, SceneMachine};
@@ -79,6 +87,29 @@ pub(crate) struct Retained {
     enabled: bool,
     /// Quyết định của lần vẽ gần nhất, chờ kết cục (lỗi scope chỉ biết sau khi bộ vẽ lấy kết quả scope).
     pending: Option<Pending>,
+    /// `R` được giữ cho khung đang dựng: phép nhận chỗ không thả nó.
+    holding: bool,
+    /// Có phép nhận chỗ của khung đang dựng thiếu chỗ vì `R` được giữ.
+    short: bool,
+    /// Lần thử đang chạy đã dùng lượt dựng lại của nó.
+    rebuilt: bool,
+    /// Chờ sau lần khung phải bỏ `R` để đủ chỗ.
+    wait: Option<Wait>,
+    /// Lúc vẽ khung đọc cảnh gần nhất.
+    last_read: Option<Instant>,
+}
+
+/// Lần chờ trước khi thử cấp lại `R` cho tấm nền (ADR 0015 QĐ-15: theo đồng hồ, không theo số khung).
+#[derive(Debug, Clone, Copy)]
+struct Wait {
+    until: Instant,
+    /// Số lần liên tiếp phải bỏ `R`.
+    tries: u32,
+    /// Đã tới hạn: khung này được thử.
+    due: bool,
+    /// Ngân sách và cỡ khung lúc bỏ `R`; đổi thì thử lại ngay.
+    budget: (u64, u64),
+    size: Option<(u32, u32)>,
 }
 
 /// Lần vẽ đã encode, chờ biết error scope.
@@ -99,6 +130,11 @@ impl Retained {
             ledger: None,
             enabled: false,
             pending: None,
+            holding: false,
+            short: false,
+            rebuilt: false,
+            wait: None,
+            last_read: None,
         }
     }
 
@@ -110,13 +146,13 @@ impl Retained {
             // Không còn `R` để bỏ ở khung kế: hủy đăng ký ngay.
             self.memory = None;
         }
-        self.link()
+        self.link(false)
     }
 
-    /// Đăng ký cache khi cờ bật và chưa đăng ký. Cờ tắt thì KHÔNG đăng ký: một cache `GpuLayer` thêm vào
-    /// sẽ chia lại hạn mức của pool viewport (trọng số), trái với "cờ tắt y như trước".
-    fn link(&mut self) -> Result<(), CacheError> {
-        if self.enabled
+    /// Đăng ký cache khi cờ bật hoặc khung đọc cảnh (`reads`), nếu chưa đăng ký. Ngoài ra KHÔNG đăng ký: một cache
+    /// `GpuLayer` thêm vào sẽ chia lại hạn mức của pool viewport (trọng số), trái với "cờ tắt y như trước".
+    fn link(&mut self, reads: bool) -> Result<(), CacheError> {
+        if (self.enabled || reads)
             && self.memory.is_none()
             && let Some(ledger) = &self.ledger
         {
@@ -158,7 +194,7 @@ impl Retained {
         debug_assert_eq!(self.bytes(), 0, "R còn giữ khi đổi sổ");
         self.memory.take();
         self.ledger = Some(ledger.share());
-        self.link()
+        self.link(false)
     }
 
     /// Rời mọi sổ (sau khi `Gpu::attach_memory` lỗi): hủy đăng ký `macon.scene_target`, bỏ sổ, như trước lần
@@ -205,6 +241,7 @@ impl Retained {
     pub(crate) fn fit_to_quota(&mut self, pool: ScenePool<'_>) -> bool {
         if self.over_quota() {
             self.event(SceneEvent::QuotaBelow, pool);
+            self.unlink_if_unused();
             true
         } else {
             false
@@ -246,17 +283,119 @@ impl Retained {
         }
     }
 
-    /// Đầu khung cỡ `size`, sau [`Retained::frame_events`] (`Gpu::scene_events`): cờ, đổi cỡ (QĐ-9.1).
-    /// Trước khi dựng instance.
-    pub(crate) fn begin_frame(&mut self, size: (u32, u32), mut pool: ScenePool<'_>) {
+    /// Đầu khung cỡ `size`, sau [`Retained::frame_events`] (`Gpu::scene_events`): cờ, khung có pass đọc cảnh (`reads`, khi đó
+    /// đăng ký sổ trước khi cấp `R`), đổi cỡ (QĐ-9.1). Trước khi dựng instance. Không đăng ký được: khung như không có `R`.
+    pub(crate) fn begin_frame(&mut self, size: (u32, u32), reads: bool, mut pool: ScenePool<'_>) {
+        self.holding = false;
+        self.short = false;
+        let _ = self.link(reads);
         let mut ledger = LedgerOnly {
             outer: &mut pool,
             memory: self.memory.as_ref(),
         };
-        // E-D3 chưa có pass đọc cảnh (backdrop).
         self.machine
-            .begin_frame(self.enabled, false, size, &mut ledger);
+            .begin_frame(self.enabled, reads, size, &mut ledger);
+        if !reads {
+            self.unlink_if_unused();
+        }
+    }
+
+    /// Khung có pass đọc cảnh: có `R` và giữ nó tới khi khung được encode ([`SceneMachine::ensure_for_scene_reads`]). Gọi sau
+    /// [`Retained::begin_frame`], trước khi dựng; `true` thì người gọi pin `R`.
+    pub(crate) fn ensure_for_scene_reads(
+        &mut self,
+        device: &wgpu::Device,
+        budget: &mut impl SceneStore,
+    ) -> bool {
+        let unlinked = self.memory.is_none() && self.ledger.is_some();
+        let wait = unlinked || self.wait.is_some_and(|wait| !wait.due);
+        let before = self.machine.counters().created;
+        let mut ledger = LedgerOnly {
+            outer: &mut *budget,
+            memory: self.memory.as_ref(),
+        };
+        self.holding = self.machine.ensure_for_scene_reads(wait, &mut ledger);
+        let granted = self.machine.counters().created != before;
+        if self.holding && !self.sync_texture(device, granted, budget.pool()) {
+            // `TooLarge`: không xảy ra với cỡ đích của device.
+            self.event(SceneEvent::HardBudget, budget.pool());
+            self.holding = false;
+        }
+        self.holding
+    }
+
+    /// Đầu lần vẽ: hạn chờ của tấm nền đã tới chưa. Không chờ thì không đọc đồng hồ.
+    pub(crate) fn check_wait(&mut self, size: (u32, u32), now: &dyn Fn() -> Instant) {
+        if let Some(wait) = &mut self.wait {
+            if wait.budget != self.machine.current_budget() || wait.size != Some(size) {
+                self.wait = None;
+            } else {
+                wait.due = now() >= wait.until;
+            }
+        }
+    }
+
+    /// Khung vừa vẽ thiếu chỗ vì `R` được giữ, và lần thử còn lượt dựng lại: dùng lượt đó.
+    pub(crate) fn take_rebuild(&mut self) -> bool {
+        let short = std::mem::take(&mut self.short) && !self.rebuilt;
+        self.rebuilt |= short;
+        short
+    }
+
+    /// Lần vẽ lại sau atlas glyph đầy là lượt dựng lại của lần thử (ADR 0015 QĐ-14).
+    pub(crate) fn spend_rebuild(&mut self) {
+        self.rebuilt = true;
+    }
+
+    /// Bỏ `R` cho lần dựng lại, và hẹn lần thử sau: lần thứ `n` liên tiếp chờ `min(0,5 s × 2^(n−1), 8 s)`.
+    pub(crate) fn give_way(&mut self, now: Instant, pool: ScenePool<'_>) {
+        let tries = self.wait.map_or(0, |wait| wait.tries).saturating_add(1);
+        let doubled = 1_u32.checked_shl(tries - 1).unwrap_or(u32::MAX);
+        self.wait = Some(Wait {
+            until: now + T_RETRY_MIN.saturating_mul(doubled).min(T_RETRY_MAX),
+            tries,
+            due: false,
+            budget: self.machine.current_budget(),
+            size: self.machine.frame_size(),
+        });
+        self.event(SceneEvent::HardBudget, pool);
+    }
+
+    /// Khung vừa vẽ xong lúc `now`: khung đọc cảnh thì ghi giờ và hết chờ.
+    pub(crate) fn note_drawn(&mut self, now: &dyn Fn() -> Instant) {
+        if self.machine.scene_reads() {
+            self.last_read = Some(now());
+            self.wait = None;
+        }
+    }
+
+    /// Mốc phải thả `R` khi cờ tắt ([`policy::T_SCENE`] sau khung đọc cảnh gần nhất); `None`: không có `R` hoặc cờ bật.
+    pub(crate) fn release_at(&mut self, now: Instant) -> Option<Instant> {
+        if self.enabled || self.machine.size().is_none() {
+            return None;
+        }
+        self.last_read
+            .get_or_insert(now)
+            .checked_add(policy::T_SCENE)
+    }
+
+    /// Thả `R` nếu đã tới [`Retained::release_at`], ngoài khung.
+    pub(crate) fn release_due(&mut self, now: Instant, mut pool: ScenePool<'_>) {
+        if self.release_at(now).is_none_or(|at| now < at) {
+            return;
+        }
+        let mut ledger = LedgerOnly {
+            outer: &mut pool,
+            memory: self.memory.as_ref(),
+        };
+        self.machine.forget_scene_reads(&mut ledger);
+        self.last_read = None;
         self.unlink_if_unused();
+    }
+
+    /// Lần thử đang chạy dùng tới `R`: đang giữ nó, hoặc đã vẽ qua máy trạng thái.
+    pub(crate) fn in_use(&self) -> bool {
+        self.machine.size().is_some() || self.pending.is_some()
     }
 
     /// Chọn đường (QĐ-9.2), rồi lấy ô `R` của pool nếu máy giữ `R` ([`Retained::sync_texture`], TRƯỚC khi
@@ -299,6 +438,7 @@ impl Retained {
     /// chốt ở [`Retained::settle_pending`].
     pub(crate) fn record(&mut self, decision: Decision, dropped: bool, samples: u32) {
         self.settle_pending(false);
+        self.holding = false;
         self.pending = Some(Pending {
             decision,
             dropped,
@@ -324,11 +464,14 @@ impl Retained {
     /// trong lần thử mà scope báo lỗi ⇒ thả texture và trả sổ, Vắng; xem `SceneMachine::end_attempt`).
     pub(crate) fn end_attempt(&mut self, scope_error: bool, mut pool: ScenePool<'_>) {
         self.settle_pending(scope_error);
+        self.holding = false;
+        self.rebuilt = false;
         let mut ledger = LedgerOnly {
             outer: &mut pool,
             memory: self.memory.as_ref(),
         };
         self.machine.end_attempt(scope_error, &mut ledger);
+        self.unlink_if_unused();
     }
 
     /// Máy giữ `R` (vừa cấp hoặc giữ từ trước) ⇒ ô `Scene` của pool cho cỡ của nó (`TargetPool::ensure_scene`):
@@ -389,6 +532,12 @@ impl super::admit::SceneHolder for SceneHold<'_> {
     fn shed_scene(&mut self) {
         self.retained
             .event(SceneEvent::HardBudget, self.pool.pool());
+    }
+
+    fn keep_scene(&mut self) -> bool {
+        let keep = self.retained.holding;
+        self.retained.short |= keep;
+        keep
     }
 
     fn shed_idle(&mut self) -> u64 {

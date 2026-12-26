@@ -33,8 +33,8 @@ flowchart TD
     Ctx --> Hl["headless: Driver::draw_frame"]
     Win --> Rend["gpu/surface.rs: Renderer::render (error scope)"]
     Hl --> Off["offscreen.rs: OffscreenRenderer::render_attempt (error scope)"]
-    Rend -->|"Gpu::draw: luôn đường D"| DF["gpu/draw.rs: Gpu::draw_frame"]
-    Off -->|"output = R nếu bật"| DF
+    Rend -->|"draw_to_surface: đường D, hoặc qua R khi có tấm nền"| DF["gpu/draw.rs: Gpu::draw_frame"]
+    Off -->|"output = R nếu bật hoặc có tấm nền"| DF
     DF --> Build["build_layer / add_list: instance, BatchPlan, damage"]
     Build --> Plan["gpu/plan.rs: FramePlan dựng, validate (K1-K14)"]
     Plan --> Enc["encode_plan / encode_pass: pipeline + shader WGSL"]
@@ -72,8 +72,9 @@ flowchart TD
    Scope báo lỗi thì `settle_frame` bỏ mọi tài nguyên sống qua khung có thể đã hỏng (texture viewport, attachment,
    đích trung gian, atlas màu, vị trí glyph, vòng timer); khung sau tạo lại.
    `queue.present` có scope riêng (`present_checked`); lỗi của nó tính vào khung. Kết quả quy về `FrameOutcome` bằng `frame_after_draw` (`gpu/frame.rs`).
-5. **Vẽ.** `Gpu::draw` (`gpu/draw.rs`) gọi `Gpu::draw_frame` với `output = None`: bộ vẽ cửa sổ luôn đi đường D (vẽ
-   thẳng), không có `R`. `draw_frame` lần lượt:
+5. **Vẽ.** `Gpu::draw_to_surface` (`gpu/scene_output.rs`) chọn: khung không có tấm nền đọc cảnh đi `Gpu::draw`
+   (`gpu/draw.rs`), tức `Gpu::draw_frame` với `output = None`, đường D (vẽ thẳng), không có `R`. Khung có tấm nền đọc cảnh
+   (đếm trước bằng `gpu/scene_reads.rs`), hoặc khung sau nó khi `R` còn giữ, đi `Gpu::draw_with_scene` (mục 4). `draw_frame` lần lượt:
    - `begin_plan` (pha `Building`), `targets.begin_frame`, `text.reset_if_overflowed`;
    - damage: `DamageTracker::begin` (`damage.rs`), hoặc `forget` khi profiler tắt;
    - dựng instance: `build_layer` → `add_list` duyệt `Primitive`: hình và bóng, chữ (`TextRenderer::queue_text`,
@@ -182,7 +183,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Mất device: đường cửa sổ trả lỗi GPU ở khung đó (`Renderer::render`); chưa khung nào báo thì callback đánh
   thức vòng lặp (`GpuHealth::on_lost` → `Proxy`) và `Runner::drain_proxy` phát đúng một `Frame`; `TextureStore` báo mất cho sổ một
   lần và chuyển texture chờ sang lỗi `DeviceLost`; `R` nhận `SceneEvent::DeviceLost` và dừng hẳn.
-- Hẹn bảo trì ở cửa sổ (`platform/maintenance.rs`): còn byte target đã thả chờ GPU thì vòng lặp thức tối đa một lần mỗi 500 ms để
+- Hẹn bảo trì ở cửa sổ (`platform/maintenance.rs`): tới hạn thả `R` của tấm nền đã đóng, hoặc còn byte target đã thả chờ GPU thì vòng lặp thức tối đa một lần mỗi 500 ms để
   hỏi GPU (không chờ) và trả byte; ứng dụng không nhận sự kiện nào, không khung nào được xin. Web dùng callback GPU xong thay hẹn.
 - Tự phục hồi ở cửa sổ: `serve_gpu` (`platform/gpu_slot.rs`), gọi ở `about_to_wait`, `user_event` và `suspend::resume`, phát nốt `TextureStatus`,
   thả cả `Renderer`, rồi tạo `Renderer` mới từ cùng cửa sổ. Lịch thử và giới hạn: `GpuRecovery` (`runtime/gpu_recovery.rs`). Bộ vẽ
@@ -204,6 +205,11 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
 - Damage (`damage.rs`, `DamageTracker` do `Gpu` giữ) báo qua `FrameStats`. Không có `R` (mặc định, cả cửa sổ lẫn offscreen) thì chỉ
   báo: mọi khung vẽ toàn bộ. Khi `R` bật, `FrameDamage` là đầu vào của `choose_path`, và đường P (`gpu/partial.rs`) chỉ vẽ lại
   các vùng hỏng đã gộp.
+- `R` của tấm nền (cờ tắt, cửa sổ và offscreen): khung có tấm đọc cảnh cấp `R` TRƯỚC khi dựng (`Retained::ensure_for_scene_reads`),
+  luôn vẽ đủ, và không phép nhận chỗ nào thả `R` giữa khung. Một bước chỉ vừa khi thả `R` thì `Gpu::draw_with_scene` bỏ lần
+  dựng đó và dựng lại một lần không có `R`; lần thử cấp sau chờ 0,5 s tới 8 s, trừ khi ngân sách hay cỡ khung đổi. Đóng tấm thì khung kế vẽ thẳng ngay; `R` bị
+  thả sau 60 khung hoặc 1 giây (`policy::K_SCENE`, `policy::T_SCENE`): cửa sổ đứng yên thức một lần để thả, không vẽ. Bề mặt không
+  được cấu hình lại vì tấm: `R` lên nó bằng blit. Tấm nền chưa có API công khai và chưa mờ: hôm nay nó vẽ như lớp thường.
 
 ## 5. Ranh giới
 
@@ -240,7 +246,7 @@ merge mới là nguồn đúng). Test tích hợp ở `crates/macon-engine/tests
 | Clip | Một phần | `ClipShape::Rect` (scissor) và `RoundedRect` (scissor + mặt nạ trong shader); theo path chưa | `tests/clip.rs`, `src/offscreen/clip_tests.rs`; SDK mục 4; `changes/WP-CLIP.md` |
 | Viewport | Hoạt động | Viewport lồng bị bỏ và được đếm | `tests/viewport_text.rs`, `src/offscreen/scene_pool_tests.rs`; SDK mục 4 |
 | Segment và damage (E-D1, E-D2) | Hoạt động | Damage báo qua `FrameStats`; chỉ offscreen bật `R` dùng nó để vẽ một phần, nơi khác vẫn vẽ toàn bộ | `src/damage/tests.rs`, `src/gpu/damage_tests.rs`; SDK "Profiler khung"; `changes/E-D1.md`, `changes/E-D2.md` |
-| Render target bền vững `R` (E-D3) | Một phần | API chỉ cho offscreen, tắt mặc định; đủ bốn đường: vẽ thẳng, vẽ đủ, vẽ một phần (`gpu/partial.rs`), chỉ chép; vẫn dựng instance cả list; cửa sổ có đường này sau cờ nội bộ, tắt mặc định, chưa có API (`gpu/scene_output.rs`) | `src/offscreen/partial_tests.rs`, `src/gpu/window_scene_tests.rs`, `src/offscreen/retained_tests.rs`, `tests/offscreen/rt1_ab.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
+| Render target bền vững `R` (E-D3) | Một phần | API chỉ cho offscreen, tắt mặc định; đủ bốn đường: vẽ thẳng, vẽ đủ, vẽ một phần (`gpu/partial.rs`), chỉ chép; vẫn dựng instance cả list; cửa sổ có đường này sau cờ nội bộ, tắt mặc định, chưa có API (`gpu/scene_output.rs`); khung có tấm nền dùng `R` dù cờ tắt | `src/offscreen/partial_tests.rs`, `src/gpu/window_scene_tests.rs`, `src/offscreen/retained_tests.rs`, `tests/offscreen/rt1_ab.rs`; SDK "Render target bền vững (offscreen)"; `changes/E-D3.md` |
 | MSAA | Hoạt động | `Msaa::Off`, `X4`, `Auto` cho offscreen, headless, cửa sổ | `tests/offscreen/msaa.rs`, `src/offscreen/msaa_tests.rs`, `src/gpu/window_msaa_tests.rs`; SDK "MSAA (offscreen, headless và cửa sổ)"; `changes/WP-MSAA.md` |
 | Lớp (WP-LAYER) | Chưa công khai | b1 (oracle CPU), b2 (mô hình dữ liệu `Primitive::Layer`, `#[doc(hidden)]`), b3 (cây target của kế hoạch, lượt biên, bảng D-L) và b4 (vẽ lớp một tầng với opacity, `gpu/draw/layer.rs`). Ô 3D và nhóm tứ giác trong lớp được vẽ; lớp và viewport lồng trong lớp bị bỏ và được đếm; ngoài crate không dựng được lớp | `src/display_list/layer_tests.rs`, `src/gpu/layer_plan_tests.rs`, `src/gpu/layer_decide/tests.rs`, `src/graphics/layer_ref.rs`; `changes/WP-LAYER.md` mục 10 |
 | Blur, Effect API (WP-BLUR) | Chưa có | Có tham chiếu CPU (chỉ test), danh sách hiệu ứng `pub(crate)`, kế hoạch pass và phần encode pass hiệu ứng. Chưa khung thật nào lập các pass đó (lớp vẽ được từ b4 nhưng chưa nối hiệu ứng), API `Effect` chưa công khai | `src/graphics/blur_ref.rs`, `src/gpu/effect_plan.rs`, `src/gpu/effect_passes.rs`, `src/gpu/effect_draw.rs`; `changes/WP-BLUR.md`; SDK mục 4 (danh sách chưa hỗ trợ) |

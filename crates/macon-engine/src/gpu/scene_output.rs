@@ -4,15 +4,18 @@
 //! Offscreen luôn chép. Bề mặt cửa sổ chỉ được wgpu bảo đảm `RENDER_ATTACHMENT`: canvas WebGPU luôn đi blit, vì wgpu không báo
 //! `COPY_DST` cho nó. Bề mặt `PostMultiplied` nhận `R` ở đích trung gian của nó, rồi pass chia alpha chạy như khi vẽ thẳng.
 //!
-//! Cửa sổ chỉ có `R` khi cờ NỘI BỘ `WindowConfig::damage_rendering` bật (mặc định tắt, chưa có API công khai).
+//! Cửa sổ có `R` khi cờ NỘI BỘ `WindowConfig::damage_rendering` bật (mặc định tắt, chưa có API công khai), hoặc khi khung có tấm
+//! nền đọc cảnh (`gpu/scene_reads.rs`). Cờ tắt thì bề mặt không được cấu hình lại để xin `COPY_DST`: `R` lên bề mặt bằng blit.
 
 use crate::display_list::DisplayList;
 use crate::geometry::Color;
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 use super::context::Gpu;
 use super::pipeline::{image_texture_layout, multisample, pipeline_layout};
 use super::plan::PassGroup;
+use super::scene_reads::scene_readers;
 
 /// `usage` để cấu hình bề mặt của bộ vẽ có `R`: thêm `COPY_DST` khi bề mặt nhận (`supported`: capabilities). `post`: bề mặt
 /// `PostMultiplied` chỉ nhận pass chia alpha, không nhận bản chép.
@@ -117,7 +120,7 @@ impl BlitKit {
 
 impl Gpu {
     /// Vẽ khung lên `texture` (view `target`) của đường cửa sổ: texture của bề mặt, hoặc đích trung gian `PostMultiplied`. Cờ
-    /// tắt: đúng [`Gpu::draw`]. Bật: qua máy trạng thái của `R`.
+    /// bật, khung có tấm nền đọc cảnh, hay `R` còn giữ sau tấm nền: qua máy trạng thái của `R`. Không thì đúng [`Gpu::draw`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_to_surface(
         &mut self,
@@ -129,29 +132,38 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
-        if self.retained.enabled() {
-            self.draw_frame(
-                target,
-                Some(texture),
-                color,
-                list,
-                text_system,
-                scale,
-                physical,
-            )
-        } else {
-            self.draw(target, color, list, text_system, scale, physical)
+        let enabled = self.retained.enabled();
+        let reads = scene_readers(list, scale, physical) > 0;
+        if !enabled && !reads && self.targets.scene_bytes() == 0 {
+            return self.draw(target, color, list, text_system, scale, physical);
         }
+        if !enabled {
+            // Như `Gpu::draw`: phần thừa từ trước khung nhường chỗ ngay, gồm cả `R` mà không tấm nào đọc nữa.
+            self.release_idle_over_budget();
+            if !reads && self.acct.gpu_over_budget(self.gpu_bytes_held()) {
+                self.yield_scene();
+            }
+        }
+        self.draw_with_scene(
+            target,
+            texture,
+            color,
+            list,
+            text_system,
+            scale,
+            physical,
+            &Instant::now,
+        )
     }
 
     /// Đầu lần thử của cửa sổ, TRƯỚC mọi đường trả sớm (ẩn, mất device, bề mặt hỏng, khung bị từ chối): sự kiện của `R`
-    /// (`Gpu::scene_events`), và trạng thái của nó cho lần thử không vẽ. Cờ tắt: không làm gì.
+    /// (`Gpu::scene_events`), và trạng thái của nó cho lần thử không vẽ. Cờ tắt và `R` Vắng: không làm gì.
     pub(super) fn begin_window_scene(&mut self) {
         #[cfg(test)]
         if mutated(Mutation::NoEarlyEvents) {
             return;
         }
-        if self.retained.enabled() {
+        if self.retained.enabled() || self.retained.in_use() {
             self.scene_events();
             self.work.scene_target = self.retained.state();
             self.work.scene_target_bytes = self.targets.scene_bytes();
@@ -160,9 +172,9 @@ impl Gpu {
 
     /// Kết cục của lần thử đối với `R` của cửa sổ, sau error scope của khung (`surface::settle_frame`). Lần thử không vẽ
     /// (bề mặt mất, lỗi thời) không lỗi thì `R` giữ nguyên: nó không phụ thuộc swapchain (QĐ-9.1), và damage của lần thử đó
-    /// còn nguyên cho khung sau. Cờ tắt: không làm gì.
+    /// còn nguyên cho khung sau. Cờ tắt và lần thử không dùng tới `R`: không làm gì.
     pub(super) fn settle_window_scene(&mut self, scope_failed: bool) {
-        if self.retained.enabled() {
+        if self.retained.enabled() || self.retained.in_use() {
             let failed = scope_failed || self.textures.device_lost();
             #[cfg(test)]
             let failed = failed && !mutated(Mutation::IgnoreFailure);

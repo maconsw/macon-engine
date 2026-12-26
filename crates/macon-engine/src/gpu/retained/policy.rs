@@ -34,6 +34,8 @@
 //! thả `R` và trả sổ (Vắng), rồi [`RETRY_AFTER_FRAMES`] khung muốn cấp `R` đi D `NoBudget` (hoặc tới khi
 //! `ResourceBudget` đổi). Lỗi scope ở khung ghi vào `R` đã có giữ hành vi ADR: Cũ.
 
+use std::time::Duration;
+
 use crate::gpu::targets::book::{TargetDesc, TargetFormat};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
@@ -45,8 +47,12 @@ pub(crate) const T_PARTIAL_PCT: u64 = 25;
 pub(crate) const N_LARGE_STREAK: u32 = 4;
 
 /// `K_SCENE` (ADR 0015 QĐ-9): `R` còn được muốn trong ngần này khung sau pass đọc cảnh gần nhất. Đề xuất,
-/// chưa đo. E-D3 chưa có pass đọc cảnh nên chỉ mô hình và test dùng.
+/// chưa đo. Khi cờ tắt còn hạn [`T_SCENE`], mốc nào đến trước thì áp dụng.
 pub(crate) const K_SCENE: u32 = 60;
+
+/// `T_SCENE` (ADR 0015 QĐ-9, sửa 22): khi cờ tắt, `R` hết được muốn sau ngần này kể từ khung đọc cảnh gần nhất, kể cả khi
+/// không có khung nào nữa. Đề xuất, chưa đo.
+pub(crate) const T_SCENE: Duration = Duration::from_secs(1);
 
 /// Sau lỗi cấp `R` (lỗi scope ở chính khung vừa cấp `R`): số khung muốn cấp `R` phải đi D `NoBudget`
 /// trước khi thử cấp lại, trừ khi `ResourceBudget` đổi. TẠM tới E-D4 (PM, Codex ed3a-r1 #3); chưa đo.
@@ -254,6 +260,8 @@ pub(crate) struct SceneMachine {
     enabled: bool,
     /// Khung đang chạy có pass đọc cảnh (`b`).
     scene_reads: bool,
+    /// Khung đang chạy có tấm muốn đọc cảnh mà `R` không cấp được: tấm lùi, khung đi D `NoBudget`.
+    scene_denied: bool,
     /// Số khung từ pass đọc cảnh gần nhất (0: khung này); `None`: chưa từng có.
     since_scene_read: Option<u32>,
     /// `chuỗi_lớn` của QĐ-9.2.
@@ -293,6 +301,7 @@ impl SceneMachine {
             resizing: false,
             enabled: false,
             scene_reads: false,
+            scene_denied: false,
             since_scene_read: None,
             streak: 0,
             counters: SceneCounters::default(),
@@ -304,7 +313,7 @@ impl SceneMachine {
         }
     }
 
-    /// Khung hiện hành có pass đọc `R` không (backdrop, WP-BACKDROP bk5).
+    /// Khung hiện hành có pass đọc `R` không (backdrop); `false` khi `R` không cấp được cho nó ([`Self::ensure_for_scene_reads`]).
     pub(crate) fn scene_reads(&self) -> bool {
         self.scene_reads
     }
@@ -439,6 +448,7 @@ impl SceneMachine {
     ) {
         self.enabled = enabled;
         self.scene_reads = scene_reads;
+        self.scene_denied = false;
         self.since_scene_read = if scene_reads {
             Some(0)
         } else {
@@ -453,15 +463,59 @@ impl SceneMachine {
         }
     }
 
+    /// Khung có pass đọc cảnh: có `R` TRƯỚC khi dựng khung (Q-K14), cấp ở cỡ của khung nếu Vắng, kể cả khi khung đổi cỡ
+    /// (Q-K13). `wait`: chưa được thử cấp (chờ sau lần lùi trước, hoặc không đăng ký được vào sổ). `false`: khung không có
+    /// `R`; mọi tấm lùi, khung không còn pass đọc cảnh và đi D `NoBudget`.
+    pub(crate) fn ensure_for_scene_reads(
+        &mut self,
+        wait: bool,
+        budget: &mut impl SceneBudget,
+    ) -> bool {
+        if !self.scene_reads || self.blocked_by_lost_device() {
+            return false;
+        }
+        if self.state != SceneState::Absent {
+            return true;
+        }
+        let granted = if wait {
+            false
+        } else if self.retry_in > 0 {
+            self.retry_in -= 1;
+            false
+        } else {
+            self.allocate(self.last_size.unwrap_or_default(), budget)
+        };
+        if !granted {
+            self.scene_reads = false;
+            self.scene_denied = true;
+            self.counters.direct_no_budget += 1;
+        }
+        granted
+    }
+
+    /// Quên khung đọc cảnh gần nhất (hết [`T_SCENE`]): cờ tắt thì `R` không còn được muốn và bị bỏ.
+    pub(crate) fn forget_scene_reads(&mut self, budget: &mut impl SceneBudget) {
+        self.since_scene_read = None;
+        self.drop_unwanted(budget);
+    }
+
     /// Chọn đường cho khung đang chạy (QĐ-9.2). Có thể cấp `R` (qua `budget`, trạng thái thành Cũ: có
     /// texture, chưa có nội dung) rồi trả F.
     pub(crate) fn select(&mut self, input: FrameInput, budget: &mut impl SceneBudget) -> Decision {
         let b = self.scene_reads;
         // Device mất: damage rendering coi như tắt cho bộ vẽ này (không chuỗi, không cấp `R`).
-        if (!self.enabled && !b) || self.blocked_by_lost_device() {
+        if self.blocked_by_lost_device() {
             return self.direct(DirectReason::Disabled);
         }
-        let damage = if b && !input.damage.empty() {
+        if self.scene_denied {
+            return self.direct(DirectReason::NoBudget);
+        }
+        if !self.enabled && !b {
+            return self.direct(DirectReason::Disabled);
+        }
+        // Khung có tấm và khung ngay sau nó: đổi gì cũng là toàn khung, vì damage chưa tính vùng nền mà tấm đọc.
+        let after = self.since_scene_read == Some(1);
+        let damage = if (b || after) && !input.damage.empty() {
             FrameDamage::full(input.damage.total)
         } else {
             input.damage
@@ -490,6 +544,7 @@ impl SceneMachine {
             let allocate_on_resize = mutated(Mutation::AllocateOnResize);
             #[cfg(not(test))]
             let allocate_on_resize = false;
+            // Khung có tấm đã cấp ở cỡ mới (`ensure_for_scene_reads`, Q-K13).
             if self.resizing && !allocate_on_resize {
                 return self.direct(DirectReason::Resizing);
             }
@@ -578,6 +633,16 @@ impl SceneMachine {
         if self.retry_in > 0 && key != self.failed_key {
             self.retry_in = 0;
         }
+    }
+
+    /// `ResourceBudget` của khung đang chạy.
+    pub(crate) fn current_budget(&self) -> (u64, u64) {
+        self.budget_key
+    }
+
+    /// Cỡ của khung đang chạy; `None` trước khung đầu.
+    pub(crate) fn frame_size(&self) -> Option<(u32, u32)> {
+        self.last_size
     }
 
     /// Cuối lần thử (sau [`SceneMachine::finish`] của mọi lần vẽ trong nó), khi đã biết error scope.
