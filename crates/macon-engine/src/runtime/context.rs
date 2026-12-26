@@ -192,6 +192,12 @@ impl Context<'_> {
     /// [`DecodedImage`] về rồi gọi [`Proxy::wake`]. Khi thiếu ngân sách mà byte của texture đã huỷ đủ bù, hoặc khi dữ liệu
     /// ghi mà GPU chưa chép vượt 64 MiB, lời gọi có thể chờ GPU, tối đa 10 giây.
     ///
+    /// On the web the call never waits. When only the bytes of destroyed resources would make room, it returns
+    /// `Error::Budget`: draw a frame, then try again in a later event. The 64 MiB limit does not apply. The browser reports a
+    /// GPU failure later and without naming the texture, so there [`TextureStatus::Ready`] does not prove that the GPU
+    /// accepted it; the failure is an error of a later frame
+    /// ([`PlatformEvent::Frame`](crate::platform::PlatformEvent::Frame)).
+    ///
     /// Lỗi, khi đó không có texture nào được tạo:
     ///
     /// - `Error::InvalidSize`: cạnh vượt [`max_texture_dimension`](Self::max_texture_dimension);
@@ -282,6 +288,14 @@ impl Context<'_> {
     /// Errors, which change nothing: `Error::InvalidSize` for an empty slice, a number that is not finite or a negative
     /// size; `Error::Budget` when it does not fit the budget or the device; `Error::DeviceLost`;
     /// `Error::Device` when there is no renderer yet.
+    ///
+    /// When only the bytes of destroyed resources would make room, the call waits for the GPU, up to 10 seconds. On the web
+    /// it cannot wait and returns `Error::Budget`: draw a frame, then try again in a later event.
+    ///
+    /// On the web `Ok` does not mean that the GPU accepted the group. If it ran out of memory, the call still returns `Ok`,
+    /// and the failure is an error of a later frame ([`PlatformEvent::Frame`](crate::platform::PlatformEvent::Frame)) that
+    /// does not say which group caused it. The same holds for [`update_quads`](Self::update_quads) and
+    /// [`set_quad_colors`](Self::set_quad_colors).
     pub fn create_quads(&mut self, quads: &[Quad]) -> Result<QuadGroupHandle, Error> {
         self.service()?.create_quads(quads)
     }
@@ -290,7 +304,7 @@ impl Context<'_> {
     ///
     /// Coordinates keep the precision of the area the group covered when it was created. Errors: `Error::InvalidSize` when
     /// the range does not fit the group or a quad is not valid, `Error::InvalidHandle` for a dead or foreign handle,
-    /// `Error::Budget` when the GPU does not take earlier uploads in time, `Error::DeviceLost`;
+    /// `Error::Budget` when the GPU does not take earlier uploads in time (never on the web), `Error::DeviceLost`;
     /// `Error::Device` when there is no renderer yet. Ask for a
     /// frame with [`request_redraw`](Self::request_redraw) to see the change.
     pub fn update_quads(
@@ -366,7 +380,8 @@ impl Context<'_> {
     ///
     /// The call writes the data on the calling thread, so build large meshes on another thread and send the
     /// [`MeshData`] back. When the budget is short but the bytes of destroyed meshes, textures and quad groups would cover
-    /// it, the call waits for the GPU, up to 10 seconds.
+    /// it, the call waits for the GPU, up to 10 seconds. On the web it cannot wait and returns `Error::Budget`: draw a frame,
+    /// then try again in a later event.
     ///
     /// Errors, none of which creates a mesh:
     ///
@@ -417,7 +432,8 @@ impl Context<'_> {
         Ok(())
     }
 
-    /// **Experimental.** What the GPU said about `mesh`. Read-only.
+    /// **Experimental.** What the GPU said about `mesh`. Read-only. On the web this stays [`MeshStatus::Pending`]; do not
+    /// wait for [`MeshStatus::Ready`] there.
     ///
     /// Errors: `Error::InvalidHandle` when the handle is dead or belongs to another renderer; `Error::DeviceLost` while the
     /// GPU is lost, for any handle; `Error::Device` when this `Context` has no renderer.

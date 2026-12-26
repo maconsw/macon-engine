@@ -25,6 +25,7 @@ use super::pipeline::{BLEND, PerSamples, fragment_source, multisample, pipeline_
 use super::reclaim::Store;
 use super::scope::{ScopeErrors, with_frame_scopes};
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
+use super::web;
 
 /// Byte hình học mỗi tứ giác: tâm, nửa cỡ, cos và sin (sáu `f32`).
 pub(super) const GEOMETRY_BYTES: u64 = 24;
@@ -66,6 +67,12 @@ impl QuadGroup {
         self.origin
     }
 
+    /// Buffer hình học và buffer màu (chỉ test).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn buffers(&self) -> [&wgpu::Buffer; 2] {
+        [&self.geometry, &self.colors]
+    }
+
     /// Vẽ cả nhóm; pipeline và nhóm bind đã đặt.
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(0, self.geometry.slice(..));
@@ -93,6 +100,13 @@ impl QuadGroup {
     ) {
         let bytes: Vec<u8> = colors.flat_map(color_bytes).collect();
         queue.write_buffer(&self.colors, first as u64 * COLOR_BYTES, &bytes);
+    }
+}
+
+impl Drop for QuadGroup {
+    fn drop(&mut self) {
+        web::free_buffer(&self.geometry);
+        web::free_buffer(&self.colors);
     }
 }
 

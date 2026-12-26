@@ -48,6 +48,7 @@
 //!   `retry::book` (WP-LAYER-POOL pc0): lịch theo từng phần tử (bảng R-E).
 //! - `effect_budget` (WP-LAYER b10, thuần CPU, chưa nối vào khung): ngân sách hiệu dụng của target hiệu ứng sau OOM thật
 //!   (`B_eff`, ADR 0019 8.2).
+//! - `web`: hai luật mà các kho theo khi chạy trên WebGPU của trình duyệt (không chờ GPU, huỷ đối tượng ngay).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -144,6 +145,7 @@ mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
+mod web;
 #[cfg(test)]
 mod window_fault_tests;
 #[cfg(test)]
