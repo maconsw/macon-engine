@@ -84,7 +84,7 @@ impl Bench {
 
     /// Bỏ mọi texture rảnh: pool như của bộ vẽ mới.
     fn forget(&mut self) {
-        self.r.gpu.release_idle_viewports();
+        self.r.release_idle_targets();
     }
 
     /// Byte GPU mà `scene` cần khi không có gì thừa: phần giữ cố định, đích, instance và texture viewport.

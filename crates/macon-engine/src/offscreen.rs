@@ -455,6 +455,14 @@ impl OffscreenRenderer {
         }
     }
 
+    /// Trả mọi target rảnh của pool cho GPU, dưới khoá GPU: thả texture ngoài khoá có thể chạy cùng lúc với một luồng khác
+    /// đang tạo device (`gpu/lock.rs`).
+    #[cfg(test)]
+    fn release_idle_targets(&mut self) {
+        let _gpu = lock_gpu();
+        self.gpu.release_idle_viewports();
+    }
+
     /// Đổi mức đo của profiler cho các lần `render` sau (như [`OffscreenConfig::with_profile_level`]).
     pub fn set_profile_level(&mut self, level: ProfileLevel) {
         self.profiler.set_level(level);
