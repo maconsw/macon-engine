@@ -341,6 +341,29 @@ fn edges_count_against_the_budget() {
     assert_eq!(r.resource_stats().gpu_bytes_held, held - 28 * 2000 + 40_000);
 }
 
+/// Mất device khi nhóm đã có buffer cạnh: đổi cạnh là `DeviceLost`; huỷ vẫn được và trả đủ byte của cả nhóm lẫn cạnh, dù huỷ là
+/// lời gọi đầu tiên thấy device mất hay tới sau.
+#[test]
+fn a_lost_device_returns_the_bytes_of_the_edges() {
+    let Some(mut r) = renderer() else { return };
+    let base = r.resource_stats().gpu_bytes_held;
+    let groups = [(); 2].map(|()| {
+        let group = r.create_quads(&lots(10, 10, [0.0, 0.0])).expect("create");
+        r.set_quad_edges(group, 0, &[QuadEdges::TOP])
+            .expect("edges");
+        group
+    });
+    assert_eq!(r.resource_stats().gpu_bytes_held, base + 2 * 32 * 100);
+    r.simulate_device_lost();
+    for (group, left) in groups.into_iter().zip([1, 0]) {
+        assert_eq!(r.destroy_quads(group), Ok(()));
+        assert_eq!(r.resource_stats().gpu_bytes_held, base + left * 32 * 100);
+        // Nhóm còn lại (nếu có) vẫn chỉ báo mất device.
+        let refused = r.set_quad_edges(groups[1], 0, &[QuadEdges::ALL]);
+        assert!(matches!(refused, Err(Error::DeviceLost(_))), "{refused:?}");
+    }
+}
+
 /// Lượt có cạnh riêng nằm giữa lượt thường, trong clip bo góc, ở 1 và 4 mẫu, và vẽ lại một phần: cùng ảnh với vẽ thẳng.
 #[test]
 fn edged_groups_mix_with_clips_and_plain_groups() {
