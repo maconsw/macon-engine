@@ -62,7 +62,7 @@ không còn phải so chuỗi. `Error::Device` giữ cho validation và lỗi t�
 | Nạp glyph | `gpu/text_render.rs:546` | validation; khung bị từ chối | scope của khung; khung bị từ chối ở submit KHÔNG làm mất glyph: khung sau vẽ đúng (test đạt) |
 | Atlas đầy, vượt ngân sách | `gpu/text_render.rs:469` | hết chỗ | `NeedsRetry` một lần, rồi `ResourceExhausted`; số bỏ ở `Diagnostics` |
 | Buffer instance, paint, path | `gpu/batch.rs:144`, `gpu/draw.rs:2169`, `:2196` | OOM, mất device | **panic** (**W-1**) |
-| Pipeline tạo lười | `gpu/draw.rs:1311-1317` | validation | scope của khung; pipeline hỏng được giữ, `distrust` của #211 cũng không bỏ |
+| Pipeline tạo lười | `gpu/draw.rs:1311-1317` | validation | scope của khung; pipeline hỏng được giữ, `distrust` của #211 cũng không bỏ (đã sửa ở #493: khung lỗi bỏ mọi pipeline tạo trong lượt vẽ) |
 | `submit` | `gpu/context.rs:392` | validation; OOM (kéo theo mất device) | `GpuError` |
 | `present` | `gpu/surface.rs:244` | lỗi device | mất device, đọc lại ngay sau đó: `GpuError` |
 | như trên | như trên | lỗi khác | stderr (**W-12**, đã sửa, xem 6.2) |

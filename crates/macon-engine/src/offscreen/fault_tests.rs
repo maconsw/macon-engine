@@ -7,15 +7,20 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::msaa_budget_tests::{BACKGROUND, SIZE, rects, renderer};
 use super::path_tests::{polygon, pt};
+use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
 use crate::display_list::{
-    ClipGroup, ClipShape, PathPrimitive, RectPrimitive, TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, ImagePrimitive, PathPrimitive, RectPrimitive, TextPrimitive,
+    ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::gpu::{MSAA_SAMPLES, RETRY_AFTER_FRAMES};
-use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
+use crate::graphics::effect::BoxShadow;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
 use crate::graphics::path::FillRule;
+use crate::graphics::quads::{Camera2d, QuadGroupPrimitive};
+use crate::graphics::scene3d::tests::cube;
 use crate::profile::SceneTargetState;
 use crate::text::TextStyle;
 
@@ -496,6 +501,77 @@ fn a_running_benchmark_timer_measures_again_after_a_gpu_fault() {
         Start::Warm,
         &[Stage::LegacyTimer, Stage::Instances, Stage::Submit],
     );
+}
+
+/// #493: lượt lỗi không để lại pipeline nào mà một lượt vẽ có thể đã tạo (chúng có thể hỏng, và wgpu không cho hỏi); lượt
+/// sau tạo lại và vẽ đúng ảnh cũ. Cảnh dùng mọi loại pipeline tạo lười; pipeline hiệu ứng:
+/// `effect_draw::tests::a_failed_frame_drops_the_effect_pipelines`.
+#[test]
+fn a_failed_frame_keeps_no_pipeline_made_in_a_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let early = ["rect", "text", "color text", "viewport"];
+    let lazy = [
+        "thin rect",
+        "gradient",
+        "path",
+        "shadow",
+        "image",
+        "quads",
+        "clip",
+        "3d",
+    ];
+    let at = |x, y, w, h| Rect::new(Point::new(x, y), Size::new(w, h));
+    for samples in [1, MSAA_SAMPLES] {
+        let Some(mut r) = renderer(samples, false) else {
+            return;
+        };
+        let mut text = TextSystem::with_font_data(EMOJI.to_vec()).expect("font");
+        let mut list = scene();
+        let stops = vec![
+            GradientStop::new(0.0, Color::rgb(0.0, 1.0, 0.0)),
+            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+        ];
+        let ramp = LinearGradient::new(pt(50.0, 0.0), pt(66.0, 0.0), stops, Spread::Clamp)
+            .expect("gradient");
+        list.push_rect(
+            RectPrimitive::new(at(50.0, 40.0, 16.0, 8.0), Color::WHITE)
+                .with_paint(Paint::Linear(ramp)),
+        );
+        list.push_rect(
+            RectPrimitive::new(at(50.0, 52.0, 16.0, 8.0), Color::WHITE)
+                .with_shadow(BoxShadow::new(pt(2.0, 2.0), 2.0, Color::BLACK)),
+        );
+        list.push_rect(RectPrimitive::new(at(50.0, 65.0, 16.0, 0.5), Color::WHITE));
+        let pixels = DecodedImage::from_rgba8(1, 1, vec![255; 4]).expect("ảnh");
+        let texture = r.create_texture(&pixels).expect("texture");
+        list.push_image(ImagePrimitive::new(texture, at(70.0, 55.0, 8.0, 8.0)));
+        let quad = Quad::new([0.0, 0.0], [6.0, 4.0], Color::rgb(0.9, 0.4, 0.1));
+        let group = r.create_quads(&[quad]).expect("nhóm");
+        let camera = Camera2d::new([0.0, 0.0], 1.0);
+        list.push_quads(QuadGroupPrimitive::new(
+            group,
+            at(80.0, 55.0, 12.0, 12.0),
+            camera,
+        ));
+        let mesh = r.create_mesh(&cube(1.0)).expect("lưới");
+        list.push(scene3d(small_scene(mesh, at(95.0, 60.0, 20.0, 16.0), 0.3)));
+
+        let before = draw(&mut r, &mut text, &list, full_size()).expect("khung đầu");
+        let mut used = if samples == 1 {
+            Vec::new()
+        } else {
+            early.to_vec()
+        };
+        used.extend(lazy);
+        assert_eq!(r.gpu.pipelines_made_in_frames(), used, "{samples} mẫu");
+        OffscreenRenderer::force_scope_error();
+        draw(&mut r, &mut text, &list, full_size()).expect("chỉ cờ lỗi được tiêm");
+        let kept = r.gpu.pipelines_made_in_frames();
+        assert!(kept.is_empty(), "{samples} mẫu, còn giữ {kept:?}");
+        let after = draw(&mut r, &mut text, &list, full_size()).expect("khung sau lỗi");
+        assert_eq!(after.max_channel_diff(&before), Some(0), "{samples} mẫu");
+        assert_eq!(r.gpu.pipelines_made_in_frames(), used, "{samples} mẫu");
+    }
 }
 
 /// Device mất sau khi đã đọc xong byte: không lệnh nào báo lỗi nữa, chỉ callback biết. Không được trả ảnh.

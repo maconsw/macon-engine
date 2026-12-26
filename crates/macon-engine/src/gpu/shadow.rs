@@ -342,6 +342,11 @@ impl ShadowState {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.pipelines = super::pipeline::PerSamples::default();
+    }
+
     /// Tạo biến thể `samples` mẫu của pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi
     /// tài nguyên).
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {

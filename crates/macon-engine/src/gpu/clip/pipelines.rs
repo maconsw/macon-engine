@@ -82,6 +82,11 @@ impl ClipPipelines {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: layout và pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(in crate::gpu) fn distrust(&mut self) {
+        *self = Self::new(self.format);
+    }
+
     /// Tạo biến thể có clip, `samples` mẫu, của pipeline vẽ `kind` nếu chưa có (lỗi validation rơi vào error scope của
     /// khung như mọi tài nguyên).
     pub(in crate::gpu) fn ensure(

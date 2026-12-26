@@ -142,7 +142,9 @@ Máy trạng thái của một lần thử (`PlanPhase::step`, `gpu/plan.rs`):
 | Ghép viewport | `blit.wgsl` | `TargetPool::ensure_pipeline` (`gpu/targets.rs`) |
 | Pass cuối bề mặt `PostMultiplied` | `unpremultiply.wgsl` | `PostMultipliedOutput::new` (`gpu/unpremultiply.rs`) |
 
-Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples` (`gpu/pipeline.rs`). Danh sách đầy đủ điểm vào
+Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples` (`gpu/pipeline.rs`). Khung gặp lỗi GPU bỏ mọi
+pipeline tạo lười và mọi biến thể 4 mẫu (`Gpu::distrust_frame_resources`), khung sau tạo lại; biến thể 1 mẫu tạo cùng bộ
+vẽ (hình, chữ, chữ màu, ghép viewport) được giữ. Danh sách đầy đủ điểm vào
 `vs_`/`fs_` và mọi chỗ `include_str!` ở mục "Shader (WGSL)" của `CODEMAP.md`.
 
 ## 4. Vòng đời tài nguyên
