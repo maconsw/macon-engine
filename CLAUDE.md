@@ -26,6 +26,8 @@ cargo test -p macon-engine --release --locked --test release_paths
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
+Trên Windows, CI thay `cargo test --workspace` bằng phần không trùng job `gpu`: bỏ test lib và `GPU_TESTS`, giữ test tích hợp khác, ví dụ có test và doctest (danh sách lấy từ `cargo metadata`). Job `gpu` trên Windows chạy phần đó với `MACON_REQUIRE_GPU=1`; test lib chia ba phần theo `LIB_OFFSCREEN_1` trong `ci.yml`, module mới tự rơi vào phần còn lại.
+
 Job `boundaries`:
 
 ```sh
