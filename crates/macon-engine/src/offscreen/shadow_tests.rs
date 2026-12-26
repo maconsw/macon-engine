@@ -785,7 +785,7 @@ fn counters_add_one_buffer_and_ninety_six_bytes_per_shadow() {
         "bóng không giữ texture hay buffer bền"
     );
     assert!(r.gpu.shadow_pipeline_created());
-    // Bóng có quad nằm ngoài clip: không instance, không đếm, không lùi.
+    // Hình và bóng cùng nằm ngoài clip: không instance (chỉ còn `plain`), không đếm, không lùi.
     let mut list = DisplayList::new();
     let far = rect_at(-200.0, -200.0, 10.0, 10.0, CLEAR).with_shadow(BoxShadow::new(
         Point::new(0.0, 0.0),
@@ -797,7 +797,7 @@ fn counters_add_one_buffer_and_ninety_six_bytes_per_shadow() {
     r.render(&list, size, 1.0, BG, None).expect("render");
     let culled = r.last_frame_stats();
     assert_eq!((culled.shadows, culled.effects_skipped), (0, 0));
-    assert_eq!(culled.instance_bytes, 2 * 64);
+    assert_eq!(culled.instance_bytes, 64);
     assert_eq!(culled.buffers_created, 1);
     // Mức `Off`: không công bố.
     r.set_profile_level(crate::profile::ProfileLevel::Off);

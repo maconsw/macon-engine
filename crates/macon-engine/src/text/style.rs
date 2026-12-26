@@ -245,7 +245,8 @@ pub enum TextAlign {
 }
 
 /// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)
-/// luôn khớp nhau; ở scale 8 glyph vẫn vừa trong atlas 2048 px.
+/// luôn khớp nhau. Ở scale 8, glyph rộng và cao không quá 1 em vẫn vừa atlas mặt nạ 2048 px. Glyph lớn hơn atlas của nó (rộng
+/// nhiều em, scale lớn hơn, hay glyph màu quá 1024 px) không được vẽ và được đếm ở `Diagnostics::glyphs_unsupported`.
 pub const MAX_FONT_DP: f32 = 256.0;
 
 /// Cỡ chữ (dp) thực sự dùng: `None` nếu không hợp lệ (NaN, vô cực, ≤ 0), ngược lại kẹp ở

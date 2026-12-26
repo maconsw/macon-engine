@@ -423,7 +423,7 @@ impl PathPrimitive {
 /// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
-/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu không vẽ được, vd. SVG): ứng dụng PHẢI chủ động
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph không vẽ được, vd. SVG hay lớn hơn atlas): ứng dụng PHẢI chủ động
 /// đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`) hay
 /// `Context::resource_stats` (cửa sổ và headless, ảnh chụp lúc bắt đầu sự kiện). Cỡ chữ không hợp lệ (NaN, vô cực,
 /// <= 0) không vẽ gì; lớn hơn

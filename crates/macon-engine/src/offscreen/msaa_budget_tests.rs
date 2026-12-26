@@ -129,6 +129,18 @@ pub(super) fn text(content: &str) -> DisplayList {
     list
 }
 
+/// `n` glyph của một chuỗi, xuống dòng để mọi glyph nằm trong [`SIZE`]: glyph ngoài khung không ghi instance.
+pub(super) fn long_text(n: usize) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(2.0, 20.0),
+        "Đ".repeat(n),
+        Color::WHITE,
+        TextStyle::new(4.0).with_max_width(150.0),
+    ));
+    list
+}
+
 /// `list` rồi `more` (cùng thứ tự vẽ).
 pub(super) fn with(mut list: DisplayList, more: &DisplayList) -> DisplayList {
     for primitive in more.iter() {
@@ -339,7 +351,7 @@ fn idle_msaa_never_cuts_a_long_text() {
     let _watchdog = crate::gpu::test_watchdog();
     idle_msaa_yields_to(&IdleCase {
         name: "chuỗi chữ dài",
-        list: text(&"Đ".repeat(400)),
+        list: long_text(400),
         emoji: false,
         need: 400 * QUAD,
         gap: 300 * QUAD,

@@ -2391,21 +2391,24 @@ fn layer_replay_text_lookups_not_counted_again() {
 /// 52 chữ cái khác nhau, mỗi chữ một glyph khác rỗng trong font thử.
 const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-/// Nội dung lớp có đúng `glyphs` khoá cache glyph khác nhau: rect đỏ [8, 4]–[40, 28] dp (chạm mép phải của biên, nên
-/// móc thu cạnh phải ép dựng lại) rồi các đoạn chữ đen tại (8, 6) dp, mỗi đoạn một cỡ riêng và tối đa 52 chữ cái khác
-/// nhau (một khoá mỗi chữ). `tail`: thêm sau cùng đoạn "AB" cỡ 6 dp tại (8, 6) dp (hai glyph đã nạp ở đoạn đầu).
+/// Nội dung lớp có đúng `glyphs` khoá cache glyph khác nhau: rect đỏ [8, 4]–[48, 28] dp (chạm mép phải của khung, nên
+/// móc thu cạnh phải ép dựng lại) rồi các đoạn chữ đen tại (8, 6) dp, mỗi cỡ tối đa 52 chữ cái khác nhau (một khoá mỗi
+/// chữ), mỗi đoạn ba chữ để mọi glyph nằm trong khung 48 × 32 (glyph ngoài khung không xin chỗ, ngân sách không còn vừa
+/// khít). `tail`: thêm sau cùng đoạn "AB" cỡ 6 dp tại (8, 6) dp (hai glyph đã nạp ở đoạn đầu).
 fn glyph_cache_content(glyphs: usize, tail: bool) -> Arc<DisplayList> {
-    let mut list = list_of(&[solid(rect(8.0, 4.0, 40.0, 28.0), color(lr::RED))]);
+    let mut list = list_of(&[solid(rect(8.0, 4.0, 48.0, 28.0), color(lr::RED))]);
     let mut left = glyphs;
     let mut size = 6.0;
     while left > 0 {
         let n = left.min(LETTERS.len());
-        list.push_text(TextPrimitive::new(
-            Point::new(8.0, 6.0),
-            &LETTERS[..n],
-            Color::BLACK,
-            TextStyle::new(size),
-        ));
+        for start in (0..n).step_by(3) {
+            list.push_text(TextPrimitive::new(
+                Point::new(8.0, 6.0),
+                &LETTERS[start..n.min(start + 3)],
+                Color::BLACK,
+                TextStyle::new(size),
+            ));
+        }
         left -= n;
         size += 0.0625;
     }

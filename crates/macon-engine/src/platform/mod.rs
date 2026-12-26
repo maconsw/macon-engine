@@ -65,7 +65,7 @@ use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Modifiers, PointerButton, TextDedup};
-use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
+use crate::runtime::loop_state::{Commands, LoopState, fire_due, settle};
 use crate::runtime::resources::texture_turn;
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::title::apply_title;
@@ -139,8 +139,8 @@ fn deliver_to_app(
 
 /// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
 /// kiện còn lại không được phát. Trả `true` nếu app đã thoát. Dùng cho mọi chuỗi sự kiện sinh ra từ một
-/// lần đánh thức của winit (phím rồi `TextInput`, nhiều hẹn đến hạn cùng lúc) để "app gọi `exit` thì không
-/// nhận thêm sự kiện" đúng cả giữa các sự kiện của chuỗi.
+/// lần đánh thức của winit (vd. phím rồi `TextInput`) để "app gọi `exit` thì không nhận thêm sự kiện" đúng cả giữa các sự
+/// kiện của chuỗi. Nhiều hẹn đến hạn cùng lúc theo cùng luật, ở `fire_due`.
 fn dispatch_in_order(
     events: impl IntoIterator<Item = PlatformEvent>,
     dispatch: impl FnMut(PlatformEvent) -> bool,
@@ -1047,7 +1047,7 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Lấy các hẹn đến hạn: hẹn "báo" thành `Timer(id)`, hẹn redraw và khung bị từ chối gộp thành một khung.
+    /// Bắn các hẹn đến hạn (`fire_due`): hẹn "báo" thành `Timer(id)`, hẹn redraw và khung bị từ chối gộp thành một khung.
     fn fire_due_timers(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_none() {
             return;
@@ -1055,10 +1055,14 @@ impl<A: App> Runner<A> {
         let now = SystemClock.now();
         // Trước khi phát: ứng dụng xin khung trong các sự kiện này thì không bị giữ nữa.
         let held = self.loop_state.take_held_redraw(now);
-        let (events, redraw) = due_events(&mut self.timers, now);
-        // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
-        let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
-        if !exited && (redraw || held) {
+        // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát, và không xin khung.
+        let redraw = fire_due(
+            self,
+            |runner| &mut runner.timers,
+            now,
+            |runner, event| runner.dispatch_event(event_loop, event),
+        );
+        if redraw.is_some_and(|redraw| redraw || held) {
             self.request_frame();
         }
     }
@@ -2270,8 +2274,7 @@ mod tests {
         }
 
         fn serve_deadlines(&mut self) {
-            let (events, _) = due_events(&mut self.timers, Instant::now());
-            dispatch_in_order(events, |event| self.dispatch(event));
+            fire_due(self, |sim| &mut sim.timers, Instant::now(), Self::dispatch);
         }
 
         fn set_alarm(&mut self) {
@@ -3479,7 +3482,7 @@ mod tests {
         }
     }
 
-    // --- Hẹn giờ trong vòng lặp mô phỏng (đồng hồ ảo, dùng đúng `due_events`/`LoopState`). ---
+    // --- Hẹn giờ trong vòng lặp mô phỏng (đồng hồ ảo, dùng đúng `fire_due`/`LoopState`). ---
 
     /// Vòng lặp mô phỏng có thời gian ảo. `step` phát một sự kiện; `advance` tiến đồng hồ rồi xử lý
     /// hẹn đến hạn như `new_events` của vòng lặp thật.
@@ -3583,11 +3586,17 @@ mod tests {
 
         fn advance(&mut self, by: Duration) {
             self.clock.advance(by);
-            let (events, redraw) = due_events(&mut self.timers, self.clock.now());
-            for event in events {
-                self.deliver(event);
-            }
-            self.redraw_pending |= redraw;
+            let now = self.clock.now();
+            let redraw = fire_due(
+                self,
+                |sim| &mut sim.timers,
+                now,
+                |sim, event| {
+                    sim.deliver(event);
+                    sim.state.has_exited()
+                },
+            );
+            self.redraw_pending |= redraw == Some(true);
             self.pump(10);
         }
     }
@@ -3668,6 +3677,84 @@ mod tests {
         sim.step(resized());
         sim.advance(Duration::from_secs(1));
         assert_eq!(sim.frames, 0);
+    }
+
+    /// Hai hẹn "báo" và một hẹn khung cùng quá hạn; nhận hẹn đầu thì huỷ hai hẹn sau.
+    #[derive(Default)]
+    struct CancelTheRest {
+        first: Option<TimerId>,
+        rest: Vec<TimerId>,
+        cancelled: Vec<bool>,
+    }
+    impl App for CancelTheRest {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let after = Duration::from_millis;
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    self.first = Some(ctx.set_timer_after(after(10)).unwrap());
+                    self.rest = vec![
+                        ctx.set_timer_after(after(20)).unwrap(),
+                        ctx.request_redraw_after(after(20)).unwrap(),
+                    ];
+                }
+                PlatformEvent::Timer(_) => {
+                    for id in self.rest.drain(..) {
+                        self.cancelled.push(ctx.cancel_timer(id));
+                        assert!(!ctx.cancel_timer(id), "huỷ lần hai");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `cancel_timer` có hiệu lực ngay cả với hẹn đã đến hạn cùng loạt mà chưa phát, như ở headless.
+    #[test]
+    fn cancelling_a_timer_due_in_the_same_turn_stops_it() {
+        let Some(mut sim) = TimedSim::new(CancelTheRest::default()) else {
+            return;
+        };
+        sim.step(resized());
+        sim.advance(Duration::from_millis(50));
+        assert_eq!(sim.timer_events, vec![sim.app.first.unwrap()]);
+        assert_eq!(sim.app.cancelled, vec![true, true]);
+        assert_eq!(sim.frames, 0, "hẹn khung đã huỷ thì không vẽ");
+        assert_eq!(sim.timers.next_deadline(), None);
+    }
+
+    /// Mỗi hẹn đến hạn đặt ngay một hẹn 0 ms.
+    #[derive(Default)]
+    struct RearmNow {
+        rearmed: Vec<TimerId>,
+    }
+    impl App for RearmNow {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    for ms in [10, 20] {
+                        ctx.set_timer_after(Duration::from_millis(ms)).unwrap();
+                    }
+                }
+                PlatformEvent::Timer(_) => self
+                    .rearmed
+                    .push(ctx.set_timer_after(Duration::ZERO).unwrap()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Hẹn đặt trong lúc phát chờ lượt sau: vòng lặp không quay mãi, hẹn cũ không bị chen.
+    #[test]
+    fn a_timer_set_while_timers_fire_waits_for_the_next_turn() {
+        let Some(mut sim) = TimedSim::new(RearmNow::default()) else {
+            return;
+        };
+        sim.step(resized());
+        sim.advance(Duration::from_millis(20));
+        assert_eq!(sim.timer_events.len(), 2);
+        let rearmed = sim.app.rearmed.clone();
+        sim.advance(Duration::ZERO);
+        assert_eq!(sim.timer_events[2..], rearmed[..]);
     }
 
     /// Hẹn một `Timer` và nhớ id.

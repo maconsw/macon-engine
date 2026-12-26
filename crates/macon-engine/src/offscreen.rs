@@ -1463,6 +1463,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 #[cfg(test)]
 mod clip_tests;
 #[cfg(test)]
+mod cull_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod frame_cost_tests;
