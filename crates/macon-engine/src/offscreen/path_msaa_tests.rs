@@ -1606,7 +1606,7 @@ fn degrading_to_one_sample_redraws_every_path() {
                 [MSAA_SAMPLES],
                 "{what}: khung 1 rộng chỗ"
             );
-            m.gpu.release_idle_viewports();
+            m.release_idle_targets();
             let scene = u64::from(SIZE.0) * u64::from(SIZE.1) * 4;
             for r in [&off, &m] {
                 assert_eq!(r.gpu.pool_bytes(), (scene, 0, scene), "{what}: chỉ còn R");

@@ -238,7 +238,7 @@ fn a_map_frame_costs_the_same_after_3d_was_used() {
         assert!(r.gpu.scene3d_used());
         r.destroy_mesh(mesh).unwrap();
         // Ô rảnh của khung 3D nằm trong pool tới khi hết tuổi; thả chúng để so byte.
-        r.gpu.release_idle_viewports();
+        r.release_idle_targets();
         let after = cost(&mut r);
         assert!(before == after, "{msaa:?}: {:?} {:?}", before.1, after.1);
     }

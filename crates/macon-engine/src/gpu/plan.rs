@@ -114,8 +114,9 @@ pub(crate) enum PassGroup {
 }
 
 impl PassGroup {
-    /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
-    pub(crate) const COUNT: usize = if cfg!(test) { 5 } else { 4 };
+    /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`), như nhau ở mọi bản dựng: `index` của mọi nhóm phải nhỏ hơn số này
+    /// (issue #506).
+    pub(crate) const COUNT: usize = 5;
 
     /// Chỉ số của nhóm trong mảng theo nhóm.
     pub(crate) const fn index(self) -> usize {

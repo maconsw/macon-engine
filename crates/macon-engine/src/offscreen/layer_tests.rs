@@ -1115,7 +1115,8 @@ fn in_clip(clip: Rect, content: DisplayList, opacity: Option<f32>) -> DisplayLis
 }
 
 /// Oracle chữ (6.4): pixel trong `t` theo `T_d ± 1` ghép `o = 0,5` lên trắng (thay chuỗi lá của lớp) khi `glyph(x, y)`,
-/// ngược lại theo `other`; pixel ngoài `t` là nền.
+/// ngược lại theo `other`; pixel ngoài `t` là nền. Mọi pixel glyph có mực của `td` phải nằm trong `t`: kỳ vọng ngoài `t` lấy
+/// từ chính `t`, nên target bị thu nhỏ làm mất glyph chỉ lộ ra ở đây.
 fn check_text(
     image: &Image,
     td: &Image,
@@ -1124,6 +1125,12 @@ fn check_text(
     glyph: impl Fn(u32, u32) -> bool,
     other: impl Fn(u32, u32) -> Vec<Node>,
 ) {
+    for (x, y) in (0..td.height).flat_map(|y| (0..td.width).map(move |x| (x, y))) {
+        assert!(
+            contains(t, x, y) || !glyph(x, y) || td.pixel(x, y)[3] == 0,
+            "{what}: mực ở ({x}, {y}) nằm ngoài target {t:?}"
+        );
+    }
     check_model(image, what, |x, y| {
         if !contains(t, x, y) {
             return (lr::WHITE, Vec::new());
@@ -2418,7 +2425,8 @@ fn glyph_cache_content(glyphs: usize, tail: bool) -> Arc<DisplayList> {
 /// đã nạp. Lần dựng đầu đi đường của `main`: cache tới trần, và đoạn chữ bắt đầu khi cache đã đủ 4.096 mục bị bỏ nguyên
 /// khối dù glyph đã nạp. Lần phát lại (L9, L8, L10) tra lại glyph đã nạp mà không bị số mục thật chặn, và bỏ đúng các
 /// đoạn lần dựng đầu đã bỏ: số glyph bỏ, số primitive chữ bỏ và số mục cache bằng của dòng một lần dựng tương ứng (L7,
-/// L5). Ở đúng trần, không đoạn sau, khung `Ok` và ảnh bằng ảnh của dòng đó từng byte.
+/// L5). Ở đúng trần, không đoạn sau, khung `Ok` và ảnh bằng ảnh của dòng đó từng byte; ở hai ca kia khung là
+/// `Error::Device`.
 #[test]
 fn layer_replay_glyph_cache_at_cap() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -2457,6 +2465,13 @@ fn layer_replay_glyph_cache_at_cap() {
             assert_eq!(stats.glyph_cache_entries, 4_096, "{what}: số mục cache");
             if exact {
                 images.push(result.unwrap_or_else(|e| panic!("{what}: {e}")));
+            } else {
+                // Thiếu chỗ trong cache, không phải thiếu ngân sách (`offscreen_result`).
+                assert!(
+                    matches!(&result, Err(Error::Device(why)) if why.contains("glyph atlas")),
+                    "{what}: {:?}",
+                    result.map(|_| ())
+                );
             }
         }
         if exact {
@@ -3855,7 +3870,11 @@ fn layer_long_text_small_budget_cut_before_layout() {
         "vẽ thẳng: {:?}",
         result.map(|_| ())
     );
-    assert!(direct_longest <= cap, "vẽ thẳng dàn {direct_longest} byte");
+    // Khác 0: móc đo thật sự thấy lượt dàn, nên hai giới hạn trên có nghĩa.
+    assert!(
+        (1..=cap).contains(&direct_longest),
+        "vẽ thẳng dàn {direct_longest} byte"
+    );
     // B: trong lớp.
     for (o, flattened) in [(1.0f32, true), (0.5, false)] {
         let what = format!("lớp o = {o}");
@@ -3872,8 +3891,8 @@ fn layer_long_text_small_budget_cut_before_layout() {
              {direct_longest}) over_budget+={dropped} (vẽ thẳng {direct_dropped})"
         );
         assert!(
-            longest <= cap,
-            "{what}: khung dàn chuỗi {longest} byte, quá {cap} ký tự vừa ngân sách CPU {cpu_mib} MiB"
+            (1..=cap).contains(&longest),
+            "{what}: khung dàn chuỗi {longest} byte, ngoài 1..={cap} ký tự vừa ngân sách CPU {cpu_mib} MiB"
         );
         assert!(
             matches!(result, Err(Error::Budget(_))),

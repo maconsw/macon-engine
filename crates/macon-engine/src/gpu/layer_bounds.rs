@@ -89,6 +89,14 @@ impl Nesting {
     }
 }
 
+/// Hộp pixel ngoài của một clip, như đường vẽ (`Gpu::add_list`).
+pub(super) fn clip_area(shape: &ClipShape, scale: f32) -> PixelRect {
+    match shape {
+        ClipShape::Rect(rect) => PixelRect::from_clip(rect, scale),
+        ClipShape::RoundedRect { rect, radius } => clip_px(rect, *radius, scale).outer_box(),
+    }
+}
+
 /// Gọi `skip` với mỗi lá của `list` mà đường vẽ nội dung lớp (`Gpu::add_list`, `in_layer`) bỏ khi vẽ trong clip `clip`,
 /// kèm clip của lá: cùng cách duyệt (nhóm clip giao rỗng không duyệt, segment như nội dung tại chỗ). Lớp mà D-L cull ở L3
 /// (biên rỗng vì chỉ chứa lá như vậy) không dựng nên đếm bằng hàm này: cùng số như khi nội dung được vẽ (Codex layerb4-r6
@@ -107,13 +115,7 @@ pub(crate) fn nested_skipped(
         }
         match primitive {
             Primitive::Clip(group) => {
-                let area = match group.shape() {
-                    ClipShape::Rect(rect) => PixelRect::from_clip(rect, scale),
-                    ClipShape::RoundedRect { rect, radius } => {
-                        clip_px(rect, *radius, scale).outer_box()
-                    }
-                };
-                if let Some(inner) = clip.intersect(area) {
+                if let Some(inner) = clip.intersect(clip_area(group.shape(), scale)) {
                     nested_skipped(group.content(), scale, inner, nesting, skip);
                 }
             }

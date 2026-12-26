@@ -76,7 +76,7 @@ mod backdrop_plan;
 mod backend;
 mod batch;
 #[cfg(test)]
-pub(crate) use batch::MAPPED_BYTES;
+pub(crate) use batch::{MAPPED_BYTES, ROOT_RECT_ALLOCS};
 mod blur_plan;
 mod clip;
 mod compose;
