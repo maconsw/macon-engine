@@ -521,6 +521,13 @@ impl PaintState {
         self.frame_stops = mark.frame_stops;
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: layout và pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.layout = None;
+        self.pipelines = PerSamples::default();
+        self.path_pipelines = PerSamples::default();
+    }
+
     /// Tạo biến thể `samples` mẫu của pipeline gradient nếu chưa có (lỗi validation rơi vào error scope của khung như
     /// mọi tài nguyên).
     pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {

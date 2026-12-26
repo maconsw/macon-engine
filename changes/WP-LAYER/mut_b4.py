@@ -259,8 +259,8 @@ MUTATIONS = [
      "        if opacity != OpacityClass::Zero && facts.geometry().skd.is_some() {",
      "        if opacity != OpacityClass::Zero {"),
     ("M43", "r7-5: lần phát lại bỏ qua cache glyph (tải lại glyph)", TEXT,
-     "        if let Some(&cached) = self.table.slots.get(&key) {",
-     "        if let Some(&cached) = self.table.slots.get(&key).filter(|_| self.stale.is_empty()) {"),
+     "self.table.slots.get(&glyph.key).map(",
+     "self.table.slots.get(&glyph.key).filter(|_| self.stale.is_empty()).map("),
     # Codex layerb4-r8 (fix8).
     ("M44", "r8-1: bộ xếp atlas không lùi về bản chụp (glyph được cấp chỗ mới)", TEXT,
      "        self.packer = packer.clone();",

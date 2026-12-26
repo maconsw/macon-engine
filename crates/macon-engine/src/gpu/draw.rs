@@ -46,7 +46,8 @@
 use std::collections::VecDeque;
 
 use crate::damage::{
-    ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad, union_opt,
+    ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, quad_misses, rect_raster_quad,
+    union_opt,
 };
 use crate::display_list::{
     ClipShape, DisplayList, ImagePrimitive, PathPrimitive, Primitive, RectPrimitive,
@@ -74,7 +75,8 @@ use super::context::Gpu;
 use super::effect_bounds::rect_shadow_bounds;
 use super::image::{BYTES_PER_IMAGE, ImageQuad, clamp_source};
 use super::instance::{
-    clear_value, linear_rgba, rect_instance, rect_instance_filled, write_floats, write_quad,
+    clear_value, linear_rgba, rect_instance, rect_instance_filled, rect_quad, write_floats,
+    write_quad,
 };
 use super::layer_bounds::DRAW_NESTING;
 use super::paint::{
@@ -268,6 +270,15 @@ impl<'a> LayerBuild<'a> {
             layer_target: false,
             spare_cells: VecDeque::new(),
         }
+    }
+
+    /// Hình `rect` không chạm pixel nào của `clip` (toạ độ khung, chưa qua [`LayerBuild::local`]), kể cả dải khử răng cưa:
+    /// hỏi trước khi xin chỗ và mã hoá gradient. So với clip của khung chứ không với target của lớp: lá ngoài target vẫn phải
+    /// báo mực để lớp dựng lại đủ rộng. Đúng thì biên damage và mực của hình cũng là `None`.
+    #[inline]
+    fn misses(&self, rect: &RectPrimitive, clip: ClipState) -> bool {
+        let quad = rect_quad(rect, self.scale, self.physical);
+        quad_misses(rect_raster_quad(quad), clip.scissor.pixel_box())
     }
 
     /// Scissor của một lệnh có clip `clip` (toạ độ khung) trong target của build: clip dời theo gốc rồi kẹp vào
@@ -1049,8 +1060,8 @@ impl Gpu {
     /// attachment. Cấp được ĐỒNG BỘ cả nhóm (pool nhận, texture đã tạo; GPU chưa xác nhận): tạo biến thể nhiều mẫu của
     /// pipeline tạo sớm nếu chưa có (`Auto`, WP-PATH 3.10), SAU lần cấp cuối và TRƯỚC khi encode; thiếu chỗ hay một lần cấp
     /// lỗi thì không tạo. Lỗi GPU bất đồng bộ của attachment chỉ đọc được ở error scope cuối lần thử
-    /// (`Gpu::finish_attachments`), khi pipeline đã tạo: chúng được giữ và dùng lại ở lần thử lại (kiểm bằng cờ lỗi tiêm;
-    /// lỗi GPU thật chưa kiểm, WP-PATH mục 10, b5 fix4).
+    /// (`Gpu::finish_attachments`), khi pipeline đã tạo: chúng cũng bị bỏ (`Gpu::distrust_frame_resources`) và lần thử lại
+    /// tạo lại.
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
@@ -1115,8 +1126,7 @@ impl Gpu {
         }
         // Chỉ khi đã cấp ĐỒNG BỘ được CẢ nhóm: nhánh thiếu chỗ và nhánh cấp lỗi ở trên không tạo pipeline 4 mẫu nào. Lỗi
         // GPU bất đồng bộ của các texture vừa tạo chỉ đọc được ở error scope cuối lần thử (`Gpu::finish_attachments`), sau
-        // lời gọi này: pipeline đã tạo được giữ (test `async_attachment_error_keeps_the_four_sample_pipelines`, chỉ với cờ lỗi
-        // tiêm; pipeline tạo trong một scope lỗi GPU THẬT có dùng lại được không thì chưa kiểm).
+        // lời gọi này: pipeline đã tạo bị bỏ cùng khung lỗi (test `async_attachment_error_drops_the_four_sample_pipelines`).
         self.ensure_scene_pipelines(requested_samples(msaa, true));
         (attachments, pass_samples(msaa, choice, root_path))
     }
@@ -2039,10 +2049,13 @@ impl Gpu {
                             }
                         }
                     }
-                    (BatchKind::QuadGroup, _, _) => {
-                        if let (Some(cameras), Some(pipeline)) =
-                            (&quad_cameras, choose(self.quads.pipeline(samples)))
-                        {
+                    (kind @ (BatchKind::QuadGroup | BatchKind::QuadEdges), _, _) => {
+                        let plain = if kind == BatchKind::QuadEdges {
+                            self.quads.edge_pipeline(samples)
+                        } else {
+                            self.quads.pipeline(samples)
+                        };
+                        if let (Some(cameras), Some(pipeline)) = (&quad_cameras, choose(plain)) {
                             pass.set_pipeline(pipeline);
                             self.draw_quads(&mut pass, cameras, &quads, batch.first);
                         }
@@ -2152,6 +2165,7 @@ impl Gpu {
                             text,
                             build.scale,
                             build.physical,
+                            clip.scissor.pixel_box(),
                             &mut build.glyph_bytes,
                             &mut build.color_bytes,
                             &mut admit,
@@ -2590,6 +2604,10 @@ impl Gpu {
     /// của `add_list`.
     #[inline(never)]
     fn add_rect_leaf(&mut self, build: &mut LayerBuild<'_>, rect: &RectPrimitive, clip: ClipState) {
+        if build.misses(rect, clip) {
+            self.record_leaf(build, || None);
+            return;
+        }
         self.add_rect_shape_then(build, rect, clip, |gpu, build, quad| {
             gpu.record_leaf(build, || {
                 quad.and_then(|q| quad_box(rect_raster_quad(q), clip.scissor.pixel_box()))
@@ -2606,6 +2624,10 @@ impl Gpu {
         rect: &RectPrimitive,
         clip: ClipState,
     ) {
+        if build.misses(rect, clip) {
+            self.record_leaf(build, || None);
+            return;
+        }
         let quad = self.add_layer_rect(build, rect, clip);
         build.note_ink(quad.and_then(|q| layer::leaf_ink(q, clip)));
         self.record_leaf(build, || {
@@ -2693,11 +2715,16 @@ impl Gpu {
         let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip.scissor)?)));
         let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip.scissor)?)));
         let count = u64::from(outer.is_some()) + u64::from(inner.is_some());
+        // Bóng ngoài có thể chạm `clip` khi hình thì không: chỉ bóng xin chỗ và được vẽ.
+        let shape_misses = build.misses(rect, clip);
         if count > 0 {
             let here = build.used();
-            let demand = BYTES_PER_QUAD as u64
-                + self.new_paint_bytes(build, rect)
-                + BYTES_PER_SHADOW as u64 * count;
+            let shape = if shape_misses {
+                0
+            } else {
+                BYTES_PER_QUAD as u64 + self.new_paint_bytes(build, rect)
+            };
+            let demand = shape + BYTES_PER_SHADOW as u64 * count;
             if !self.instance_room(build, here, demand) || !self.instance_fits(build, here, demand)
             {
                 self.acct.diagnostics.effects_skipped += count;
@@ -2710,7 +2737,9 @@ impl Gpu {
         if let Some((g, quad)) = outer {
             self.push_shadow(build, &g, quad, clip);
         }
-        let shape = if build.in_layer {
+        let shape = if shape_misses {
+            None
+        } else if build.in_layer {
             self.add_layer_rect(build, rect, clip)
         } else {
             self.add_rect_shape(build, rect, clip)

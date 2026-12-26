@@ -25,7 +25,7 @@ impl ScopeErrors {
 ///
 /// Trên web không chặn luồng để chờ kết quả được: `f` chạy không có scope và `ScopeErrors` luôn sạch. Lỗi của `f` tới sau
 /// qua callback lỗi của device (`GpuHealth`) và được tính vào khung kế tiếp (`surface::late_errors`). Quy lỗi về đúng
-/// khung là việc của E-W1b (ADR 0018 QĐ-9).
+/// khung hay đúng lời gọi tạo (issue #492) là việc của E-W1b (ADR 0018 QĐ-9).
 pub(crate) fn with_frame_scopes<T>(
     device: &wgpu::Device,
     f: impl FnOnce() -> T,

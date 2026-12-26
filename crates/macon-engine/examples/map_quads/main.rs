@@ -4,14 +4,16 @@
 //! tải lên GPU: dịch và phóng không ghi lại lô nào.
 //!
 //! Phố giữa các khu không mảnh hơn 3 dp (`with_min_size`) nên vẫn thấy khi thu nhỏ. Lô có viền sẫm theo màu của nó
-//! (`with_outline`) khi phóng đủ lớn.
+//! (`with_outline`) khi phóng đủ lớn. Nhà ghép từ ba lô liền nhau chỉ có viền ở mép ngoài (`set_quad_edges`).
 //!
 //! Native: `cargo run -p macon-engine --release --example map_quads`. Web: như `web_canvas` (`changes/WP-WEB.md` mục 4), thay
 //! tên ví dụ bằng `map_quads`; trang là `index.html` cạnh tệp này.
 
 use macon_engine::display_list::{DisplayList, RectPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
+use macon_engine::graphics::quads::{
+    Camera2d, Quad, QuadEdges, QuadGroupHandle, QuadGroupPrimitive,
+};
 use macon_engine::input::{ButtonState, PinchPhase, PointerButton, ScrollDelta};
 use macon_engine::platform::{App, Context, PlatformEvent, WindowConfig};
 
@@ -45,8 +47,38 @@ struct Map {
     pinch: Option<(f64, [f64; 2])>,
 }
 
-/// Lô thứ `i`: mỗi khu phố 20 × 10 lô nghiêng một góc riêng.
+/// Chỗ của lô `i` trong một nhà ba lô: 0 trái, 1 giữa, 2 phải. `None`: lô đứng riêng.
+fn place_in_house(i: usize) -> Option<usize> {
+    let (column, row) = (i % COLUMNS % 20, i / COLUMNS);
+    (row % 4 == 1 && (4..7).contains(&column)).then(|| column - 4)
+}
+
+/// Lô thứ `i`: mỗi khu phố 20 × 10 lô nghiêng một góc riêng. Ba lô của một nhà chung cạnh và cùng màu.
 fn lot(i: usize) -> Quad {
+    let Some(place) = place_in_house(i) else {
+        return single_lot(i);
+    };
+    let mut quad = single_lot(i + 1 - place);
+    let (sin, cos) = f64::from(quad.rotation).sin_cos();
+    let along = (place as f64 - 1.0) * STEP[0];
+    quad.center[0] += along * cos;
+    quad.center[1] += along * sin;
+    quad.size[0] = STEP[0] as f32;
+    quad
+}
+
+/// Cạnh có viền của lô `i`: hai lô của một nhà gặp nhau thì không.
+fn outlined_edges(i: usize) -> QuadEdges {
+    match place_in_house(i) {
+        None => QuadEdges::ALL,
+        Some(0) => QuadEdges::ALL.without(QuadEdges::RIGHT),
+        Some(1) => QuadEdges::TOP | QuadEdges::BOTTOM,
+        Some(_) => QuadEdges::ALL.without(QuadEdges::LEFT),
+    }
+}
+
+/// Lô `i` đứng riêng, có lối đi quanh nó.
+fn single_lot(i: usize) -> Quad {
     let (column, row) = (i % COLUMNS, i / COLUMNS);
     let block = column / 20 + row / 10 * 7;
     let angle = (block % 9) as f32 * 0.04 - 0.16;
@@ -138,12 +170,25 @@ impl Map {
         }
     }
 
+    fn create_lots(&self, ctx: &mut Context) -> Result<QuadGroupHandle, macon_engine::Error> {
+        let group = ctx.create_quads(&self.lots)?;
+        let edges: Vec<QuadEdges> = (0..self.lots.len()).map(outlined_edges).collect();
+        // Thiếu cạnh thì bản đồ vẫn dùng được, chỉ có vạch trong nhà.
+        if let Err(e) = ctx.set_quad_edges(group, 0, &edges) {
+            eprintln!("map_quads: {e}");
+        }
+        Ok(group)
+    }
+
     fn scene(&self) -> DisplayList {
         let mut list = DisplayList::new();
         if let Some(group) = self.group {
             let mut lots = QuadGroupPrimitive::new(group, self.view(), self.camera);
             if self.camera.zoom >= OUTLINE_FROM {
-                lots = lots.with_outline(1.0, Color::new(0.0, 0.0, 0.0, 0.5));
+                // `with_seamless`: chỗ hai lô của một nhà gặp nhau không lộ nền.
+                lots = lots
+                    .with_seamless(true)
+                    .with_outline(1.0, Color::new(0.0, 0.0, 0.0, 0.5));
             }
             list.push_quads(lots);
         }
@@ -238,7 +283,7 @@ impl App for Map {
             },
             PlatformEvent::RedrawRequested => {
                 if self.group.is_none() {
-                    match ctx.create_quads(&self.lots) {
+                    match self.create_lots(ctx) {
                         Ok(group) => self.group = Some(group),
                         Err(e) => eprintln!("map_quads: {e}"),
                     }

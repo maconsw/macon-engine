@@ -172,7 +172,7 @@ FILE_GROUPS = {
             "backdrop_pass", "backdrop_plan", "blur_plan", "compose", "effect_bounds", "effect_draw", "effect_passes", "effect_plan",
             "srgb_probe_tests",
         )),
-        ("Texture của ứng dụng, lấy lại byte giữa các kho", ("textures", "reclaim")),
+        ("Texture của ứng dụng, lấy lại byte giữa các kho", ("textures", "reclaim", "web")),
         ("Đo thời gian GPU", ("timer", "frame_timer")),
         ("Mô hình và phép đo chỉ cho test", ("damage_tests", "frame_fault", "growth_tests", "limits_probe", "pool_harness", "submit_index_tests", "window_fault_tests", "window_recovery_tests", "window_texture_tests", "service_tests")),
     ),

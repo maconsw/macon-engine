@@ -209,3 +209,37 @@ Chỉ phân tích, không có mã (issue #481).
 - **Nếu vẫn muốn bớt mã lặp:** thêm một cặp trong `scheduler`, không đụng `App`: `Proxy::channel::<T>() -> (WakeSender<T>, Receiver<T>)`, trong đó
   `WakeSender::send` là gửi rồi `wake`. Nó chỉ tiết kiệm vài dòng.
 - **Đề nghị:** không thêm. Giữ quyết định 2026-12-25 của ADR 0018 (E5).
+
+## 10. Chọn cạnh có viền (issue #486, ADR 0023 mục 8)
+
+- **Kiểm bằng gì:** `quad_tests/edges.rs` so ảnh llvmpipe với mô hình CPU `f64` (`Placed::covers`), lệch không quá 2/255: đủ 16 tổ hợp cạnh, bốn
+  bề rộng viền, 1 và 4 mẫu, camera xoay, ba tỷ lệ màn hình, có và không `seamless`, có `min_size`. Nhà 3 × 2 lô so với một hình liền: mọi pixel có
+  tâm trong nhà lệch không quá 2/255, ở bốn góc xoay.
+- **Đỏ trước:** với `set_quad_edges` rỗng, 9 test của `quad_tests` hỏng, 28 test qua.
+- **Khi không dùng:** `quads.wgsl` chỉ tách hai hàm (`placed`, `seam_cover`). Một test tạm (không giữ trong repo) vẽ 600 cảnh ngẫu nhiên, 40 hình mỗi
+  cảnh, bằng `quads.wgsl` của `cbff781d` và bản mới, 1 mẫu, sRGB và thường, `seamless` tắt và bật: giống từng byte. Byte nhóm, byte khung, số lượt
+  và số buffer giữ nguyên (`edges_cost_memory_only_when_used`).
+- **Đột biến:** 16 bản sửa sai một chỗ. Lần đầu 15 bản bị bắt; số 4 sống, nên thêm `one_wide_edge_covers_the_whole_seamless_quad`, sau đó nó bị bắt.
+
+| # | Sửa sai | Bị bắt bởi (`edges::` nếu không ghi khác; một test tiêu biểu) |
+|---|---|---|
+| 1 | `TOP` thành `BOTTOM` | `each_name_is_its_own_side` |
+| 2 | `seamless`: ruột không kéo dài qua cạnh không viền | `a_building_of_many_lots_looks_like_one_shape` |
+| 3 | tâm ruột lệch ngược phía | `each_name_is_its_own_side` |
+| 4 | bỏ kiểm viền phủ hết hình | `one_wide_edge_covers_the_whole_seamless_quad` |
+| 5 | ruột không nhân dải mờ của cạnh không viền | `chosen_edges_match_the_cpu_reference` |
+| 6 | `seamless`: dùng công thức của mục 7 | `a_building_of_many_lots_looks_like_one_shape` |
+| 7 | nhầm phía gần nhất | `chosen_edges_match_the_cpu_reference` |
+| 8 | trả màu ruột sớm ở pixel chạm mép hình | `chosen_edges_match_the_cpu_reference` |
+| 9 | tâm ruột không xoay theo hình | `chosen_edges_match_the_cpu_reference` |
+| 10 | phía trái đọc bit phải | `each_name_is_its_own_side` |
+| 11 | dùng pipeline riêng cả khi không có viền | `edges_cost_memory_only_when_used` |
+| 12 | huỷ nhóm không trả byte của buffer cạnh | `edges_cost_memory_only_when_used` |
+| 13 | tạo buffer cả khi đủ bốn cạnh | `edges_cost_memory_only_when_used` |
+| 14 | bỏ qua `first` khi ghi | `edges_stay_until_they_are_set_again` |
+| 15 | không lấy lại byte chờ của kho khác | `reclaim::tests::chosen_edges_take_the_bytes_of_a_destroyed_texture` |
+| 16 | clip bo góc dùng pipeline thường | `edged_groups_mix_with_clips_and_plain_groups` |
+
+- **Chưa kiểm:** card thật, trình duyệt (mới `cargo check` cho `wasm32`), DirectX 12, Metal; ví dụ `map_quads` chưa mở trong cửa sổ.
+- **Nợ: đo thời gian.** Khi không dùng, mã chạy như trước nên chỉ cần lượt đo của mục 8. Khi dùng, so `quads 100000` có `.with_outline(1.0, ..)` ở hai
+  bản: không gọi và có gọi `set_quad_edges` (thêm vào `quad_bench` trong bản đo).

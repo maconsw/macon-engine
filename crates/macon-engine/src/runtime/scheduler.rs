@@ -139,19 +139,12 @@ pub(crate) enum TimerKind {
     Notify,
 }
 
-/// Kết quả lấy các hẹn đến hạn.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Due {
-    /// Có ít nhất một hẹn redraw đến hạn: vòng lặp chỉ yêu cầu **một** khung.
-    pub redraw: bool,
-    /// Các hẹn "báo" đến hạn, theo deadline rồi thứ tự tạo.
-    pub notify: Vec<TimerId>,
-}
-
 /// `Scheduler` kèm loại của từng hẹn; dùng chung cho đường cửa sổ và headless.
 #[derive(Debug, Default)]
 pub(crate) struct Timers {
     scheduler: Scheduler,
+    /// Hẹn chưa bắn và chưa huỷ. Gồm cả hẹn đã đến hạn ([`take_due`](Self::take_due)) mà chưa tới lượt bắn, khi đó nó không
+    /// còn trong `scheduler`.
     kinds: HashMap<TimerId, TimerKind>,
 }
 
@@ -174,8 +167,8 @@ impl Timers {
     }
 
     pub fn cancel(&mut self, id: TimerId) -> bool {
-        self.kinds.remove(&id);
-        self.scheduler.cancel(id)
+        self.scheduler.cancel(id);
+        self.kinds.remove(&id).is_some()
     }
 
     pub fn next_deadline(&mut self) -> Option<Instant> {
@@ -198,16 +191,15 @@ impl Timers {
         self.scheduler.issued()
     }
 
-    pub fn take_due(&mut self, now: Instant) -> Due {
-        let mut due = Due::default();
-        for id in self.scheduler.take_due(now) {
-            match self.kinds.remove(&id) {
-                Some(TimerKind::Redraw) => due.redraw = true,
-                Some(TimerKind::Notify) => due.notify.push(id),
-                None => {}
-            }
-        }
-        due
+    /// Các hẹn đến hạn tại `now`, theo deadline rồi thứ tự tạo, đã ra khỏi hàng đợi nhưng CHƯA bắn: mỗi hẹn vẫn huỷ được cho tới
+    /// khi [`fire`](Self::fire) nó. Hẹn đặt sau lời gọi này thuộc lượt sau.
+    pub fn take_due(&mut self, now: Instant) -> Vec<TimerId> {
+        self.scheduler.take_due(now)
+    }
+
+    /// Bắn một hẹn của [`take_due`](Self::take_due); `None` nếu nó đã bị huỷ.
+    pub fn fire(&mut self, id: TimerId) -> Option<TimerKind> {
+        self.kinds.remove(&id)
     }
 }
 
@@ -556,30 +548,35 @@ mod tests {
     // --- Timers ---
 
     #[test]
-    fn timers_coalesce_redraw_and_keep_notify_ids() {
+    fn timers_keep_their_kind_and_order() {
         let clock = ManualClock::new();
         let mut t = Timers::default();
-        t.after(clock.now(), MS(10), TimerKind::Redraw).unwrap();
-        t.after(clock.now(), MS(10), TimerKind::Redraw).unwrap();
+        let r1 = t.after(clock.now(), MS(10), TimerKind::Redraw).unwrap();
+        let r2 = t.after(clock.now(), MS(10), TimerKind::Redraw).unwrap();
         let n1 = t.after(clock.now(), MS(10), TimerKind::Notify).unwrap();
         let n2 = t.after(clock.now(), MS(20), TimerKind::Notify).unwrap();
-        assert_eq!(t.take_due(clock.now()), Due::default());
+        assert_eq!(t.take_due(clock.now()), []);
         clock.advance(MS(10));
-        assert_eq!(
-            t.take_due(clock.now()),
-            Due {
-                redraw: true,
-                notify: vec![n1]
-            }
-        );
+        assert_eq!(t.take_due(clock.now()), [r1, r2, n1]);
+        assert_eq!(t.fire(r1), Some(TimerKind::Redraw));
+        assert_eq!(t.fire(n1), Some(TimerKind::Notify));
         clock.advance(MS(10));
-        assert_eq!(
-            t.take_due(clock.now()),
-            Due {
-                redraw: false,
-                notify: vec![n2]
-            }
-        );
+        assert_eq!(t.take_due(clock.now()), [n2]);
+    }
+
+    /// Hẹn đã đến hạn mà chưa bắn vẫn huỷ được, đúng một lần; đã bắn thì không.
+    #[test]
+    fn a_due_timer_can_be_cancelled_until_it_fires() {
+        let clock = ManualClock::new();
+        let mut t = Timers::default();
+        let a = t.after(clock.now(), MS(0), TimerKind::Notify).unwrap();
+        let b = t.after(clock.now(), MS(0), TimerKind::Notify).unwrap();
+        assert_eq!(t.take_due(clock.now()), [a, b]);
+        assert_eq!(t.fire(a), Some(TimerKind::Notify));
+        assert!(!t.cancel(a), "đã bắn");
+        assert!(t.cancel(b));
+        assert!(!t.cancel(b), "đã huỷ");
+        assert_eq!(t.fire(b), None);
     }
 
     #[test]
@@ -589,7 +586,7 @@ mod tests {
         let id = t.after(clock.now(), MS(10), TimerKind::Redraw).unwrap();
         assert!(t.cancel(id));
         clock.advance(MS(10));
-        assert_eq!(t.take_due(clock.now()), Due::default());
+        assert_eq!(t.take_due(clock.now()), []);
         assert_eq!(t.next_deadline(), None);
     }
 

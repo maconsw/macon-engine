@@ -572,3 +572,37 @@ fn images_sharing_one_area_count_once() {
     let damage = frame(&mut t);
     assert_eq!((damage.raw, damage.resource_rects), (vec![block], 1));
 }
+
+/// Phép cắt sớm chỉ bỏ quad mà [`quad_box`] cũng coi là không chạm `clip`, và bỏ mọi quad cách `clip` từ hai pixel. Nếu không thì
+/// bộ vẽ bỏ một hình mà damage nói là có vẽ, hoặc không cắt được gì.
+#[test]
+fn a_quad_that_misses_the_clip_has_no_box() {
+    let clip = PixelBox::new(10, 20, 40, 50).unwrap();
+    let steps = || (-40..=160).map(|i| i as f32 * 0.5);
+    let (mut missed, mut kept) = (0, 0);
+    for x in steps() {
+        for y in steps() {
+            for size in [0.25_f32, 3.0, 200.0] {
+                let quad = [x, y, size, size];
+                let far = x + size <= 8.0 || x >= 42.0 || y + size <= 18.0 || y >= 52.0;
+                if quad_misses(quad, clip) {
+                    missed += 1;
+                    assert_eq!(quad_box(quad, clip), None, "{quad:?}");
+                } else {
+                    kept += 1;
+                    assert!(!far, "{quad:?}");
+                }
+            }
+        }
+    }
+    assert!(missed > 0 && kept > 0);
+    for quad in [
+        [f32::NAN, 0.0, 1.0, 1.0],
+        [f32::INFINITY, 0.0, 1.0, 1.0],
+        [f32::NEG_INFINITY, 0.0, 1.0, 1.0],
+        [0.0, 0.0, f32::NAN, 1.0],
+    ] {
+        assert!(!quad_misses(quad, clip), "{quad:?}");
+        assert_eq!(quad_box(quad, clip), Some(clip));
+    }
+}

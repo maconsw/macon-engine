@@ -175,7 +175,7 @@ Các struct `#[non_exhaustive]` có `new` và `with_*` như phần còn lại c�
 ## Chưa kiểm chứng
 
 - Pass 3D đã khớp `scene3d_ref` trên lavapipe (`changes/WP-3D.md` mục 8); WARP cũng khớp (CI của #362, 12 lượt, 0 pixel sai); RTX 5060 chưa biết.
-- Thời gian tạo lưới lớn, thời gian vẽ, và thời gian khung 2D trước và sau (QĐ-8): chưa đo.
+- Thời gian khung 2D trước và sau (QĐ-8): chưa đo. Thời gian tạo lưới ở trần và thời gian vẽ mới đo trên một card (RTX 5060, Vulkan, 2026-12-26): `changes/WP-3D.md` mục 14.
 - Cửa sổ thật có ô 3D, và khung có cả ô 3D lẫn nhóm tứ giác (ADR 0023) trên card thật: chưa chạy.
 
 ## Lịch sử
