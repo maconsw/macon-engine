@@ -30,7 +30,7 @@ Mã: `main` = `fe7ee82e`. Sau đó `main` thêm #449, #453 đến #457, #461 và
 | E5: path, gradient, MSAA | ĐẠT | `Primitive::Path`, `with_paint`, `Msaa::{Off, X4, Auto}`; golden `cpu/path_*`, `cpu/gradient_*` |
 | Texture API công khai (ADR 0013) | CHƯA ĐẠT | API, ba trường `ResourceStats` (#343) và test có trên `main`; `texture_window` kiểm tay đạt trên Vulkan (2026-12-23, 2026-12-24) và DX12 (2026-12-24). Còn một việc: lệnh cửa sổ gửi từ lúc xử lý `TextureStatus` (#116) |
 | Architecture Hardening | ĐẠT | `CYCLE_ALLOW = []`; job `boundaries` xanh trên `fe7ee82e` |
-| README và SDK usage | ĐẠT | Làm lại như người mới trên cây `fe7ee82e` (home1): 18 khối mã độc lập của `README.md` và `docs/SDK.md` biên dịch được trong một dự án mới (dependency kiểu `path`, chưa thử kiểu `git`); ví dụ headless của README chạy được; bốn ví dụ không cửa sổ của `docs/SDK.md` mục 10 chạy được |
+| README và SDK usage | ĐẠT | Làm lại như người mới trên cây `fe7ee82e` (máy build Linux): 18 khối mã độc lập của `README.md` và `docs/SDK.md` biên dịch được trong một dự án mới (dependency kiểu `path`, chưa thử kiểu `git`); ví dụ headless của README chạy được; bốn ví dụ không cửa sổ của `docs/SDK.md` mục 10 chạy được |
 | `cargo doc` không cảnh báo, engine | ĐẠT | Job `check`, ubuntu và windows, xanh trên `fe7ee82e` |
 | `cargo doc` không cảnh báo, macon-ui | ĐẠT | Bước CI đã merge (macon-ui#102); CI của macon-ui xanh trên `e18df763` |
 | Cửa sổ thật trên Windows: tỷ lệ khác 100 %, thu nhỏ, ngủ rồi thức, khung cửa sổ | CHƯA ĐẠT | Mọi mục đạt trên bản phát triển (`docs/research/core-acceptance-status.md`, #285). Còn: chạy lại trên commit đóng băng (#116) |
@@ -93,7 +93,7 @@ Với macon-ui (chưa làm): `version` của workspace, `rev` của `macon-engin
 
 ## 3. cargo-deny và hạn RUSTSEC-2026-0192
 
-- CI của PR #525 (2026-12-27): job `cargo-deny` đạt. Commit đổi phiên bản: xem job này ở CI của PR #526. Máy build home1 không có `cargo-deny`, nên bằng chứng là job này. CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
+- CI của PR #525 (2026-12-27): job `cargo-deny` đạt. Commit đổi phiên bản: xem job này ở CI của PR #526. Máy build Linux không có `cargo-deny`, nên bằng chứng là job này. CI dùng bản 0.22.x, `unmaintained = "all"` đặt rõ trong `deny.toml`.
 - Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; không có bản vá). Đường duy nhất trong `Cargo.lock`: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`; `cargo tree -i ttf-parser --target all` xác nhận trên `fe7ee82e`.
 - **Xem lại 2026-12-25: vẫn phải bỏ qua, nhưng lý do ghi trong `deny.toml` trước đó đã cũ.** Lý do đó là chờ `fontdb` chuyển sang `skrifa`. Thật ra `fontdb` 0.24.0 (2026-07-29) đã bỏ `ttf-parser`. Thứ đang chờ là `cosmic-text`: bản mới nhất trên crates.io (0.19.0) vẫn đòi `fontdb ^0.23`; nhánh `main` của nó đã dùng `fontdb` 0.24 nhưng chưa phát hành. Câu lý do và chú thích ở `deny.toml` đã sửa theo (hạn và phạm vi bỏ qua không đổi).
 - **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn, hoặc sớm hơn nếu có bản mới: kiểm `cosmic-text` đã phát hành bản dùng `fontdb` 0.24 trở lên chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
@@ -123,7 +123,7 @@ Nội dung của commit được tag không cần sửa vào phút chót: `READM
    SHA=$(git rev-parse origin/main); echo "$SHA"
    gh run list --repo maconsw/macon-engine --commit "$SHA" --workflow CI
    gh run view <id của lượt trên> --repo maconsw/macon-engine
-   git grep -n "0\.1\.0-beta\.2" "$SHA" -- Cargo.toml Cargo.lock README.md docs/SDK.md CLAUDE.md
+   git grep -n "0\.1\.0-beta\.2" "$SHA" -- Cargo.toml Cargo.lock README.md docs/SDK.md CLAUDE.md crates/macon-engine/src/lib.rs
    ```
 
 6. Đóng gói trên máy build (PM), so với mục 1. Số khác thì ghi vào #289:

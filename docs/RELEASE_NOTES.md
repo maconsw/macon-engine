@@ -118,7 +118,7 @@ Các lượt cửa sổ và điện thoại dưới đây chạy trên bản ph�
 | Windows 11, RTX 5060, Vulkan | Kiểm tay 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt 8 giờ (2026-12-24): bộ nhớ +3 MiB, không lỗi GPU |
 | Cùng máy, DirectX 12 | `texture_window` kiểm tay; 21 ví dụ chạy bằng script, không phím, không chuột |
 | Bộ vẽ phần mềm (WARP, lavapipe) | Test tự động trong CI |
-| Linux, GPU AMD Radeon RX 580 (Mesa, Vulkan) | Bộ test đạt tại `cbff781d` (sau beta.1), trừ hai test hết bộ nhớ thật không chạy. Không có cửa sổ, không đo thời gian |
+| Linux, GPU AMD Radeon RX 580 (Mesa, Vulkan) | Bộ test đạt tại `cbff781d` (sau beta.1), trừ hai test hết bộ nhớ thật không chạy; các test đòi bộ vẽ phần mềm chạy bằng llvmpipe, không trên card AMD. Không có cửa sổ, không đo thời gian |
 | Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ |
 | Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm. Chưa mở cửa sổ trên màn hình thật |
 | Điện thoại arm64, Android 13 | Khởi động, chữ sans và đơn cách, dấu tiếng Việt; với bản vá phông cục bộ: chạm, xoay, về màn hình chính rồi quay lại |
@@ -137,6 +137,7 @@ Các lượt cửa sổ và điện thoại dưới đây chạy trên bản ph�
 | Bỏ nội dung ngoài vùng nhìn | Chi phí của phép kiểm thêm cho mỗi hình và glyph, và phần lợi ở danh sách dài, chưa đo |
 | Lớp và blur nền (nội bộ) | Khung không có lớp đạt trần thời gian CPU đã đăng ký trên một máy Linux với bộ vẽ phần mềm, đo trước khi có các bước blur nền. Chưa thử GPU thật |
 | Đường dẫn build trong tệp release | Một test tự động tìm trong tệp test bản release trên Linux và Windows. Chưa kiểm trên macOS |
+| Nạp font ở `web_map`, vị trí con trỏ khi cuộn trên web (#471) | Chưa thử trong trình duyệt; phần cuộn mới kiểm bằng test trên native |
 | Kiểm tay trên Windows và lượt cửa sổ 8 giờ | **Chưa làm trên bản này** (issue #116). Lượt 8 giờ gần nhất đạt ngày 2026-12-24, trước beta.1 |
 
 ### Cửa sổ và nhập liệu
