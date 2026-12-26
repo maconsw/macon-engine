@@ -43,7 +43,7 @@ fn install_handlers() {
     });
 }
 
-fn on_icon_event(event: TrayIconEvent) {
+pub(super) fn on_icon_event(event: TrayIconEvent) {
     let press = match &event {
         TrayIconEvent::Click {
             button: MouseButton::Left,
@@ -75,7 +75,7 @@ fn on_icon_event(event: TrayIconEvent) {
 }
 
 /// `false` nếu mục không thuộc menu của engine.
-fn on_menu_event(event: &MenuEvent) -> bool {
+pub(super) fn on_menu_event(event: &MenuEvent) -> bool {
     let Some((tray, item)) = split_menu_id(event.id().as_ref()) else {
         return false;
     };
@@ -89,10 +89,10 @@ fn on_menu_event(event: &MenuEvent) -> bool {
 }
 
 /// Chỗ của một khay trong [`ROUTES`].
-struct Registration(String);
+pub(super) struct Registration(pub(super) String);
 
 impl Registration {
-    fn new(sink: Sink) -> Self {
+    pub(super) fn new(sink: Sink) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = tray_id(NEXT.fetch_add(1, Ordering::Relaxed));
         let clicks = Clicks::default();

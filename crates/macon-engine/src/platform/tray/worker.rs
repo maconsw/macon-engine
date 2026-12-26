@@ -142,6 +142,11 @@ impl Shared {
         }
     }
 
+    /// Từ đây khay coi như đóng. `false` nếu ứng dụng đã thả nó trước.
+    fn stop(&self) -> bool {
+        !std::mem::replace(&mut self.lock().closing, true)
+    }
+
     /// Trạng thái mới nhất, coi như đã áp.
     fn take_desired(&self) -> Desired {
         let mut state = self.lock();
@@ -242,7 +247,14 @@ pub(super) async fn drive<B: Backend>(
             drop(backend);
             match create(&shared.take_desired(), shared.sink()) {
                 Ok(rebuilt) => backend = rebuilt,
-                Err(_) => return,
+                Err(error) => {
+                    // Đóng trước khi báo: `set_*` gọi trong hàm của ứng dụng đã trả `Closed`.
+                    if shared.stop() {
+                        let stopped = TrayEvent::Stopped { error };
+                        let _ = catch_unwind(AssertUnwindSafe(|| on_event(stopped)));
+                    }
+                    return;
+                }
             }
         }
         match signal {

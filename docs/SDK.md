@@ -376,7 +376,8 @@ for event in events {
 ```
 
 - **Không cần cửa sổ.** `Tray` có luồng riêng, không tạo vòng lặp sự kiện, GPU hay font. Thả nó ra thì icon mất.
-- **Hàm gọi lại** chạy trên luồng của khay, từng sự kiện một. Hãy trả về nhanh: gửi vào kênh rồi thôi. Trong đó gọi `set_tooltip`, `set_icon`, `set_menu` hay thả `Tray` đều được. Nó panic thì chỉ khay dừng, và các hàm `set_*` trả `TrayError::Closed`.
+- **Hàm gọi lại** chạy trên luồng của khay, từng sự kiện một. Hãy trả về nhanh: gửi vào kênh rồi thôi. Trong đó gọi `set_tooltip`, `set_icon`, `set_menu` hay thả `Tray` đều được. Nó panic thì chỉ khay dừng, và các hàm `set_*` trả `TrayError::Closed`; ứng dụng biên dịch với `panic = "abort"` thì cả tiến trình dừng.
+- **Khay tự dừng:** hệ thống từ chối một lần cập nhật rồi từ chối cả icon mới thì ứng dụng nhận `Stopped { error }`, là sự kiện cuối cùng. Muốn thử lại thì thả `Tray` và tạo cái mới. Trên Linux, mất kết nối D-Bus giữa chừng thì engine **không biết**: icon mất, `set_*` vẫn trả `Ok`, không có `Stopped`.
 - **Có cửa sổ trong cùng tiến trình:** gửi vào kênh rồi gọi `Proxy::wake`, đọc kênh khi nhận `PlatformEvent::Woken`. Chưa ẩn được cửa sổ xuống khay, và `platform::run` chỉ gọi được một lần: muốn icon còn sau khi đóng cửa sổ thì để tiến trình nền giữ khay, giao diện là tiến trình riêng.
 - **Luôn có mục "Mở" trong menu:** vài desktop Linux mở menu khi bấm trái thay vì gửi `Activated`.
 - **Linux có thể không có khay** (GNOME cần phần mở rộng AppIndicator). Khi đó `Tray::new` vẫn thành công và ứng dụng nhận `AvailabilityChanged { available: false }`; đừng ẩn giao diện lúc này. Không có D-Bus phiên thì là `TrayError::Unavailable`.

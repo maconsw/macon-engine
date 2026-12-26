@@ -65,7 +65,8 @@ winmsg-executor = { version = "0.3.2", optional = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.4", default-features = false, features = ["blocking", "zruntime"], optional = true }
 
-# Khay giả trên D-Bus của `tests/tray_dbus.rs`; cùng bản mà `ksni` kéo.
+# Khay giả trên D-Bus của `tests/tray_dbus.rs`; cùng bản mà `ksni` kéo. Dev-dependency không theo cờ được, nên test engine trên Linux luôn
+# biên dịch nó; ứng dụng dùng engine thì không.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 

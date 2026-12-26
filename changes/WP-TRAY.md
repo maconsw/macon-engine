@@ -266,7 +266,9 @@ dịch được trên cả năm đích của CI.
 | Linux có D-Bus nhưng desktop chưa có khay | Không lỗi; `AvailabilityChanged` |
 | Windows, Explorer chưa chạy | Không lỗi; icon hiện khi Explorer sẵn sàng. `tray-icon` không báo ra nên engine không biết |
 | `set_*` sau khi luồng đã chết | `Closed` |
-| Hàm của ứng dụng panic | Luồng khay dừng, icon được gỡ, `set_*` sau đó trả `Closed`. Phần còn lại của tiến trình không bị kéo theo |
+| Hàm của ứng dụng panic | Luồng khay dừng, icon được gỡ, `set_*` sau đó trả `Closed`. Phần còn lại của tiến trình không bị kéo theo, trừ khi ứng dụng biên dịch với `panic = "abort"` |
+| Hệ thống từ chối cập nhật, rồi từ chối cả icon mới | `Stopped { error }` là sự kiện cuối, sau đó `Closed` |
+| Linux, mất kết nối D-Bus khi khay đang chạy | **Không báo được:** `ksni` 0.4.0 bỏ qua lỗi gửi, nên `set_*` vẫn trả `Ok` |
 
 `TrayError` là kiểu riêng, như `ClipboardError`; `macon_engine::Error` không đổi.
 
@@ -284,7 +286,8 @@ dịch được trên cả năm đích của CI.
 
 **Tự động, theo hệ điều hành:**
 
-- Windows CI: `block_on` trên luồng phụ nhận lệnh từ luồng khác rồi kết thúc, chạy cùng lúc một luồng khác. Không tạo icon: chưa biết máy CI có Explorer không.
+- Windows CI: `block_on` trên luồng phụ nhận lệnh từ luồng khác rồi kết thúc, chạy cùng lúc một luồng khác. Icon thật được dựng, cập nhật và gỡ; không có Explorer thì
+  `tray-icon` vẫn dựng được. Sự kiện của `tray-icon` và `muda` được gọi thẳng vào phần định tuyến với hai khay.
 - Linux CI: chạy trong `dbus-run-session`, một khay giả đăng ký trên D-Bus và gọi `Activate`, bấm menu, rồi biến mất và trở lại. Cần
   `dbus-run-session` trên máy CI (chưa kiểm); thiếu thì test phải đỏ, không được bỏ qua im lặng.
 - `check_boundaries.py`: thêm `tray_icon`, `muda`, `winmsg_executor`, `ksni` vào danh sách API chỉ dùng trong `platform`, và vào phép kiểm kiểu lộ ra API
@@ -332,10 +335,10 @@ Mỗi bước một PR. Cỡ theo số dòng mã kể cả test: S dưới 300, 
 | Bước | Việc | Cỡ | Xong khi | Cần |
 |---|---|---|---|---|
 | **T0** | ADR 0024 từ mục 2–5 và câu trả lời mục 8 | S | chủ dự án duyệt | Q1–Q4 |
-| **T1** | Thử Windows, bỏ đi sau khi dùng: mã mục 3.4 chạy thật trên khay, kiểm tay mục 2–5, 8 | S | cả năm mục đạt; trượt thì sửa ADR trước khi viết mã thật | T0, **một người trên máy Windows** |
+| **T1** | Thử Windows, bỏ đi sau khi dùng: mã mục 3.4 chạy thật trên khay, kiểm tay W2, W4–W6, W8, W10, W12 | S | cả bảy bước đạt; trượt thì sửa ADR trước khi viết mã thật | T0, **một người trên máy Windows** |
 | **T2** | `platform/tray.rs`, phần nối giả, mọi test "không cần khay thật", luật `check_boundaries.py`. Còn `pub(crate)` | M | test xanh trên năm đích | T0 |
-| **T3** | Phần nối Windows, manifest, ví dụ `tray`, công khai API, `SDK.md`, CODEMAP, ghi chú phát hành | M | CI xanh, kiểm tay Windows đủ 8 mục | T1, T2 |
-| **T4** | Phần nối Linux, ngoại lệ `deny.toml`, test D-Bus | M | CI xanh, kiểm tay KDE và GNOME | T3, Q2 |
+| **T3** | Phần nối Windows, manifest, ví dụ `tray`, công khai API, `SDK.md`, CODEMAP, ghi chú phát hành | M | CI xanh, kiểm tay Windows đủ W1–W12 | T1, T2 |
+| **T4** | Phần nối Linux, ngoại lệ `deny.toml`, test D-Bus | M | CI xanh, kiểm tay KDE và GNOME đủ L1–L6 | T3, Q2 |
 | **T5** | macon-ui nâng rev; macon-sdk mở `macon::tray`, ví dụ, `GUIDE.md` | S | CI hai repo xanh | T3 (Windows); lặp lại sau T4 |
 
 - Đường găng: T0 → T1 → T3 → T5. T2 song song với T1. Sau T3 là dùng được trên Windows.
@@ -365,15 +368,16 @@ trợ năng (ADR 0021) cũng đi qua ADR vì lý do tương tự. Tệp này là
 | Bước | Kết quả |
 |---|---|
 | T0 | ADR 0024, chờ chủ dự án duyệt |
-| T1 | **Chưa làm:** cần một người trên máy Windows |
-| T2, T3, T4 | Đã viết. Các test mục 6 có đủ, trừ các dòng dưới đây |
+| T1 | **Bị bỏ qua:** chưa có người kiểm trên máy Windows. Kết quả kiểm tay sau này có thể buộc sửa ADR |
+| T2, T3, T4 | Đã viết. Các test tự động ở mục 6 có đủ; kiểm tay chưa ai làm |
 | T5 | Chưa làm (repo khác) |
 
 **Mức đã kiểm:**
 
 - Linux: `tests/tray_dbus.rs` chạy `ksni` thật với một desktop giả trong `dbus-run-session`: icon, tooltip, menu, bấm, token, khay biến mất rồi trở lại, gỡ.
-- Windows: máy kiểm không cài target Windows. `windows.rs` đã qua clippy trên Linux trong một cây tạm (`tray-icon` thật, `winmsg-executor` giả cùng
-  chữ ký). Biên dịch thật và test vòng thông điệp chạy lần đầu ở CI.
+- Windows: `windows.rs` đã biên dịch thật, và test vòng thông điệp đã xanh ở CI (#521, bản trước lần soát). Máy kiểm không cài target Windows, nên phần thêm sau
+  lần soát mới chạy trên Linux trong một cây tạm (`tray-icon` thật, `winmsg-executor` giả cùng chữ ký): test định tuyến xanh, và 10 bản sửa sai (đảo nút, gửi
+  nhầm khay, tính cả lúc nhấn, không báo `Stopped`...) đều bị bắt. Test dựng icon thật chỉ có ở Windows: chạy lần đầu ở CI.
 - `cargo deny`: máy kiểm không có; CI chạy. Đã tra tay 29 crate mới của `Cargo.lock`: giấy phép khai trên crates.io chỉ có `ksni` ngoài danh sách; cơ sở dữ
   liệu OSV không có cảnh báo nào cho đúng các bản đó (2026-12-27).
 - Đột biến ở mục 7: 12 bản sửa sai `worker.rs` và `rules.rs` đều bị test bắt.
@@ -385,6 +389,6 @@ trợ năng (ADR 0021) cũng đi qua ADR vì lý do tương tự. Tệp này là
 - Luồng khay nhường vòng thông điệp một lượt sau mỗi bước. Windows gửi lựa chọn trong menu vào hàng đợi trước khi menu đóng; thay menu ngay lúc đó thì
   mất lựa chọn.
 - Menu rỗng thì bấm phải không làm gì.
-- Không dựng lại được icon sau khi hệ thống từ chối cập nhật thì khay đóng (`Closed`).
+- Không dựng lại được icon sau khi hệ thống từ chối cập nhật thì khay đóng: ứng dụng nhận `Stopped { error }` (thêm sau lần soát), rồi `set_*` trả `Closed`.
 - Cửa sổ của engine chưa đọc `XDG_ACTIVATION_TOKEN`, nên token mới có ích cho giao diện viết bằng thứ khác.
-- Phân sự kiện theo mã icon (`windows.rs`) chỉ có test cho phần tách mã; phần còn lại cần khay thật.
+- Cờ tắt thì ứng dụng không biên dịch crate mới nào. Test chính engine trên Linux thì vẫn biên dịch `zbus`: dev-dependency của `tests/tray_dbus.rs`.

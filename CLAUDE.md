@@ -31,7 +31,7 @@ cargo test -p macon-engine --locked --features tray --lib platform::tray
 cargo test -p macon-engine --locked --features tray --test tray_dbus
 ```
 
-`tray_dbus` chỉ chạy trên Linux, cần `dbus-run-session`; thiếu thì đỏ.
+`tray_dbus` chỉ chạy trên Linux, cần `dbus-run-session`; thiếu thì đỏ. Trên Linux `zbus` là dev-dependency của nó, nên được biên dịch cả khi tắt cờ.
 
 Job `boundaries`:
 

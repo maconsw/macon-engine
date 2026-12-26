@@ -447,12 +447,35 @@ fn a_refused_update_rebuilds_the_icon_once_from_the_latest_state() {
 #[test]
 fn a_tray_that_cannot_be_rebuilt_is_closed() {
     let world = Arc::new(World::default());
-    let tray = world.tray(|_| {});
+    let (on_event, gate) = gate();
+    let tray = world.tray(on_event);
     *world.refuse.lock().unwrap() = 1;
     *world.broken.lock().unwrap() = true;
     tray.set_tooltip("second").unwrap();
-    world.wait("gỡ", |calls| removals(calls) == 1);
+    let stopped = TrayEvent::Stopped {
+        error: TrayError::Unavailable("broken".into()),
+    };
+    assert_eq!(gate.entered.recv_timeout(LIMIT).unwrap(), stopped);
+    // Ứng dụng còn đang xử lý tin đó: icon đã gỡ, và khay đã đóng.
+    assert_eq!(removals(&world.calls()), 1);
+    assert_eq!(tray.set_tooltip("third"), Err(TrayError::Closed));
+    world.sink().event(ACTIVATED);
+    gate.go.send(()).unwrap();
+    // Tin cuối cùng: hàm của ứng dụng bị thả, kênh đóng.
+    assert!(gate.entered.recv_timeout(LIMIT).is_err());
     wait_closed(&tray);
+}
+
+#[test]
+fn a_panic_while_handling_the_stop_stays_in_the_tray() {
+    let world = Arc::new(World::default());
+    let tray = world.tray(|_| panic!("cố ý"));
+    *world.refuse.lock().unwrap() = 1;
+    *world.broken.lock().unwrap() = true;
+    tray.set_tooltip("second").unwrap();
+    wait_closed(&tray);
+    drop(tray);
+    assert_eq!(removals(&world.calls()), 1);
 }
 
 /// Chờ luồng khay kết thúc hẳn.
@@ -615,4 +638,209 @@ fn the_win32_message_loop_serves_updates_from_other_threads() {
     for world in &worlds {
         assert_eq!(removals(&world.calls()), 1);
     }
+}
+
+/// Sự kiện thật của `tray-icon` và `muda` đi qua hàm nhận toàn cục tới đúng khay, đúng việc.
+#[cfg(windows)]
+mod windows_routes {
+    use tray_icon::menu::{MenuEvent, MenuId};
+    use tray_icon::{MouseButton, MouseButtonState, Rect, TrayIconEvent, TrayIconId};
+
+    use super::super::rules::menu_id;
+    use super::super::windows::{Registration, on_icon_event, on_menu_event};
+    use super::*;
+
+    /// Một khay giả có chỗ nhận sự kiện thật.
+    struct Routed {
+        world: Arc<World>,
+        events: Receiver<TrayEvent>,
+        route: Registration,
+        _tray: Tray,
+    }
+
+    impl Routed {
+        fn new() -> Self {
+            let world = Arc::new(World::default());
+            let (on_event, events) = recorder();
+            let tray = world.tray(on_event);
+            let route = Registration::new(world.sink());
+            Self {
+                world,
+                events,
+                route,
+                _tray: tray,
+            }
+        }
+
+        fn click(&self, button: MouseButton, button_state: MouseButtonState) {
+            on_icon_event(TrayIconEvent::Click {
+                id: TrayIconId::new(&self.route.0),
+                position: Default::default(),
+                rect: Rect::default(),
+                button,
+                button_state,
+                activation_token: None,
+            });
+        }
+
+        fn double_click(&self, button: MouseButton) {
+            on_icon_event(TrayIconEvent::DoubleClick {
+                id: TrayIconId::new(&self.route.0),
+                position: Default::default(),
+                rect: Rect::default(),
+                button,
+            });
+        }
+
+        fn choose(&self, item: &str) -> bool {
+            on_menu_event(&MenuEvent {
+                id: MenuId(menu_id(&self.route.0, item)),
+            })
+        }
+
+        /// Mọi sự kiện đã tới ứng dụng, và số lần menu mở. Gửi thẳng một dấu mốc vào khay, không qua phần định tuyến.
+        fn received(&self) -> (Vec<TrayEvent>, usize) {
+            self.world.sink().event(chosen("mốc"));
+            let next = || self.events.recv_timeout(LIMIT).unwrap();
+            let events = std::iter::repeat_with(next)
+                .take_while(|event| *event != chosen("mốc"))
+                .collect();
+            let calls = self.world.calls();
+            let menus = calls.iter().filter(|call| **call == Call::ShowMenu);
+            (events, menus.count())
+        }
+    }
+
+    use MouseButton::{Left, Middle, Right};
+    use MouseButtonState::{Down, Up};
+
+    #[test]
+    fn a_left_click_activates_only_its_own_tray() {
+        let (one, two) = (Routed::new(), Routed::new());
+        two.click(Left, Down);
+        two.click(Left, Up);
+        assert_eq!(one.received(), (vec![], 0));
+        assert_eq!(two.received(), (vec![ACTIVATED], 0));
+    }
+
+    #[test]
+    fn a_right_click_opens_only_its_own_menu() {
+        let (one, two) = (Routed::new(), Routed::new());
+        one.click(Right, Down);
+        one.click(Right, Up);
+        assert_eq!(one.received(), (vec![], 1));
+        assert_eq!(two.received(), (vec![], 0));
+    }
+
+    /// Windows gửi: nhấn, nhả, nhấp đúp, nhả.
+    #[test]
+    fn a_double_click_activates_once() {
+        let tray = Routed::new();
+        tray.click(Left, Down);
+        tray.click(Left, Up);
+        tray.double_click(Left);
+        tray.click(Left, Up);
+        assert_eq!(tray.received(), (vec![ACTIVATED], 0));
+    }
+
+    #[test]
+    fn other_buttons_do_nothing() {
+        let tray = Routed::new();
+        tray.click(Middle, Down);
+        tray.click(Middle, Up);
+        tray.double_click(Middle);
+        tray.double_click(Right);
+        assert_eq!(tray.received(), (vec![], 0));
+    }
+
+    #[test]
+    fn a_menu_choice_reaches_only_its_own_tray() {
+        let (one, two) = (Routed::new(), Routed::new());
+        assert!(two.choose("open"));
+        assert!(one.choose("quit"));
+        assert!(two.choose("quit"));
+        assert_eq!(one.received(), (vec![chosen("quit")], 0));
+        assert_eq!(two.received(), (vec![chosen("open"), chosen("quit")], 0));
+    }
+
+    #[test]
+    fn a_menu_of_the_application_is_left_to_it() {
+        let tray = Routed::new();
+        let id = MenuId("open".into());
+        assert!(!on_menu_event(&MenuEvent { id }));
+        assert_eq!(tray.received(), (vec![], 0));
+    }
+
+    #[test]
+    fn a_removed_tray_gets_nothing_and_the_other_goes_on() {
+        let (mut one, two) = (Routed::new(), Routed::new());
+        let old = std::mem::replace(&mut one.route, Registration::new(one.world.sink()));
+        let id = old.0.clone();
+        drop(old);
+        on_icon_event(TrayIconEvent::Click {
+            id: TrayIconId::new(&id),
+            position: Default::default(),
+            rect: Rect::default(),
+            button: Left,
+            button_state: Up,
+            activation_token: None,
+        });
+        // Vẫn là mục của engine: không chuyển cho ứng dụng.
+        assert!(on_menu_event(&MenuEvent {
+            id: MenuId(menu_id(&id, "open")),
+        }));
+        two.click(Left, Up);
+        assert_eq!(one.received(), (vec![], 0));
+        assert_eq!(two.received(), (vec![ACTIVATED], 0));
+    }
+}
+
+/// Icon và menu thật của Windows: dựng, cập nhật, gỡ. Máy không có Explorer thì `tray-icon` từ chối cập nhật và engine dựng lại, nên
+/// test này qua ở cả hai nơi. Nó không chứng minh icon hiện ra: việc đó cần người xem.
+#[cfg(windows)]
+#[test]
+fn a_real_windows_icon_is_created_updated_and_removed() {
+    struct Real(SystemBackend, Arc<World>);
+    impl Backend for Real {
+        fn block_on(future: impl Future<Output = ()>) {
+            SystemBackend::block_on(future);
+        }
+        fn apply(&mut self, desired: &Desired, changes: Changes) -> Result<(), Refused> {
+            self.0.apply(desired, changes)?;
+            let (tooltip, menu) = (desired.tooltip.clone(), desired.menu.clone());
+            self.1.log(Call::Apply(tooltip, menu, changes));
+            Ok(())
+        }
+    }
+    impl Drop for Real {
+        fn drop(&mut self) {
+            self.1.log(Call::Remove);
+        }
+    }
+    let world = Arc::new(World::default());
+    let (on_event, events) = recorder();
+    let tray = {
+        let world = world.clone();
+        Tray::with_backend(config(), on_event, move |desired, sink| {
+            let real = SystemBackend::create(desired, sink)?;
+            world.log(Call::Create(desired.tooltip.clone(), desired.menu.clone()));
+            Ok(Real(real, world.clone()))
+        })
+        .unwrap()
+    };
+    let next = TrayMenu::new().item("other", "Other & more");
+    tray.set_icon(icon(32, 32)).unwrap();
+    tray.set_menu(next.clone()).unwrap();
+    tray.set_tooltip("second").unwrap();
+    // Áp thẳng hay dựng lại đều phải tới trạng thái cuối.
+    world.wait("trạng thái cuối", |calls| {
+        matches!(calls.last(), Some(Call::Create(text, menu) | Call::Apply(text, menu, _))
+            if text == "second" && *menu == next)
+    });
+    drop(tray);
+    let calls = world.wait("gỡ", |calls| calls.last() == Some(&Call::Remove));
+    let created = calls.iter().filter(|call| matches!(call, Call::Create(..)));
+    assert_eq!(created.count(), removals(&calls));
+    // Không có tin nào, kể cả `Stopped`.
+    assert!(events.recv_timeout(LIMIT).is_err());
 }

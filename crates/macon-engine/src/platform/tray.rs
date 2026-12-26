@@ -54,6 +54,8 @@
 //!   [`TrayEvent::Activated`].
 //! - **The tray may be missing on Linux.** Do not make it the only way back into the application: see
 //!   [`TrayEvent::AvailabilityChanged`].
+//! - **A lost D-Bus connection is not noticed on Linux.** If the session bus goes away while the tray runs, the icon is gone, but the
+//!   `set_*` methods still return `Ok` and there is no [`TrayEvent::Stopped`].
 //! - A process that is killed can leave its icon behind on Windows until the pointer moves over it.
 //! - On Windows the icon and the menu are sharp at every display scale only if the process is DPI aware. [`run`](super::run) takes
 //!   care of that; a process without a window should say so in its application manifest.
@@ -276,6 +278,15 @@ pub enum TrayEvent {
         /// `true` if the desktop shows the icon.
         available: bool,
     },
+    /// The tray has stopped by itself: the system refused an update and then a new icon. This is the last event; the `set_*` methods
+    /// return [`TrayError::Closed`] from here on. To try again, drop this tray and create a new one.
+    ///
+    /// Not every loss is noticed: see the notes of the [module](self).
+    #[non_exhaustive]
+    Stopped {
+        /// Why there could be no new icon.
+        error: TrayError,
+    },
 }
 
 /// **Experimental.** Why a tray call failed.
@@ -289,7 +300,7 @@ pub enum TrayError {
     /// The system refused, e.g. Linux without a D-Bus session. A desktop that merely lacks a tray is not an error: see
     /// [`TrayEvent::AvailabilityChanged`].
     Unavailable(String),
-    /// The tray has stopped: its callback panicked, or the system refused an update and then a new icon.
+    /// The tray has stopped: its callback panicked, or it sent [`TrayEvent::Stopped`].
     Closed,
 }
 
@@ -320,7 +331,7 @@ impl Tray {
     ///
     /// `on_event` runs on the thread of the tray, one event at a time. Return from it quickly: send the event into a channel and
     /// leave the work to another thread. It may call the methods of this tray and drop it. If it panics, the icon is removed and the
-    /// rest of the process goes on.
+    /// rest of the process goes on; in an application built with `panic = "abort"` the whole process ends.
     ///
     /// # Errors
     ///

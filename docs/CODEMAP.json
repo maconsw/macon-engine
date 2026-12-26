@@ -13152,23 +13152,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 103,
+          "line": 105,
           "methods": [
             {
               "class": "production",
-              "line": 105,
+              "line": 107,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 116,
+              "line": 118,
               "name": "with_tooltip",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 123,
+              "line": 125,
               "name": "with_menu",
               "vis": "pub"
             }
@@ -13180,35 +13180,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 170,
+          "line": 172,
           "methods": [
             {
               "class": "production",
-              "line": 172,
+              "line": 174,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 178,
+              "line": 180,
               "name": "item",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 189,
+              "line": 191,
               "name": "check_item",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 205,
+              "line": 207,
               "name": "disabled_item",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 214,
+              "line": 216,
               "name": "separator",
               "vis": "pub"
             }
@@ -13220,29 +13220,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 318,
+          "line": 329,
           "methods": [
             {
               "class": "production",
-              "line": 329,
+              "line": 340,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 360,
+              "line": 371,
               "name": "set_tooltip",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 373,
+              "line": 384,
               "name": "set_icon",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 386,
+              "line": 397,
               "name": "set_menu",
               "vis": "pub"
             }
@@ -13810,11 +13810,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 296,
+          "line": 307,
           "methods": [
             {
               "class": "production",
-              "line": 297,
+              "line": 308,
               "name": "fmt",
               "vis": ""
             }
@@ -13826,7 +13826,7 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 307,
+          "line": 318,
           "methods": [],
           "path": "src/platform/tray.rs",
           "trait": "std::error::Error",
@@ -13835,11 +13835,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 395,
+          "line": 406,
           "methods": [
             {
               "class": "production",
-              "line": 396,
+              "line": 407,
               "name": "drop",
               "vis": ""
             }
@@ -14013,11 +14013,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 268,
+          "line": 280,
           "methods": [
             {
               "class": "production",
-              "line": 269,
+              "line": 281,
               "name": "drop",
               "vis": ""
             }
@@ -14174,7 +14174,7 @@
             "tests": 23
           }
         ],
-        "unit": 337
+        "unit": 346
       },
       "used_by": [],
       "visibility": "pub"
@@ -19262,7 +19262,7 @@
       ]
     }
   ],
-  "src_tests": 2608,
+  "src_tests": 2617,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

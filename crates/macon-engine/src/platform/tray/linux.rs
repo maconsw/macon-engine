@@ -126,7 +126,7 @@ impl Backend for SystemBackend {
         pollster::block_on(future);
     }
 
-    /// `ksni` tự so và chỉ gửi phần đã đổi.
+    /// `ksni` tự so và chỉ gửi phần đã đổi. Nó bỏ qua lỗi gửi: mất kết nối D-Bus thì ở đây vẫn là `Ok`.
     fn apply(&mut self, desired: &Desired, _changes: Changes) -> Result<(), Refused> {
         let desired = desired.clone();
         self.0

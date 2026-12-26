@@ -870,9 +870,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - mod: `android` [L19](../crates/macon-engine/src/platform/mod.rs#L19), `tray` [L37](../crates/macon-engine/src/platform/mod.rs#L37)
   - `pub use`: `App` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `Context` [L65](../crates/macon-engine/src/platform/mod.rs#L65), `PlatformEvent` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `RedrawMode` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `SystemTheme` [L74](../crates/macon-engine/src/platform/mod.rs#L74), `WindowCommand` [L74](../crates/macon-engine/src/platform/mod.rs#L74), `WindowConfig` [L67](../crates/macon-engine/src/platform/mod.rs#L67), `WindowFrame` [L74](../crates/macon-engine/src/platform/mod.rs#L74), `run_on_canvas` [L55](../crates/macon-engine/src/platform/mod.rs#L55), `stop_on_canvas` [L55](../crates/macon-engine/src/platform/mod.rs#L55)
 - Phương thức (`impl Type`):
-  - `TrayConfig` (`src/platform/tray.rs:103`): `new` L105, `with_tooltip` L116, `with_menu` L123
-  - `TrayMenu` (`src/platform/tray.rs:170`): `new` L172, `item` L178, `check_item` L189, `disabled_item` L205, `separator` L214
-  - `Tray` (`src/platform/tray.rs:318`): `new` L329, `set_tooltip` L360, `set_icon` L373, `set_menu` L386
+  - `TrayConfig` (`src/platform/tray.rs:105`): `new` L107, `with_tooltip` L118, `with_menu` L125
+  - `TrayMenu` (`src/platform/tray.rs:172`): `new` L174, `item` L180, `check_item` L191, `disabled_item` L207, `separator` L216
+  - `Tray` (`src/platform/tray.rs:329`): `new` L340, `set_tooltip` L371, `set_icon` L384, `set_menu` L397
 - `impl Trait for Type`:
   - `Drop for Alarm` (`src/platform/alarm.rs:119`): `drop`
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:28`): `get_text`, `set_text`, `get_files`
@@ -890,22 +890,22 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SuspendHost for WindowHost` (`src/platform/mod.rs:1218`): `mark_suspended`, `cancel_touch`, `restart_opening`, `measure`, `update_pressure`, `arm_alarm`
   - `MessageHost for WindowHost` (`src/platform/mod.rs:1255`): `menu`, `take_requests`, `leaving`, `serve_deadlines`, `set_alarm`
   - `ApplicationHandler for Runner` (`src/platform/mod.rs:1296`): `resumed`, `suspended`, `user_event`, `new_events`, `about_to_wait`, `exiting`, `window_event`
-  - `fmt::Display for TrayError` (`src/platform/tray.rs:296`): `fmt`
-  - `std::error::Error for TrayError` (`src/platform/tray.rs:307`): (không có `fn`)
-  - `Drop for Tray` (`src/platform/tray.rs:395`): `drop`
+  - `fmt::Display for TrayError` (`src/platform/tray.rs:307`): `fmt`
+  - `std::error::Error for TrayError` (`src/platform/tray.rs:318`): (không có `fn`)
+  - `Drop for Tray` (`src/platform/tray.rs:406`): `drop`
   - `ksni::Tray for Notifier` (`src/platform/tray/linux.rs:32`): `id`, `title`, `icon_pixmap`, `tool_tip`, `menu`, `activate`, `tray_unavailable`, `tray_available`
   - `Backend for SystemBackend` (`src/platform/tray/linux.rs:124`): `block_on`, `apply`
   - `Drop for SystemBackend` (`src/platform/tray/linux.rs:138`): `drop`
   - `Backend for SystemBackend` (`src/platform/tray/unsupported.rs:14`): `block_on`, `apply`
   - `Drop for Registration` (`src/platform/tray/windows.rs:104`): `drop`
   - `Backend for SystemBackend` (`src/platform/tray/windows.rs:137`): `block_on`, `apply`, `show_menu`
-  - `Drop for Finish` (`src/platform/tray/worker.rs:268`): `drop`
+  - `Drop for Finish` (`src/platform/tray/worker.rs:280`): `drop`
   - `Drop for Ended` (`src/platform/web.rs:148`): `drop`
   - `Drop for WheelPosition` (`src/platform/web.rs:212`): `drop`
   - `FrameWindow for Window` (`src/platform/window_frame.rs:36`): `drag`, `drag_resize`, `minimize`, `set_maximized`, `is_maximized`, `is_minimized`, `inner_size`, `show_menu`, `leave_modal`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 337
+- Test đơn vị trong module (`#[test]`): 346
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 18 test)
