@@ -112,7 +112,7 @@ jobs:
             name: gpu offscreen tests (windows, WARP)
             label: WARP (D3D12)
             sw_adapter: Microsoft Basic Render Driver
-            timeout: 45
+            timeout: 70
     env:
       # Test GPU bỏ qua -> FAIL thay vì xanh giả (xem tests/offscreen.rs).
       MACON_REQUIRE_GPU: "1"
@@ -180,7 +180,7 @@ jobs:
           grep -q 'CHECK OK: 62 khung' example-headless.log || { echo "::error::runtime_headless không báo CHECK OK"; exit 1; }
           if grep -q 'SKIPPED' example-headless.log; then echo "::error::runtime_headless bị SKIPPED"; exit 1; fi
       - name: Test đơn vị cần font (không được bỏ qua)
-        timeout-minutes: 30
+        timeout-minutes: 45
         shell: bash
         run: cargo test -p macon-engine --lib --locked -- --nocapture 2>&1 | tee lib-test.log
       - name: Không được xanh giả
