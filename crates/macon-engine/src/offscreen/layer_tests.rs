@@ -1115,7 +1115,8 @@ fn in_clip(clip: Rect, content: DisplayList, opacity: Option<f32>) -> DisplayLis
 }
 
 /// Oracle chữ (6.4): pixel trong `t` theo `T_d ± 1` ghép `o = 0,5` lên trắng (thay chuỗi lá của lớp) khi `glyph(x, y)`,
-/// ngược lại theo `other`; pixel ngoài `t` là nền.
+/// ngược lại theo `other`; pixel ngoài `t` là nền. Mọi pixel glyph có mực của `td` phải nằm trong `t`: kỳ vọng ngoài `t` lấy
+/// từ chính `t`, nên target bị thu nhỏ làm mất glyph chỉ lộ ra ở đây.
 fn check_text(
     image: &Image,
     td: &Image,
@@ -1124,6 +1125,12 @@ fn check_text(
     glyph: impl Fn(u32, u32) -> bool,
     other: impl Fn(u32, u32) -> Vec<Node>,
 ) {
+    for (x, y) in (0..td.height).flat_map(|y| (0..td.width).map(move |x| (x, y))) {
+        assert!(
+            contains(t, x, y) || !glyph(x, y) || td.pixel(x, y)[3] == 0,
+            "{what}: mực ở ({x}, {y}) nằm ngoài target {t:?}"
+        );
+    }
     check_model(image, what, |x, y| {
         if !contains(t, x, y) {
             return (lr::WHITE, Vec::new());
