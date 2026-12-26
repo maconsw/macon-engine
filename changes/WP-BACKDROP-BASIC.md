@@ -3,8 +3,8 @@
 - **Trạng thái:** kế hoạch đã soát đối kháng 2026-12-26 (mục 6). Chưa có mã. Mã đối chiếu là cây `aef04b39` (cây gộp Layer, #379).
 - **Nguồn quyết định:** chủ dự án, 2026-12-26: "đồng ý, mở mờ nền cơ bản trước". Đổi Q-K1 của `WP-BACKDROP.md` (cũ: đợi `gl6`).
 - **Có:** mờ nền, bão hoà, độ sáng, màu phủ, bo góc, clip, opacity. **Chưa có:** khúc xạ, hạt, viền sáng.
-- **Đích:** menu và bảng nổi của macon-ui#154 (bán kính 10–16, phủ 50–60 %, tự về nền đặc khi không làm được), **mờ thật trên
-  cửa sổ thật**. macon-engine#489 (Mica/Acrylic của hệ điều hành) là việc khác.
+- **Đích:** menu, modal và tooltip của macon-ui#154 (bán kính 10–16, phủ 50–60 %, viền 1 px, tự về nền đặc khi không vẽ được hoặc khi
+  hệ điều hành tắt hiệu ứng trong suốt; đối chiếu ở 1.3), **mờ thật trên cửa sổ thật**. macon-engine#489 (Mica/Acrylic của hệ điều hành) là việc khác.
 - Tag Beta `v0.1.0-beta.1` đã phát hành. Điều kiện "Thời điểm" của ADR 0019 mục 12.6 đã thoả; các điều kiện đo của mục đó còn nguyên.
 - Thuật toán, công thức ghép và sai số giữ theo `WP-BACKDROP.md` và ADR 0019 mục 12. Tệp này chỉ cắt phạm vi và xếp lại thứ tự.
 
@@ -65,7 +65,7 @@ pub const MAX_BACKDROPS: usize = 8;
 - **Tấm rỗng là lỗi:** `LayerShape::rounded_rect` đã từ chối rộng hoặc cao `<= 0`. Menu có hoạt ảnh mở từ 0 thì ứng dụng bỏ tấm ở khung đó.
 - **`MAX_BACKDROPS`:** ADR 0019 mục 4.1 ghi `usize`, mã hôm nay là `u32` nội bộ. `bb9` công khai `usize` theo ADR.
 - **Cho #154:** `BackdropFilter::css(10.0..=16.0)` với `tint` alpha 0,5–0,6. Viền 1 px là một `RectPrimitive` trong nội dung.
-  Bóng ngoài đẩy **trước** tấm. Khi người dùng tắt hiệu ứng trong suốt của hệ, macon-ui tự vẽ nền đặc.
+  Bóng ngoài đẩy **trước** tấm. Khi người dùng tắt hiệu ứng trong suốt của hệ, macon-ui tự vẽ nền đặc; engine phải báo thiết lập đó (1.3).
 - **Mở rộng sau không phá:** hạt và viền sáng thêm bằng `with_noise`, `with_highlight` và mở hai trường đang `pub(crate)`; kiểu đã
   `#[non_exhaustive]`. Cho phép viewport/tấm lồng sau này chỉ là nới lỗi thành `Ok`. Khi API lớp mở, `push_backdrop` giữ nguyên.
 - **Vì sao từ chối viewport và tấm lồng trong nội dung:** bộ vẽ hôm nay **bỏ** chúng khỏi nội dung lớp (`Nesting::draws`,
@@ -92,6 +92,32 @@ pub const MAX_BACKDROPS: usize = 8;
 - **"Bề mặt không cho" không còn là ca lùi trên cửa sổ:** bề mặt thiếu `COPY_DST` thì dùng đường blit đã có.
 - **Ứng dụng biết đã lùi:** `FrameStats::backdrops` nhỏ hơn số tấm thấy được đã đẩy. `effects_skipped` tăng 1 mỗi tấm lùi, tăng 2 ở
   ngoại lệ trên (quy tắc đếm của QĐ-8). Ứng dụng không cần phản ứng.
+
+### 1.3 Đối chiếu yêu cầu của macon-ui#154
+
+Đọc issue và bình luận ngày 2026-12-26.
+
+| Yêu cầu | Chỗ đáp ứng |
+|---|---|
+| Mờ nền phía sau menu, modal, tooltip; không phải mờ nội dung của chính lớp | `push_backdrop` (1.1). Tooltip là một tấm như menu, tính vào `MAX_BACKDROPS` |
+| Bán kính khoảng 10–16 | `BackdropFilter::css(10.0..=16.0)`; R-5 đo ở 10 và 16 |
+| Phủ nền 50–60 % | `tint` alpha 0,5–0,6 |
+| Viền 1 px | `RectPrimitive` trong nội dung tấm (`bb6`). Engine không có tham số viền riêng |
+| Tự về nền đặc khi không vẽ được | Engine tự làm, mọi hàng lùi của 1.2 (`bb3`, `bb6`) |
+| Tự về nền đặc khi hệ điều hành tắt hiệu ứng trong suốt | **Còn thiếu:** engine chưa báo thiết lập này. Bước `bb-os` dưới đây |
+
+**Bước `bb-os`: engine báo thiết lập "hiệu ứng trong suốt" của hệ điều hành.**
+
+- **Vì sao ở engine:** mã riêng của hệ điều hành chỉ được nằm trong module `platform` của engine. Hôm nay engine chỉ báo theme sáng/tối
+  (`Context::system_theme`), nên macon-ui không có cách biết để vẽ nền đặc.
+- **Việc:** thêm một giá trị đọc được từ `Context` và một sự kiện khi nó đổi, theo mẫu `system_theme`/`SystemThemeChanged`; `InputScript` của
+  headless giả lập được. "Không biết" là một giá trị riêng (`None`), và ứng dụng coi như hiệu ứng đang bật.
+- **Chia việc:** engine chỉ báo, không tự đổi tấm. macon-ui thấy "tắt" thì vẽ hình đặc thay cho `push_backdrop`, và vẽ lại khi có sự kiện.
+- **Test chính:** giá trị có từ sự kiện đầu tiên; sự kiện chỉ phát khi giá trị đổi; kịch bản headless. Kiểm tay trên Windows: tắt/bật khi cửa
+  sổ đang mở.
+- **Chưa quyết:** tên API (chủ dự án duyệt trước khi viết mã). **Chưa kiểm:** cách đọc và nghe thay đổi trên từng hệ điều hành; hệ nào chưa làm
+  thì trả `None`.
+- **Thứ tự:** độc lập với `bb1`–`bb9`, không chặn công khai `push_backdrop`. **Chặn việc đóng macon-ui#154.** Không cần sửa ADR nào ở mục 4.
 
 ## 2. Cửa sổ thật
 
@@ -165,7 +191,7 @@ Bị sổ từ chối (không phải OOM thật) không vào luật này: tấm 
 
 ### 3.1 Điều kiện vào
 
-- #379 đã merge vào `main`. Theo ref cục bộ ngày 2026-12-26 thì chưa.
+- #379 đã merge vào `main`. Ngày 2026-12-26 trên máy chủ: chưa, còn là bản nháp.
 - `h2` (định dạng target), `h3` (pipeline mờ theo định dạng): **chưa làm** (`WP-BACKDROP-HALF-FLOAT-STEPS.md`). Trước đây bị chặn bởi tag
   Beta, nay làm được ngay. `h3` cần `h2`, không cần #379.
 - `bl5`: phần vẽ pass mờ đã ở `main` (`WP-BLUR.md` 11.6). Còn thiếu `NodeEffects` và bộ đếm pass, chờ #379.
@@ -174,7 +200,7 @@ Bị sổ từ chối (không phải OOM thật) không vào luật này: tấm 
 
 ### 3.2 Bảng bước
 
-Mười bước, `bb0`–`bb9`, mỗi bước một PR. Chưa bước nào trước `bb9` đổi API công khai hay đổi ảnh của ứng dụng hiện có.
+Mười bước, `bb0`–`bb9`, mỗi bước một PR, cộng bước độc lập `bb-os` (1.3). Trừ `bb-os`, chưa bước nào trước `bb9` đổi API công khai hay đổi ảnh của ứng dụng hiện có.
 
 | Bước | Việc | Test chính | Đột biến phải bị bắt | Xong khi | Cần |
 |---|---|---|---|---|---|
@@ -261,7 +287,7 @@ R-2 dùng p95 vì ADR 0019 mục 6 đặt ngân sách theo p95. Bản trước c
 
 ## 4. Câu ADR phải sửa
 
-Nhánh này **không** sửa ADR. `bb0` là PR riêng cho chủ dự án duyệt và sửa đúng tám câu dưới. Mã của một bước chỉ merge khi câu nó dựa vào đã
+`bb0` là PR gồm tệp này và ADR đã sửa đúng tám câu dưới, cho chủ dự án duyệt. Mỗi ADR thêm một dòng lịch sử. Mã của một bước chỉ merge khi câu nó dựa vào đã
 duyệt (cột "Cần" ở 3.2).
 
 **Câu 1. ADR 0019 mục 9, "Phụ thuộc kỹ thuật không đổi", điểm (5).**
@@ -274,8 +300,8 @@ duyệt (cột "Cần" ở 3.2).
 
 - Cũ: "`pub noise: f32,          // biên độ hạt [0, 1]`" và "`pub highlight: f32,      // độ sáng viền trong [0, 1]; 0 = không viền`"
 - Mới: "`pub(crate) noise: f32,   // biên độ hạt [0, 1]; công khai khi WP-GLASS vẽ được`" và
-  "`pub(crate) highlight: f32, // độ sáng viền trong [0, 1]; công khai khi WP-GLASS vẽ được`"
-- Thêm ngay sau: "`glass`, `with_noise`, `with_highlight` cũng `pub(crate)` tới lúc đó. Trước khi `LayerPrimitive` công khai, đường công khai
+  "`pub(crate) highlight: f32, // độ sáng viền trong [0, 1]; 0 = không viền; công khai khi WP-GLASS vẽ được`"
+- Thêm một gạch ngay sau khối mã: "`glass`, `with_noise`, `with_highlight` cũng `pub(crate)` tới lúc đó. Trước khi `LayerPrimitive` công khai, đường công khai
   duy nhất là `DisplayList::push_backdrop(BackdropPanel)`."
 
 **Câu 3. ADR 0019 mục 8.2, bảng "Phân công WP", hàng `WP-BACKDROP, WP-REFRACT`, cột Phạm vi.**
@@ -299,8 +325,8 @@ duyệt (cột "Cần" ở 3.2).
   nào đến trước thì áp dụng."
 - Cũ (hàng của bảng "bỏ `R`"): "Tắt cờ damage rendering, **và** không còn pass đọc cảnh trong `K_SCENE` khung gần nhất (sửa bởi ADR 0015
   mục 9.2, điểm 2b)"
-- Mới: "Tắt cờ damage rendering, **và** không còn pass đọc cảnh trong `K_SCENE` khung gần nhất hoặc trong `T_SCENE` gần nhất (sửa bởi ADR 0015
-  mục 9.2, điểm 2b)"
+- Mới: "Tắt cờ damage rendering, **và** đã hết `K_SCENE` khung hoặc hết `T_SCENE` kể từ pass đọc cảnh cuối, mốc nào đến trước (sửa bởi ADR 0015
+  mục 9.2, điểm 2b, và ADR 0015 QĐ-9, sửa 22)"
 - Thêm một hàng vào bảng đó: "Cờ tắt và khung có backdrop chạy gặp OOM thật | Backdrop lùi tới hạn thử lại (ADR 0019 mục 8.2), nên không ai đọc
   `R`"
 
@@ -388,5 +414,5 @@ cargo.
 | Thiếu ba câu ADR: viewport, lỗi của `BackdropPanel::new`, clip bo góc | câu 6, 7, 8 |
 | Ba chỗ còn chờ tag Beta | đầu tệp, 3.2, 3.6, mục 4 |
 
-**Chưa kiểm:** nội dung ui#154 (không đọc được issue trong lượt soát; yêu cầu lấy theo bản trước); trạng thái #379 trên máy chủ (chỉ xem ref cục
-bộ).
+**Kiểm thêm ở `bb0`:** đã đọc ui#154 và đối chiếu ở 1.3; thiếu tín hiệu "tắt hiệu ứng trong suốt", thêm bước `bb-os`. Câu 5 viết lại hàng bỏ `R` để rõ là
+mốc nào đến trước (chữ cũ đọc được thành phải hết cả hai mốc). #379 trên máy chủ chưa merge.

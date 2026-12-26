@@ -350,7 +350,7 @@ pub(crate) enum PassWork {
   R được muốn  ⇔  damage_rendering bật  ∨  khung này (hoặc một trong K_SCENE khung gần nhất) có pass đọc cảnh
   R tồn tại    ⇔  R được muốn  ∧  qua trần cứng  ∧  MemoryLedger::try_reserve(GpuLayer, bytes(R)) = Granted
   ```
-  với `K_SCENE = 60` khung (đề xuất, chưa đo) để không tạo/thả `R` liên tục khi một bảng kính hiện/ẩn. Đặt trước và rơi về đúng như ADR 0017 QĐ-9.2 và QĐ-12.3: `Denied` ⇒ đường D, backdrop dùng phương án lùi (nền tint, QĐ-6), đếm `direct_no_budget_frames` và `effects_skipped`.
+  với `K_SCENE = 60` khung (đề xuất, chưa đo) để không tạo/thả `R` liên tục khi một bảng kính hiện/ẩn. Khi cờ damage rendering tắt, `R` cũng hết được muốn sau `T_SCENE = 1 s` (đề xuất, chưa đo) kể từ khung đọc cảnh cuối; vòng lặp sự kiện thức một lần để thả, không vẽ lại. Đặt trước và rơi về đúng như ADR 0017 QĐ-9.2 và QĐ-12.3: `Denied` ⇒ đường D, backdrop dùng phương án lùi (nền tint, QĐ-6), đếm `direct_no_budget_frames` và `effects_skipped`.
   - Nhánh "cờ damage rendering tắt nhưng có pass đọc cảnh" **khác** ADR 0017 QĐ-9.1 (hàng "Tắt cờ damage rendering" ⇒ `R` Vắng) và QĐ-9.2 (cờ tắt ⇒ D). Đây là một đề xuất sửa ADR 0017 (mục 9.2, điểm 2), chưa có hiệu lực.
 - Khung có `R`: vẽ lên `R`, backdrop đọc `R`, cuối khung chép `R` sang swapchain (chép nếu capabilities có `COPY_DST` và cùng định dạng, ngược lại blit; ADR 0017 QĐ-9).
 - **Damage và backdrop — Beta: vẽ toàn khung.**
@@ -732,6 +732,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-23 (sửa 19, **chấp nhận**, chưa có mã): chỉ thêm ghi chú ở QĐ-5 gạch "Mất device": đường tự phục hồi (ADR 0014 9.13) thay cả sổ của bộ vẽ. Không đổi quyết định nào.
 - 2026-12-24 (sửa 20, **chủ dự án duyệt 2026-12-25**, PR #416; đã nối vào khung, `changes/WP-3D.md` mục 15): QĐ-10 thêm ngoại lệ số mẫu cho pass 3D theo ADR 0020 QĐ-6; QĐ-3 hàng `MsaaAttachment`, QĐ-4 bước 5 và QĐ-15 nêu ô 3D. Luật cho pass 2D không đổi. QĐ-10 bỏ chữ "(WP-PATH, chưa có mã)" của `Auto` vì đã có mã. Truy vết: `changes/WP-3D.md` mục 12.
 - 2026-12-25 (sửa 21, **Chấp nhận 2026-12-25: chủ dự án giao Opus soát, chấp nhận**; chưa có mã nối vào bộ vẽ): QĐ-10, dòng `Rgba16Float`, ghi việc bật cho target `Down`, `H`, `V` của `Backdrop` theo ADR 0019 QĐ-8 (sửa 17, #384). Mọi target khác giữ 8 bit. Truy vết: `changes/ADR-BACKDROP-HALF-FLOAT.md`.
+- 2026-12-26 (sửa 22, chủ dự án duyệt câu chữ bằng việc merge PR này; chưa có mã): QĐ-9 thêm hạn `T_SCENE = 1 s` cho `R` khi cờ damage rendering tắt, để cửa sổ đứng yên sau khi đóng menu không giữ `R` mãi. `K_SCENE` không đổi. ADR 0017 QĐ-9.1 sửa theo. Truy vết: `changes/WP-BACKDROP-BASIC.md` mục 4, câu 4.
 
 ## Phản biện review
 
