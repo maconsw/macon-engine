@@ -3,6 +3,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use winit::error::EventLoopError;
+
+use crate::error::Error;
 use crate::geometry::Point;
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{PinchPhase, ScrollDelta};
@@ -28,6 +31,18 @@ pub(super) fn end_state(state: Option<&str>) -> Option<&'static str> {
 /// lần chạy khác còn sống.
 pub(super) fn may_write_start_error(state: Option<&str>) -> bool {
     !matches!(state, Some("starting" | "ready"))
+}
+
+/// Lỗi khi winit không cho tạo vòng lặp. Câu của winit cho lần chạy lại quá sớm ("EventLoop can't be recreated") không nói
+/// trang phải làm gì.
+pub(super) fn event_loop_error(error: &EventLoopError) -> Error {
+    Error::EventLoop(match error {
+        EventLoopError::RecreationAttempt => "an application of this wasm module is still running or stopping, and a \
+             module runs one canvas at a time: wait until its canvas has data-macon-state=\"stopped\", then start again \
+             (after a panic, reload the page)"
+            .into(),
+        other => other.to_string(),
+    })
 }
 
 /// Khoảng giữa hai lần hỏi canvas không có diện tích còn ở trong trang không.
@@ -170,6 +185,22 @@ mod tests {
         for state in [Some("starting"), Some("ready")] {
             assert!(!may_write_start_error(state), "{state:?}");
         }
+    }
+
+    /// Issue #459: trang chạy lại quá sớm phải đọc được là cần đợi gì. Lỗi khác giữ nguyên câu của winit.
+    #[test]
+    fn a_start_that_comes_too_early_says_what_to_wait_for() {
+        let text = event_loop_error(&EventLoopError::RecreationAttempt).to_string();
+        assert!(text.contains("data-macon-state=\"stopped\""), "{text}");
+        assert!(text.contains("one canvas at a time"), "{text}");
+        assert!(!text.contains("recreated"), "{text}");
+        assert!(!text.contains("  "), "{text}");
+
+        let other = EventLoopError::ExitFailure(3);
+        assert_eq!(
+            event_loop_error(&other),
+            Error::EventLoop(other.to_string())
+        );
     }
 
     /// Đồng hồ giả của `DetachWatch`: hỏi mỗi giây trong `seconds` giây, trả giây mà nó đòi dừng và số lần đã hỏi trang.

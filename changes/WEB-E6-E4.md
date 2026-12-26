@@ -364,3 +364,16 @@ panic và `stopped` chỉ được ghi khi `App` đã bị thả; Q-7 sửa ADR 
 
 Chưa làm: device tới sau hạn 30 s không ai `destroy()` (future đã bị bỏ), và `App` tự gọi `exit()` đúng lúc đang xin lại GPU cũng vậy. Cả hai
 đợi trình duyệt dọn rác.
+
+### 6.1 Bộ nhớ quy trình GPU trả trễ (issue #459, đọc mã 2026-12-26)
+
+Game đo trên `cbff781d`: 20 vòng không nghỉ thì bộ nhớ riêng của quy trình GPU tăng 22 tới 59 MB từ vòng 5 tới vòng 20, một phút sau thì thấp
+hơn mức đầu. 20 thiết bị tạo, 20 huỷ. Những gì còn lại sau `device.destroy()`, theo mã `wgpu-31.0.1/src/backend/webgpu.rs`:
+
+| Còn lại | Chỗ | Nhận xét |
+|---|---|---|
+| Canvas context vẫn `configure` với device đã huỷ | `Drop` của `WebSurface` (`:4731`) rỗng; `unconfigure` chỉ được gọi cho canvas thử `rgba16float` (`:4459`) | Context giữ `GPUDevice` tới khi trình duyệt dọn canvas. Ứng viên rõ nhất, chưa đo |
+| Hàm nghe `lost` và `uncapturederror` | `closure.forget()` (`:2843`, `:2874`) | Đợi trình duyệt dọn rác. Của engine chỉ giữ `Arc<GpuHealth>` (`gpu/surface.rs`, `attach_health`), không giữ device |
+
+Không sửa: bộ nhớ có về, và chưa có số đo nào chỉ ra phần trễ là do hai chỗ trên. Muốn biết thì đo bước 18 hai lần, một lần thêm
+`canvas.getContext("webgpu").unconfigure()` vào `closeMap` của `index.html` trước `old.remove()`; chỉ khi số khác rõ mới đưa vào engine.
