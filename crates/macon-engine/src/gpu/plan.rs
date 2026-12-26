@@ -184,8 +184,7 @@ impl PassDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NodeKind {
     Viewport,
-    /// Bộ vẽ chưa dựng nút lớp (b4); chỉ test kế hoạch tạo.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Lớp có target (WP-LAYER b4, `gpu/draw/layer.rs`).
     Layer,
     /// Ô 3D (ADR 0020, `gpu/scene3d.rs`): luôn là lá, `TreeNode::slot` là ảnh kết quả 1 mẫu.
     Scene3d(Scene3dSlots),

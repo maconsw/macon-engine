@@ -322,6 +322,50 @@ pub(crate) struct PathCounters {
     pub(crate) screens: u64,
 }
 
+impl PathCounters {
+    /// Sau một lần phát lại nội dung lớp (WP-LAYER 3.6 (iv); bảng phân loại ở `gpu/context/replay.rs`): bộ đếm "không
+    /// cộng" về `before` (giá trị ngay trước lần phát lại), giữ phần lần phát lại tự đếm của các bộ đếm "khôi phục" (đã
+    /// về mốc trước lần dựng đầu ở [`PathCache::begin_replay`]). Destructure đầy đủ: thêm trường mà không xếp loại là
+    /// lỗi biên dịch.
+    fn end_replay(&mut self, before: &Self) {
+        let Self {
+            // Không cộng: lượt tra cache và sàng lọc của lần dựng đầu đứng; lần phát lại tra lại (cache đã có kết quả
+            // của lần dựng đầu) mà không đếm, như đếm cache layout (3.6 (iv)).
+            hits,
+            misses,
+            #[cfg(test)]
+            screens,
+            // Khôi phục: kết quả theo nội dung cuối (path ngoài scissor, hoãn, đỉnh và chỉ số đã nhận chỗ).
+            culled: _,
+            deferred: _,
+            vertices: _,
+            indices: _,
+            // Không dùng ở bộ đếm trong: [`PathCache::counters`] lấy công đã tiêu từ đồng hồ (giữ qua phát lại).
+            units: _,
+        } = self;
+        *hits = before.hits;
+        *misses = before.misses;
+        #[cfg(test)]
+        {
+            *screens = before.screens;
+        }
+    }
+}
+
+/// Phần của [`PathCache`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PathCacheMark {
+    counters: PathCounters,
+    keys: u64,
+}
+
+/// Phần của [`PathState`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PathMark {
+    cache: PathCacheMark,
+    room_drops: u64,
+}
+
 /// Giá trị của một mục cache.
 #[derive(Debug)]
 enum Value {
@@ -782,6 +826,53 @@ impl PathCache {
             ..self.counters
         }
     }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục, không cộng hay giữ) là lỗi
+    /// biên dịch.
+    pub(super) fn replay_mark(&self) -> PathCacheMark {
+        let Self {
+            // Khôi phục: bộ đếm của khung (trừ lượt tra cache: không cộng, [`PathCounters::end_replay`]) và dấu tập khoá
+            // (van redraw so dấu của hai khung: cùng list phải cho cùng dấu dù dựng mấy lần).
+            counters,
+            keys,
+            // Giữ: nội dung cache (lần phát lại dùng lại lưới của lần dựng đầu, không tessellate lại), lịch sử hoãn (mỗi
+            // path đếm một lần mỗi khung nhờ `seen`), thứ tự, khung, trần và mức áp lực.
+            entries: _,
+            deferrals: _,
+            cap: _,
+            bytes: _,
+            frame: _,
+            next_order: _,
+            next_seq: _,
+            pressure: _,
+            // Giữ: công đã tiêu thật (ngân sách thời gian của khung: trả lại thì lần phát lại tiêu quá ngân sách), quyền
+            // miễn của path trượt đầu tiên đã dùng, path bị bỏ đói đã chạy, byte lưới bị từ chối đang giữ thật.
+            meter: _,
+            missed: _,
+            starved: _,
+            held: _,
+        } = self;
+        PathCacheMark {
+            counters: *counters,
+            keys: *keys,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`; trả bộ đếm ngay trước lần phát lại cho
+    /// [`Self::end_replay`].
+    fn begin_replay(&mut self, mark: &PathCacheMark) -> PathCounters {
+        let before = self.counters;
+        let PathCacheMark { counters, keys } = *mark;
+        self.counters = counters;
+        self.keys = keys;
+        before
+    }
+
+    /// Sau lần phát lại: bộ đếm "không cộng" về `before`.
+    fn end_replay(&mut self, before: &PathCounters) {
+        self.counters.end_replay(before);
+    }
 }
 
 /// Bảng `len` mục, dung lượng `capacity` có phải thu nhỏ không (chính sách của [`PathCache::shrink_tables`]): `4 × len <
@@ -983,6 +1074,42 @@ impl PathState {
         if let Some(link) = &self.memory {
             link.report(bytes, entries);
         }
+    }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> PathMark {
+        let Self {
+            // Khôi phục: cache ([`PathCache::replay_mark`]) và path bỏ vì chỗ của lớp (góp `drop_mark`).
+            cache,
+            room_drops,
+            // Giữ: cấu hình (công mỗi khung, giới hạn buffer của test), van và khung chờ submit (chỉ đổi sau phần dựng),
+            // sổ bộ nhớ.
+            budget: _,
+            valve: _,
+            pending: _,
+            #[cfg(test)]
+                buffer_limit: _,
+            ledger: _,
+            memory: _,
+        } = self;
+        PathMark {
+            cache: cache.replay_mark(),
+            room_drops: *room_drops,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`; trả bộ đếm ngay trước lần phát lại cho
+    /// [`Self::end_replay`].
+    pub(super) fn begin_replay(&mut self, mark: &PathMark) -> PathCounters {
+        let PathMark { cache, room_drops } = mark;
+        self.room_drops = *room_drops;
+        self.cache.begin_replay(cache)
+    }
+
+    /// Sau lần phát lại: bộ đếm "không cộng" (lượt tra cache) về `before`.
+    pub(super) fn end_replay(&mut self, before: &PathCounters) {
+        self.cache.end_replay(before);
     }
 
     /// Đầu một lần vẽ khung: áp mức áp lực của sổ, rồi mở khung của cache với công `budget`.

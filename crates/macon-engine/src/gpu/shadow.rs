@@ -365,4 +365,31 @@ impl ShadowState {
     pub(super) fn budget_fallbacks(&self) -> u64 {
         self.budget_fallbacks
     }
+
+    /// Chụp trước lần dựng đầu của một lớp cần target (WP-LAYER 3.6 (iv), (v); bảng phân loại ở
+    /// `gpu/context/replay.rs`). Destructure đầy đủ: thêm trường mà không xếp loại (khôi phục hay giữ) là lỗi biên dịch.
+    pub(super) fn replay_mark(&self) -> ShadowMark {
+        let Self {
+            // Khôi phục: bóng bỏ vì ngân sách (góp `drop_mark`).
+            budget_fallbacks,
+            // Giữ: định dạng và pipeline tạo lười.
+            format: _,
+            pipelines: _,
+        } = self;
+        ShadowMark {
+            budget_fallbacks: *budget_fallbacks,
+        }
+    }
+
+    /// Trước một lần phát lại: phần khôi phục về `mark`.
+    pub(super) fn begin_replay(&mut self, mark: &ShadowMark) {
+        let ShadowMark { budget_fallbacks } = *mark;
+        self.budget_fallbacks = budget_fallbacks;
+    }
+}
+
+/// Phần của [`ShadowState`] mà lần phát lại nội dung lớp trả về mốc trước lần dựng đầu (WP-LAYER 3.6 (iv), (v)).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ShadowMark {
+    budget_fallbacks: u64,
 }

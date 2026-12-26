@@ -36,7 +36,7 @@ Hai nguồn cuối không khớp nhau, và lộ trình của PM vẫn ghi "hoặ
 | Câu hỏi | Trả lời | Bằng chứng |
 |---|---|---|
 | Kiểu đã có? | Có, nhưng ngoài crate không dựng được | `LayerShape` (`display_list/layer.rs`), `LayerPrimitive` (`display_list/layer.rs`); hàm dựng `pub(crate)` |
-| Đã vẽ? | Chưa. Trên `main`, bộ vẽ bỏ qua cả lớp | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs`), bộ đếm test `layers_not_drawn` (`gpu/context.rs`) |
+| Đã vẽ? | Chưa cắt góc bo. WP-LAYER b4 vẽ lớp nhưng chỉ cắt theo hộp của hình | nhánh `Layer` trong `Gpu::add_list` (`gpu/draw.rs`), `Gpu::add_layer` (`gpu/draw/layer.rs`) |
 | Bước nào vẽ hình? | b5, sau b4 (PR #199, còn mở, chỉ lớp không hình) | `changes/WP-LAYER.md` mục 5 |
 | Khi nào ứng dụng dùng được? | Cuối b8, công khai một đợt | `changes/WP-LAYER.md` 3.1 |
 | Có thuộc Beta? | Không | ADR 0019 mục 9: "WP-LAYER, WP-BLUR và mọi WP sau chúng thuộc 0.2.x (Q2), không chặn Beta" |

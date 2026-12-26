@@ -64,6 +64,7 @@ impl Scene {
             0.7,
             view.outline,
             view.min_size / 2.0,
+            1.0,
         ]
         .map(|v| v as f32);
         let mut bytes = Vec::new();

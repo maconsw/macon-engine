@@ -158,6 +158,9 @@ pub(crate) const RECT_AA_PX: f32 = 1.0;
 ///
 /// Quad có toạ độ không hữu hạn (NaN, vô cực) thì không biết GPU vẽ gì: trả cả `clip` (thận trọng).
 /// Quad rộng hoặc cao `<= 0` không phủ pixel nào: `None`.
+///
+/// `#[inline]`: chạy cho mọi hình của mọi khung; không có nó, trình biên dịch lúc nhúng lúc gọi tuỳ số nơi dùng.
+#[inline]
 pub(crate) fn quad_box(quad: [f32; 4], clip: PixelBox) -> Option<PixelBox> {
     #[cfg(test)]
     GEOMETRY_CALLS.with(|n| n.set(n.get() + 1));

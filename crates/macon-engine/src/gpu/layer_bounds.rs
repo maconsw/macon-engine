@@ -11,20 +11,29 @@
 //! - path: hộp bao điểm điều khiển nới nét và lề của cull (`PathRequest::conservative_box`); path mà tessellation từ chối
 //!   không được vẽ nên không góp;
 //! - chữ (cần `TextSystem`, như đường vẽ): hộp bố cục, góc trên-trái là gốc chữ làm tròn pixel như đường vẽ, nới 1 em
-//!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi bố cục có glyph;
+//!   (cỡ chữ lớn nhất của kiểu và span) mỗi phía, vào `E_t`; cờ chữ khi chuỗi không rỗng (xem [`text_bounds`]);
 //! - viewport: hộp ghép của nó (`viewport_placement`), vào `E_p`; chữ trong viewport bị hộp đó chặn, không đặt cờ;
 //! - ảnh: đích của nó (`gpu/image.rs`, `image_box`), kể cả khi texture không vẽ được; opacity 0 hay toạ độ không hữu hạn
 //!   thì không được vẽ nên không góp;
+//! - nhóm tứ giác: hộp nhìn của nó (`PixelRect::from_clip`), kể cả khi nhóm không vẽ được; ô 3D: hộp ghép của nó
+//!   (`viewport_placement`), như viewport;
 //! - clip: nội dung cắt theo scissor của clip (`PixelRect::from_clip`; clip bo góc: hộp ngoài của nó, `ClipPx::outer_box`); giao rỗng thì nhóm không được vẽ, không góp;
 //! - segment: như nội dung đặt tại chỗ;
 //! - lớp lồng: `o == 0` không góp; ngược lại nội dung cắt theo hộp hình `S` của lớp con, cờ chữ hợp. Lớp con có chuỗi
 //!   hiệu dụng `E*` khác rỗng (WP-BLUR 3.4): biên đó nới tổng lề của `E*` rồi mới cắt theo clip. Lớp con có `Backdrop` góp cả
 //!   hộp hình `S` (WP-BACKDROP 3.4).
 //!
+//! # Nội dung nào được tính vào biên (quy tắc chung với đường vẽ)
+//! Biên là cận trên của mực mà ĐƯỜNG VẼ phát ở cấp lớp này, nên chỉ lá mà đường vẽ vẽ mới góp. Lá nào được vẽ trong
+//! nội dung một lớp do MỘT định nghĩa quyết: [`Nesting::draws`] với [`DRAW_NESTING`]. Bộ vẽ (`Gpu::add_list`, nội dung
+//! lớp có target, làm phẳng hay lùi) bỏ và đếm `nested_skipped` đúng những lá mà lượt biên bỏ qua; lớp cull ở L3 không
+//! dựng nên đếm cùng số qua [`nested_skipped`]; không nơi nào khác tự quyết. b4–b5 vẽ lớp một tầng (`changes/WP-LAYER.md` 3.1): viewport và lớp lồng trong nội dung lớp không được vẽ
+//! nên không góp biên (hai quy tắc "viewport" và "lớp lồng" ở trên chỉ áp khi chúng được vẽ: b6 đổi
+//! [`DRAW_NESTING`]). Cây kế hoạch của b3 (test) mô hình hoá V1 đầy đủ với `Nesting::Full` (chỉ có trong test).
+//!
 //! Lệnh bị kẹp sâu (`too_deep`) không còn trong list nên không góp. Hộp không hữu hạn của một lá (toạ độ NaN, vô cực)
-//! là cả mặt phẳng (bảo thủ). b3: chưa có bộ vẽ gọi (b4); test `content_bounds_contains_ink` so với mực của từng lá.
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! là cả mặt phẳng (bảo thủ). Bộ vẽ gọi ở `gpu/draw/layer.rs` (b4) và tính mực của lá bằng cùng quy tắc
+//! ([`quad_pixels`]); test `content_bounds_contains_ink` so với mực của từng lá.
 
 use crate::damage::{PixelBox, rect_raster_quad, union_opt};
 use crate::display_list::layer::{LayerPrimitive, LayerShape};
@@ -40,35 +49,127 @@ use super::layer_decide::{ContentBounds, LayerShapeBox, OpacityClass};
 use super::path::PathRequest;
 use super::shadow::{ShadowKind, plan_shadow, shape_px};
 use super::target::viewport_placement;
-use super::text_render::text_origin;
+use super::text_render::{budget_cut, text_origin};
+
+/// Lớp vẽ được bao nhiêu tầng (`changes/WP-LAYER.md` 3.1): quyết định lá nào trong nội dung một lớp được vẽ ở cấp lớp
+/// đó. Một định nghĩa cho đường vẽ (bỏ và đếm `nested_skipped`) và lượt biên (không góp); xem đầu module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nesting {
+    /// b4–b5: một tầng. Viewport và lớp lồng trong nội dung lớp không được vẽ.
+    OneLevel,
+    /// V1 đầy đủ (b6): mọi lá được vẽ. Chỉ cây kế hoạch của b3 (test) dùng tới khi b6 vẽ được lồng.
+    #[cfg(test)]
+    Full,
+}
+
+/// Quy tắc lồng của bộ vẽ hiện tại (b4: một tầng). b6 đổi hằng này cùng lúc đường vẽ vẽ được lồng.
+pub(crate) const DRAW_NESTING: Nesting = Nesting::OneLevel;
+
+impl Nesting {
+    /// `primitive` (gặp trong nội dung một lớp, kể cả trong clip hay segment của nội dung đó) được vẽ ở cấp lớp này,
+    /// tức góp biên của lớp. `false`: đường vẽ bỏ và đếm `nested_skipped`, lượt biên bỏ qua. Liệt kê đủ biến thể:
+    /// thêm loại lá mà không xếp loại là lỗi biên dịch.
+    pub(crate) fn draws(self, primitive: &Primitive) -> bool {
+        match primitive {
+            Primitive::Rect(_)
+            | Primitive::Path(_)
+            | Primitive::Text(_)
+            | Primitive::Image(_)
+            | Primitive::Quads(_)
+            // Ô 3D có target riêng nhưng không chứa gì của danh sách: nút con là lá của target lớp.
+            | Primitive::Scene3d(_)
+            | Primitive::Clip(_)
+            | Primitive::Segment(_) => true,
+            Primitive::Viewport(_) | Primitive::Layer(_) => match self {
+                Self::OneLevel => false,
+                #[cfg(test)]
+                Self::Full => true,
+            },
+        }
+    }
+}
+
+/// Gọi `skip` với mỗi lá của `list` mà đường vẽ nội dung lớp (`Gpu::add_list`, `in_layer`) bỏ khi vẽ trong clip `clip`,
+/// kèm clip của lá: cùng cách duyệt (nhóm clip giao rỗng không duyệt, segment như nội dung tại chỗ). Lớp mà D-L cull ở L3
+/// (biên rỗng vì chỉ chứa lá như vậy) không dựng nên đếm bằng hàm này: cùng số như khi nội dung được vẽ (Codex layerb4-r6
+/// mục 2).
+pub(crate) fn nested_skipped(
+    list: &DisplayList,
+    scale: f32,
+    clip: PixelRect,
+    nesting: Nesting,
+    skip: &mut dyn FnMut(&Primitive, PixelRect),
+) {
+    for primitive in list.iter() {
+        if !nesting.draws(primitive) {
+            skip(primitive, clip);
+            continue;
+        }
+        match primitive {
+            Primitive::Clip(group) => {
+                let area = match group.shape() {
+                    ClipShape::Rect(rect) => PixelRect::from_clip(rect, scale),
+                    ClipShape::RoundedRect { rect, radius } => {
+                        clip_px(rect, *radius, scale).outer_box()
+                    }
+                };
+                if let Some(inner) = clip.intersect(area) {
+                    nested_skipped(group.content(), scale, inner, nesting, skip);
+                }
+            }
+            Primitive::Segment(segment) => {
+                nested_skipped(segment.content(), scale, clip, nesting, skip);
+            }
+            _ => {}
+        }
+    }
+}
 
 #[cfg(test)]
 mod effect_tests;
 
-/// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung). Chữ chỉ có biên khi có
+/// Biên nội dung của `list` ở `scale`, cắt theo clip tổ tiên `clip` (pixel, toạ độ khung), chỉ gồm lá mà `nesting` cho
+/// là được vẽ (bộ vẽ truyền [`DRAW_NESTING`]). Chữ chỉ có biên khi có
 /// `text` (không có `TextSystem` thì đường vẽ không vẽ chữ). Gọi bố cục chữ qua bộ nhớ đệm của `text` (cùng khoá với
-/// đường vẽ).
+/// đường vẽ). `room`: chỗ `(gpu, cpu)` byte lớn nhất đường vẽ có thể có cho instance chữ (bộ vẽ truyền hạn của ngân
+/// sách): chữ dài hơn bị cắt TRƯỚC khi dàn bằng cùng hàm với đường vẽ (`budget_cut`), nên lượt biên không dàn phần
+/// đường vẽ không bao giờ dàn. Biên chữ là biên của phần đầu đó; đường vẽ cắt theo chỗ còn lại (không quá `room`) nên
+/// chỉ vẽ một phần đầu của nó. Bộ vẽ không gọi hàm này cho lớp L1 (`o = 0`) hay L2 (`S ∩ K ∩ D = ∅`): hai dòng đó không
+/// duyệt nội dung (`Gpu::add_layer`).
 pub(crate) fn content_bounds(
     list: &DisplayList,
     scale: f32,
     clip: PixelBox,
     mut text: Option<&mut TextSystem>,
+    room: (u64, u64),
+    nesting: Nesting,
 ) -> ContentBounds {
     let mut out = ContentBounds::default();
-    add_list(&mut out, list, scale, clip, &mut text);
+    add_list(&mut out, list, scale, clip, &mut text, room, nesting);
     out
 }
 
 /// Gốc neo của lưới hạ mẫu của một lớp có hiệu ứng (WP-BLUR 3.3, Q-B10), toạ độ khung: góc trên-trái của hình lớp, không
 /// hình thì của biên nội dung CHƯA cắt theo clip tổ tiên, nên cuộn dưới mép clip không đổi lưới. Nội dung rỗng: gốc 0.
+/// `room`, `nesting` như [`content_bounds`].
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn effect_anchor(
     layer: &LayerPrimitive,
     scale: f32,
     text: Option<&mut TextSystem>,
+    room: (u64, u64),
+    nesting: Nesting,
 ) -> (i64, i64) {
     let shape = layer_shape_box(layer.shape(), scale);
     let area = if shape == LayerShapeBox::None {
-        let bounds = content_bounds(layer.content(), scale, PixelBox::EVERYTHING, text);
+        let bounds = content_bounds(
+            layer.content(),
+            scale,
+            PixelBox::EVERYTHING,
+            text,
+            room,
+            nesting,
+        );
         union_opt(bounds.proven, bounds.text_estimate)
     } else {
         shape.pixel_box()
@@ -116,6 +217,8 @@ fn add_list(
     scale: f32,
     clip: PixelBox,
     text: &mut Option<&mut TextSystem>,
+    room: (u64, u64),
+    nesting: Nesting,
 ) {
     let proven = |out: &mut ContentBounds, b: Option<PixelBox>| {
         out.merge(ContentBounds {
@@ -124,6 +227,10 @@ fn add_list(
         });
     };
     for primitive in list.iter() {
+        // Lá mà đường vẽ không vẽ ở cấp lớp này không góp (quy tắc chung, xem đầu module).
+        if !nesting.draws(primitive) {
+            continue;
+        }
         match primitive {
             Primitive::Rect(rect) => proven(out, rect_bounds(rect, scale)),
             Primitive::Path(path) => {
@@ -157,12 +264,15 @@ fn add_list(
             }
             Primitive::Text(t) => {
                 if let Some(system) = text.as_deref_mut()
-                    && let Some((estimate, glyphs)) = text_bounds(system, t, scale)
+                    && let Some((estimate, has_text)) = text_bounds(system, t, scale, room)
                 {
+                    // Móc test `TEXT_BOUNDS_SHIFT_PX` (3.6): dời ước lượng TRƯỚC khi cắt clip.
+                    #[cfg(test)]
+                    let estimate = super::draw::layer_hooks::shift_text(estimate);
                     out.merge(ContentBounds {
                         proven: None,
                         text_estimate: estimate.and_then(|b| b.intersect(clip)),
-                        has_text: glyphs,
+                        has_text,
                     });
                 }
             }
@@ -188,18 +298,20 @@ fn add_list(
                 ClipShape::RoundedRect { rect, radius } => {
                     let outer = clip_px(rect, *radius, scale).outer_box();
                     if let Some(inner) = clip.intersect(outer.pixel_box()) {
-                        add_list(out, group.content(), scale, inner, text);
+                        add_list(out, group.content(), scale, inner, text, room, nesting);
                     }
                 }
                 ClipShape::Rect(rect) => {
                     if let Some(inner) =
                         clip.intersect(PixelRect::from_clip(rect, scale).pixel_box())
                     {
-                        add_list(out, group.content(), scale, inner, text);
+                        add_list(out, group.content(), scale, inner, text, room, nesting);
                     }
                 }
             },
-            Primitive::Segment(segment) => add_list(out, segment.content(), scale, clip, text),
+            Primitive::Segment(segment) => {
+                add_list(out, segment.content(), scale, clip, text, room, nesting)
+            }
             Primitive::Layer(layer) => {
                 if OpacityClass::of(layer.opacity()) == OpacityClass::Zero {
                     continue;
@@ -212,7 +324,7 @@ fn add_list(
                 let EffectChain { steps, insets } = effective_chain(layer.effects(), scale);
                 if steps.is_empty() {
                     if let Some(inner) = shape.and_then(|s| clip.intersect(s)) {
-                        add_list(out, layer.content(), scale, inner, text);
+                        add_list(out, layer.content(), scale, inner, text, room, nesting);
                     }
                     continue;
                 }
@@ -220,7 +332,15 @@ fn add_list(
                 let reached = insets.swapped().grow(clip);
                 if let Some(inner) = shape.and_then(|s| reached.intersect(s)) {
                     let mut child = ContentBounds::default();
-                    add_list(&mut child, layer.content(), scale, inner, text);
+                    add_list(
+                        &mut child,
+                        layer.content(),
+                        scale,
+                        inner,
+                        text,
+                        room,
+                        nesting,
+                    );
                     let spread =
                         |b: Option<PixelBox>| b.and_then(|b| insets.grow(b).intersect(clip));
                     out.merge(ContentBounds {
@@ -252,15 +372,30 @@ fn rect_bounds(rect: &RectPrimitive, scale: f32) -> Option<PixelBox> {
     union_opt(shape, outer)
 }
 
-/// Ước lượng biên của một đoạn chữ (hộp bố cục nới 1 em, chưa cắt clip) và cờ có glyph; `None` khi đường vẽ không
-/// vẽ đoạn này (gốc không hữu hạn, cỡ chữ không hợp lệ).
+/// Ước lượng biên của một đoạn chữ (hộp bố cục nới 1 em, chưa cắt clip; `None` khi cỡ chữ không hợp lệ) và cờ chữ;
+/// `None` khi đường vẽ bỏ đoạn này trước khi cắt theo ngân sách (gốc không hữu hạn). Chỉ dàn phần đầu vừa `room` (xem
+/// [`content_bounds`]).
+///
+/// Cờ chữ (đầu vào "có chữ" của D-L, chặn cull L3 khi `V_p = ∅`) bật khi chuỗi KHÔNG rỗng, có glyph hay không
+/// (quyết định PM, layerb4-fix5): đường vẽ (`TextRenderer::queue_text`) cắt chuỗi theo chỗ CÒN LẠI lúc vẽ, nhỏ hơn hay
+/// bằng `room`, và ghi phần bị cắt vào `over_budget` trước khi dàn, kể cả khi chuỗi không sinh glyph (dòng trống) hay
+/// cỡ chữ không hợp lệ. Lượt biên không biết chỗ còn lại, nên cull lớp ở L3 theo glyph có thể bỏ phần ghi đó và khung
+/// không báo `Error::Budget` như vẽ thẳng (I-L1; Codex layerb4-r4 mục 3, layerb4-r5 mục 1).
 fn text_bounds(
     system: &mut TextSystem,
     text: &TextPrimitive,
     scale: f32,
+    room: (u64, u64),
 ) -> Option<(Option<PixelBox>, bool)> {
     let (ox, oy) = text_origin(text, scale)?;
-    let extent = system.layout_extent(&text.text, &text.style, &text.spans, scale)?;
+    let has_text = !text.text.is_empty();
+    let source = match budget_cut(&text.text, room) {
+        (_, Some(cut)) => &text.text[..cut],
+        (_, None) => text.text.as_str(),
+    };
+    let Some(extent) = system.layout_extent(source, &text.style, &text.spans, scale) else {
+        return Some((None, has_text));
+    };
     let s = f64::from(scale);
     let em = f64::from(extent.em) * s;
     let (ox, oy) = (f64::from(ox), f64::from(oy));
@@ -271,5 +406,5 @@ fn text_bounds(
     } else {
         Some(PixelBox::EVERYTHING)
     };
-    Some((estimate, extent.glyphs))
+    Some((estimate, has_text))
 }
