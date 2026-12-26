@@ -132,6 +132,10 @@ impl Gpu {
             #[cfg(test)]
                 target_ids: _,
             #[cfg(test)]
+                test_cuts: _,
+            #[cfg(test)]
+                test_stop: _,
+            #[cfg(test)]
                 path_caps: _,
             #[cfg(test)]
                 scene_pinned_frames: _,

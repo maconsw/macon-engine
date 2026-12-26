@@ -52,8 +52,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      # rust-toolchain.toml chọn kênh stable kèm rustfmt, clippy.
-      - run: rustup show
+      # rust-toolchain.toml chọn kênh stable kèm rustfmt, clippy. Cập nhật trước ở mọi job build: stable có sẵn trên runner
+      # có thể cũ hơn 1.101, và cargo cũ từ chối `profile.release.trim-paths` trong .cargo/config.toml (issue #501).
+      - run: rustup update stable --no-self-update && rustup show
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo check --workspace --locked
@@ -96,6 +97,8 @@ jobs:
           while read -r args; do
             cargo test --locked $args < /dev/null
           done < check-tests.txt
+      # Issue #501: tệp chạy bản release không mang đường dẫn máy build. Bản debug bỏ qua test này.
+      - run: cargo test -p macon-engine --release --locked --test release_paths
       # Điều kiện Desktop Beta (issue #289): rustdoc không cảnh báo. Chạy ở cả hai hệ điều hành vì có mã theo cfg.
       - run: cargo doc --workspace --no-deps --locked
         env:
@@ -112,7 +115,7 @@ jobs:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
       - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
@@ -131,7 +134,7 @@ jobs:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - run: rustup target add ${{ matrix.target }}
       - run: cargo check -p macon-engine --target ${{ matrix.target }} --locked
       - run: cargo check -p macon-engine --tests --target ${{ matrix.target }} --locked
@@ -213,7 +216,7 @@ jobs:
       LIB_PART: ${{ matrix.lib_part }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - name: Cài lavapipe (Vulkan phần mềm) và font
         if: runner.os == 'Linux'
         timeout-minutes: 10

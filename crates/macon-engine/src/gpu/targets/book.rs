@@ -44,13 +44,16 @@ impl IdlePolicy {
     };
 }
 
-/// Định dạng target. Màu luôn theo định dạng đích của bộ vẽ (pipeline dựng theo nó). Mang số byte mỗi pixel
-/// THẬT của định dạng đó (WP-MSAA 7.1): đọc một lần lúc tạo bộ vẽ (`targets::output_format`), không có hằng
-/// 4 B/px nào cho đích.
+/// Định dạng target. Màu theo định dạng đích của bộ vẽ (pipeline dựng theo nó), trừ target mờ của backdrop. Đích mang
+/// số byte mỗi pixel THẬT của định dạng đó (WP-MSAA 7.1): đọc một lần lúc tạo bộ vẽ (`targets::output_format`), không có
+/// hằng 4 B/px nào cho đích.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
     /// Định dạng đích của bộ vẽ, `bytes_per_pixel` byte mỗi pixel của một mẫu.
     Output { bytes_per_pixel: u32 },
+    /// Target mờ của backdrop (ADR 0019 mục 12): bốn kênh nửa số thực tuyến tính, 8 byte mỗi pixel, ở mọi định dạng đích.
+    /// Khoá riêng, kể cả khi đích cũng 8 byte. Bộ vẽ chưa cấp (bk6).
+    Rgba16Float,
     /// Depth của pass 3D (ADR 0020 QĐ-3): `f32`, 4 byte mỗi mẫu. Bộ vẽ chưa cấp (WP-3D bước 7).
     #[cfg_attr(not(test), allow(dead_code))]
     Depth32Float,
@@ -61,6 +64,7 @@ impl TargetFormat {
     pub(crate) const fn bytes_per_pixel(self) -> u64 {
         match self {
             Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,
+            Self::Rgba16Float => 8,
             Self::Depth32Float => 4,
         }
     }
@@ -118,6 +122,18 @@ impl TargetDesc {
             format,
             samples: 1,
             usage: TargetUsage::ATTACHMENT.union(TargetUsage::SAMPLED),
+        }
+    }
+
+    /// Bản chép nền của một backdrop (`B̂`, WP-BACKDROP 3.5): nhận bản chép, rồi lệnh ghép lấy mẫu.
+    // Người nhận: bb5.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn backdrop_copy(size: (u32, u32), format: TargetFormat) -> Self {
+        Self {
+            size,
+            format,
+            samples: 1,
+            usage: TargetUsage::SAMPLED.union(TargetUsage::COPY_DST),
         }
     }
 

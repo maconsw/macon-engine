@@ -1069,6 +1069,25 @@ impl Probe {
 }
 ```
 
+### 7.2 Bản phát hành không lộ đường dẫn máy build
+
+Mặc định, tệp chạy bản release chứa đường dẫn tuyệt đối của máy build trong thông báo panic (và trong thông tin gỡ lỗi, nếu bật): thư mục cargo, thư mục dự án, và qua đó thường cả tên người dùng. Cài đặt của engine nằm trong repo engine và KHÔNG áp dụng cho ứng dụng. Ứng dụng tự đặt trong `Cargo.toml` ở gốc workspace của mình:
+
+```toml
+[profile.release]
+trim-paths = "object"
+```
+
+- Cần cargo 1.101 trở lên. Giá trị là chuỗi: `true` bị từ chối. Cargo 1.96 từ chối manifest có khoá này.
+- Cargo cũ hơn: dùng `--remap-path-prefix`, một cờ cho mỗi gốc cần giấu (thư mục người dùng, thư mục dự án). Đặt `RUSTFLAGS` thay cho `build.rustflags` trong cấu hình cargo, không cộng thêm.
+
+  ```sh
+  RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/app" cargo build --release
+  ```
+
+- Không che được đường dẫn mà mã tự nhúng, vd. `env!("CARGO_MANIFEST_DIR")`. Hãy tìm tên người dùng và thư mục dự án trong tệp chạy trước khi phát hành.
+- Engine kiểm bằng `cargo test -p macon-engine --release --test release_paths`.
+
 ## 8. Lỗi
 
 `macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `DeviceLost`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`, `InvalidScene` (**Experimental**: dữ liệu lưới hoặc camera 3D sai), `InvalidEvent` (sự kiện không được phép đưa vào kịch bản headless), `Unsupported` (adapter không có khả năng mà cấu hình đòi hỏi, hiện chỉ `Msaa::X4` và `Msaa::Auto`; xem "MSAA" ở mục 5). Mỗi biến thể mang một `String` chi tiết.

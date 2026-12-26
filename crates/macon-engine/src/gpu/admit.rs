@@ -9,6 +9,9 @@
 //! - không vừa kể cả khi thả `R` ⇒ bỏ; nếu `R` góp vào phần thiếu GPU thì thả `R` TRƯỚC khi bỏ (QĐ-9.1
 //!   "thả `R` trước khi bỏ bất kỳ primitive nào"). Thiếu chỉ ở CPU thì giữ `R` (thả không giúp gì).
 //!
+//! Ngoại lệ: `R` được giữ cho pass đọc cảnh (tấm nền) của khung đang dựng thì không bị thả. Bước chỉ vừa khi thả `R` bị từ
+//! chối, thứ giữ `R` ghi nhận, và cả khung được dựng lại một lần không có `R` ([`SceneHolder::keep_scene`]).
+//!
 //! Ô rảnh của pool đứng TRƯỚC `R` trong thang, ở mọi mức MSAA: attachment nhiều mẫu rảnh của khung trước, rồi ô rảnh khác
 //! (texture viewport), rồi `R`, rồi mới bỏ nội dung. Không bước nào bị bỏ, và `R` không bị thả, vì ô rảnh. Khi một bước
 //! thiếu chỗ GPU (tính cả `R`), phiên thả từng bậc ([`Admit::reclaim`]), tính lại chỗ rồi xét bước như trên. Bước vừa chỗ
@@ -42,6 +45,11 @@ pub(crate) trait SceneHolder {
     fn scene_bytes(&self) -> u64;
     /// Thả `R` vì trần cứng (`SceneEvent::HardBudget`): thả texture, trả byte về sổ.
     fn shed_scene(&mut self);
+    /// `R` đang được giữ cho pass đọc cảnh của khung đang dựng (ADR 0015 QĐ-4 bước 3): không thả, và ghi nhận rằng một bước
+    /// thiếu chỗ vì nó. Chỉ gọi khi phép nhận chỗ định thả `R`.
+    fn keep_scene(&mut self) -> bool {
+        false
+    }
     /// Thả bậc ô rảnh kế tiếp của pool (attachment nhiều mẫu rảnh, rồi ô rảnh khác); trả số byte đã thả, vốn nằm trong phần giữ của phiên. 0: không còn gì để thả.
     fn shed_idle(&mut self) -> u64;
 }
@@ -226,6 +234,8 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
             Admission::FitsAfterShed => (true, true),
             Admission::NoFit { scene_short } => (false, scene_short && scene_free > 0),
         };
+        let kept = shed && self.scene.keep_scene();
+        let (ok, shed) = (ok && !kept, shed && !kept);
         #[cfg(test)]
         let shed = shed
             && !if ok {

@@ -90,16 +90,19 @@ use super::path::{
 };
 use super::plan::{
     DeclareError, FramePlan, LayerIndex, Load, MAX_TRANSIENTS, NodeKind, PassGroup, PassWork,
-    PlanEnv, PlanError, PlanPath, PlanStep, Store, TargetId, TargetRef, TreeNode, tree_parents,
+    PlanEnv, PlanError, PlanPath, PlanStep, Segment, Store, TargetId, TargetRef, TreeNode,
+    tree_parents,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
+use super::scene_reads::scene_readers;
 use super::shadow::{BYTES_PER_SHADOW, ShadowKind, clip_quad, plan_shadow, shadow_instance};
 use super::target::viewport_placement;
 use super::targets::book::{
     FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
+use super::targets::copy_box;
 use super::text_render::GlyphPlace;
 
 mod layer;
@@ -722,6 +725,26 @@ fn plan_path(decision: Decision, damaged: PixelRect) -> PlanPath {
 /// Instance loại quad của một nút, thứ tự như [`BuiltLayer::quad_bytes`]: hình, glyph, glyph màu, ghép.
 type LayerQuads = [Option<InstanceBuffers>; 4];
 
+/// Lớp đã lên GPU ([`Gpu::upload_layer`]), để vẽ một hay nhiều đoạn. `None`: lớp không có loại đó.
+struct UploadedLayer {
+    plan: BatchPlan,
+    quads: quads::QuadDraws,
+    quad_cameras: Option<wgpu::BindGroup>,
+    rect_buffer: Option<InstanceBuffers>,
+    glyph_buffer: Option<InstanceBuffers>,
+    color_buffer: Option<InstanceBuffers>,
+    blit_buffer: Option<InstanceBuffers>,
+    paint_rect_buffer: Option<InstanceBuffers>,
+    paint_group: Option<wgpu::BindGroup>,
+    shadow_buffer: Option<InstanceBuffers>,
+    image_buffer: Option<InstanceBuffers>,
+    path_buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    clip_group: Option<wgpu::BindGroup>,
+    /// Hai `Vec` trả về `BuildSpare` sau đoạn cuối.
+    rect_bytes: Vec<u8>,
+    glyph_bytes: Vec<u8>,
+}
+
 impl BuiltLayer {
     /// Byte instance loại quad (`BYTES_PER_QUAD` mỗi instance), thứ tự của [`LayerQuads`].
     fn quad_bytes(&self) -> [&[u8]; 4] {
@@ -830,8 +853,45 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
-        while self.acct.gpu_over_budget(self.gpu_bytes_held()) && self.release_next_idle() > 0 {}
+        self.release_idle_over_budget();
         self.draw_frame(target, None, color, list, text_system, scale, physical)
+    }
+
+    /// Phần giữ vượt trần: thả từng bậc ô rảnh của pool tới khi hết vượt hoặc hết ô rảnh.
+    pub(super) fn release_idle_over_budget(&mut self) {
+        while self.acct.gpu_over_budget(self.gpu_bytes_held()) && self.release_next_idle() > 0 {}
+    }
+
+    /// [`Gpu::draw_frame`] của bộ vẽ có `R`, lên texture `output` (view `target`). Khung có tấm nền mà một bước dựng chỉ vừa
+    /// khi thả `R` (`Retained::take_rebuild`): bỏ lần vẽ đó, thả `R`, và vẽ lại một lần không có `R`, mọi tấm nền đặc (ADR 0015
+    /// QĐ-4 bước 3). `now`: nguồn thời gian của host.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_with_scene(
+        &mut self,
+        target: &wgpu::TextureView,
+        output: &wgpu::Texture,
+        color: Color,
+        list: &DisplayList,
+        mut text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        now: &dyn Fn() -> Instant,
+    ) -> bool {
+        let budget = self.budget_key();
+        self.retained.check_wait(budget, physical, now);
+        let diagnostics = self.stats().diagnostics;
+        let text = text_system.as_deref_mut();
+        let output = Some(output);
+        let mut overflowed = self.draw_frame(target, output, color, list, text, scale, physical);
+        if self.retained.take_rebuild() {
+            self.discard_frame(now);
+            self.restore_diagnostics(diagnostics);
+            let (retained, pool) = self.scene_pool();
+            retained.give_way(now(), pool);
+            overflowed = self.draw_frame(target, output, color, list, text_system, scale, physical);
+        }
+        self.retained.note_drawn(now);
+        overflowed
     }
 
     /// Như [`Gpu::draw`]; `output` là texture của `target` khi bộ vẽ có `R` (bật
@@ -878,8 +938,12 @@ impl Gpu {
             // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
             // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
             self.scene_events();
+            let reads = scene_readers(list, scale, physical) > 0;
             let (retained, pool) = self.scene_pool();
-            retained.begin_frame(physical, pool);
+            retained.begin_frame(physical, reads, pool);
+            if reads {
+                self.ensure_scene();
+            }
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
@@ -905,8 +969,8 @@ impl Gpu {
         self.scene_counts = SceneCounters::default();
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
-        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
-        // tắt) thì `R` không bao giờ có: không đọc.
+        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` thì
+        // không có `R`: đường cửa sổ còn giữ `R` luôn đưa `output` (`Gpu::draw_to_surface`).
         debug_assert!(
             retained || self.targets.scene_bytes() == 0,
             "R còn giữ khi không có output"
@@ -1163,6 +1227,7 @@ impl Gpu {
                 self.held_outside_pool(),
                 live,
                 attachments,
+                self.retained.scene_reads(),
             )
         };
         match choice {
@@ -1183,6 +1248,28 @@ impl Gpu {
             }
         }
         choice
+    }
+
+    /// Khung có tấm nền đọc cảnh: cấp `R` trước khi dựng và pin nó tới hết khung (Q-K14). Không cấp được thì khung không có `R`.
+    fn ensure_scene(&mut self) {
+        let rest = self
+            .held_without_scene()
+            .saturating_sub(self.targets.bytes_transient());
+        let mut room = SceneRoom {
+            acct: &self.acct,
+            pool: ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
+            rest,
+            live: 0,
+        };
+        if self
+            .retained
+            .ensure_for_scene_reads(&self.core.device, &mut room)
+        {
+            self.frame_pins.pin_scene();
+        }
     }
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
@@ -1477,15 +1564,36 @@ impl Gpu {
         let Ok(attachment) = attachment else {
             return self.single_sample_plan(children, skipped, path, color, physical, attachments);
         };
-        plan.root(
-            path,
-            LayerIndex(children.len() as u32),
-            clear_rgba(color),
-            reads,
-            physical,
-            attachment,
-        );
+        let layer = LayerIndex(children.len() as u32);
+        #[cfg(test)]
+        if path == PlanPath::Full && !self.test_cuts.is_empty() {
+            let cuts = self.declare_test_cuts(&mut plan);
+            let clear = clear_rgba(color);
+            plan.root_cut(layer, clear, reads, physical, attachment, &cuts);
+            return plan;
+        }
+        plan.root(path, layer, clear_rgba(color), reads, physical, attachment);
         plan
+    }
+
+    /// Cấp và khai bản chép của từng chỗ cắt trong `Gpu::test_cuts`.
+    #[cfg(test)]
+    fn declare_test_cuts(&mut self, plan: &mut FramePlan) -> Vec<super::plan::RootCut> {
+        let format = self.targets.output();
+        let mut cuts = Vec::new();
+        for &(at, rect) in &self.test_cuts {
+            let (_, _, w, h) = rect.scissor();
+            let mut desc = TargetDesc::backdrop_copy((w, h), format);
+            desc.usage = desc.usage.union(TargetUsage::COPY_SRC);
+            let kind = TargetKind::EffectTransient;
+            let slot = self
+                .targets
+                .acquire(&self.core.device, desc, kind, &mut self.frame_pins)
+                .expect("cấp bản chép");
+            let copy = plan.declare(desc, kind, slot).expect("khai bản chép");
+            cuts.push(super::plan::RootCut { at, rect, copy });
+        }
+        cuts
     }
 
     /// Kế hoạch CẢ KHUNG ở 1 mẫu, thay cho kế hoạch nhiều mẫu không khai được một target (I-8, I-9): bỏ `attachments` cho
@@ -1537,7 +1645,7 @@ impl Gpu {
                     .find(|pass| pass.group == super::plan::PassGroup::Scene3d),
                 PlanFault::Root => passes.iter_mut().rev().find(|pass| {
                     pass.group == super::plan::PassGroup::Scene
-                        && matches!(pass.work, PassWork::Draw(_))
+                        && matches!(pass.work, PassWork::Draw(_) | PassWork::Segment(_))
                 }),
             };
             if let Some(pass) = pass {
@@ -1609,9 +1717,15 @@ impl Gpu {
             self.partial.begin(&self.core.device, &mut encoder, color);
             self.work.passes += 1;
         }
+        // Lớp đang vẽ dở giữa hai đoạn (K16: nhiều nhất một).
+        let mut cut: Option<UploadedLayer> = None;
         for pass in plan.passes() {
             match pass.work {
-                PassWork::Draw(LayerIndex(layer)) => {
+                PassWork::Draw(LayerIndex(layer))
+                | PassWork::Segment(Segment {
+                    layer: LayerIndex(layer),
+                    ..
+                }) => {
                     let layer = layer as usize;
                     // View và số mẫu của một target theo mô tả trong kế hoạch.
                     let view_of = |r: TargetRef| match r {
@@ -1631,27 +1745,74 @@ impl Gpu {
                         samples,
                         resolve: pass.resolve_to.and_then(view_of).map(|(view, _)| view),
                     });
-                    let built = layers.get_mut(layer).and_then(Option::take);
-                    let (Some(drawn), Some(built)) = (drawn, built) else {
-                        debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
+                    let Some(drawn) = drawn else {
+                        debug_assert!(false, "pass vẽ không có đích (PL-1)");
                         continue;
                     };
+                    let ops = wgpu::Operations {
+                        load: load_op(pass.load),
+                        store: store_op(pass.store),
+                    };
                     let viewports = blits.get(layer).map_or(&[][..], Vec::as_slice);
-                    self.encode_pass(
-                        &mut encoder,
-                        &drawn,
-                        (load_op(pass.load), store_op(pass.store)),
-                        pass.group,
-                        built,
-                        quads.get_mut(layer).and_then(Option::take),
-                        viewports,
-                    );
-                }
-                PassWork::Copy { .. } => {
-                    if let Some(output) = output {
-                        self.output_scene(&mut encoder, target, output);
+                    let built = layers.get_mut(layer).and_then(Option::take);
+                    let shared = quads.get_mut(layer).and_then(Option::take);
+                    let encoder = &mut encoder;
+                    if let PassWork::Segment(segment) = pass.work {
+                        if let Some(built) = built {
+                            cut = Some(self.upload_layer(built, shared, drawn.samples));
+                        }
+                        let Some(layer) = cut.take() else {
+                            debug_assert!(false, "đoạn không có lớp (K16)");
+                            continue;
+                        };
+                        let range = (segment.first, segment.end);
+                        self.encode_batches(
+                            encoder, &drawn, ops, pass.group, &layer, range, viewports,
+                        );
+                        if segment.last {
+                            self.build_spare.give_back(
+                                layer.rect_bytes,
+                                layer.glyph_bytes,
+                                layer.plan.batches,
+                            );
+                        } else {
+                            cut = Some(layer);
+                        }
+                        continue;
                     }
+                    let Some(built) = built else {
+                        debug_assert!(false, "pass vẽ không có lớp (PL-1)");
+                        continue;
+                    };
+                    self.encode_pass(encoder, &drawn, ops, pass.group, built, shared, viewports);
                 }
+                PassWork::Copy {
+                    src,
+                    rect,
+                    dst_origin,
+                } => match (src, pass.target) {
+                    // `R` lên đích của khung: chép hay blit (`Gpu::output_scene`).
+                    (_, TargetRef::Surface) => {
+                        if let Some(output) = output {
+                            self.output_scene(&mut encoder, target, output);
+                        }
+                    }
+                    (src, dst) => {
+                        let texture = |r: TargetRef| match r {
+                            TargetRef::Surface => None,
+                            TargetRef::Persistent(TargetOwner::Scene) => self.targets.scene_view(),
+                            TargetRef::Transient(id) => plan
+                                .transients()
+                                .get(usize::from(id.0))
+                                .map(|decl| self.targets.view(decl.slot)),
+                        };
+                        let (Some(src), Some(dst)) = (texture(src), texture(dst)) else {
+                            debug_assert!(false, "pass chép không có texture (PL-1)");
+                            continue;
+                        };
+                        copy_box(&mut encoder, src.texture(), rect, dst.texture(), dst_origin);
+                    }
+                },
                 PassWork::Scene3d(LayerIndex(layer)) => {
                     if let Some(Some(node)) = scenes.get(layer as usize) {
                         self.encode_scene3d(&mut encoder, plan, pass, &node.scene);
@@ -1762,12 +1923,30 @@ impl Gpu {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &DrawTarget,
-        (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
+        ops: wgpu::Operations<wgpu::Color>,
         group: PassGroup,
         built: BuiltLayer,
         shared: Option<LayerQuads>,
         viewports: &[Option<PoolSlot>],
     ) {
+        let layer = self.upload_layer(built, shared, target.samples);
+        let end = u32::MAX;
+        #[cfg(test)]
+        let end = self.test_stop.unwrap_or(end);
+        let range = (0, end);
+        self.encode_batches(encoder, target, ops, group, &layer, range, viewports);
+        self.build_spare
+            .give_back(layer.rect_bytes, layer.glyph_bytes, layer.plan.batches);
+    }
+
+    /// Phần tải của [`Gpu::encode_pass`]: pipeline `samples` mẫu, buffer và bind group của lớp, đếm một lần dù lớp được vẽ
+    /// bằng nhiều đoạn (WP-BACKDROP 3.4).
+    fn upload_layer(
+        &mut self,
+        built: BuiltLayer,
+        shared: Option<LayerQuads>,
+        samples: u32,
+    ) -> UploadedLayer {
         let BuiltLayer {
             rect_bytes,
             paint_rect_bytes,
@@ -1783,21 +1962,6 @@ impl Gpu {
             clips,
             plan,
         } = built;
-        let samples = target.samples;
-        self.work.passes += 1;
-        #[cfg(test)]
-        {
-            self.drawn_samples.push(samples);
-            let texture = target.view.texture();
-            let drawn = DrawnPass {
-                samples: texture.sample_count(),
-                usage: texture.usage(),
-                slot: self.targets.slot_of(texture),
-            };
-            if let Some(passes) = self.attempt_draws.last_mut() {
-                passes.push(drawn);
-            }
-        }
         self.work.batches += plan.batches.len() as u64;
         self.work.instance_bytes += (rect_bytes.len()
             + paint_rect_bytes.len()
@@ -1930,6 +2094,71 @@ impl Gpu {
                 |gpu| gpu.clip_bind_group(&clips),
             )
         };
+        UploadedLayer {
+            plan,
+            quads,
+            quad_cameras,
+            rect_buffer,
+            glyph_buffer,
+            color_buffer,
+            blit_buffer,
+            paint_rect_buffer,
+            paint_group,
+            shadow_buffer,
+            image_buffer,
+            path_buffers,
+            clip_group,
+            rect_bytes,
+            glyph_bytes,
+        }
+    }
+
+    /// Phần vẽ của [`Gpu::encode_pass`]: một render pass với các lượt vẽ `[first, end)` của lớp đã tải (`end` vượt số lượt: tới
+    /// hết).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_batches(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &DrawTarget,
+        ops: wgpu::Operations<wgpu::Color>,
+        group: PassGroup,
+        layer: &UploadedLayer,
+        (first, end): (u32, u32),
+        viewports: &[Option<PoolSlot>],
+    ) {
+        let UploadedLayer {
+            plan,
+            quads,
+            quad_cameras,
+            rect_buffer,
+            glyph_buffer,
+            color_buffer,
+            blit_buffer,
+            paint_rect_buffer,
+            paint_group,
+            shadow_buffer,
+            image_buffer,
+            path_buffers,
+            clip_group,
+            ..
+        } = layer;
+        let samples = target.samples;
+        self.work.passes += 1;
+        #[cfg(test)]
+        {
+            self.drawn_samples.push(samples);
+            let texture = target.view.texture();
+            let drawn = DrawnPass {
+                samples: texture.sample_count(),
+                usage: texture.usage(),
+                slot: self.targets.slot_of(texture),
+            };
+            if let Some(passes) = self.attempt_draws.last_mut() {
+                passes.push(drawn);
+            }
+        }
+        let end = (end as usize).min(plan.batches.len());
+        let (before, batches) = plan.batches[..end].split_at((first as usize).min(end));
         let timed_pass = self.next_timed_pass(group);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1938,27 +2167,30 @@ impl Gpu {
                     view: &target.view,
                     depth_slice: None,
                     resolve_target: target.resolve.as_ref(),
-                    ops: wgpu::Operations { load, store },
+                    ops,
                 })],
                 timestamp_writes: self.pass_timestamps(timed_pass),
                 ..Default::default()
             });
-            let mut next_viewport = 0;
-            for batch in &plan.batches {
+            let mut next_viewport = before
+                .iter()
+                .filter(|batch| batch.kind == BatchKind::Viewport)
+                .count();
+            for batch in batches {
                 let range = batch.first..batch.first + batch.count;
                 let (x, y, width, height) = batch.scissor.scissor();
                 pass.set_scissor_rect(x, y, width, height);
                 // Lượt có clip bo góc dùng biến thể có mặt nạ của pipeline cùng loại; bản ghi chọn bằng offset.
                 let record = batch.clip.offset();
-                if let (Some(offset), Some(group)) = (record, &clip_group) {
+                if let (Some(offset), Some(group)) = (record, clip_group) {
                     pass.set_bind_group(CLIP_GROUP, group, &[offset]);
                 }
                 let masked = self.clip.get(batch.kind, samples);
                 let choose = |plain| if record.is_some() { masked } else { plain };
-                match (batch.kind, &rect_buffer, &glyph_buffer) {
+                match (batch.kind, rect_buffer, glyph_buffer) {
                     (BatchKind::ColorGlyph, _, _) => {
                         if let (Some(buffers), Some(bind_group), Some(pipeline)) = (
-                            &color_buffer,
+                            color_buffer,
                             self.text.color_bind_group(),
                             choose(self.text.color_pipelines.get(samples)),
                         ) {
@@ -1972,7 +2204,7 @@ impl Gpu {
                         next_viewport += 1;
                         if let (Some(slot), Some(buffers), Some(pipeline)) = (
                             slot,
-                            &blit_buffer,
+                            blit_buffer,
                             choose(self.targets.pipelines.get(samples)),
                         ) {
                             pass.set_pipeline(pipeline);
@@ -1994,8 +2226,8 @@ impl Gpu {
                     }
                     (BatchKind::PaintRect, _, _) => {
                         if let (Some(buffers), Some(group), Some(paint)) = (
-                            &paint_rect_buffer,
-                            &paint_group,
+                            paint_rect_buffer,
+                            paint_group,
                             choose(self.paint.pipeline(samples)),
                         ) {
                             pass.set_pipeline(paint);
@@ -2005,7 +2237,7 @@ impl Gpu {
                     }
                     (BatchKind::Shadow, _, _) => {
                         if let (Some(buffers), Some(pipeline)) =
-                            (&shadow_buffer, choose(self.shadow.pipeline(samples)))
+                            (shadow_buffer, choose(self.shadow.pipeline(samples)))
                         {
                             pass.set_pipeline(pipeline);
                             buffers.draw(&mut pass, range);
@@ -2020,8 +2252,8 @@ impl Gpu {
                     }
                     (BatchKind::Path, _, _) => {
                         if let (Some((vertices, indices)), Some(group), Some(pipeline)) = (
-                            &path_buffers,
-                            &paint_group,
+                            path_buffers,
+                            paint_group,
                             choose(self.paint.path_pipeline(samples)),
                         ) {
                             pass.set_pipeline(pipeline);
@@ -2035,7 +2267,7 @@ impl Gpu {
                         let source = plan.image_source(source);
                         debug_assert!(source.is_some(), "lượt ảnh không có nguồn trong bảng");
                         if let (Some(buffers), Some(pipeline), Some((texture, sampler))) = (
-                            &image_buffer,
+                            image_buffer,
                             choose(self.image.pipeline(samples)),
                             source.and_then(|s| Some((s.texture, self.image.sampler(s.sampling)?))),
                         ) {
@@ -2055,9 +2287,9 @@ impl Gpu {
                         } else {
                             self.quads.pipeline(samples)
                         };
-                        if let (Some(cameras), Some(pipeline)) = (&quad_cameras, choose(plain)) {
+                        if let (Some(cameras), Some(pipeline)) = (quad_cameras, choose(plain)) {
                             pass.set_pipeline(pipeline);
-                            self.draw_quads(&mut pass, cameras, &quads, batch.first);
+                            self.draw_quads(&mut pass, cameras, quads, batch.first);
                         }
                     }
                     (BatchKind::Clear, _, _) => self.partial.draw(&mut pass),
@@ -2066,8 +2298,6 @@ impl Gpu {
                 }
             }
         }
-        self.build_spare
-            .give_back(rect_bytes, glyph_bytes, plan.batches);
     }
 
     /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh

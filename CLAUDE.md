@@ -13,6 +13,8 @@ Hướng dẫn cho người và công cụ làm việc trong repo `macon-engine`
 
 ## 2. Lệnh
 
+Cần Rust stable 1.101 trở lên (`rustup update stable`): cargo cũ hơn từ chối `trim-paths` trong `.cargo/config.toml`. Đừng chuyển khoá này vào `Cargo.toml` gốc: ứng dụng dùng cargo cũ sẽ không build được.
+
 Job `check` (ubuntu, windows):
 
 ```sh
@@ -20,6 +22,7 @@ cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --locked
 cargo test --workspace --locked
+cargo test -p macon-engine --release --locked --test release_paths
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 ```
 
