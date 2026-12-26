@@ -12985,6 +12985,11 @@
             "tests": 4
           },
           {
+            "file": "tests/release_paths.rs",
+            "match": "import",
+            "tests": 1
+          },
+          {
             "file": "tests/resource_snapshot.rs",
             "match": "import",
             "tests": 4
@@ -17997,6 +18002,11 @@
             "file": "tests/qa_p5_budget.rs",
             "match": "import",
             "tests": 4
+          },
+          {
+            "file": "tests/release_paths.rs",
+            "match": "import",
+            "tests": 1
           },
           {
             "file": "tests/resource_snapshot.rs",
