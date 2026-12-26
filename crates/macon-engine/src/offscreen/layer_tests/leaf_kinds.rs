@@ -19,13 +19,16 @@ const SCALE: f32 = 1.25;
 enum Kind {
     Quads,
     SeamlessQuads,
+    /// Hình nhỏ hơn cỡ nhỏ nhất, có viền bán trong suốt.
+    GrownQuads,
     Scene3d,
     DashedStroke,
 }
 
-const KINDS: [Kind; 4] = [
+const KINDS: [Kind; 5] = [
     Kind::Quads,
     Kind::SeamlessQuads,
+    Kind::GrownQuads,
     Kind::Scene3d,
     Kind::DashedStroke,
 ];
@@ -34,6 +37,7 @@ const KINDS: [Kind; 4] = [
 struct Kit {
     apart: [QuadGroupHandle; 2],
     joined: [QuadGroupHandle; 2],
+    tiny: [QuadGroupHandle; 2],
     mesh: MeshHandle,
 }
 
@@ -51,10 +55,12 @@ impl Kit {
         };
         let apart = [1.0, 0.5].map(|alpha| group(14.0, [10.0, 7.0], alpha));
         let joined = [1.0, 0.5].map(|alpha| group(9.0, [9.0, 9.0], alpha));
+        let tiny = [1.0, 0.5].map(|alpha| group(14.0, [2.0, 1.0], alpha));
         let mesh = r.create_mesh(&cube(1.0)).expect("lưới");
         Self {
             apart,
             joined,
+            tiny,
             mesh,
         }
     }
@@ -66,11 +72,19 @@ impl Kit {
         let view = rect(20.0, 8.0, 64.0, 48.0);
         let mut inner = DisplayList::new();
         match kind {
-            Kind::Quads | Kind::SeamlessQuads => {
+            Kind::Quads | Kind::SeamlessQuads | Kind::GrownQuads => {
                 let seamless = kind == Kind::SeamlessQuads;
-                let groups = if seamless { self.joined } else { self.apart };
+                let groups = match kind {
+                    Kind::SeamlessQuads => self.joined,
+                    Kind::GrownQuads => self.tiny,
+                    _ => self.apart,
+                };
                 let camera = Camera2d::new([11.0, 9.5], 1.2).with_rotation(0.3);
-                let quads = QuadGroupPrimitive::new(groups[usize::from(half)], view, camera);
+                let mut quads = QuadGroupPrimitive::new(groups[usize::from(half)], view, camera);
+                if kind == Kind::GrownQuads {
+                    let ink = Color::new(0.1, 0.8, 0.2, 0.6);
+                    quads = quads.with_min_size(9.0).with_outline(2.0, ink);
+                }
                 inner.push_quads(quads.with_seamless(seamless));
             }
             Kind::Scene3d => {
@@ -304,6 +318,74 @@ fn changed_quads_in_a_layer_damage_only_their_view() {
     }
 }
 
+/// Hình 1 dp có tâm ở ngoài ô nhìn, to ra tới 24 dp thì lọt vào ô: target của lớp chứa hết phần to ra, ở lần dựng đầu, dựng lại
+/// và lúc lùi. Đổi riêng cỡ nhỏ nhất hay viền dưới một lớp không đổi thì damage là ô nhìn.
+#[test]
+fn quads_grown_into_the_view_of_a_layer_are_kept() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let _hooks = Hooks::new();
+    let Some(mut rig) = Rig::new() else {
+        return;
+    };
+    let view = rect(16.0, 8.0, 64.0, 56.0);
+    // Tâm ô nhìn là gốc bản đồ; nửa bề rộng ô là 24 dp, nên tâm hình ở ngoài mép trái 4 dp.
+    let colors = [1.0, 0.5].map(|alpha| Color::new(1.0, 0.0, 0.0, alpha));
+    let [group, half] = colors.map(|c| {
+        let quad = Quad::new([-28.0, 0.0], [1.0, 1.0], c);
+        rig.r.create_quads(&[quad]).expect("nhóm")
+    });
+    let content = |group, min_size: f32, outline: f32| {
+        let camera = Camera2d::new([0.0, 0.0], 1.0);
+        let mut list = DisplayList::new();
+        list.push_quads(
+            QuadGroupPrimitive::new(group, view, camera)
+                .with_min_size(min_size)
+                .with_outline(outline, Color::new(0.0, 0.0, 1.0, 1.0)),
+        );
+        list
+    };
+    let (empty, _) = rig.draw(&DisplayList::new(), SIZE, 1.0, TRANSPARENT);
+    let (small, _) = rig.draw(&content(group, 0.0, 3.0), SIZE, 1.0, TRANSPARENT);
+    same(&small, &empty, "chưa to ra thì ở ngoài ô nhìn");
+    let (td, _) = rig.draw(&content(group, 24.0, 3.0), SIZE, 1.0, TRANSPARENT);
+    // Hình to ra là [0, 24) x [20, 44) px, ô nhìn giữ phần x từ 16: viền ở x = 22, ruột ở x = 18.
+    assert_eq!(td.pixel(22, 32), [0, 0, 255, 255], "viền");
+    assert_eq!(td.pixel(18, 32), [255, 0, 0, 255], "ruột");
+    assert_eq!(td.pixel(15, 32), [0; 4], "ngoài ô nhìn");
+
+    let list = layered(content(group, 24.0, 3.0), 0.5);
+    for (row, px) in [(LayerRow::L7, None), (LayerRow::L9, Some(4))] {
+        let what = format!("{row:?}");
+        layer_hooks::set_shrink(px.and_then(shrink));
+        let (image, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+        let record = only_record(&what);
+        assert_eq!(record.row, row, "{what}");
+        let t = record.target.expect("T_L");
+        assert!(contains(t, 16, 20) && contains(t, 23, 43), "{what}: {t:?}");
+        check_text(&image, &td, t, &what, |_, _| true, |_, _| Vec::new());
+    }
+    layer_hooks::set_shrink(None);
+    let (want, _) = rig.draw(&content(half, 24.0, 3.0), SIZE, 1.0, Color::WHITE);
+    layer_hooks::set_deny(deny(LayerCheck::Final, LayerDenial::Demand));
+    let (image, _) = rig.draw(&list, SIZE, 1.0, Color::WHITE);
+    assert_eq!(only_record("lùi").row, LayerRow::L8);
+    close(&image, &want, 2, "lùi");
+    layer_hooks::set_deny(None);
+
+    // Khung sau một lần lùi vì ngân sách là toàn khung, nên vẽ một khung trước khi so damage.
+    rig.draw(&list, SIZE, 1.0, Color::WHITE);
+    for (what, min_size, outline) in [("cỡ nhỏ nhất", 28.0, 3.0), ("viền", 28.0, 5.0)] {
+        let list = layered(content(group, min_size, outline), 0.5);
+        rig.draw(&list, SIZE, 1.0, Color::WHITE);
+        let damage = rig.r.last_damage();
+        assert_eq!(
+            (damage.full, &damage.raw[..]),
+            (None, &[pixel_box(16, 8, 64, 56)][..]),
+            "{what}"
+        );
+    }
+}
+
 /// Với `R`: lớp có ô 3D đổi góc nhìn, hay có nhóm bị huỷ, vẽ lại một phần cho đúng ảnh vẽ cả khung; lớp không đổi thì không vẽ
 /// ô nào.
 #[test]
@@ -418,7 +500,7 @@ fn a_device_lost_with_a_layer_leaves_nothing_held() {
         list.push(Primitive::Layer(layer(kit.content(kind, false), 0.5)));
     }
     rig.draw(&list, SIZE, SCALE, Color::WHITE);
-    assert_eq!(rig.r.gpu.layer_counts.layers, 4);
+    assert_eq!(rig.r.gpu.layer_counts.layers as usize, KINDS.len());
     arm(Stage::Submit, FrameFault::Lost, rig.r.gpu.textures.health());
     let (result, _) = rig.try_draw(&list, SIZE, SCALE, Color::WHITE);
     assert!(!disarm(), "chặng Submit chưa chạy");

@@ -36,6 +36,7 @@ import time
 
 SRC = "crates/macon-engine/src/"
 QUADS = SRC + "gpu/draw/quads.rs"
+QUADS_WGSL = SRC + "gpu/quads.wgsl"
 SCENE = SRC + "gpu/draw/scene3d.rs"
 LAYER = SRC + "gpu/draw/layer.rs"
 BOUNDS = SRC + "gpu/layer_bounds.rs"
@@ -363,6 +364,12 @@ MUTATIONS = [
     ("M74", "Phát lại glyph màu bị từ chối: không lấy ảnh COLR v1 đã giữ, vẽ lại", TEXT,
      "            None => match self.images.take(key, fonts) {",
      "            None => match self.images.take(key, fonts).filter(|_| self.keep_images) {"),
+    ("M75", "Viền của nhóm tứ giác trong lớp lùi không nhân alpha_scale", QUADS_WGSL,
+     "let ink = to_linear(camera.outline.rgb) * alpha;",
+     "let ink = to_linear(camera.outline.rgb) * inst.color.a;"),
+    ("M76", "Biên của nhóm tứ giác không theo ô nhìn (mất mép trái)", BOUNDS,
+     "Some(PixelRect::from_clip(&quads.rect, scale).pixel_box()),",
+     "Some(PixelRect::from_clip(&quads.rect, scale).pixel_box()).map(|b| PixelBox { x0: b.x0 + 8, ..b }),"),
 ]
 
 # Test lớp b4 (M35, M36 của fix4 bỏ cùng bộ chạy tiến trình con ở fix5; mã không dùng lại), cộng test tích hợp
