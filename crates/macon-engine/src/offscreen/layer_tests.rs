@@ -2418,7 +2418,8 @@ fn glyph_cache_content(glyphs: usize, tail: bool) -> Arc<DisplayList> {
 /// đã nạp. Lần dựng đầu đi đường của `main`: cache tới trần, và đoạn chữ bắt đầu khi cache đã đủ 4.096 mục bị bỏ nguyên
 /// khối dù glyph đã nạp. Lần phát lại (L9, L8, L10) tra lại glyph đã nạp mà không bị số mục thật chặn, và bỏ đúng các
 /// đoạn lần dựng đầu đã bỏ: số glyph bỏ, số primitive chữ bỏ và số mục cache bằng của dòng một lần dựng tương ứng (L7,
-/// L5). Ở đúng trần, không đoạn sau, khung `Ok` và ảnh bằng ảnh của dòng đó từng byte.
+/// L5). Ở đúng trần, không đoạn sau, khung `Ok` và ảnh bằng ảnh của dòng đó từng byte; ở hai ca kia khung là
+/// `Error::Device`.
 #[test]
 fn layer_replay_glyph_cache_at_cap() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -2457,6 +2458,13 @@ fn layer_replay_glyph_cache_at_cap() {
             assert_eq!(stats.glyph_cache_entries, 4_096, "{what}: số mục cache");
             if exact {
                 images.push(result.unwrap_or_else(|e| panic!("{what}: {e}")));
+            } else {
+                // Thiếu chỗ trong cache, không phải thiếu ngân sách (`offscreen_result`).
+                assert!(
+                    matches!(&result, Err(Error::Device(why)) if why.contains("glyph atlas")),
+                    "{what}: {:?}",
+                    result.map(|_| ())
+                );
             }
         }
         if exact {
