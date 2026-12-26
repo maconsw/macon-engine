@@ -1,5 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
+use std::path::PathBuf;
+
 use crate::error::Error;
 use crate::geometry::{EdgeInsets, Point, Size};
 use crate::graphics::image::DecodedImage;
@@ -39,6 +41,21 @@ pub(crate) fn sanitize_preedit_cursor(
 /// đọc quá mặt nạ mà winit dựng (mỗi hàng của mặt nạ tròn lên 16 bit).
 const ICON_EDGE: std::ops::RangeInclusive<u32> = 16..=256;
 
+/// Độ dài tối đa của tên D-Bus, mà mã ứng dụng của tệp `.desktop` theo.
+const APP_ID_MAX: usize = 255;
+
+/// `id` theo quy tắc tên của tệp `.desktop` (Desktop Entry Specification): các phần cách nhau bằng dấu chấm, mỗi phần không rỗng,
+/// chỉ gồm chữ ASCII, số, `-`, `_` và không bắt đầu bằng số.
+fn app_id_is_valid(id: &str) -> bool {
+    let part = |part: &str| {
+        part.starts_with(|c: char| !c.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    id.len() <= APP_ID_MAX && id.split('.').all(part)
+}
+
 /// Cấu hình cửa sổ.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
@@ -70,6 +87,8 @@ pub struct WindowConfig {
     pub icon: Option<DecodedImage>,
     /// Whether two fingers produce [`PlatformEvent::Pinch`]. Default `false`. See [`WindowConfig::with_pinch`].
     pub pinch: bool,
+    /// Application id on Linux. Default `None`. See [`WindowConfig::with_app_id`].
+    pub app_id: Option<String>,
     /// Vẽ một phần qua `R` (E-D4 bước 1). Cờ nội bộ, mặc định tắt: API công khai chờ số đo (ADR 0017 QĐ-9.2, QĐ-11).
     pub(crate) damage_rendering: bool,
 }
@@ -97,6 +116,7 @@ impl WindowConfig {
             resizable: true,
             icon: None,
             pinch: false,
+            app_id: None,
             damage_rendering: false,
         }
     }
@@ -246,6 +266,31 @@ impl WindowConfig {
         self
     }
 
+    /// **Experimental.** Names the application for Linux desktops: `app_id` on Wayland, both parts of `WM_CLASS` on X11.
+    ///
+    /// Use the name of your `.desktop` file without the `.desktop` suffix, e.g. `org.example.Viewer`. The desktop then shows the
+    /// icon and name from that file and groups the windows of the application. Without it, Wayland gets no id and X11 gets the
+    /// name of the executable, as before.
+    ///
+    /// The name is made of parts separated by dots. Each part holds ASCII letters, digits, `-` and `_`, and does not start with
+    /// a digit; the whole name has at most 255 bytes. `platform::run` returns [`Error::Window`] for any other name, on every
+    /// platform, before opening the window. Only Linux uses the name. Not yet checked on a real desktop.
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Viewer", Size::new(800.0, 600.0));
+    /// assert_eq!(config.app_id, None);
+    /// let config = config.with_app_id("org.example.Viewer");
+    /// assert_eq!(config.app_id.as_deref(), Some("org.example.Viewer"));
+    /// ```
+    #[must_use]
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
+        self.app_id = Some(app_id.into());
+        self
+    }
+
     /// Lỗi nếu cấu hình có giá trị mà cửa sổ không dùng được. Gọi trước khi tạo vòng lặp sự kiện, trên mọi nền tảng.
     pub(crate) fn check(&self) -> Result<(), Error> {
         if let Some(min) = self.min_size
@@ -267,6 +312,14 @@ impl WindowConfig {
                 ICON_EDGE.end(),
                 icon.width(),
                 icon.height()
+            )));
+        }
+        if let Some(id) = &self.app_id
+            && !app_id_is_valid(id)
+        {
+            return Err(Error::Window(format!(
+                "invalid app id {id:?}: use dot-separated parts of ASCII letters, digits, '-' and '_', none starting with a \
+                 digit, at most {APP_ID_MAX} bytes"
             )));
         }
         Ok(())
@@ -473,6 +526,83 @@ pub enum PlatformEvent {
         /// Distance between the fingers divided by their distance at `Started`. Always finite and above zero.
         scale: f32,
     },
+    /// **Experimental.** Files dragged from another application are now over the window.
+    ///
+    /// Sent once per drag, with every file. Normally [`FilesDropped`](Self::FilesDropped) or
+    /// [`FilesHoverCancelled`](Self::FilesHoverCancelled) follows. Dragging something that is not a file sends nothing.
+    ///
+    /// X11 only: do not rely on that ending. When the other application sends its list after the files have already left the
+    /// window or been dropped, winit 0.30 reports the hover late and nothing follows it. The next drag can then come without a
+    /// `FilesHovered`, and its drop can deliver the older paths. So let a highlight also end in another way, for example at the
+    /// next `PointerMoved`.
+    ///
+    /// There is no position: winit 0.30 does not report one, and no `PointerMoved` arrives during the drag. Highlight the
+    /// whole window rather than one part of it. A drag never asks for a frame by itself, so call
+    /// [`Context::request_redraw`].
+    ///
+    /// Works on Windows, X11 and macOS. Not on Wayland (winit 0.30 does not support it), the web, Android or iOS. The
+    /// application cannot refuse a drag: the system always shows that the files are accepted. Checked by automated tests
+    /// only, not yet with a real drag.
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    ///
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Viewer {
+    ///     highlighted: bool,
+    ///     open: Vec<PathBuf>,
+    /// }
+    /// impl App for Viewer {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::FilesHovered { .. } => self.highlighted = true,
+    ///             PlatformEvent::FilesHoverCancelled => self.highlighted = false,
+    ///             PlatformEvent::FilesDropped { paths, .. } => {
+    ///                 self.highlighted = false;
+    ///                 self.open.extend(paths);
+    ///             }
+    ///             _ => return,
+    ///         }
+    ///         ctx.request_redraw();
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The variant is `#[non_exhaustive]`: outside the crate, build it with [`PlatformEvent::files_hovered`] and end
+    /// patterns with `..`, so that a later field does not break your code.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::FilesHovered { paths: Vec::new() };
+    /// ```
+    #[non_exhaustive]
+    FilesHovered {
+        /// Files and folders, in the order the system lists them. Never empty.
+        paths: Vec<PathBuf>,
+    },
+    /// **Experimental.** The user dropped files on the window. All files of one drop arrive together.
+    ///
+    /// The paths come from another application: a path can be a folder, and the file can be gone or unreadable by the time you
+    /// open it. X11 only: symbolic links are already resolved, and winit drops the whole list when one path does not exist or
+    /// is not valid UTF-8.
+    ///
+    /// See [`FilesHovered`](Self::FilesHovered) for the platforms, the missing position and an example. Build it with
+    /// [`PlatformEvent::files_dropped`]; patterns need `..`.
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::FilesDropped { paths: Vec::new() };
+    /// ```
+    #[non_exhaustive]
+    FilesDropped {
+        /// Files and folders, in the order the system lists them. Never empty.
+        paths: Vec<PathBuf>,
+    },
+    /// **Experimental.** The files announced by [`FilesHovered`](Self::FilesHovered) left the window without being dropped.
+    FilesHoverCancelled,
     /// Nhấn hoặc nhả phím.
     ///
     /// Biến thể là `#[non_exhaustive]`: bên ngoài crate dựng bằng [`PlatformEvent::key`] hoặc
@@ -641,6 +771,10 @@ pub enum PlatformEvent {
     /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
     /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
     ClipboardText(Result<String, ClipboardError>),
+    /// **Experimental.** Answer to [`Context::request_clipboard_files`]: absolute paths of files and folders, never empty, or why
+    /// there are none. A path may no longer exist, and on Linux the list can be incomplete without an error (see the request).
+    /// Sent by the engine only, so headless scripts cannot contain it. `Debug` prints the paths: do not log the event.
+    ClipboardFiles(Result<Vec<PathBuf>, ClipboardError>),
     /// Cửa sổ vừa được phóng to (`true`) hoặc thôi phóng to (`false`). **Experimental**: có thể đổi ở bản sau.
     ///
     /// Cửa sổ mở ra coi như `false`; sự kiện chỉ phát khi giá trị đổi, ngay trước `Resized` của lần đổi cỡ đó.
@@ -840,6 +974,32 @@ impl PlatformEvent {
             center,
             scale,
         }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::FilesHovered`] outside the crate, for tests and headless scripts.
+    ///
+    /// ```
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::files_hovered(vec!["map.png".into()]);
+    /// assert!(matches!(event, PlatformEvent::FilesHovered { paths, .. } if paths.len() == 1));
+    /// ```
+    #[must_use]
+    pub const fn files_hovered(paths: Vec<PathBuf>) -> Self {
+        Self::FilesHovered { paths }
+    }
+
+    /// **Experimental.** Builds a [`PlatformEvent::FilesDropped`] outside the crate, for tests and headless scripts.
+    ///
+    /// ```
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::files_dropped(vec!["map.png".into(), "notes.txt".into()]);
+    /// assert!(matches!(event, PlatformEvent::FilesDropped { paths, .. } if paths.len() == 2));
+    /// ```
+    #[must_use]
+    pub const fn files_dropped(paths: Vec<PathBuf>) -> Self {
+        Self::FilesDropped { paths }
     }
 
     /// Đặt `text` của sự kiện [`PlatformEvent::Key`] (văn bản mà lần nhấn sinh ra, xem trường đó)

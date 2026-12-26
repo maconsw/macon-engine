@@ -9,7 +9,7 @@ use super::super::batch::{BatchKind, filled_buffer};
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
-use super::super::quads::{CAMERA_BYTES, CAMERA_STRIDE, damage_key};
+use super::super::quads::{CAMERA_BYTES, CAMERA_STRIDE, color_bytes, damage_key};
 use super::LayerBuild;
 
 /// Các lệnh vẽ nhóm của một lớp.
@@ -27,12 +27,13 @@ impl QuadDraws {
     }
 }
 
-/// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin` vẽ vào target của `build`; `None` nếu có số tràn `f32`.
+/// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin` vẽ vào target của `build`; `None` nếu cỡ nhỏ nhất hay bề
+/// rộng viền âm, hoặc có số tràn `f32`.
 fn camera_record(
     quads: &QuadGroupPrimitive,
     origin: [f64; 2],
     build: &LayerBuild<'_>,
-) -> Option<[f32; 16]> {
+) -> Option<[f32; 19]> {
     let (scale, target) = (build.scale, build.physical);
     let corner = [build.origin.0 as f64, build.origin.1 as f64];
     let (camera, rect) = (&quads.camera, quads.rect);
@@ -42,6 +43,16 @@ fn camera_record(
     let (sin, cos) = camera.rotation.sin_cos();
     let middle = middle(rect);
     let screen = [0, 1].map(|axis| (middle[axis] * f64::from(scale) - corner[axis]) as f32);
+    let outline = color_bytes(quads.outline_color).map(|c| f32::from(c) / 255.0);
+    // Viền trong suốt là không viền: shader không tính dải viền.
+    let outline_width = if outline[3] > 0.0 || !quads.outline_width.is_finite() {
+        quads.outline_width
+    } else {
+        quads.outline_width.min(0.0)
+    };
+    if quads.min_size < 0.0 || outline_width < 0.0 {
+        return None;
+    }
     let record = [
         high[0],
         high[1],
@@ -55,10 +66,13 @@ fn camera_record(
         target.1 as f32,
         (camera.zoom * f64::from(scale)) as f32,
         f32::from(quads.seamless),
+        outline[0],
+        outline[1],
+        outline[2],
+        outline[3],
+        outline_width * scale,
+        quads.min_size * scale / 2.0,
         build.alpha,
-        0.0,
-        0.0,
-        0.0,
     ];
     record.iter().all(|v| v.is_finite()).then_some(record)
 }

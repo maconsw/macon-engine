@@ -464,6 +464,8 @@ pub(crate) struct Commands {
     pub(crate) clipboard_write: Option<PendingWrite>,
     /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
     pub(crate) clipboard_read: bool,
+    /// App đã gọi `Context::request_clipboard_files` trong sự kiện này.
+    pub(crate) clipboard_files: bool,
     /// Lệnh cửa sổ (`Context::window_command`, lần gọi cuối thắng).
     pub(crate) window: Option<WindowCommand>,
 }

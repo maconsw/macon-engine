@@ -24,7 +24,9 @@ use crate::graphics::texture::TextureFailure;
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
-use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
+use crate::runtime::clipboard::{
+    ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard, read_clipboard_files,
+};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::frame::FrameOutcome;
@@ -425,6 +427,9 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         | PlatformEvent::PointerButton { .. }
         | PlatformEvent::Scroll { .. }
         | PlatformEvent::Pinch { .. }
+        | PlatformEvent::FilesHovered { .. }
+        | PlatformEvent::FilesDropped { .. }
+        | PlatformEvent::FilesHoverCancelled
         | PlatformEvent::Key { .. }
         | PlatformEvent::TextInput(_)
         | PlatformEvent::ImeEnabled
@@ -440,6 +445,7 @@ fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
         PlatformEvent::Timer(_) => Some("Timer"),
         PlatformEvent::Frame(_) => Some("Frame"),
         PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
+        PlatformEvent::ClipboardFiles(_) => Some("ClipboardFiles"),
         PlatformEvent::TextureStatus { .. } => Some("TextureStatus"),
         PlatformEvent::GpuRestored => Some("GpuRestored"),
         PlatformEvent::GpuUnavailable(_) => Some("GpuUnavailable"),
@@ -1414,6 +1420,12 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             origin,
             true,
         );
+        let clipboard_files = read_clipboard_files(
+            &mut self.clipboard,
+            commands.clipboard_files && !commands.exit,
+            origin,
+            true,
+        );
         if let Some(budget) = commands.budget {
             self.resources.set_budget(budget);
         }
@@ -1494,10 +1506,12 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         }
         // Kết quả đọc clipboard phát ngay, trong cùng bước, trước mọi việc đang chờ khác. Yêu cầu đọc
         // trong chính `ClipboardText` không có kết quả (xem `apply_clipboard`), nên đệ quy sâu tối đa 1.
-        match clipboard_reply {
-            Some(reply) => self.deliver(reply),
-            None => Ok(false),
+        for reply in clipboard_reply.into_iter().chain(clipboard_files) {
+            if self.deliver(reply)? {
+                return Ok(true);
+            }
         }
+        Ok(false)
     }
 
     /// Vẽ khung của lần thử `attempt` bằng `OffscreenRenderer` (tạo lười ở khung đầu); trả kèm bộ đếm của
@@ -3060,6 +3074,7 @@ mod tests {
             PlatformEvent::Frame(crate::FrameOutcome::Success { presented: true }),
             PlatformEvent::ClipboardText(Ok("dán".into())),
             PlatformEvent::ClipboardText(Err(crate::clipboard::ClipboardError::NotText)),
+            PlatformEvent::ClipboardFiles(Ok(vec!["a".into()])),
         ];
         for event in owned {
             let mut script = InputScript::new();
@@ -3096,10 +3111,13 @@ mod tests {
             },
             PlatformEvent::ImeEnabled,
             PlatformEvent::ModifiersChanged(Modifiers::default()),
+            PlatformEvent::files_hovered(vec!["a".into()]),
+            PlatformEvent::FilesHoverCancelled,
+            PlatformEvent::files_dropped(vec!["a".into()]),
         ] {
             script.push(Duration::ZERO, event).unwrap();
         }
-        assert_eq!(script.len(), 4);
+        assert_eq!(script.len(), 7);
     }
 
     /// T51 của `changes/WP-T3.md`.

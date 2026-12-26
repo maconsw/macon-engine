@@ -1,6 +1,6 @@
 # Target mờ nửa số thực của backdrop: độ dư, phép đo còn thiếu, các bước (#384, 2026-12-25)
 
-**Trạng thái:** ADR đã chấp nhận ngày 2026-12-25 (PR #453; ADR 0019 mục 12, sửa 17). h1 xong (phần byte ở PR đó, siết trần WARP 2026-12-26). h4 xong trên llvmpipe 2026-12-26, chờ CI Windows cho WARP. h2, h3 và `bk6` chưa làm. Số mục không ghi tên tệp là của `changes/WP-BACKDROP.md`. Tệp này không đổi ngưỡng 24 mã và không đổi mã vẽ. Số từ `changes/WP-BACKDROP-model/margin_f16.py`; test CPU
+**Trạng thái:** ADR đã chấp nhận ngày 2026-12-25 (PR #453; ADR 0019 mục 12, sửa 17). h1 xong (phần byte ở PR đó, siết trần WARP 2026-12-26). h4 xong trên llvmpipe và WARP 2026-12-26 (PR #484). h2, h3 và `bk6` chưa làm. Số mục không ghi tên tệp là của `changes/WP-BACKDROP.md`. Tệp này không đổi ngưỡng 24 mã và không đổi mã vẽ. Số từ `changes/WP-BACKDROP-model/margin_f16.py`; test CPU
 `backdrop_ref_half_float_scene_c_opaque_exceeds_the_interval_limit` ghim phần còn vượt.
 
 **Cảnh nào còn vượt hay sát 24.** Mọi bề rộng khoảng đã công bố dùng opacity 0,75. `bk6` vẽ tấm trơn opacity 1, và khi đó cảnh (c) **vẫn vượt**:
@@ -24,8 +24,7 @@
 **Cổng `bk6`, ngưỡng vẫn 24 (ADR 0019 mục 12.6, WP-BACKDROP 6.1 và 11.5):** kiểm **từng pass** với đầu vào đọc lại từ GPU (cách đã quyết ở 11.3) cho mọi cảnh ở opacity 1, và giữ khoảng cộng dồn ở
 opacity 0,75. Target nửa số thực đọc lại không mất gì, nên riêng lệnh ghép chỉ rộng 1–2 mã ở cả sáu cảnh.
 
-**Đo ở h4** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2, 2026-12-26; σ 4, 12, 24, 48, 128 px, bốn lọc; mã). WARP: đọc các dòng `MEASURED từng pass` và
-`MEASURED chuỗi` trong log CI Windows.
+**Đo ở h4** (llvmpipe, Mesa 25.2.8, LLVM 20.1.2, 2026-12-26; σ 4, 12, 24, 48, 128 px, bốn lọc; mã). Số của WARP ở dưới bảng.
 
 | Số đo, target mờ `Rgba16Float` | a | b | c | d | e | f |
 |---|---|---|---|---|---|---|
@@ -39,14 +38,20 @@ opacity 0,75. Target nửa số thực đọc lại không mất gì, nên riên
 | Ảnh cuối lệch thuật toán `f64`, opacity 1 | 1 | 1 | 2 | 1 | 3 | 1 |
 | Ảnh cuối lệch lý tưởng, opacity 1 | 1 | 1 | 4 | 1 | 3 | 1 |
 
-Kênh ngoài khoảng từng pass: 0 ở mọi cảnh, kể cả khi lệnh ghép không nới 1 mã. Target mờ 8 bit ở opacity 1 lệch thuật toán tới 13 mã (cảnh (e)),
+Kênh ngoài khoảng từng pass: 0 ở mọi cảnh trên cả ba bộ vẽ đã đo. Cổng nới lệnh ghép 1 mã. Khi không nới, Mesa 25.2.8 và WARP vẫn 0; Mesa
+26.2.4 (LLVM 22.1.2, CI Ubuntu của PR #484) có 82 kênh ở lệnh ghép của cảnh (b), opacity 1.
+
+**WARP** (driver 10.0.26100.33648, CI Windows của PR #484, `103ac027`), target mờ `Rgba16Float`: khoảng rộng nhất 0,26 mã ở `Down`, `H`, `V` và
+1 mã ở lệnh ghép, mọi cảnh, cả hai opacity. Ảnh cuối lệch thuật toán `f64` và lý tưởng nhiều nhất 1 mã ở opacity 0,75; ở opacity 1 nhiều nhất
+2 mã (cảnh (c)), các cảnh khác 1 mã.
+
+Trên llvmpipe, target mờ 8 bit ở opacity 1 lệch thuật toán tới 13 mã (cảnh (e)),
 11 mã (cảnh (c)): lý do dùng nửa số thực còn mạnh hơn ở opacity 0,75.
 
 **Phép đo còn thiếu trước `bk6`:**
 
 | Phép đo | Chờ gì | Vì sao cần |
 |---|---|---|
-| Chuỗi mờ thật ở opacity 1 và kiểm từng pass trên WARP | CI Windows của PR h4 | Mới có số của llvmpipe |
 | D-1, D-4, D-5 của `bk0` (chép hộp con, `COPY_SRC` ở viewport, cắt pass 4 mẫu) | PR #379 | `bk4` dựa vào ba điều này |
 | `read_P` trong shader | `bk6` | Test hiện nay kẹp nền sẵn ở CPU |
 | `δ`, `ε_q`, sai số ghi nửa số thực trên GPU thật | Máy RTX (#116) | Mới có hai adapter phần mềm |
@@ -59,7 +64,7 @@ Kênh ngoài khoảng từng pass: 0 ở mọi cảnh, kể cả khi lệnh ghé
 | **h1** Số trong kế hoạch và mô hình byte. **Xong:** phần byte ở PR #453 (kế hoạch, `model.py`, `backdrop_plan::backdrop_level`, `backdrop_ref::level`); siết `HalfErrors::WARP` 2026-12-26 | mục 3.4–3.6, 3.8, N-K2, N-K7; `model.py` (`panel`, thang H-K, bảng sinh); `backdrop_ref::level`; `gpu/backdrop_plan.rs::backdrop_level`; `HalfErrors::WARP` siết theo số đo (−1,02 / +0,02; test ghim opacity 1 của cặp WARP đổi từ 29 xuống 17) | `backdrop_bytes_fixed`, `backdrop_plan_matches_model`, `backdrop_ladder_matches_enumeration` với số mới; `model.py --check` | Tính `B̂` 8 B; tính `L1` 4 B; quên nhân đôi ở `d = 1` | S-BD4 1080p σ 24 ra 11.893.760 B, σ 4 ra 47.616.000 B ở cả ba bản tính |
 | **h2** Định dạng target | `gpu/targets/book.rs` (`TargetFormat` thêm nửa số thực, 8 B), `gpu/targets.rs`. **Vùng việc khác đang sửa: chờ xong** | Byte và khoá tái dùng: target 8 bit và nửa số thực cùng cỡ không dùng chung ô | Trả 4 B; bỏ định dạng khỏi khoá | Sổ byte bằng h1; ảnh và bộ đếm của `rt1_ab` không đổi |
 | **h3** Pipeline mờ theo định dạng | `gpu/effect_draw.rs`: `EffectState` giữ hai bộ, tạo lười; `encode_effect` chọn theo định dạng của target đích | Khung có cả `Blur` và chuỗi backdrop: mỗi pass đúng pipeline; khung không backdrop không tạo bộ thứ hai | Luôn chọn bộ 8 bit; tạo cả hai bộ ngay từ đầu | `Blur`, `DropShadow` cùng byte với trước |
-| **h4** Cổng từng pass. **Xong trên llvmpipe** 2026-12-26: `backdrop_chain_per_pass_in_interval`, `backdrop_per_pass_gate_catches_mutants` (đủ năm đột biến, mỗi cái đỏ đúng bước của nó); WARP chờ CI | `gpu/effect_draw/backdrop_tests.rs`, `graphics/backdrop_ref.rs` | Sáu cảnh, opacity 0,75 và 1: `Down`, `H`, `V`, ghép, mỗi pass so khoảng tính từ đầu vào GPU thật; thêm khoảng cộng dồn cả chuỗi ở opacity 0,75; ảnh cuối lệch thuật toán ≤ 3 mã | Đọc 0 ngoài `G_P`; `H` lệch một texel; σ +5 %; bão hoà 1,7; bỏ một pass khỏi vòng kiểm | Mọi khoảng ≤ 24, không pixel nào ngoài, trên llvmpipe và WARP |
+| **h4** Cổng từng pass. **Xong trên llvmpipe và WARP** 2026-12-26: `backdrop_chain_per_pass_in_interval`, `backdrop_per_pass_gate_catches_mutants` (đủ năm đột biến, mỗi cái đỏ đúng bước của nó) | `gpu/effect_draw/backdrop_tests.rs`, `graphics/backdrop_ref.rs` | Sáu cảnh, opacity 0,75 và 1: `Down`, `H`, `V`, ghép, mỗi pass so khoảng tính từ đầu vào GPU thật; thêm khoảng cộng dồn cả chuỗi ở opacity 0,75; ảnh cuối lệch thuật toán ≤ 3 mã | Đọc 0 ngoài `G_P`; `H` lệch một texel; σ +5 %; bão hoà 1,7; bỏ một pass khỏi vòng kiểm | Mọi khoảng ≤ 24, không pixel nào ngoài, trên llvmpipe và WARP |
 | **bk6** | như mục 5, sau `bk4`, `bk5`, `bl5` | hàng `bk6` của mục 5, cổng của h4 chạy qua `Gpu::draw` | PK-2, 4–10, 21, 22, 25 | hàng `bk6`, cộng ĐO-K3 ở opacity 1 |
 
 h3 không cần PR #379, cần h2.

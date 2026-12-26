@@ -170,6 +170,8 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   trước mỗi `Resized` và ở `about_to_wait`, phát `SafeAreaChanged` khi giá trị khác lần báo trước; `Context` giữ bản chụp.
 - Tuỳ chọn cửa sổ (Experimental): `WindowConfig::check` chặn giá trị xấu trước khi tạo vòng lặp, `platform/window_options.rs` đổi
   `WindowConfig` thành thuộc tính của winit. Theme hệ thống: `platform/theme.rs`, đọc ở `Runner::start` rồi theo sự kiện của winit.
+- Kéo thả tệp (Experimental): `platform/file_drop.rs` gom các sự kiện từng tệp của winit; `Runner` phát danh sách trước sự kiện kế tiếp của
+  cửa sổ hoặc ở `about_to_wait`.
 - Cửa sổ ẩn (thu nhỏ, bị che): `LoopState::admit_redraw` giữ mọi lời xin khung (app, bộ vẽ, hẹn giờ, `Proxy`) thành một, trả lại
   khi cửa sổ hiện ra. Lời xin đã giao cho winit mà chưa lần thử khung nào phục vụ (`LoopState::frame_attempted`) cũng được giữ khi
   cửa sổ ẩn.

@@ -1,4 +1,4 @@
-//! Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic
+//! Clipboard: văn bản (ADR 0016 QĐ-8) và đọc danh sách tệp. Kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic
 //! áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm
 //! ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.
 //!
@@ -11,9 +11,12 @@
 //!   clipboard.
 //! - Phản hồi đọc đến theo thứ tự yêu cầu (xem `platform::dispatch_follow_ups`): sau sự kiện đã xin và trước
 //!   `Frame` của khung đó.
+//! - Danh sách tệp (`Context::request_clipboard_files`, `PlatformEvent::ClipboardFiles`) chỉ đọc, theo cùng cổng; xin cả hai trong một
+//!   sự kiện thì văn bản tới trước.
 //! - Không log nội dung; `Debug` của lỗi và của lệnh đang chờ không chứa nội dung.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use crate::runtime::event::PlatformEvent;
 
@@ -40,6 +43,7 @@ pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
 ///         ClipboardError::Unavailable => "unavailable",
 ///         ClipboardError::NotAllowed => "not allowed",
 ///         ClipboardError::NotText => "not text",
+///         ClipboardError::NoFiles => "no files",
 ///         ClipboardError::TooLarge { .. } => "too large",
 ///         ClipboardError::Os(_) => "os",
 ///     }
@@ -68,6 +72,8 @@ pub enum ClipboardError {
     NotAllowed,
     /// Clipboard không có văn bản (kể cả văn bản rỗng).
     NotText,
+    /// **Experimental.** The clipboard holds no files. Only for [`PlatformEvent::ClipboardFiles`].
+    NoFiles,
     /// Văn bản dài hơn [`MAX_CLIPBOARD_TEXT_BYTES`]. Khi đọc, nội dung đã được backend trả về trọn vẹn rồi mới
     /// bị bỏ: trần giới hạn dữ liệu trả cho ứng dụng, không giới hạn lượng backend đọc.
     TooLarge {
@@ -87,6 +93,7 @@ impl fmt::Display for ClipboardError {
                  of a focused window",
             ),
             Self::NotText => f.write_str("clipboard has no text"),
+            Self::NoFiles => f.write_str("clipboard has no files"),
             Self::TooLarge { len } => write!(
                 f,
                 "clipboard text is {len} bytes, more than the {MAX_CLIPBOARD_TEXT_BYTES}-byte limit"
@@ -114,6 +121,10 @@ pub(crate) trait ClipboardBackend {
     fn get_text(&mut self) -> Result<String, ClipboardError>;
     /// Ghi văn bản (đã kiểm độ dài).
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError>;
+    /// Đọc danh sách tệp; có thể rỗng. Mặc định cho clipboard chỉ có văn bản.
+    fn get_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+        Err(ClipboardError::NoFiles)
+    }
 }
 
 /// Clipboard trong bộ nhớ của headless: bắt đầu rỗng, không bao giờ chạm clipboard của hệ thống.
@@ -150,7 +161,7 @@ impl fmt::Debug for PendingWrite {
 pub(crate) enum EventOrigin {
     /// Cử chỉ người dùng: `Key` hoặc `PointerButton`, cả nhấn lẫn nhả (menu "Dán" thường chạy khi nhả chuột).
     Gesture,
-    /// Chính `PlatformEvent::ClipboardText`: yêu cầu đọc trong lúc này bị bỏ qua (không phát sự kiện),
+    /// Chính `PlatformEvent::ClipboardText` hoặc `ClipboardFiles`: yêu cầu đọc trong lúc này bị bỏ qua (không phát sự kiện),
     /// để app đọc lại ở mỗi lần nhận kết quả không thành vòng lặp vô hạn.
     Response,
     /// Mọi sự kiện khác (hẹn giờ, `TextInput`, di chuột, cuộn, ...).
@@ -162,7 +173,7 @@ impl EventOrigin {
     pub(crate) fn of(event: &PlatformEvent) -> Self {
         match event {
             PlatformEvent::Key { .. } | PlatformEvent::PointerButton { .. } => Self::Gesture,
-            PlatformEvent::ClipboardText(_) => Self::Response,
+            PlatformEvent::ClipboardText(_) | PlatformEvent::ClipboardFiles(_) => Self::Response,
             _ => Self::Other,
         }
     }
@@ -191,15 +202,42 @@ pub(crate) fn apply_clipboard(
         // Không báo lỗi ghi của hệ điều hành ở E-TXT4 (ADR 0016 mục 9.1, Q5).
         let _ = backend.set_text(text);
     }
+    gated(read, origin, focused, || read_text(backend)).map(PlatformEvent::ClipboardText)
+}
+
+/// Như phần đọc của [`apply_clipboard`], cho danh sách tệp: sự kiện `ClipboardFiles` phải phát, hoặc `None`. Gọi sau
+/// `apply_clipboard`, để lệnh ghi của cùng sự kiện đã áp.
+pub(crate) fn read_clipboard_files(
+    backend: &mut impl ClipboardBackend,
+    read: bool,
+    origin: EventOrigin,
+    focused: bool,
+) -> Option<PlatformEvent> {
+    let files = || {
+        let files = backend.get_files()?;
+        if files.is_empty() {
+            return Err(ClipboardError::NoFiles);
+        }
+        Ok(files)
+    };
+    gated(read, origin, focused, files).map(PlatformEvent::ClipboardFiles)
+}
+
+/// Cổng đọc: chỉ gọi `get` trong một cử chỉ của cửa sổ có focus. `None` là không có gì để trả lời.
+fn gated<T>(
+    read: bool,
+    origin: EventOrigin,
+    focused: bool,
+    get: impl FnOnce() -> Result<T, ClipboardError>,
+) -> Option<Result<T, ClipboardError>> {
     if !read || origin == EventOrigin::Response {
         return None;
     }
-    let result = if origin == EventOrigin::Gesture && focused {
-        read_text(backend)
+    Some(if origin == EventOrigin::Gesture && focused {
+        get()
     } else {
         Err(ClipboardError::NotAllowed)
-    };
-    Some(PlatformEvent::ClipboardText(result))
+    })
 }
 
 /// Đọc và chuẩn hoá: rỗng thành `NotText`, quá giới hạn thành `TooLarge`.
@@ -369,6 +407,71 @@ mod tests {
             );
         }
         assert_eq!(fake.gets, 0);
+    }
+
+    /// Clipboard giả chỉ có danh sách tệp, đếm lời gọi.
+    struct Files(Result<Vec<PathBuf>, ClipboardError>, usize);
+
+    impl ClipboardBackend for Files {
+        fn get_text(&mut self) -> Result<String, ClipboardError> {
+            Err(ClipboardError::NotText)
+        }
+
+        fn set_text(&mut self, _text: String) -> Result<(), ClipboardError> {
+            Ok(())
+        }
+
+        fn get_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+            self.1 += 1;
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn files_pass_the_same_gate_as_text() {
+        let list = vec![PathBuf::from("a"), PathBuf::from("b")];
+        let mut files = Files(Ok(list.clone()), 0);
+        for (origin, focused) in [
+            (EventOrigin::Gesture, false),
+            (EventOrigin::Other, true),
+            (EventOrigin::Other, false),
+        ] {
+            assert_eq!(
+                read_clipboard_files(&mut files, true, origin, focused),
+                Some(PlatformEvent::ClipboardFiles(Err(
+                    ClipboardError::NotAllowed
+                ))),
+                "{origin:?} {focused}"
+            );
+        }
+        for (read, origin) in [(false, EventOrigin::Gesture), (true, EventOrigin::Response)] {
+            assert_eq!(read_clipboard_files(&mut files, read, origin, true), None);
+        }
+        assert_eq!(files.1, 0, "bị từ chối thì không chạm clipboard");
+        assert_eq!(
+            read_clipboard_files(&mut files, true, EventOrigin::Gesture, true),
+            Some(PlatformEvent::ClipboardFiles(Ok(list)))
+        );
+        assert_eq!(files.1, 1);
+        let answer = PlatformEvent::ClipboardFiles(Err(ClipboardError::NoFiles));
+        assert_eq!(EventOrigin::of(&answer), EventOrigin::Response);
+    }
+
+    #[test]
+    fn no_files_and_os_errors_reach_the_app() {
+        let os = ClipboardError::Os("mã 5".into());
+        for (read, told) in [
+            (Ok(Vec::new()), ClipboardError::NoFiles),
+            (Err(os.clone()), os),
+        ] {
+            let mut files = Files(read, 0);
+            assert_eq!(
+                read_clipboard_files(&mut files, true, EventOrigin::Gesture, true),
+                Some(PlatformEvent::ClipboardFiles(Err(told)))
+            );
+        }
+        let mut memory = MemoryClipboard::default();
+        assert_eq!(memory.get_files(), Err(ClipboardError::NoFiles));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Thuộc tính cửa sổ lúc mở, lấy từ `WindowConfig`: cỡ, cỡ nhỏ nhất, đổi cỡ được hay không, biểu tượng, kiểu khung. Chỉ dựng giá trị, không
-//! chạm cửa sổ thật.
+//! Thuộc tính cửa sổ lúc mở, lấy từ `WindowConfig`: cỡ, cỡ nhỏ nhất, đổi cỡ được hay không, biểu tượng, mã ứng dụng, kiểu khung. Chỉ dựng
+//! giá trị, không chạm cửa sổ thật.
 
 use winit::dpi::LogicalSize;
 use winit::window::{Icon, WindowAttributes, WindowButtons};
@@ -36,6 +36,12 @@ pub(super) fn apply(
     }
     if DESKTOP && let Some(image) = &config.icon {
         attributes = with_icon(attributes, icon(image)?);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(id) = &config.app_id {
+        // winit dùng chung một chỗ chứa cho Wayland (`app_id`) và X11 (`WM_CLASS`).
+        use winit::platform::wayland::WindowAttributesExtWayland;
+        attributes = attributes.with_name(id, id);
     }
     Ok(frame_attributes(attributes, config.frame))
 }
@@ -160,6 +166,50 @@ mod tests {
                 refused(config().with_icon(icon(width, height))),
                 "{width}x{height}"
             );
+        }
+    }
+
+    #[test]
+    fn only_desktop_file_names_are_accepted_as_app_id() {
+        let longest = "a".repeat(255);
+        for good in ["viewer", "org.example.Viewer", "_a-1.B_2", &longest] {
+            assert_eq!(config().with_app_id(good).check(), Ok(()), "{good}");
+        }
+        let too_long = "a".repeat(256);
+        for bad in [
+            "",
+            ".",
+            "org.",
+            ".org",
+            "org..app",
+            "7zip",
+            "org.7zip",
+            "Trình xem",
+            "a b",
+            "a/b",
+            "a\0b",
+            &too_long,
+        ] {
+            // Sai thì trả lỗi trước khi tạo vòng lặp, như `refused`.
+            let result = run(config().with_app_id(bad), Never);
+            assert!(matches!(result, Err(Error::Window(_))), "{bad:?}");
+        }
+    }
+
+    /// winit không cho đọc lại tên, chỉ có `Debug`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_app_id_reaches_the_window_with_both_frames() {
+        for frame in [WindowFrame::System, WindowFrame::Custom] {
+            let open = |config: WindowConfig| {
+                let opened = apply(Window::default_attributes(), &config.with_frame(frame));
+                format!("{:?}", opened.unwrap())
+            };
+            assert!(!open(config()).contains("ApplicationName"), "{frame:?}");
+            let named = open(config().with_app_id("org.example.App"));
+            let name =
+                r#"ApplicationName { general: "org.example.App", instance: "org.example.App" }"#;
+            assert!(named.contains(name), "{frame:?}: {named}");
         }
     }
 

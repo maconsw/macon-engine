@@ -1,4 +1,4 @@
-//! Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng;
+//! Clipboard văn bản và danh sách tệp của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng;
 //! quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và
 //! đổi lỗi.
 //!
@@ -6,6 +6,8 @@
 //! đường X11): trên ba đích này dùng stub `UnavailableClipboard`, luôn trả `ClipboardError::Unavailable`. Trên
 //! `wasm32` app hiện không tới được stub: `platform::run` trả `Error::EventLoop` trước khi dựng backend.
 //! Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
+
+use std::path::PathBuf;
 
 use crate::runtime::clipboard::{ClipboardBackend, ClipboardError};
 
@@ -29,6 +31,10 @@ impl ClipboardBackend for UnavailableClipboard {
     }
 
     fn set_text(&mut self, _text: String) -> Result<(), ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+
+    fn get_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
         Err(ClipboardError::Unavailable)
     }
 }
@@ -65,6 +71,27 @@ impl ClipboardBackend for ArboardBackend {
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
         self.clipboard()?.set_text(text).map_err(map_error)
     }
+
+    fn get_files(&mut self) -> Result<Vec<PathBuf>, ClipboardError> {
+        let files = self.clipboard()?.get().file_list();
+        files.map(absolute).map_err(map_files_error)
+    }
+}
+
+/// Bỏ đường dẫn tương đối: trên Linux `arboard` đổi `file://máy/tệp` thành `máy/tệp`, mở ra là nhầm tệp trong thư mục hiện tại.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+fn absolute(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    files.retain(|file| file.is_absolute());
+    files
+}
+
+/// Như `map_error`, khi hỏi danh sách tệp.
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+fn map_files_error(error: arboard::Error) -> ClipboardError {
+    match map_error(error) {
+        ClipboardError::NotText => ClipboardError::NoFiles,
+        other => other,
+    }
 }
 
 /// Đổi lỗi của `arboard` sang `ClipboardError`. Thông điệp của `arboard` chỉ mô tả lỗi, không chứa nội
@@ -90,6 +117,25 @@ fn map_error(error: arboard::Error) -> ClipboardError {
 ))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clipboard_without_files_is_no_files() {
+        assert_eq!(
+            map_files_error(arboard::Error::ContentNotAvailable),
+            ClipboardError::NoFiles
+        );
+        assert_eq!(
+            map_files_error(arboard::Error::ClipboardNotSupported),
+            ClipboardError::Unavailable
+        );
+    }
+
+    #[test]
+    fn files_named_on_another_host_are_left_out() {
+        let here = std::env::temp_dir().join("a");
+        assert!(here.is_absolute());
+        assert_eq!(absolute(vec!["host/a".into(), here.clone()]), [here]);
+    }
 
     /// Chỉ đổi lỗi; KHÔNG tạo `arboard::Clipboard` (test không chạm clipboard thật).
     #[test]
