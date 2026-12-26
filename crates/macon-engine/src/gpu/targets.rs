@@ -99,7 +99,7 @@ pub(crate) struct TargetPool {
     pub(super) layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
-    /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi mô tả target của pool.
+    /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi target màu trừ target mờ của backdrop.
     output: TargetFormat,
     /// Adapter báo `TRANSIENT_ATTACHMENT` giảm bộ nhớ thật (`transient_saves_memory == Some(true)`): chỉ khi đó
     /// attachment nhiều mẫu mang cờ `TRANSIENT` (WP-MSAA 3.3).
@@ -371,10 +371,7 @@ impl TargetPool {
             mip_level_count: mips,
             sample_count: desc.samples,
             dimension: wgpu::TextureDimension::D2,
-            format: match desc.format {
-                TargetFormat::Output { .. } => self.format,
-                TargetFormat::Depth32Float => wgpu::TextureFormat::Depth32Float,
-            },
+            format: self.texture_format(desc.format),
             usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -544,6 +541,15 @@ impl TargetPool {
         self.format
     }
 
+    /// Định dạng wgpu của target có định dạng `format` trong pool này.
+    pub(super) fn texture_format(&self, format: TargetFormat) -> wgpu::TextureFormat {
+        match format {
+            TargetFormat::Output { .. } => self.format,
+            TargetFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+            TargetFormat::Depth32Float => wgpu::TextureFormat::Depth32Float,
+        }
+    }
+
     /// Coi như adapter báo cờ `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test: adapter phần mềm
     /// luôn báo không).
     #[cfg(test)]
@@ -580,7 +586,7 @@ impl TargetPool {
         Some((slot.serial(), slot.desc))
     }
 
-    /// Định dạng của mọi target của pool (định dạng đích, số byte mỗi pixel thật).
+    /// Định dạng đích, số byte mỗi pixel thật: định dạng của mọi target màu trừ target mờ của backdrop.
     pub(crate) fn output(&self) -> TargetFormat {
         self.output
     }

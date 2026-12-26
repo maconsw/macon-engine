@@ -438,8 +438,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Admit` (`src/gpu/admit.rs:98`): `new` L100, `absent` L106, `reclaim` L131, `room` L164, `admit` L171
   - `BackdropParams` (`src/gpu/backdrop_pass.rs:56`): `encode` L58
   - `BackdropPipelines` (`src/gpu/backdrop_pass.rs:119`): `new` L121
-  - `ReadRule` (`src/gpu/backdrop_plan.rs:78`): `texel` L80
-  - `BackdropRank` (`src/gpu/backdrop_plan.rs:157`): `enter` L160
+  - `ReadRule` (`src/gpu/backdrop_plan.rs:77`): `texel` L79
+  - `BackdropRank` (`src/gpu/backdrop_plan.rs:156`): `enter` L159
   - `BuildSpare` (`src/gpu/batch.rs:104`): `give_back` L107
   - `BatchPlan` (`src/gpu/batch.rs:122`): `reusing` L124, `has_path` L133, `push_image` L139, `image_source` L148, `push_rect` L155, `push` L165
   - `InstanceBuffers` (`src/gpu/batch.rs:326`): `create` L329, `shared` L361, `draw` L390
@@ -531,14 +531,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ShadowState` (`src/gpu/shadow.rs:336`): `new` L337, `ensure_pipeline` L347, `pipeline` L355, `record_budget_fallback` L360, `budget_fallbacks` L365, `replay_mark` L371, `begin_replay` L385
   - `Card` (`src/gpu/surface.rs:46`): `of` L47
   - `Renderer` (`src/gpu/surface.rs:118`): `new` L124, `may_leave_thread` L140, `retire` L145, `open` L156, `release_surface` L239, `restore_surface` L247, `resize` L263, `attach_memory` L292, `fit_memory` L300, `maintenance_deadline` L306, `maintain_idle` L311, `drain_progress` L316, `on_gpu_done` L321, `set_budget` L326, `handover` L331, `take_over` L336, `card` L341, `broken` L346, `resources` L352, `texture_turns` L357, `enable_damage_rendering` L363, `scene_probe` L382 (test-only), `stats` L389, `begin_attempt` L394, `end_attempt` L400, `wants_path_frame` L406, `has_deferred_paths` L412, `on_device_lost` L418, `lose` L425 (test-only), `watch` L440 (test-only), `take_loss_report` L445, `surface_stalled` L450, `refused` L457, `render` L467
-  - `TargetPool` (`src/gpu/targets.rs:116`): `new` L119, `ensure_pipeline` L150, `msaa_desc` L166, `attach` L177, `detach` L194, `begin_frame` L200, `acquire` L210, `ensure_scene` L233, `drop_scene` L266, `scene_bytes` L275, `scene_view` L287, `copy_scene_to` L293, `release_idle` L409, `release_next_idle` L421, `idle_reclaimable` L429, `release_idle_msaa` L434, `unreserve_msaa` L444, `hold_depth` L449, `unhold_depth` L454, `holds_depth` L459, `note_submit` L464, `watch` L471, `drain_progress` L476, `gpu_idle` L481, `maintenance_deadline` L486, `maintain_idle` L495, `set_gpu_done_hook` L506, `end_frame` L514, `fit_to_quota` L526, `idle_deadline` L532, `over_quota` L538, `format` L543, `set_transient_attachments` L550 (test-only), `withhold_reports` L556 (test-only), `progress_counts` L562 (test-only), `progress_cell` L568 (test-only), `slot_of` L574 (test-only), `output` L584, `bytes` L589, `bytes_transient` L594, `viewport_count` L599, `created` L604, `viewport_created` L609, `book` L614, `view` L626, `bind_group` L631
-  - `TargetFormat` (`src/gpu/targets/book.rs:59`): `bytes_per_pixel` L61
-  - `TargetUsage` (`src/gpu/targets/book.rs:76`): `union` L94, `contains` L99
-  - `TargetDesc` (`src/gpu/targets/book.rs:113`): `viewport` L115, `scene` L125, `msaa` L140, `depth` L153, `checked_bytes` L166, `bytes` L174
-  - `TargetOwner` (`src/gpu/targets/book.rs:185`): `kind` L187
-  - `FramePins` (`src/gpu/targets/book.rs:245`): `insert` L253, `contains` L262, `pin_scene` L267, `scene` L272
-  - `Slot` (`src/gpu/targets/book.rs:336`): `serial` L347, `lifetime` L352, `reserved_bytes` L360
-  - `PoolBook` (`src/gpu/targets/book.rs:524`): `new` L526, `detach` L549, `attach` L565, `begin_frame` L581, `acquire` L589, `hold_depth` L645, `unhold_depth` L667, `holds_depth` L683, `ensure_persistent` L712, `drop_persistent` L743, `persistent` L755, `release_idle` L761, `release_idle_msaa` L770, `unreserve_msaa` L779, `note_submit` L795, `ledger` L804, `ledger_mut` L809, `idle_reclaimable` L821, `end_frame` L863, `fit_to_quota` L905, `idle_deadline` L933, `over_quota` L938, `quota` L946 (test-only), `held` L951, `bytes` L961, `bytes_of` L966, `bytes_transient` L974, `transient_bytes` L980, `has_idle` L1000, `transient_count` L1008, `created` L1017, `viewport_created` L1022, `slot` L1027, `slot_count` L1032, `msaa_slots` L1038 (test-only), `slots_scanned` L1044 (test-only)
+  - `TargetPool` (`src/gpu/targets.rs:116`): `new` L119, `ensure_pipeline` L150, `msaa_desc` L166, `attach` L177, `detach` L194, `begin_frame` L200, `acquire` L210, `ensure_scene` L233, `drop_scene` L266, `scene_bytes` L275, `scene_view` L287, `copy_scene_to` L293, `release_idle` L406, `release_next_idle` L418, `idle_reclaimable` L426, `release_idle_msaa` L431, `unreserve_msaa` L441, `hold_depth` L446, `unhold_depth` L451, `holds_depth` L456, `note_submit` L461, `watch` L468, `drain_progress` L473, `gpu_idle` L478, `maintenance_deadline` L483, `maintain_idle` L492, `set_gpu_done_hook` L503, `end_frame` L511, `fit_to_quota` L523, `idle_deadline` L529, `over_quota` L535, `format` L540, `texture_format` L545, `set_transient_attachments` L556 (test-only), `withhold_reports` L562 (test-only), `progress_counts` L568 (test-only), `progress_cell` L574 (test-only), `slot_of` L580 (test-only), `output` L590, `bytes` L595, `bytes_transient` L600, `viewport_count` L605, `created` L610, `viewport_created` L615, `book` L620, `view` L632, `bind_group` L637
+  - `TargetFormat` (`src/gpu/targets/book.rs:62`): `bytes_per_pixel` L64
+  - `TargetUsage` (`src/gpu/targets/book.rs:80`): `union` L98, `contains` L103
+  - `TargetDesc` (`src/gpu/targets/book.rs:117`): `viewport` L119, `scene` L129, `msaa` L144, `depth` L157, `checked_bytes` L170, `bytes` L178
+  - `TargetOwner` (`src/gpu/targets/book.rs:189`): `kind` L191
+  - `FramePins` (`src/gpu/targets/book.rs:249`): `insert` L257, `contains` L266, `pin_scene` L271, `scene` L276
+  - `Slot` (`src/gpu/targets/book.rs:340`): `serial` L351, `lifetime` L356, `reserved_bytes` L364
+  - `PoolBook` (`src/gpu/targets/book.rs:528`): `new` L530, `detach` L553, `attach` L569, `begin_frame` L585, `acquire` L593, `hold_depth` L649, `unhold_depth` L671, `holds_depth` L687, `ensure_persistent` L716, `drop_persistent` L747, `persistent` L759, `release_idle` L765, `release_idle_msaa` L774, `unreserve_msaa` L783, `note_submit` L799, `ledger` L808, `ledger_mut` L813, `idle_reclaimable` L825, `end_frame` L867, `fit_to_quota` L909, `idle_deadline` L937, `over_quota` L942, `quota` L950 (test-only), `held` L955, `bytes` L965, `bytes_of` L970, `bytes_transient` L978, `transient_bytes` L984, `has_idle` L1004, `transient_count` L1012, `created` L1021, `viewport_created` L1026, `slot` L1031, `slot_count` L1036, `msaa_slots` L1042 (test-only), `slots_scanned` L1048 (test-only)
   - `Progress` (`src/gpu/targets/progress.rs:42`): `new` L43, `set_hook` L60, `cell` L66 (test-only), `issue` L71, `note_device_lost` L77, `watch` L96, `drain` L113, `gpu_idle` L125, `deadline` L133, `maintain_idle` L155
   - `PoolLedger` (`src/gpu/targets/shadow.rs:55`): `new` L56, `create` L65, `commit_created` L89, `retain` L106, `unretain` L112, `release` L125, `note_submit` L147, `compact` L159, `ledger` L163, `ledger_mut` L167, `assert_matches` L172
   - `ShelfPacker` (`src/gpu/text_render.rs:43`): `new` L44, `allocate` L53, `reset` L77
@@ -564,11 +564,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextureTurns for Gpu` (`src/gpu/service.rs:98`): `open_turn`, `next_event`, `has_work`
   - `std::fmt::Display for Card` (`src/gpu/surface.rs:57`): `fmt`
   - `From<Error> for CreateError` (`src/gpu/surface.rs:71`): `from`
-  - `Quota for EngineCache` (`src/gpu/targets/book.rs:288`): `quota`, `cache`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1259`): `lent`, `persistent_desc`
+  - `Quota for EngineCache` (`src/gpu/targets/book.rs:292`): `quota`, `cache`, `report`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1263`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 752
+- Test đơn vị trong module (`#[test]`): 754
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

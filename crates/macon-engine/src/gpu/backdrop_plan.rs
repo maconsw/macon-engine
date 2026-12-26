@@ -30,9 +30,8 @@ pub(crate) const MAX_BACKDROPS: u32 = 8;
 /// Cạnh ô lưới của vùng thu (px): bội của bậc thô nhất, nên `A / d` nguyên ở mọi bậc.
 const GRID_PX: i64 = blur_plan::MAX_DIVISOR as i64;
 
-/// Định dạng của cặp target mờ: `Rgba16Float`, 8 byte mỗi pixel (ADR 0019 mục 12). Kế hoạch chỉ cần số byte; định dạng thật
-/// của target do bộ vẽ khai (bk6).
-const BLUR_FORMAT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
+/// Định dạng của cặp target mờ (ADR 0019 mục 12).
+const BLUR_FORMAT: TargetFormat = TargetFormat::Rgba16Float;
 
 /// Nấc hạ thô nhất của thang.
 const MAX_LEVEL: u32 = blur_plan::MAX_DIVISOR.ilog2();
