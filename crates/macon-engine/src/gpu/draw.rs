@@ -43,6 +43,8 @@
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
+use std::collections::VecDeque;
+
 use crate::damage::{
     ClipShapeId, FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad, union_opt,
 };
@@ -223,7 +225,7 @@ struct LayerBuild<'a> {
     layer_target: bool,
     /// Ô 3D của lần dựng vừa bị bỏ của lớp đang phát lại, theo thứ tự danh sách ([`Gpu::reuse_cell`]): target của chúng
     /// không bỏ pin được trong khung, nên lần phát lại dùng tiếp thay vì xin thêm chỗ. Rỗng ở mọi lúc khác.
-    spare_cells: Vec<ChildLayer>,
+    spare_cells: VecDeque<ChildLayer>,
 }
 
 impl<'a> LayerBuild<'a> {
@@ -264,7 +266,7 @@ impl<'a> LayerBuild<'a> {
             ink: None,
             in_layer: false,
             layer_target: false,
-            spare_cells: Vec::new(),
+            spare_cells: VecDeque::new(),
         }
     }
 
@@ -1678,6 +1680,11 @@ impl Gpu {
             scene_live,
         );
         build.image_area = image_area;
+        #[cfg(test)]
+        let kept = (
+            self.build_spare.rects.as_ptr(),
+            self.build_spare.rects.capacity(),
+        );
         if allow_viewports {
             let spare = std::mem::take(&mut self.build_spare);
             build.rect_bytes = spare.rects;
@@ -1689,6 +1696,10 @@ impl Gpu {
             list,
             ClipState::scissor_only(PixelRect::full(physical)),
         );
+        #[cfg(test)]
+        if allow_viewports && (build.rect_bytes.as_ptr(), build.rect_bytes.capacity()) != kept {
+            super::batch::ROOT_RECT_ALLOCS.with(|n| n.set(n.get() + 1));
+        }
         build.finish()
     }
 
@@ -2168,7 +2179,7 @@ impl Gpu {
                         // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
                         // (ADR 0017 QĐ-10).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         continue;
                     }
                     let Some((dst, size)) = viewport_placement(
@@ -2177,7 +2188,7 @@ impl Gpu {
                         super::target::scene_texture_limit(&self.core.device.limits()),
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.record_leaf(build, || None);
                         continue;
                     };
@@ -2203,7 +2214,7 @@ impl Gpu {
                     let fits = self.target_room(build, demand);
                     if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
@@ -2217,7 +2228,7 @@ impl Gpu {
                         // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
                         // ngân sách (WP-RT1 3.2).
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.count_lost_scene3d(&viewport.content);
+                        self.count_viewport_scene3d(viewport, build.scale, clip.scissor);
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
