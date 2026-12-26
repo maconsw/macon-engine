@@ -4710,7 +4710,7 @@ trước của mục này (`5302d2d3`, `f5f2269e`).
 
 Thứ tự lượt (đăng ký 2026-12-25, TRƯỚC khi có số nào): so main mới trước, vì theo số lệnh nó sát trần hơn; rồi main cũ. Luật đạt không đổi: đủ bốn lượt, 16/16, trần +2 %.
 
-`bash /d/maconsw/pm/tmp/b4r4-measure.sh` (năm lượt, khoảng 10 giờ, độc quyền home1, tự dừng khi máy bận). Ba cây dựng bằng:
+`bash <thư mục tạm của PM>/b4r4-measure.sh` (năm lượt, khoảng 10 giờ, độc quyền home1, tự dừng khi máy bận). Ba cây dựng bằng:
 
 ```sh
 python changes/WP-LAYER-perf/prepare.py n1 "$TREES/b4r4-n1old" 54637aaf 4d8ff350
@@ -4821,10 +4821,10 @@ Số đã biết của `54637aaf` trước commit này, ngoài `main-test` (ché
 Công cụ ở `<pm>/tmp`, ngoài repo. Cây đo đã dựng bằng `b4r5-prepare.sh`, chưa biên dịch. Kịch bản kiểm SHA của A và B, SHA-256 của kit, và từ chối chạy khi chuỗi b4r4 chưa đạt đủ năm lượt.
 
 ```sh
-bash /d/maconsw/pm/tmp/b4r5-measure.sh check     # vài giây, tại máy dev
-bash /d/maconsw/pm/tmp/b4r5-measure.sh smoke     # dựng và chạy thử ba lượt, không ra số
-bash /d/maconsw/pm/tmp/b4r5-measure.sh count     # số lệnh của năm cây, chỉ để báo
-bash /d/maconsw/pm/tmp/b4r5-measure.sh measure   # n1-test, n1-exe (khoảng 2 giờ mỗi lượt), n2 (khoảng 4,2 giờ); độc quyền home1
+bash <thư mục tạm của PM>/b4r5-measure.sh check     # vài giây, tại máy dev
+bash <thư mục tạm của PM>/b4r5-measure.sh smoke     # dựng và chạy thử ba lượt, không ra số
+bash <thư mục tạm của PM>/b4r5-measure.sh count     # số lệnh của năm cây, chỉ để báo
+bash <thư mục tạm của PM>/b4r5-measure.sh measure   # n1-test, n1-exe (khoảng 2 giờ mỗi lượt), n2 (khoảng 4,2 giờ); độc quyền home1
 ```
 
 Mỗi lượt một log. Chuỗi dừng ở lượt đầu tiên không đạt, và kịch bản không chạy lại lượt đã đủ vòng, trừ ngoại lệ A/A' ở mục (5).
