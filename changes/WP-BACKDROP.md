@@ -1284,6 +1284,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-25 | adr-hf4 | Cổng khoảng của `bk6` theo ADR 0019 mục 12.6: từng pass ở opacity 1 cho cả sáu cảnh, cộng dồn chỉ ở opacity 0,75 (5.1 (6), 6.1, 11.1, 11.3–11.5). Trần 24 mã không đổi |
 | 2026-12-26 | glass-h4 | Siết trần ghi `Rgba16Float` của WARP theo số đo (−1,02/+0,02): cảnh (c) 14 mã (6.1). Cổng từng pass chạy trên chuỗi thật, đo opacity 1 (11.5) |
 | 2026-12-26 | backdrop-h23 | Kết quả dò D-1, D-4, D-5 của `bk0` (11.6); mã của h2, h3. Không đổi thiết kế |
+| 2026-12-26 | backdrop-bb1 | `bk4` rút gọn cho gốc `R` (bước `bb1` của bản mờ nền cơ bản): kế hoạch và encode cắt pass, thêm luật K16 (11.7) |
 
 ## 11. Kết quả thực thi
 
@@ -1298,7 +1299,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | `bk1` | **Xong** (`0fd5cc78`); thêm `δ`, `ε_q` đã đo (#384) và cảnh (f) ở `8d82b873` | |
 | `bk2` | **Xong** (`e43fd5b2`) | |
 | `bk3` | **Xong** (`dcc62f38`) | |
-| `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi. D-1, D-4 của `bk0` đã đạt (11.6) |
+| `bk4` | **Xong phần gốc `R`** (`bb1`, 11.7): cắt đoạn, chép hộp con, K8 hai hộp, ngoại lệ K13, K16. Còn: `PassGroup::Backdrop`, chép từ target của viewport hay lớp (D-4), `backdrop_nested_reads_parent_not_r` | Phần còn lại chờ backdrop lồng (`bk8`) |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
 | `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cổng khoảng: từng pass ở opacity 1, cộng dồn chỉ ở opacity 0,75 (6.1, 11.5). Merge sau tag Beta (5.1 (6)) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
@@ -1426,6 +1427,17 @@ thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy:
 - `bk4` cần sửa hai test của sổ đang dựa vào mô tả viewport không có `COPY_SRC` (`acquire_matches_the_full_key`,
   `target_bytes_follow_size_format_and_samples`; chạy bản vá D-4 thì chỉ hai test này đỏ trong 239 test của sổ, kế hoạch, lớp, hiệu ứng). Khi thêm cờ, mô tả viewport trùng mô tả của `R`
   (`TargetDesc::scene`); sổ vẫn không trả ô bền cho `acquire`.
+
+### 11.7 Cắt pass gốc và chép hộp con (`bb1`, 2026-12-26)
+
+- **Kế hoạch.** Lớp bị cắt dùng biến thể riêng `PassWork::Segment { layer, first, end, continues, last }`; lớp không bị cắt vẫn là `Draw`, nên kế
+  hoạch của khung không tấm giống hệt trước (khác 3.4, vốn đổi `Draw`). `FramePlan::root_cut` là đường F có danh sách chỗ cắt: đoạn, chép hộp
+  của `R` ra target tạm, đoạn kế đọc bản chép, …, rồi `R` lên đích.
+- **K16 (luật mới):** đoạn tiếp nối phải `Load`, cùng lớp, cùng đích, nối đúng lượt vẽ; pass khác không ghi đích đang vẽ dở; phải có đoạn cuối.
+  Đoạn tiếp nối mà `Clear` (PK-23) bị từ chối ở đây. K8 kiểm hai hộp. K13 cho đoạn lưu và nạp lại attachment nhiều mẫu nếu nó không `TRANSIENT`.
+- **Encode.** Buffer và bind group của lớp tạo một lần, mỗi đoạn là một render pass. `Copy` giữa hai texture đi qua `targets::copy_box`.
+- **D-1 trong bộ test:** `copied_boxes_are_byte_exact` so mọi byte của đích, trong và ngoài hộp, ở `Bgra8UnormSrgb` và `Rgba8UnormSrgb`.
+- **Chưa có người gọi:** `root_cut` chỉ chạy qua móc test `Gpu::test_cuts` tới `bb5`. Cắt pass 4 mẫu mới có ở mức kế hoạch; D-5 trên GPU là của `bb7`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 

@@ -86,10 +86,12 @@ flowchart TD
      vượt ngân sách; viewport lồng trong viewport chỉ được đếm (`viewports_skipped`);
    - `DamageTracker::finish` cho `FrameDamage`; chỉ khi có `R`: `choose_path` (`admit`, `Retained::select`);
    - kế hoạch khung: `sealed_plan` → `frame_plan` dựng `FramePlan` (`gpu/plan.rs`: `new`, `tree`, `declare`,
-     `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K14); lỗi thì dựng lại một lần (`Rejected` →
+     `root`), `check_plan` gọi `FramePlan::validate` (luật K1–K11, K13–K16); lỗi thì dựng lại một lần (`Rejected` →
      `Revalidate`);
    - encode: `encode_plan` mở encoder (`Gpu::open_frame`), mỗi pass vẽ qua `encode_pass` (tạo buffer instance, đặt
-     pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder.
+     pipeline, vẽ từng lượt), pass chép `R` qua `TargetPool::copy_scene_to`. Mọi pass vào MỘT encoder. Kế hoạch cũng tả được
+     lớp chính bị cắt thành nhiều đoạn, có pass chép hộp của `R` xen giữa (`PassWork::Segment`, `FramePlan::root_cut`); chưa khung
+     nào dùng ngoài test.
 6. **Submit.** `Gpu::submit_frame` (`gpu/context.rs`) là lần `queue.submit` duy nhất của khung (khung bị từ chối trước đó vì đích
    trung gian `PostMultiplied` không vừa ngân sách thì `TextureStore::submit_release` gửi một submit rỗng khi còn byte chờ trả, đọc
    tiến độ rồi kiểm ngân sách lần cuối: byte vừa về đủ chỗ thì vẫn vẽ; chỉ còn thiếu byte đang chờ GPU thì lần từ chối

@@ -125,6 +125,18 @@ impl TargetDesc {
         }
     }
 
+    /// Bản chép nền của một backdrop (`B̂`, WP-BACKDROP 3.5): nhận bản chép, rồi lệnh ghép lấy mẫu.
+    // Người nhận: bb5.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn backdrop_copy(size: (u32, u32), format: TargetFormat) -> Self {
+        Self {
+            size,
+            format,
+            samples: 1,
+            usage: TargetUsage::SAMPLED.union(TargetUsage::COPY_DST),
+        }
+    }
+
     /// Render target bền vững `R` (mô tả của ngoại lệ E-D3a): thêm `COPY_SRC` để chép lên đích.
     pub(crate) const fn scene(size: (u32, u32), format: TargetFormat) -> Self {
         Self {

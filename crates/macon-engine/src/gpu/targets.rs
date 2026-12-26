@@ -15,6 +15,7 @@ mod shadow;
 #[cfg(test)]
 mod tests;
 
+use super::clip::PixelRect;
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
@@ -47,6 +48,30 @@ pub(crate) fn output_format(format: wgpu::TextureFormat) -> Result<TargetFormat,
             "output format {format:?} has no per-pixel byte size; target memory cannot be counted"
         ))),
     }
+}
+
+/// Chép hộp `rect` của `src` vào hộp cùng cỡ của `dst` có góc `origin` (pass `Copy` giữa hai target, WP-BACKDROP 3.4). Hai
+/// texture cùng định dạng, hộp nằm trong cả hai (K8).
+pub(crate) fn copy_box(
+    encoder: &mut wgpu::CommandEncoder,
+    src: &wgpu::Texture,
+    rect: PixelRect,
+    dst: &wgpu::Texture,
+    origin: (u32, u32),
+) {
+    let (x, y, width, height) = rect.scissor();
+    let at = |texture, (x, y)| wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d { x, y, z: 0 },
+        aspect: wgpu::TextureAspect::All,
+    };
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    encoder.copy_texture_to_texture(at(src, (x, y)), at(dst, origin), size);
 }
 
 /// Có đặt `TRANSIENT_ATTACHMENT` cho attachment nhiều mẫu không, theo câu trả lời của adapter (WP-MSAA 3.3): chỉ

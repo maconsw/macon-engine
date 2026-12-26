@@ -154,6 +154,13 @@ pub(crate) struct Gpu {
     /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
     #[cfg(test)]
     pub(crate) target_ids: Option<usize>,
+    /// Chỗ cắt pass của lớp chính ở đường F (chỉ test, tới khi bb5 cắt tại tấm): lượt vẽ và hộp của `R` được chép. Bản chép có
+    /// thêm `COPY_SRC` để đọc ngược.
+    #[cfg(test)]
+    pub(crate) test_cuts: Vec<(u32, super::clip::PixelRect)>,
+    /// Mọi pass không bị cắt chỉ vẽ chừng này lượt vẽ đầu của lớp (`None`: vẽ hết).
+    #[cfg(test)]
+    pub(crate) test_stop: Option<u32>,
     /// Năng lực đường P, C mà bộ chọn nhận (chỉ test: tắt P, C để ép F).
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
@@ -288,6 +295,10 @@ impl Gpu {
             plan_fallbacks: 0,
             #[cfg(test)]
             target_ids: None,
+            #[cfg(test)]
+            test_cuts: Vec::new(),
+            #[cfg(test)]
+            test_stop: None,
             #[cfg(test)]
             path_caps: super::retained::policy::PathCaps::ALL,
             #[cfg(test)]

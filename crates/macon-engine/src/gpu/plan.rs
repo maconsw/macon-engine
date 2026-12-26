@@ -1,5 +1,5 @@
 //! Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode
-//! (luật K1–K11 và K13 của WP-MSAA 3.4, K14 của ADR 0020, K15 của WP-LAYER-POOL), khoảng sống và đỉnh byte của target tạm, và máy
+//! (luật K1–K11 và K13 của WP-MSAA 3.4, K14 của ADR 0020, K15 của WP-LAYER-POOL, K16 của WP-BACKDROP), khoảng sống và đỉnh byte của target tạm, và máy
 //! trạng thái một lần thử (bảng 4.3).
 //!
 //! Thuần CPU: không `wgpu`, không đọc đồng hồ. Target tạm là ô của sổ pool (`targets::book`), được khai vào kế
@@ -83,13 +83,45 @@ pub(crate) struct EffectPass {
     pub(crate) uniform_slot: u32,
 }
 
+/// Một đoạn liền `[first, end)` các lượt vẽ của một lớp mà pass bị cắt (WP-BACKDROP 3.4): giữa hai đoạn, pass khác đọc được
+/// đích đang vẽ dở. Lớp dựng instance một lần; mọi đoạn của nó vẽ cùng đích, theo thứ tự (K16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Segment {
+    pub(crate) layer: LayerIndex,
+    pub(crate) first: u32,
+    /// Đoạn cuối: `u32::MAX`, tới hết lượt vẽ của lớp.
+    pub(crate) end: u32,
+    /// Đoạn tiếp nối: nội dung của đoạn trước còn trong đích, nên pass phải `Load`.
+    pub(crate) continues: bool,
+    /// Đoạn cuối của lớp.
+    pub(crate) last: bool,
+}
+
+/// Một chỗ cắt pass của lớp chính ([`FramePlan::root_cut`]): trước lượt vẽ `at`, chép `rect` của `R` vào cả target tạm
+/// `copy` (cỡ bằng `rect`); đoạn sau chỗ cắt đọc `copy`.
+// Người nhận: bb5; hôm nay chỉ test.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RootCut {
+    pub(crate) at: u32,
+    pub(crate) rect: PixelRect,
+    pub(crate) copy: TargetId,
+}
+
 /// Việc của pass (C-8).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum PassWork {
     /// Vẽ một lớp đã dựng vào `target` (render pass).
     Draw(LayerIndex),
-    /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
-    Copy { src: TargetRef, rect: PixelRect },
+    /// Vẽ một đoạn lượt vẽ của lớp bị cắt vào `target` (render pass). Lớp không bị cắt luôn dùng `Draw`.
+    Segment(Segment),
+    /// Chép vùng `rect` của `src` vào hộp cùng cỡ của `target` có góc `dst_origin` (không phải render pass;
+    /// `load`/`store` không dùng).
+    Copy {
+        src: TargetRef,
+        rect: PixelRect,
+        dst_origin: (u32, u32),
+    },
     /// Pass hiệu ứng của một lớp (render pass, `gpu/effect_draw.rs`).
     Effect(EffectPass),
     /// Vẽ cảnh của nút ô 3D vào `target` (render pass có depth, `gpu/scene3d.rs`). Chỉ số là chỉ số nút, như `Draw`.
@@ -165,10 +197,31 @@ impl PassDesc {
     fn sources(&self) -> impl Iterator<Item = TargetRef> + '_ {
         let copy = match self.work {
             PassWork::Copy { src, .. } => Some(src),
-            PassWork::Draw(_) | PassWork::Effect(_) => None,
+            PassWork::Draw(_) | PassWork::Segment(_) | PassWork::Effect(_) => None,
             PassWork::Scene3d(_) => None,
         };
         self.reads.iter().copied().chain(copy)
+    }
+
+    /// K16: pass này đứng được ngay sau đoạn chưa cuối `open`. Đoạn tiếp nối nạp đích, cùng lớp và cùng đích với đoạn trước,
+    /// và vẽ tiếp từ lượt nó dừng; đoạn đầu bắt đầu ở lượt 0 khi không đoạn nào dở; pass khác không ghi đích đang vẽ dở.
+    fn joins(&self, open: Option<(&Self, Segment)>) -> bool {
+        match (self.work, open) {
+            (PassWork::Segment(next), Some((held, before))) => {
+                next.continues
+                    && self.load == Load::Load
+                    && (self.target, self.resolve_to) == (held.target, held.resolve_to)
+                    && next.layer == before.layer
+                    && next.first == before.end
+                    && next.first <= next.end
+            }
+            (PassWork::Segment(next), None) => !next.continues && next.first == 0,
+            (_, Some((held, _))) => {
+                let writes = |r| r == held.target || Some(r) == held.resolve_to;
+                !writes(self.target) && !self.resolve_to.is_some_and(writes)
+            }
+            (_, None) => true,
+        }
     }
 
     /// Mọi target pass dùng: đích, đích resolve, depth, nguồn.
@@ -332,7 +385,8 @@ pub(crate) enum PlanErrorKind {
     DeadTarget,
     /// K13 (WP-MSAA 3.4): target nhiều mẫu bị lấy mẫu (`reads`), hoặc pass vẽ vào nó không `Clear`, không
     /// `Discard` hay không resolve. Chép từ/vào nó là K8; `Load` trên attachment tạm (không bao giờ có nội
-    /// dung vì `Discard`) là K4.
+    /// dung vì `Discard`) là K4. Ngoại lệ: các đoạn của một lớp bị cắt (`PassWork::Segment`) lưu nội dung cho đoạn sau và
+    /// nạp nội dung của đoạn trước, trên attachment không `TRANSIENT`; mỗi đoạn vẫn resolve.
     MultisampleMisuse,
     /// K14 (ADR 0020 QĐ-3): pass 3D (`PassWork::Scene3d`) thiếu depth, hay pass khác có depth; hoặc target depth không phải
     /// `Depth32Float`, khác cỡ hay số mẫu của đích vẽ, hay có usage khác `ATTACHMENT`.
@@ -340,6 +394,9 @@ pub(crate) enum PlanErrorKind {
     /// K15 (WP-LAYER-POOL 3.2.2): hai `TargetId` cùng một ô vật lý mà khoảng sống chồng nhau. Nội dung theo id (K2, K4)
     /// chỉ đúng khi target sau bắt đầu sau pass dùng cuối của target trước. Thay luật K12 cũ (mỗi ô một id).
     AliasOverlap,
+    /// K16 (WP-BACKDROP 3.4): các đoạn của một lớp bị cắt không nối thành một pass: đoạn tiếp nối xoá đích, đổi đích hay
+    /// lớp, lượt vẽ hở hoặc chồng, pass khác ghi đích giữa hai đoạn, hoặc thiếu đoạn đầu hay đoạn cuối.
+    SegmentMismatch,
 }
 
 /// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
@@ -354,7 +411,7 @@ pub(crate) enum DeclareError {
     TooMany,
 }
 
-/// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10 và K15, luật trên toàn kế hoạch).
+/// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10, K15 và đoạn cuối thiếu ở K16, luật trên toàn kế hoạch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanError {
     pub(crate) kind: PlanErrorKind,
@@ -628,7 +685,10 @@ impl FramePlan {
         self.passes
             .iter()
             .rev()
-            .find(|pass| pass.group == PassGroup::Scene && matches!(pass.work, PassWork::Draw(_)))
+            .find(|pass| {
+                pass.group == PassGroup::Scene
+                    && matches!(pass.work, PassWork::Draw(_) | PassWork::Segment(_))
+            })
             .and_then(|pass| match pass.target {
                 TargetRef::Transient(id) => self.transients.get(id.index()),
                 TargetRef::Surface | TargetRef::Persistent(_) => None,
@@ -686,9 +746,86 @@ impl FramePlan {
             work: PassWork::Copy {
                 src: scene,
                 rect: full,
+                dst_origin: (0, 0),
             },
             group: PassGroup::Scene,
         });
+    }
+
+    /// Như [`FramePlan::root`] ở đường F, nhưng pass vẽ `R` bị cắt trước lượt vẽ của mỗi `cuts` (tăng dần theo `at`,
+    /// WP-BACKDROP 3.4): mỗi chỗ cắt chép hộp của `R` ra target tạm, và đoạn sau nó đọc bản chép. Mọi đoạn khai cả `reads`
+    /// của lớp. Qua `attachment`, mỗi đoạn resolve vào `R` và để lại nội dung nhiều mẫu cho đoạn sau. Không có chỗ cắt:
+    /// đúng kế hoạch của `root`.
+    // Người nhận: bb5; hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn root_cut(
+        &mut self,
+        layer: LayerIndex,
+        clear: [f64; 4],
+        reads: Vec<TargetRef>,
+        surface_size: (u32, u32),
+        attachment: Option<TargetId>,
+        cuts: &[RootCut],
+    ) {
+        if cuts.is_empty() {
+            self.root(
+                PlanPath::Full,
+                layer,
+                clear,
+                reads,
+                surface_size,
+                attachment,
+            );
+            return;
+        }
+        let scene = TargetRef::Persistent(TargetOwner::Scene);
+        for i in 0..=cuts.len() {
+            let before = i.checked_sub(1).map(|i| cuts[i]);
+            let next = cuts.get(i);
+            let copied = before.map(|cut| TargetRef::Transient(cut.copy));
+            let mut pass = PassDesc {
+                target: scene,
+                load: before.map_or(Load::Clear(clear), |_| Load::Load),
+                store: Store::Store,
+                resolve_to: None,
+                depth: None,
+                region: PixelRect::full(surface_size),
+                reads: reads.iter().copied().chain(copied).collect(),
+                work: PassWork::Segment(Segment {
+                    layer,
+                    first: before.map_or(0, |cut| cut.at),
+                    end: next.map_or(u32::MAX, |cut| cut.at),
+                    continues: before.is_some(),
+                    last: next.is_none(),
+                }),
+                group: PassGroup::Scene,
+            }
+            .through(attachment);
+            if next.is_some() {
+                pass.store = Store::Store;
+            }
+            self.push(pass);
+            if let Some(cut) = next {
+                self.push(PassDesc {
+                    target: TargetRef::Transient(cut.copy),
+                    load: Load::Load,
+                    store: Store::Store,
+                    resolve_to: None,
+                    depth: None,
+                    region: cut.rect,
+                    reads: Vec::new(),
+                    work: PassWork::Copy {
+                        src: scene,
+                        rect: cut.rect,
+                        dst_origin: (0, 0),
+                    },
+                    group: PassGroup::Scene,
+                });
+            }
+        }
+        // `R` lên đích: như mọi đường không vẽ thẳng.
+        let none = Vec::new();
+        self.root(PlanPath::Cached, layer, clear, none, surface_size, None);
     }
 
     /// Khoảng sống `(pass dùng đầu, pass dùng cuối)` của từng target tạm, theo thứ tự khai. Chỉ đọc cấu trúc của kế
@@ -724,8 +861,8 @@ impl FramePlan {
             .any(|pair| pair[0].0 == pair[1].0 && pair[1].1 <= pair[0].2)
     }
 
-    /// Kiểm K1–K11, K13 và K14 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
-    /// K4, K6, K7, K13 (thao tác), K14, K8, K9; sau pass cuối là K10 rồi K15. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
+    /// Kiểm K1–K11, K13, K14 và K16 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
+    /// K4, K6, K7, K13 (thao tác), K16, K14, K8, K9; sau pass cuối là K16 (thiếu đoạn cuối), K10 rồi K15. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
     /// mẫu attachment đứng trước K2 (attachment không bao giờ có nội dung nên K2 sẽ che nó), thao tác đứng sau
     /// K6/K7 (resolve và pipeline sai được báo bằng luật của chúng). Trả lỗi đầu tiên, hoặc khoảng sống khi
     /// hợp lệ.
@@ -741,6 +878,8 @@ impl FramePlan {
         let mut read = vec![false; n];
         // Target nhiều mẫu đã được resolve, hoặc depth đã được gắn vào một pass (K10 của hai loại không bao giờ được đọc).
         let mut resolved = vec![false; n];
+        // Đoạn gần nhất của lớp bị cắt mà chưa phải đoạn cuối (K16).
+        let mut open: Option<(&PassDesc, Segment)> = None;
         for (i, pass) in self.passes.iter().enumerate() {
             let fail = |kind| {
                 Err(PlanError {
@@ -826,14 +965,28 @@ impl FramePlan {
             {
                 return fail(PlanErrorKind::AttachmentMismatch);
             }
-            // K13, thao tác: pass vẽ vào attachment nhiều mẫu xoá, bỏ nội dung và resolve (I-3).
+            // K13, thao tác: pass vẽ vào attachment nhiều mẫu xoá, bỏ nội dung và resolve (I-3); chỉ đoạn của lớp bị cắt được
+            // nạp nội dung đoạn trước và lưu cho đoạn sau, và attachment `TRANSIENT` không giữ được nội dung đó.
+            let (loads, stores) = match pass.work {
+                PassWork::Segment(segment) => (segment.continues, !segment.last),
+                _ => (false, false),
+            };
+            let kept = (loads || stores) && target.usage.contains(TargetUsage::TRANSIENT);
             if is_draw
                 && target.samples > 1
-                && !(matches!(pass.load, Load::Clear(_))
-                    && pass.store == Store::Discard
-                    && pass.resolve_to.is_some())
+                && ((pass.load == Load::Load) != loads
+                    || (pass.store == Store::Store) != stores
+                    || pass.resolve_to.is_none()
+                    || kept)
             {
                 return fail(PlanErrorKind::MultisampleMisuse);
+            }
+            // K16
+            if !pass.joins(open) {
+                return fail(PlanErrorKind::SegmentMismatch);
+            }
+            if let PassWork::Segment(segment) = pass.work {
+                open = (!segment.last).then_some((pass, segment));
             }
             // K14
             let is_3d = matches!(pass.work, PassWork::Scene3d(_));
@@ -855,7 +1008,12 @@ impl FramePlan {
                 }
             }
             // K8
-            if let PassWork::Copy { src, rect } = pass.work {
+            if let PassWork::Copy {
+                src,
+                rect,
+                dst_origin,
+            } = pass.work
+            {
                 let ok = self.desc(src, env).is_some_and(|s| {
                     s.usage.contains(TargetUsage::COPY_SRC)
                         && target.usage.contains(TargetUsage::COPY_DST)
@@ -863,7 +1021,7 @@ impl FramePlan {
                         && s.samples == 1
                         && target.samples == 1
                         && inside(rect, s.size)
-                        && inside(rect, target.size)
+                        && fits(rect, dst_origin, target.size)
                 });
                 if !ok {
                     return fail(PlanErrorKind::CopyMismatch);
@@ -883,14 +1041,19 @@ impl FramePlan {
                     read[id.index()] = true;
                 }
             }
-            // Pass `Draw` (xoá hoặc nạp cả đích) có nội dung khi `Store`. `Copy` chỉ ghi `rect`: đích có nội dung
-            // toàn bộ khi `rect` phủ cả đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để
+            // Pass `Draw` (xoá hoặc nạp cả đích) có nội dung khi `Store`. `Copy` chỉ ghi hộp đích: đích có nội dung
+            // toàn bộ khi hộp đó phủ cả đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để
             // nó vẫn chưa có (đọc nó là lỗi K2).
             let stored = match pass.work {
-                PassWork::Draw(_) | PassWork::Effect(_) => pass.store == Store::Store,
+                PassWork::Draw(_) | PassWork::Segment(_) | PassWork::Effect(_) => {
+                    pass.store == Store::Store
+                }
                 PassWork::Scene3d(_) => pass.store == Store::Store,
-                PassWork::Copy { rect, .. } => {
-                    rect == PixelRect::full(target.size) || content.has(pass.target)
+                PassWork::Copy {
+                    rect, dst_origin, ..
+                } => {
+                    let (_, _, w, h) = rect.scissor();
+                    (dst_origin == (0, 0) && (w, h) == target.size) || content.has(pass.target)
                 }
             };
             content.set(pass.target, stored);
@@ -907,6 +1070,13 @@ impl FramePlan {
                     written[id.index()] = true;
                 }
             }
+        }
+        // K16: đoạn cuối phải có.
+        if open.is_some() {
+            return Err(PlanError {
+                kind: PlanErrorKind::SegmentMismatch,
+                pass: None,
+            });
         }
         // K10: target 1 mẫu phải được ghi và được đọc; target nhiều mẫu không bao giờ được đọc (K13) nên thay
         // bằng: có ít nhất một pass resolve từ nó. Depth cũng vậy, ở mọi số mẫu: có ít nhất một pass gắn nó.
@@ -987,6 +1157,13 @@ impl FramePlan {
 /// `rect` không rỗng và nằm trong đích cỡ `size`.
 fn inside(rect: PixelRect, size: (u32, u32)) -> bool {
     rect.intersect(PixelRect::full(size)) == Some(rect)
+}
+
+/// Hộp cùng cỡ với `rect`, góc ở `origin`, nằm trong đích cỡ `size`.
+fn fits(rect: PixelRect, origin: (u32, u32), size: (u32, u32)) -> bool {
+    let (_, _, w, h) = rect.scissor();
+    let end = |start: u32, len: u32| u64::from(start) + u64::from(len);
+    end(origin.0, w) <= u64::from(size.0) && end(origin.1, h) <= u64::from(size.1)
 }
 
 /// Ô vật lý mà một `TargetRef` trỏ tới. Ô tạm khác ô bền: K11 đòi ô tạm đang `InUse`, ô bền không bao giờ
