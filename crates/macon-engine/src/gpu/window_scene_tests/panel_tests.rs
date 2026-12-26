@@ -22,6 +22,16 @@ fn panel_list(x: f32, has_panel: bool) -> DisplayList {
     list
 }
 
+/// [`panel_list`] thêm một viewport 32 × 16.
+fn with_view(has_panel: bool) -> DisplayList {
+    let mut list = panel_list(40.0, has_panel);
+    let mut inner = DisplayList::new();
+    inner.push_rect(RectPrimitive::new(rect(2.0, 2.0, 9.0, 9.0), Color::WHITE));
+    let at = rect(28.0, 28.0, 32.0, 16.0);
+    list.push_viewport(ViewportPrimitive::new(at, Color::BLACK, inner));
+    list
+}
+
 fn off(gpu: &(wgpu::Device, wgpu::Queue), kind: Kind) -> Side {
     Side::new(gpu, false, kind, FORMATS[0])
 }
@@ -150,14 +160,6 @@ fn a_short_viewport_rebuilds_the_frame_without_the_scene() {
     let Some(gpu) = software_device() else {
         return;
     };
-    let with_view = |has_panel| {
-        let mut list = panel_list(40.0, has_panel);
-        let mut inner = DisplayList::new();
-        inner.push_rect(RectPrimitive::new(rect(2.0, 2.0, 9.0, 9.0), Color::WHITE));
-        let at = rect(28.0, 28.0, 32.0, 16.0);
-        list.push_viewport(ViewportPrimitive::new(at, Color::BLACK, inner));
-        list
-    };
     for kind in KINDS {
         let mut side = off(&gpu, kind);
         let want = side.frame(Turn::Draw, shot(&with_view(false)), None);
@@ -184,6 +186,35 @@ fn a_short_viewport_rebuilds_the_frame_without_the_scene() {
         assert_eq!(scene_bytes(&side), 0, "{kind:?}");
         assert_eq!(side.gpu.retained.counters().created, created + 1);
         assert_eq!(short.work.submits, 1, "{kind:?}: lần dựng đầu bị bỏ");
+    }
+}
+
+/// Khung phải bỏ `R` thì chờ trước khi thử lại, nhưng ngân sách đổi thì khung NGAY SAU đó được thử, dù cờ tắt và `R` đang Vắng.
+#[test]
+fn a_changed_budget_tries_the_scene_again_in_the_next_frame() {
+    let _gpu = test_gpu();
+    let Some(gpu) = software_device() else {
+        return;
+    };
+    for kind in KINDS {
+        let mut side = off(&gpu, kind);
+        let want = side.frame(Turn::Draw, shot(&with_view(false)), None);
+        let want = clean(&want, "thẳng");
+        let scene = side.bytes((64, 48));
+        let view = side.bytes((32, 16));
+        let held = side.gpu.gpu_bytes_held();
+
+        limit(&mut side, held + scene - view / 2);
+        let short = side.frame(Turn::Draw, shot(&with_view(true)), None);
+        clean(&short, "thiếu chỗ");
+        assert_eq!(short.work.direct_reason, Some(DirectReason::NoBudget));
+        assert_eq!(scene_bytes(&side), 0, "{kind:?}: đã bỏ `R`");
+
+        limit(&mut side, held + scene + view);
+        let got = side.frame(Turn::Draw, shot(&with_view(true)), None);
+        assert!(clean(&got, "đủ chỗ") == want, "{kind:?}");
+        assert_eq!(got.work.render_path, Some(RetainedFull), "{kind:?}");
+        assert_eq!(scene_bytes(&side), scene, "{kind:?}");
     }
 }
 

@@ -4878,7 +4878,7 @@
             },
             {
               "class": "production",
-              "line": 897,
+              "line": 898,
               "name": "draw_frame",
               "vis": "pub(crate)"
             }
@@ -6808,79 +6808,79 @@
             },
             {
               "class": "production",
-              "line": 328,
+              "line": 329,
               "name": "check_wait",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 339,
+              "line": 345,
               "name": "take_rebuild",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 346,
+              "line": 352,
               "name": "spend_rebuild",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 351,
+              "line": 357,
               "name": "give_way",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 365,
+              "line": 371,
               "name": "note_drawn",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 373,
+              "line": 379,
               "name": "release_at",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 383,
+              "line": 389,
               "name": "release_due",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 397,
+              "line": 403,
               "name": "in_use",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 403,
+              "line": 409,
               "name": "select",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 439,
+              "line": 445,
               "name": "record",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 450,
+              "line": 456,
               "name": "settle_pending",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 465,
+              "line": 471,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 504,
+              "line": 510,
               "name": "ledger_held",
               "vis": "pub(crate)"
             }
@@ -9372,29 +9372,29 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 523,
+          "line": 529,
           "methods": [
             {
               "class": "production",
-              "line": 524,
+              "line": 530,
               "name": "scene_bytes",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 532,
+              "line": 538,
               "name": "shed_scene",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 537,
+              "line": 543,
               "name": "keep_scene",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 543,
+              "line": 549,
               "name": "shed_idle",
               "vis": ""
             }
@@ -9406,35 +9406,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 557,
+          "line": 563,
           "methods": [
             {
               "class": "production",
-              "line": 558,
+              "line": 564,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 562,
+              "line": 568,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 575,
+              "line": 581,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 588,
+              "line": 594,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 599,
+              "line": 605,
               "name": "evict_idle",
               "vis": ""
             }
@@ -9659,7 +9659,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 778
+        "unit": 779
       },
       "used_by": [
         "offscreen",
@@ -18772,7 +18772,7 @@
       ]
     }
   ],
-  "src_tests": 2568,
+  "src_tests": 2569,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

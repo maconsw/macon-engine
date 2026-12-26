@@ -864,7 +864,8 @@ impl Gpu {
         physical: (u32, u32),
         now: &dyn Fn() -> Instant,
     ) -> bool {
-        self.retained.check_wait(physical, now);
+        let budget = self.budget_key();
+        self.retained.check_wait(budget, physical, now);
         let diagnostics = self.stats().diagnostics;
         let text = text_system.as_deref_mut();
         let output = Some(output);

@@ -324,10 +324,16 @@ impl Retained {
         self.holding
     }
 
-    /// Đầu lần vẽ: hạn chờ của tấm nền đã tới chưa. Không chờ thì không đọc đồng hồ.
-    pub(crate) fn check_wait(&mut self, size: (u32, u32), now: &dyn Fn() -> Instant) {
+    /// Đầu lần vẽ: hạn chờ của tấm nền đã tới chưa. Không chờ thì không đọc đồng hồ. `budget` là ngân sách hiện tại do
+    /// người gọi đưa: máy trạng thái chỉ biết nó từ [`Retained::frame_events`], ở cửa sổ chạy sau hàm này.
+    pub(crate) fn check_wait(
+        &mut self,
+        budget: (u64, u64),
+        size: (u32, u32),
+        now: &dyn Fn() -> Instant,
+    ) {
         if let Some(wait) = &mut self.wait {
-            if wait.budget != self.machine.current_budget() || wait.size != Some(size) {
+            if wait.budget != budget || wait.size != Some(size) {
                 self.wait = None;
             } else {
                 wait.due = now() >= wait.until;
