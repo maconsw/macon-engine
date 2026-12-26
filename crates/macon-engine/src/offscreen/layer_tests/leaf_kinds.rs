@@ -8,7 +8,7 @@ use crate::gpu::SceneCounters;
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
 use crate::graphics::msaa::Msaa;
 use crate::graphics::path::{Dash, StrokeStyle};
-use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
+use crate::graphics::quads::{Camera2d, Quad, QuadEdges, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::scene3d::MeshHandle;
 use crate::graphics::scene3d::tests::cube;
 
@@ -21,14 +21,17 @@ enum Kind {
     SeamlessQuads,
     /// Hình nhỏ hơn cỡ nhỏ nhất, có viền bán trong suốt.
     GrownQuads,
+    /// Viền chỉ ở một số cạnh của mỗi hình (pipeline riêng).
+    EdgedQuads,
     Scene3d,
     DashedStroke,
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 6] = [
     Kind::Quads,
     Kind::SeamlessQuads,
     Kind::GrownQuads,
+    Kind::EdgedQuads,
     Kind::Scene3d,
     Kind::DashedStroke,
 ];
@@ -38,6 +41,7 @@ struct Kit {
     apart: [QuadGroupHandle; 2],
     joined: [QuadGroupHandle; 2],
     tiny: [QuadGroupHandle; 2],
+    edged: [QuadGroupHandle; 2],
     mesh: MeshHandle,
 }
 
@@ -56,11 +60,23 @@ impl Kit {
         let apart = [1.0, 0.5].map(|alpha| group(14.0, [10.0, 7.0], alpha));
         let joined = [1.0, 0.5].map(|alpha| group(9.0, [9.0, 9.0], alpha));
         let tiny = [1.0, 0.5].map(|alpha| group(14.0, [2.0, 1.0], alpha));
+        let edged = [1.0, 0.5].map(|alpha| group(14.0, [10.0, 7.0], alpha));
+        let edges: Vec<QuadEdges> = (0..9)
+            .map(|i| match i % 3 {
+                0 => QuadEdges::ALL.without(QuadEdges::RIGHT),
+                1 => QuadEdges::TOP | QuadEdges::BOTTOM,
+                _ => QuadEdges::NONE,
+            })
+            .collect();
+        for group in edged {
+            r.set_quad_edges(group, 0, &edges).expect("cạnh");
+        }
         let mesh = r.create_mesh(&cube(1.0)).expect("lưới");
         Self {
             apart,
             joined,
             tiny,
+            edged,
             mesh,
         }
     }
@@ -72,11 +88,12 @@ impl Kit {
         let view = rect(20.0, 8.0, 64.0, 48.0);
         let mut inner = DisplayList::new();
         match kind {
-            Kind::Quads | Kind::SeamlessQuads | Kind::GrownQuads => {
+            Kind::Quads | Kind::SeamlessQuads | Kind::GrownQuads | Kind::EdgedQuads => {
                 let seamless = kind == Kind::SeamlessQuads;
                 let groups = match kind {
                     Kind::SeamlessQuads => self.joined,
                     Kind::GrownQuads => self.tiny,
+                    Kind::EdgedQuads => self.edged,
                     _ => self.apart,
                 };
                 let camera = Camera2d::new([11.0, 9.5], 1.2).with_rotation(0.3);
@@ -84,6 +101,9 @@ impl Kit {
                 if kind == Kind::GrownQuads {
                     let ink = Color::new(0.1, 0.8, 0.2, 0.6);
                     quads = quads.with_min_size(9.0).with_outline(2.0, ink);
+                }
+                if kind == Kind::EdgedQuads {
+                    quads = quads.with_outline(2.0, Color::new(0.1, 0.8, 0.2, 0.6));
                 }
                 inner.push_quads(quads.with_seamless(seamless));
             }

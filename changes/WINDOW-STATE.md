@@ -71,5 +71,5 @@ trong 6 test đỏ (3 mẫu đã submit, 1 công bố, 0 bị bỏ); sau khi s�
   `Renderer::render`; lời gọi `settle_frame` ở đó chỉ được kiểm bằng quét nguồn (`render_settles_the_frame_after_its_scopes`).
 - Card thật và DX12. Mọi lượt chạy ở trên là llvmpipe (Vulkan). Trong test đã commit, texture hỏng là thật còn nhãn "hết bộ
   nhớ" là giả; phép dò dùng lỗi thật của ngưỡng cấp phát trong wgpu, không phải driver hết VRAM.
-- Tài nguyên tạo lúc khởi tạo (atlas chữ một kênh, pipeline) và pipeline tạo lười mà hỏng thì vẫn không được tạo lại; đó là
-  việc khác (W-6 của bản kiểm toán).
+- Tài nguyên tạo lúc khởi tạo (atlas chữ một kênh, pipeline) mà hỏng thì vẫn không được tạo lại; đó là việc khác (W-6 của
+  bản kiểm toán). Pipeline tạo lười: đã sửa ở #493.

@@ -9,7 +9,7 @@ use super::admit::{Admit, Item, SceneHolder};
 use super::glyph_images::GlyphImages;
 use super::instance::{linear_rgba, write_quad};
 use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
-use crate::damage::{PixelBox, add_glyph_ink};
+use crate::damage::{PixelBox, add_glyph_ink, quad_misses};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
 use crate::text::TextSystem;
@@ -205,6 +205,11 @@ struct Cached {
     order: usize,
 }
 
+/// Ảnh glyph có vừa một atlas rỗng cạnh `side` không.
+fn fits_atlas(bitmap: &GlyphBitmap, side: u32) -> bool {
+    bitmap.width <= side && bitmap.height <= side
+}
+
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
 
@@ -214,8 +219,8 @@ const MAX_CACHE_ENTRIES: usize = 4096;
 struct GlyphTable {
     /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
     slots: HashMap<CacheKey, Cached>,
-    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font, không ở atlas, và
-    /// khi atlas đầy thì `slots` bị xoá ở mọi khung. Dọn ở `TextRenderer::remember_unsupported`.
+    /// Khoá glyph không vẽ được đã biết (để khỏi đọc lại). KHÔNG xoá cùng `slots`: lý do nằm ở font và cỡ chữ, không ở chỗ
+    /// còn lại của atlas, và khi atlas đầy thì `slots` bị xoá ở mọi khung. Dọn ở `TextRenderer::remember_unsupported`.
     unsupported: HashSet<CacheKey>,
 }
 
@@ -610,7 +615,8 @@ impl TextRenderer {
     /// `R` bị thả TRƯỚC khi tạo atlas hay bỏ glyph mà thả giúp được. Chữ dài hơn chỗ tối đa (không tính
     /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph không (khi bộ vẽ đang ghi
     /// damage, hay đang dựng nội dung một lớp, WP-LAYER 3.6). `place`: gốc và hệ số alpha của target (biên glyph vẫn
-    /// tính ở toạ độ khung, trước khi trừ gốc).
+    /// tính ở toạ độ khung, trước khi trừ gốc). `clip` (toạ độ khung): glyph nằm hẳn ngoài không ghi quad, nhưng vẫn vào
+    /// biên. Glyph ngoài `clip` mà chưa có trong atlas vẫn được nạp: cỡ ảnh thật chỉ biết sau khi rasterize.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text<S: SceneHolder>(
         &mut self,
@@ -620,6 +626,7 @@ impl TextRenderer {
         text: &TextPrimitive,
         scale: f32,
         viewport: (u32, u32),
+        clip: PixelBox,
         out: &mut Vec<u8>,
         color_out: &mut Vec<u8>,
         admit: &mut Admit<'_, S>,
@@ -677,14 +684,32 @@ impl TextRenderer {
         let placed = system.layout_spans(source, &text.style, &spans, scale);
         for glyph in placed.iter() {
             let color = glyph.color.map_or(color, linear_rgba);
+            let quad_of = |slot: &Slot| {
+                let (offset, size) = ((slot.left, slot.top), (slot.width, slot.height));
+                glyph_quad(origin, glyph, offset, size)
+            };
+            let cached = self.table.slots.get(&glyph.key).map(|cached| cached.slot);
+            // Glyph đã nạp nằm ngoài `clip`: bỏ trước khi xin chỗ.
+            if let Some(Some(slot)) = &cached {
+                let dst = quad_of(slot);
+                if quad_misses(dst, clip) {
+                    if record_ink {
+                        add_glyph_ink(&mut ink, dst);
+                    }
+                    continue;
+                }
+            }
             let queued_bytes = (out.len() + color_out.len() - start) as u64;
             let need = queued_bytes.saturating_add(BYTES_PER_QUAD as u64);
             if !admit.admit(Item::Glyph, Demand::instance(need)) {
                 over_budget += 1;
                 continue;
             }
-            let Some(slot) = self.slot(queue, device, system, glyph.key, admit, queued_bytes)
-            else {
+            let slot = match cached {
+                Some(slot) => slot,
+                None => self.slot(queue, device, system, glyph.key, admit, queued_bytes),
+            };
+            let Some(slot) = slot else {
                 continue;
             };
             // Glyph màu giữ nguyên màu của nó: chỉ nhân alpha của màu chữ.
@@ -693,14 +718,13 @@ impl TextRenderer {
             } else {
                 (color, atlas)
             };
-            let dst = glyph_quad(
-                origin,
-                glyph,
-                (slot.left, slot.top),
-                (slot.width, slot.height),
-            );
+            let dst = quad_of(&slot);
             if record_ink {
                 add_glyph_ink(&mut ink, dst);
+            }
+            // Glyph vừa nạp: giờ mới biết quad của nó.
+            if cached.is_none() && quad_misses(dst, clip) {
+                continue;
             }
             let (dst, color) = place.apply(dst, color);
             let quad: [f32; FLOATS_PER_QUAD] = [
@@ -739,6 +763,7 @@ impl TextRenderer {
         }
     }
 
+    /// Nạp glyph `key` chưa có trong bảng; `None`: glyph rỗng hoặc bị bỏ (đã đếm).
     fn slot<S: SceneHolder>(
         &mut self,
         queue: &wgpu::Queue,
@@ -748,9 +773,6 @@ impl TextRenderer {
         admit: &mut Admit<'_, S>,
         queued_bytes: u64,
     ) -> Option<Slot> {
-        if let Some(&cached) = self.table.slots.get(&key) {
-            return cached.slot;
-        }
         if self.table.unsupported.contains(&key) {
             self.glyphs_unsupported += 1;
             return None;
@@ -794,8 +816,8 @@ impl TextRenderer {
             }
         };
         let (bitmap, color) = match raster {
-            Raster::Mask(bitmap) => (bitmap, false),
-            Raster::Color(bitmap) => (bitmap, true),
+            Raster::Mask(bitmap) if fits_atlas(&bitmap, ATLAS_SIZE) => (bitmap, false),
+            Raster::Color(bitmap) if fits_atlas(&bitmap, COLOR_ATLAS_SIZE) => (bitmap, true),
             Raster::Empty => {
                 // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy
                 // (không mất gì vì không có gì để vẽ).
@@ -804,8 +826,9 @@ impl TextRenderer {
                 }
                 return None;
             }
-            Raster::Unsupported => {
-                // Glyph màu không vẽ được (vd. SVG): không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
+            Raster::Mask(_) | Raster::Color(_) | Raster::Unsupported => {
+                // Glyph màu không vẽ được (vd. SVG), hoặc ảnh lớn hơn cả atlas rỗng: xoá atlas không giúp được, nên không đánh
+                // dấu atlas đầy. Không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
                 self.remember_unsupported(key);
                 self.glyphs_unsupported += 1;
                 return None;

@@ -7,8 +7,8 @@
 //! `gpu/window_msaa_tests.rs`.
 
 use super::msaa_budget_tests::{
-    EMOJI, QUAD, Rng, SIZE, attachment_bytes, draw, fixed_bytes, image, rects, target_bytes, text,
-    viewport, with,
+    EMOJI, QUAD, Rng, SIZE, attachment_bytes, draw, fixed_bytes, image, long_text, rects,
+    target_bytes, text, viewport, with,
 };
 use super::scene3d_tests::{scene3d, small_scene};
 use super::*;
@@ -237,7 +237,7 @@ fn idle_viewports_yield_before_anything_is_dropped() {
     };
     let cases: [(&str, &[u8], Box<Scene>); 12] = [
         ("nhiều hình", FONT, Box::new(|_, _| rects(600))),
-        ("chữ dài", FONT, Box::new(|_, _| text(&"Đ".repeat(400)))),
+        ("chữ dài", FONT, Box::new(|_, _| long_text(400))),
         ("chữ màu", EMOJI, Box::new(|_, _| text("😀😀"))),
         ("chữ", FONT, one(TEXT)),
         ("bóng", FONT, one(SHADOW)),

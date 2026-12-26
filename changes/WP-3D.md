@@ -325,13 +325,25 @@ Quyết ở việc 1:
   thiếu chỗ thì rút tiến độ cả hai kho, rồi chờ GPU nhiều nhất một lần nếu tổng byte chờ đủ bù; thêm test hai chiều.
 - `ResourceStats::pending_release_bytes` chỉ gồm texture; `gpu_bytes_held` đã gồm lưới.
 
-## 14. Phép đo mốc 1.5: đã đăng ký, CHƯA CHẠY
+## 14. Phép đo mốc 1.5: đã chạy 2026-12-26
 
 `scene3d_frame_times` ở `gpu/scene3d/tests/timing_tests.rs`, `#[ignore]`: 100, 1.000, 10.000 vật và lưới ở trần 2²², ô 1920 × 1080, 4 mẫu, bản release trên
 GPU thật. Tải, thứ tự A/A', luật ổn định và luật đọc nằm ở `//!` của tệp, ghi trước khi có số nào.
 
 - Không có ngưỡng đạt; chỉ có điều kiện "đủ dữ liệu". Ngưỡng xét instancing (CPU ở 10.000 vật quá một phần tư khung 60 Hz) là **đề xuất**.
-- Phần không phụ thuộc máy (mọi vật được vẽ, thứ tự cân bằng, luật đọc) có test thường. Đường chạy trên GPU thật chưa chạy lần nào.
+- Phần không phụ thuộc máy (mọi vật được vẽ, thứ tự cân bằng, luật đọc) có test thường. Đường chạy trên GPU thật chạy lần đầu ngày 2026-12-26 (kết quả dưới đây).
+- **Kết quả, 2026-12-26**, RTX 5060, Vulkan, driver 621.47, mã `3e6c1b18`; mọi ca ổn định ngay lượt đầu. Trung vị / p95, ms:
+
+  | Cảnh | `cpu` | `done` |
+  |---|---|---|
+  | 0 vật | 0,056 / 0,071 | 0,149 / 0,297 |
+  | 100 vật | 0,105 / 0,142 | 0,233 / 0,282 |
+  | 1.000 vật | 0,523 / 0,641 | 0,741 / 0,882 |
+  | 10.000 vật | 4,678 / 5,053 | 5,129 / 5,557 |
+  | Lưới ở trần 2²² | 0,075 / 0,092 | 1,238 / 1,362 |
+
+  Tạo lưới ở trần mất 78,6 ms (72,5 tới 83,1), một lần. 10.000 vật vượt ngưỡng xét instancing (4,17 ms) nên đã mở issue #488; chưa làm.
+
 - Ghi thêm trước lần chạy đầu: chỉ RTX 5060 mới tính là lượt đo; lượt đầu không ổn định thì chạy lại và lấy lượt hai cho **mọi** ca. GPU được chờ rảnh sau
   mỗi khung nên có thể hạ xung: `done` không đại diện cho số khung mỗi giây khi vẽ liên tục.
 - Chưa có phép so thời gian khung 2D trước và sau (ADR 0020 QĐ-8). Việc 3 đã xong nên làm được khi bỏ `#[cfg(test)]`.

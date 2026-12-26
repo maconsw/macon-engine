@@ -66,6 +66,11 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 
 @vertex
 fn vs_quads(@builtin(vertex_index) index: u32, inst: QuadInstance) -> QuadOut {
+    return placed(index, inst);
+}
+
+// Góc thứ `index` của `inst` trên đích, và mọi thứ fragment cần.
+fn placed(index: u32, inst: QuadInstance) -> QuadOut {
     let offset = (inst.center - camera.center_high) - camera.center_low;
     let center = camera.screen + turned(offset, camera.turn) * camera.scale;
     let turn = turned(inst.turn, camera.turn);
@@ -157,6 +162,12 @@ fn fs_quads(in: QuadOut) -> @location(0) vec4<f32> {
     return in.color * inside + in.edge * (cover - inside);
 }
 
+// Độ phủ không khe theo từng trục: 1 tới cạnh, rồi giảm thẳng về 0 trong dải `fade`.
+fn seam_cover(local: vec2<f32>, extent: vec2<f32>, fade: vec2<f32>) -> vec2<f32> {
+    let past = max(local - extent - SLACK, vec2(0.0)) / fade;
+    return 1.0 - min(past, vec2(1.0));
+}
+
 // Độ phủ của cả hình, gồm viền.
 fn shape_cover(in: QuadOut, from_center: vec2<f32>, local: vec2<f32>, reach: f32) -> f32 {
     if all(local + reach <= in.extent) {
@@ -165,8 +176,7 @@ fn shape_cover(in: QuadOut, from_center: vec2<f32>, local: vec2<f32>, reach: f32
     // Không khe: độ phủ là 1 khi tâm pixel nằm trong hình. Trong vùng lát kín, tâm pixel nào cũng thuộc một hình, nên hình đó
     // che hết nền.
     if in.fade.x > 0.0 {
-        let past = max(local - in.extent - SLACK, vec2(0.0)) / in.fade;
-        let cover = 1.0 - min(past, vec2(1.0));
+        let cover = seam_cover(local, in.extent, in.fade);
         return cover.x * cover.y;
     }
     if any(local - reach >= in.extent) {

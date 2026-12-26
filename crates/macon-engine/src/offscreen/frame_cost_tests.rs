@@ -1,5 +1,6 @@
 //! Giá của một khung chỉ có 2D, bằng số cố định (ADR 0020 QĐ-8). Các số ghi từ `main` `d2c46b6f`, trước khi API 3D vào: đổi một
-//! số ở đây là khung 2D tốn thêm (hay bớt) pass, lượt vẽ, buffer, texture hoặc byte.
+//! số ở đây là khung 2D tốn thêm (hay bớt) pass, lượt vẽ, buffer, texture hoặc byte. Byte instance của hai cảnh có viewport
+//! bớt 448 so với `d2c46b6f`: 7 trong 20 hình của viewport nằm ngoài nó và không còn ghi instance (`changes/REVIEW-CORE.md`).
 
 use super::{OffscreenConfig, OffscreenRenderer};
 use crate::Error;
@@ -85,8 +86,8 @@ fn a_2d_frame_costs_what_it_cost_before_3d() {
         one,
         [
             ([1, 1, 1, 0], [1_280, 1_280, 0], 4_195_704),
-            ([2, 3, 3, 0], [2_624, 2_624, 4_800], 4_200_504),
-            ([2, 4, 4, 0], [2_880, 2_880, 4_800], 4_200_504),
+            ([2, 3, 3, 0], [2_176, 2_176, 4_800], 4_200_504),
+            ([2, 4, 4, 0], [2_432, 2_432, 4_800], 4_200_504),
         ],
         "1 mẫu"
     );
@@ -94,8 +95,8 @@ fn a_2d_frame_costs_what_it_cost_before_3d() {
         four,
         [
             ([1, 1, 1, 0], [1_280, 1_280, 131_072], 4_326_776),
-            ([2, 3, 3, 0], [2_624, 2_624, 135_872], 4_350_776),
-            ([2, 4, 4, 0], [2_880, 2_880, 135_872], 4_350_776),
+            ([2, 3, 3, 0], [2_176, 2_176, 135_872], 4_350_776),
+            ([2, 4, 4, 0], [2_432, 2_432, 135_872], 4_350_776),
         ],
         "4 mẫu"
     );

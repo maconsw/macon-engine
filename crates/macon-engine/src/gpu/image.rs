@@ -80,6 +80,12 @@ impl ImageState {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: sampler và pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.samplers = None;
+        self.pipelines = PerSamples::default();
+    }
+
     /// Tạo sampler và biến thể `samples` mẫu của pipeline nếu chưa có (lỗi validation rơi vào error scope của khung).
     /// `texture_layout`: layout nhóm 0, của kho texture.
     pub(super) fn ensure_pipeline(

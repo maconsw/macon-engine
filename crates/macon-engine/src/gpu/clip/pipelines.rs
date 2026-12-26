@@ -19,7 +19,7 @@ pub(in crate::gpu) const CLIP_GROUP: u32 = 2;
 pub(in crate::gpu) const CLIPPED_ENTRY: &str = "fs_clipped";
 
 /// Số loại pipeline vẽ ([`slot`]).
-const KINDS: usize = 11;
+const KINDS: usize = 12;
 
 /// Mã nguồn `wgsl` với entry fragment `entry` đổi thành hàm thường `clip_content` (WGSL không cho gọi entry point), rồi
 /// `clip.wgsl`. `None` nếu không có đúng một entry dạng `@fragment fn entry(in: Kiểu) -> @location(0) Kiểu {`.
@@ -69,6 +69,7 @@ fn slot(kind: BatchKind) -> usize {
         // Lượt xoá không bao giờ có clip bo góc: ô luôn rỗng.
         BatchKind::Clear => 9,
         BatchKind::QuadGroup => 10,
+        BatchKind::QuadEdges => 11,
     }
 }
 
@@ -80,6 +81,11 @@ impl ClipPipelines {
             layout: None,
             kinds: std::array::from_fn(|_| PerSamples::default()),
         }
+    }
+
+    /// Lượt vẽ vừa gặp lỗi GPU: layout và pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(in crate::gpu) fn distrust(&mut self) {
+        *self = Self::new(self.format);
     }
 
     /// Tạo biến thể có clip, `samples` mẫu, của pipeline vẽ `kind` nếu chưa có (lỗi validation rơi vào error scope của
@@ -133,8 +139,9 @@ impl ClipPipelines {
                 let layouts = [shared.image, sampler];
                 create_image_pipeline(device, format, layouts, samples, Some(clip))
             }),
-            BatchKind::QuadGroup => shared.quads.map(|camera| {
-                create_quad_group_pipeline(device, format, camera, samples, Some(clip))
+            BatchKind::QuadGroup | BatchKind::QuadEdges => shared.quads.map(|camera| {
+                let edged = kind == BatchKind::QuadEdges;
+                create_quad_group_pipeline(device, format, camera, samples, Some(clip), edged)
             }),
             BatchKind::Clear => None,
         };

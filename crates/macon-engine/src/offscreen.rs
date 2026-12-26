@@ -20,7 +20,7 @@ use crate::gpu::{
 };
 use crate::graphics::image::DecodedImage;
 use crate::graphics::msaa::Msaa;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureFailure, TextureHandle, TextureInfo, TextureStatus};
 use crate::memory::MemoryLedger;
@@ -975,6 +975,25 @@ impl OffscreenRenderer {
         self.gpu.set_quad_colors(group, first, colors)
     }
 
+    /// Chooses which edges of the quads of `group` get the outline, starting at index `first` (**Experimental**). See
+    /// [`QuadEdges`] and [`QuadGroupPrimitive::with_outline`](crate::graphics::quads::QuadGroupPrimitive::with_outline).
+    ///
+    /// Quads that were never named here have all four edges, and [`update_quads`](Self::update_quads) keeps the edges. It
+    /// uploads 4 bytes per quad named. The first call that leaves out an edge also takes 4 bytes for **every** quad of the
+    /// group from the [`ResourceBudget`], until the group is destroyed; a group that never needs it takes nothing.
+    ///
+    /// Errors as in [`update_quads`](Self::update_quads), and `Error::Budget` when those bytes do not fit; an error changes
+    /// no edge.
+    pub fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.set_quad_edges(group, first, edges)
+    }
+
     /// Destroys `group` (**Experimental**), also after the GPU was lost. The handle is dead at once; its bytes return to
     /// the budget when the GPU is done with it. A second call gives `Error::InvalidHandle`.
     pub fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {
@@ -1443,6 +1462,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 
 #[cfg(test)]
 mod clip_tests;
+#[cfg(test)]
+mod cull_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
