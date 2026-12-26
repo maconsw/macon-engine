@@ -4,7 +4,7 @@
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
@@ -53,7 +53,7 @@ pub(crate) fn texture_turn<T>(
     turns(target).is_some_and(|t| t.has_work(until))
 }
 
-/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3), bốn lời gọi nhóm tứ giác (ADR 0023) và ba lời gọi lưới 3D của
+/// Tám lời gọi texture (hợp đồng: `changes/WP-T3.md` mục 3.3), năm lời gọi nhóm tứ giác (ADR 0023) và ba lời gọi lưới 3D của
 /// `Context`.
 pub(crate) trait ResourceService: Shareable {
     fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
@@ -88,6 +88,13 @@ pub(crate) trait ResourceService: Shareable {
         group: QuadGroupHandle,
         first: usize,
         colors: &[Color],
+    ) -> Result<(), Error>;
+
+    fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
     ) -> Result<(), Error>;
 
     fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error>;
@@ -163,6 +170,15 @@ impl ResourceService for LostGpu {
     }
 
     fn set_quad_colors(&mut self, _: QuadGroupHandle, _: usize, _: &[Color]) -> Result<(), Error> {
+        self.error()
+    }
+
+    fn set_quad_edges(
+        &mut self,
+        _: QuadGroupHandle,
+        _: usize,
+        _: &[QuadEdges],
+    ) -> Result<(), Error> {
         self.error()
     }
 

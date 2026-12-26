@@ -5,7 +5,7 @@ use super::context::Gpu;
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureStatus};
 use crate::runtime::event::PlatformEvent;
@@ -88,6 +88,15 @@ impl ResourceService for Gpu {
         colors: &[Color],
     ) -> Result<(), Error> {
         Gpu::set_quad_colors(self, group, first, colors)
+    }
+
+    fn set_quad_edges(
+        &mut self,
+        group: QuadGroupHandle,
+        first: usize,
+        edges: &[QuadEdges],
+    ) -> Result<(), Error> {
+        Gpu::set_quad_edges(self, group, first, edges)
     }
 
     fn destroy_quads(&mut self, group: QuadGroupHandle) -> Result<(), Error> {

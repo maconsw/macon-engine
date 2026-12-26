@@ -262,6 +262,7 @@ fn pipelines_in_pass(
     let ((), errors) = with_frame_scopes(device, || {
         let clip = clipped.then(|| record_layout(device));
         let clip = clip.as_ref();
+        let cameras = camera_layout(device);
         let pipelines = [
             create_rect_pipeline(device, FORMAT, samples, false, clip),
             create_rect_pipeline(device, FORMAT, samples, true, clip),
@@ -305,7 +306,8 @@ fn pipelines_in_pass(
                 clip,
             ),
             create_image_pipeline(device, FORMAT, images.each_ref(), samples, clip),
-            create_quad_group_pipeline(device, FORMAT, &camera_layout(device), samples, clip),
+            create_quad_group_pipeline(device, FORMAT, &cameras, samples, clip, false),
+            create_quad_group_pipeline(device, FORMAT, &cameras, samples, clip, true),
         ];
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("pipeline samples target"),

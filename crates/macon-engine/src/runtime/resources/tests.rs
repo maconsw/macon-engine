@@ -5,7 +5,7 @@ use super::{LostGpu, ResourceService, TextureTurns, texture_turn};
 use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::image::DecodedImage;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::tests::{cube, handle};
 use crate::graphics::scene3d::{MeshData, MeshHandle, MeshStatus};
 use crate::graphics::texture::{TextureHandle, TextureInfo, TextureOp, TextureStatus, Textures};
@@ -238,6 +238,15 @@ impl ResourceService for CpuTextures {
     }
 
     fn set_quad_colors(&mut self, _: QuadGroupHandle, _: usize, _: &[Color]) -> Result<(), Error> {
+        unimplemented!()
+    }
+
+    fn set_quad_edges(
+        &mut self,
+        _: QuadGroupHandle,
+        _: usize,
+        _: &[QuadEdges],
+    ) -> Result<(), Error> {
         unimplemented!()
     }
 

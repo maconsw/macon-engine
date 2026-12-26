@@ -1825,10 +1825,13 @@ impl Gpu {
                             }
                         }
                     }
-                    (BatchKind::QuadGroup, _, _) => {
-                        if let (Some(cameras), Some(pipeline)) =
-                            (&quad_cameras, choose(self.quads.pipeline(samples)))
-                        {
+                    (kind @ (BatchKind::QuadGroup | BatchKind::QuadEdges), _, _) => {
+                        let plain = if kind == BatchKind::QuadEdges {
+                            self.quads.edge_pipeline(samples)
+                        } else {
+                            self.quads.pipeline(samples)
+                        };
+                        if let (Some(cameras), Some(pipeline)) = (&quad_cameras, choose(plain)) {
                             pass.set_pipeline(pipeline);
                             self.draw_quads(&mut pass, cameras, &quads, batch.first);
                         }

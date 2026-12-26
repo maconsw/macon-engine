@@ -2,10 +2,14 @@
 
 use super::*;
 
-const SHADE: Color = Color::new(0.1, 0.0, 0.3, 0.6);
+pub(super) const SHADE: Color = Color::new(0.1, 0.0, 0.3, 0.6);
 
 /// Lệnh vẽ `group` qua `camera` với các tuỳ chọn `look`.
-fn draw_with(group: QuadGroupHandle, camera: Camera2d, look: Look) -> QuadGroupPrimitive {
+pub(super) fn draw_with(
+    group: QuadGroupHandle,
+    camera: Camera2d,
+    look: Look,
+) -> QuadGroupPrimitive {
     let mut quads = QuadGroupPrimitive::new(group, full(), camera)
         .with_seamless(look.seamless)
         .with_min_size(look.min_size as f32);
@@ -16,7 +20,7 @@ fn draw_with(group: QuadGroupHandle, camera: Camera2d, look: Look) -> QuadGroupP
 }
 
 /// Lô của `lots`, thêm hình cỡ 0 (một hay hai cạnh) và hình alpha 0: các hình này phải luôn ẩn.
-fn lots_and_hidden() -> Vec<Quad> {
+pub(super) fn lots_and_hidden() -> Vec<Quad> {
     let mut quads = lots(7, 6, [0.0, 0.0]);
     quads[8].size[0] = 0.0;
     quads[16].size = [0.0; 2];
@@ -25,7 +29,7 @@ fn lots_and_hidden() -> Vec<Quad> {
 }
 
 /// Vẽ với từng `look` ở 1 và 4 mẫu, camera xoay và không xoay, ba tỷ lệ màn hình; mỗi ảnh khớp tham chiếu và khác ảnh khi tắt.
-fn check(looks: &[Look]) {
+pub(super) fn check(looks: &[Look]) {
     for msaa in [Msaa::Off, Msaa::X4] {
         let Some(mut r) = renderer_with(false, msaa) else {
             return;
@@ -39,6 +43,10 @@ fn check(looks: &[Look]) {
         ] {
             let plain = reference(&quads, full(), &camera, scale, Color::WHITE);
             for &look in looks {
+                if let Some(edges) = look.edges {
+                    let edges: Vec<_> = (0..quads.len()).map(edges).collect();
+                    r.set_quad_edges(group, 0, &edges).expect("edges");
+                }
                 let list = list_of(draw_with(group, camera, look));
                 let image = r
                     .render(&list, SIZE, scale, Color::WHITE, None)
@@ -88,7 +96,7 @@ fn the_options_work_together() {
     let both = Look {
         min_size: 9.5,
         outline: Some((1.2, SHADE)),
-        seamless: false,
+        ..Look::default()
     };
     check(&[
         both,
@@ -322,13 +330,13 @@ fn the_options_cost_nothing_and_stay_inside_their_view() {
 fn seamless_follows_the_drawn_size_and_its_own_coverage() {
     let grown = Look {
         min_size: 4.0,
-        outline: None,
         seamless: true,
+        ..Look::default()
     };
     let thin = Look {
-        min_size: 0.0,
         outline: Some((0.02, Color::BLACK)),
         seamless: true,
+        ..Look::default()
     };
     for msaa in [Msaa::Off, Msaa::X4] {
         let Some(mut r) = renderer_with(false, msaa) else {

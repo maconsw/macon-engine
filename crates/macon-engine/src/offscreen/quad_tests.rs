@@ -6,11 +6,12 @@ use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, TextPrimitive, Vi
 use crate::geometry::{Point, Rect};
 use crate::gpu::damage_tests::FONT;
 use crate::gpu::frame_fault::{FrameFault, Stage, arm, disarm};
-use crate::graphics::quads::{Camera2d, Quad, QuadGroupHandle, QuadGroupPrimitive};
+use crate::graphics::quads::{Camera2d, Quad, QuadEdges, QuadGroupHandle, QuadGroupPrimitive};
 use crate::graphics::texture::{linear_to_srgb, srgb_to_linear};
 use crate::profile::RenderPath;
 use crate::text::TextStyle;
 
+mod edges;
 mod look;
 mod seamless;
 
@@ -114,6 +115,8 @@ struct Look {
     /// Bề rộng (dp) và màu viền.
     outline: Option<(f64, Color)>,
     seamless: bool,
+    /// Cạnh có viền của tứ giác thứ `i`; `None`: đủ bốn cạnh.
+    edges: Option<fn(usize) -> QuadEdges>,
 }
 
 /// Ảnh tham chiếu của `quads` trên nền `clear` đục: độ phủ là diện tích của tứ giác trong ô pixel, trộn tuyến tính, `f64`.
@@ -129,18 +132,24 @@ struct Placed {
     turn: (f64, f64),
     color: [f64; 3],
     alpha: f64,
+    /// Có viền không, theo trục: phía âm rồi phía dương.
+    bordered: [[bool; 2]; 2],
 }
 
 impl Placed {
-    /// Diện tích trong ô pixel tâm `p` của hình thu vào `inset` mỗi cạnh.
-    fn area(&self, p: [f64; 2], inset: f64) -> f64 {
-        let half = self.half.map(|h| h - inset);
-        if half.iter().any(|&h| h <= 0.0) {
+    /// Diện tích trong ô pixel tâm `p` của cả hình.
+    fn area(&self, p: [f64; 2]) -> f64 {
+        self.area_between(p, self.half.map(|h| [-h, h]))
+    }
+
+    /// Diện tích trong ô pixel tâm `p` của hình chữ nhật có hai mép trên mỗi trục cục bộ là `sides`.
+    fn area_between(&self, p: [f64; 2], sides: [[f64; 2]; 2]) -> f64 {
+        if sides.iter().any(|[low, high]| low >= high) {
             return 0.0;
         }
         let (sin, cos) = self.turn;
-        let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|c| {
-            let v = [c[0] * half[0], c[1] * half[1]];
+        let corners = [[0, 0], [1, 0], [1, 1], [0, 1]].map(|c: [usize; 2]| {
+            let v = [sides[0][c[0]], sides[1][c[1]]];
             [
                 self.at[0] + v[0] * cos - v[1] * sin,
                 self.at[1] + v[0] * sin + v[1] * cos,
@@ -149,22 +158,58 @@ impl Placed {
         area_in_pixel(&corners, p)
     }
 
-    /// Độ phủ không khe ở pixel tâm `p` (ADR 0023 mục 6): 1 tới 1/16 px ngoài cạnh, rồi giảm thẳng về 0.
-    fn closed_cover(&self, p: [f64; 2]) -> f64 {
+    /// Vị trí của `p` theo hai trục của hình.
+    fn local(&self, p: [f64; 2]) -> [f64; 2] {
         let (sin, cos) = self.turn;
         let d = [p[0] - self.at[0], p[1] - self.at[1]];
-        let local = [d[0] * cos + d[1] * sin, d[1] * cos - d[0] * sin];
-        let along = |axis: usize| {
+        [d[0] * cos + d[1] * sin, d[1] * cos - d[0] * sin]
+    }
+
+    /// Độ phủ không khe theo từng trục ở pixel tâm `p` (ADR 0023 mục 6): 1 tới 1/16 px ngoài cạnh, rồi giảm thẳng về 0.
+    fn closed_cover(&self, p: [f64; 2]) -> [f64; 2] {
+        let local = self.local(p);
+        [0, 1].map(|axis: usize| {
             let side = 2.0 * self.half[axis];
             let band = 1.0 - 0.5 * (side - 1.0).clamp(0.0, 1.0);
             let past = local[axis].abs() - self.half[axis] - 1.0 / 16.0;
             1.0 - (past / band).clamp(0.0, 1.0)
-        };
-        along(0) * along(1)
+        })
+    }
+
+    /// Độ phủ của cả hình và của phần ruột trong viền rộng `width` px, ở pixel tâm `p` (ADR 0023 mục 7 và 8).
+    fn covers(&self, p: [f64; 2], width: f64, seamless: bool) -> (f64, f64) {
+        // Ruột: lùi vào ở cạnh có viền, giữ nguyên ở cạnh không viền.
+        let core = [0, 1].map(|axis: usize| {
+            let inset = self.bordered[axis].map(|on| if on { width } else { 0.0 });
+            [inset[0] - self.half[axis], self.half[axis] - inset[1]]
+        });
+        if !(seamless && self.alpha >= 1.0 && self.half[0] * self.half[1] > 0.0) {
+            return (self.area(p), self.area_between(p, core));
+        }
+        let along = self.closed_cover(p);
+        let local = self.local(p);
+        if core.iter().any(|[low, high]| low >= high) {
+            return (along[0] * along[1], 0.0);
+        }
+        // Qua cạnh không viền, hình coi như kéo dài mãi; dải mờ của cạnh đó làm nhạt cả ruột lẫn viền.
+        let endless = [0, 1].map(|axis: usize| {
+            let [low, high] = self.bordered[axis];
+            let [from, to] = core[axis];
+            [if low { from } else { -1e3 }, if high { to } else { 1e3 }]
+        });
+        let (mut edge, mut open) = (1.0, 1.0);
+        for axis in 0..2 {
+            if self.bordered[axis][usize::from(local[axis] > 0.0)] {
+                edge *= along[axis];
+            } else {
+                open *= along[axis];
+            }
+        }
+        (edge * open, self.area_between(p, endless).min(edge) * open)
     }
 }
 
-/// Như [`reference`], với các tuỳ chọn `look` của lệnh vẽ (ADR 0023 mục 6 và 7).
+/// Như [`reference`], với các tuỳ chọn `look` (ADR 0023 mục 6, 7 và 8).
 fn reference_with(
     quads: &[Quad],
     view: Rect,
@@ -180,7 +225,8 @@ fn reference_with(
     let mut rgba = Vec::new();
     let placed: Vec<_> = quads
         .iter()
-        .map(|quad| {
+        .enumerate()
+        .map(|(i, quad)| {
             // Vị trí tính lại từ định nghĩa, `f64`, không qua `to_screen` (nó trả `f32`).
             let (sin, cos) = f64::from(camera.rotation).sin_cos();
             let d = [0, 1].map(|a| quad.center[a] - camera.center[a]);
@@ -200,12 +246,18 @@ fn reference_with(
                 side.max(least) / 2.0 * s
             });
             let alpha = (f64::from(quad.color.a) * 255.0).round() / 255.0;
+            let edges = look.edges.map_or(QuadEdges::ALL, |edges| edges(i));
+            let bordered = [
+                [QuadEdges::LEFT, QuadEdges::RIGHT],
+                [QuadEdges::TOP, QuadEdges::BOTTOM],
+            ];
             Placed {
                 at,
                 half,
                 turn: turn.sin_cos(),
                 color: linear(quad.color),
                 alpha,
+                bordered: bordered.map(|pair| pair.map(|edge| edges.contains(edge))),
             }
         })
         .collect();
@@ -218,17 +270,11 @@ fn reference_with(
                 if (0..2).any(|axis| (p[axis] - quad.at[axis]).abs() > far) {
                     continue;
                 }
-                let closed =
-                    look.seamless && quad.alpha >= 1.0 && quad.half[0] * quad.half[1] > 0.0;
-                let cover = if closed {
-                    quad.closed_cover(p)
-                } else {
-                    quad.area(p, 0.0)
-                };
                 let (width, ink) = look.outline.unwrap_or((0.0, Color::BLACK));
                 let ink_alpha = (f64::from(ink.a) * 255.0).round() / 255.0;
+                let (cover, core) = quad.covers(p, width * s, look.seamless);
                 let core = if look.outline.is_some() {
-                    quad.area(p, width * s).min(cover)
+                    core.min(cover)
                 } else {
                     cover
                 };
@@ -520,8 +566,11 @@ fn a_changed_group_damages_only_its_view() {
     }
     assert_eq!(r.last_damage().px_merged, 0, "không đổi gì");
     type Change = fn(&mut OffscreenRenderer, QuadGroupHandle) -> Result<(), Error>;
-    let changes: [(&str, Change); 3] = [
+    let changes: [(&str, Change); 4] = [
         ("màu", |r, g| r.set_quad_colors(g, 0, &[RED; 16])),
+        ("cạnh", |r, g| {
+            r.set_quad_edges(g, 2, &[QuadEdges::TOP; 3])
+        }),
         ("hình", |r, g| {
             r.update_quads(g, 3, &lots(1, 2, [10.0, 10.0]))
         }),
@@ -579,6 +628,8 @@ fn groups_that_cannot_be_drawn_are_counted() {
         for result in [
             r.update_quads(group, 0, &quads),
             r.set_quad_colors(group, 0, &[RED]),
+            r.set_quad_edges(group, 0, &[QuadEdges::TOP]),
+            r.set_quad_edges(group, 0, &[]),
             r.destroy_quads(group),
         ] {
             assert!(matches!(result, Err(Error::InvalidHandle(_))), "{result:?}");
@@ -604,10 +655,14 @@ fn invalid_calls_change_nothing() {
         r.update_quads(group, 1, &[good, good]),
         r.set_quad_colors(group, 2, &[RED]),
         r.set_quad_colors(group, usize::MAX, &[RED]),
+        r.set_quad_edges(group, 2, &[QuadEdges::TOP]),
+        r.set_quad_edges(group, 1, &[QuadEdges::ALL; 2]),
+        r.set_quad_edges(group, usize::MAX, &[QuadEdges::TOP]),
     ] {
         assert!(matches!(result, Err(Error::InvalidSize(_))), "{result:?}");
     }
     assert_eq!(r.update_quads(group, 2, &[]), Ok(()));
+    assert_eq!(r.set_quad_edges(group, 2, &[]), Ok(()));
     assert_eq!(r.resource_stats().gpu_bytes_held, held);
     assert_eq!(r.gpu.quad_bytes_uploaded(), uploaded);
 }
@@ -657,6 +712,7 @@ fn a_lost_device_ends_the_groups() {
         r.create_quads(&quads).map(drop),
         r.update_quads(group, 0, &quads),
         r.set_quad_colors(group, 0, &[RED]),
+        r.set_quad_edges(group, 0, &[QuadEdges::TOP]),
     ] {
         assert!(matches!(result, Err(Error::DeviceLost(_))), "{result:?}");
     }

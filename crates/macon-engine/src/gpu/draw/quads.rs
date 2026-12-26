@@ -1,5 +1,5 @@
 //! Lệnh vẽ nhóm tứ giác (`Primitive::Quads`, ADR 0023): mỗi lệnh góp một bản ghi camera vào lớp, tứ giác nằm sẵn trong kho
-//! (`gpu/quads.rs`). Lượt vẽ `BatchKind::QuadGroup` thứ `k` của lớp vẽ nhóm thứ `k` bằng bản ghi thứ `k`.
+//! (`gpu/quads.rs`). Lượt vẽ `BatchKind::QuadGroup` hay `QuadEdges` thứ `k` của lớp vẽ nhóm thứ `k` bằng bản ghi thứ `k`.
 
 use crate::damage::PixelBox;
 use crate::geometry::Rect;
@@ -9,7 +9,7 @@ use super::super::batch::{BatchKind, filled_buffer};
 use super::super::clip::{ClipState, PixelRect};
 use super::super::context::Gpu;
 use super::super::instance::write_floats;
-use super::super::quads::{CAMERA_BYTES, CAMERA_STRIDE, color_bytes, damage_key};
+use super::super::quads::{CAMERA_BYTES, CAMERA_STRIDE, Needs, color_bytes, damage_key};
 use super::LayerBuild;
 
 /// Các lệnh vẽ nhóm của một lớp.
@@ -18,6 +18,8 @@ pub(super) struct QuadDraws {
     /// Bản ghi camera, mỗi lệnh [`CAMERA_STRIDE`] byte.
     records: Vec<u8>,
     groups: Vec<QuadGroupHandle>,
+    /// Pipeline lớp cần.
+    needs: Needs,
 }
 
 impl QuadDraws {
@@ -26,6 +28,9 @@ impl QuadDraws {
         self.records.len()
     }
 }
+
+/// Vị trí của bề rộng viền (px) trong bản ghi camera.
+const OUTLINE_WIDTH: usize = 16;
 
 /// Bản ghi `QuadCamera` của `quads.wgsl` cho nhóm có gốc `origin`; `None` nếu cỡ nhỏ nhất hay bề rộng
 /// viền âm, hoặc có số tràn `f32`.
@@ -103,12 +108,16 @@ impl Gpu {
         }
         let area = PixelRect::from_clip(&quads.rect, build.scale);
         let scissor = clip.scissor.intersect(area)?;
-        let record = self
+        let group = self
             .quads
             .drawable(quads.group)
-            .filter(|_| quads.camera.is_valid())
-            .and_then(|group| camera_record(quads, group.origin(), build.scale, build.physical));
-        let Some(record) = record else {
+            .filter(|_| quads.camera.is_valid());
+        let placed = group.and_then(|group| {
+            let record = camera_record(quads, group.origin(), build.scale, build.physical)?;
+            // Không viền thì cạnh không có tác dụng: pipeline thường.
+            Some((record, group.has_edges() && record[OUTLINE_WIDTH] > 0.0))
+        });
+        let Some((record, edged)) = placed else {
             self.acct.diagnostics.quad_groups_skipped += 1;
             return None;
         };
@@ -123,13 +132,18 @@ impl Gpu {
         draws.groups.push(quads.group);
         let end = draws.groups.len() * CAMERA_STRIDE as usize;
         draws.records.resize(end, 0);
-        build
-            .plan
-            .push(BatchKind::QuadGroup, 1, ClipState { scissor, ..clip });
+        let kind = if edged {
+            draws.needs.edged = true;
+            BatchKind::QuadEdges
+        } else {
+            draws.needs.plain = true;
+            BatchKind::QuadGroup
+        };
+        build.plan.push(kind, 1, ClipState { scissor, ..clip });
         Some(scissor.pixel_box())
     }
 
-    /// Pipeline `samples` mẫu, buffer bản ghi camera và bind group của lớp. `None` khi lớp không vẽ nhóm nào: không tạo gì.
+    /// Các pipeline `samples` mẫu lớp cần, buffer bản ghi camera và bind group của lớp. `None` khi lớp không vẽ nhóm nào: không tạo gì.
     pub(super) fn prepare_quads(
         &mut self,
         draws: &QuadDraws,
@@ -142,7 +156,7 @@ impl Gpu {
             |work| &mut work.upload_ns,
             |gpu| {
                 let device = &gpu.core.device;
-                let layout = gpu.quads.ensure_pipeline(device, samples);
+                let layout = gpu.quads.ensure_pipelines(device, samples, draws.needs);
                 gpu.acct
                     .buffers_created
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

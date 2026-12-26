@@ -5,7 +5,7 @@ use super::super::unpremultiply::{frame as post_frame, rgba_bytes};
 use super::super::window_texture_tests::{image, window, window_for};
 use super::*;
 use crate::geometry::Color;
-use crate::graphics::quads::{Quad, QuadGroupHandle};
+use crate::graphics::quads::{Quad, QuadEdges, QuadGroupHandle};
 use crate::graphics::scene3d::MeshData;
 use crate::resource::ResourceBudget;
 use crate::runtime::loop_state::Refusal;
@@ -61,6 +61,26 @@ fn a_group_takes_the_bytes_of_a_destroyed_texture() {
     quads(&mut gpu, 100).unwrap();
     assert_eq!(gpu.textures.bytes(), 0);
     assert_eq!(gpu.quads.bytes(), 2_800);
+}
+
+/// Buffer cạnh của `set_quad_edges` cũng vậy. Lời gọi không cần buffer (đủ bốn cạnh) hay sai thì không chờ.
+#[test]
+fn chosen_edges_take_the_bytes_of_a_destroyed_texture() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some(mut gpu) = window() else { return };
+    let group = quads(&mut gpu, 100).unwrap();
+    let old = gpu.create_texture(&image(30, TEXEL)).unwrap();
+    fill(&mut gpu);
+    gpu.destroy_texture(old).unwrap();
+    let waits = gpu.textures.idle_count();
+    gpu.set_quad_edges(group, 0, &[QuadEdges::ALL]).unwrap();
+    assert!(gpu.set_quad_edges(group, 100, &[QuadEdges::TOP]).is_err());
+    assert_eq!(gpu.textures.idle_count(), waits);
+    assert_eq!(gpu.quads.bytes(), 2_800);
+    gpu.set_quad_edges(group, 0, &[QuadEdges::TOP]).unwrap();
+    assert_eq!(gpu.textures.bytes(), 0);
+    assert_eq!(gpu.quads.bytes(), 3_200);
+    assert_eq!(gpu.textures.idle_count(), waits + 1, "chờ GPU một lần");
 }
 
 /// Không kho nào một mình đủ bù, cả hai thì đủ: vẫn chỉ chờ một lần.
