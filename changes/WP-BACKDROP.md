@@ -1283,6 +1283,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-25 | adr-hf3 | ADR 0019 sửa 17 và ADR 0015 sửa 21 được chấp nhận (chủ dự án giao Opus soát): target mờ `Rgba16Float` vào thiết kế (3.2, 3.4–3.6), mô hình byte và thang (3.5, 3.8, N-K2, N-K7), bảng cổng `table:interval_half` (6.1). `bk6` merge sau tag Beta với điều kiện đo ở 5.1 (6); cổng khoảng xem hàng dưới. A.0 là lượt chạy trước lần sửa này |
 | 2026-12-25 | adr-hf4 | Cổng khoảng của `bk6` theo ADR 0019 mục 12.6: từng pass ở opacity 1 cho cả sáu cảnh, cộng dồn chỉ ở opacity 0,75 (5.1 (6), 6.1, 11.1, 11.3–11.5). Trần 24 mã không đổi |
 | 2026-12-26 | glass-h4 | Siết trần ghi `Rgba16Float` của WARP theo số đo (−1,02/+0,02): cảnh (c) 14 mã (6.1). Cổng từng pass chạy trên chuỗi thật, đo opacity 1 (11.5) |
+| 2026-12-26 | backdrop-h23 | Kết quả dò D-1, D-4, D-5 của `bk0` (11.6); mã của h2, h3. Không đổi thiết kế |
 
 ## 11. Kết quả thực thi
 
@@ -1293,11 +1294,11 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 
 | Bước | Trạng thái | Chặn bởi |
 |---|---|---|
-| `bk0` | Chưa làm. D-2 (cỡ kiểu) đã thay bằng test cỡ ở `bk2` | D-1, D-3, D-4, D-5, D-6 cần `L-b4` và `bl5` để có mã mà đo |
+| `bk0` | D-1, D-4, D-5 **xong** trên llvmpipe (2026-12-26, 11.6). D-2 (cỡ kiểu) đã thay bằng test cỡ ở `bk2`. Còn D-3, D-6 | D-3 cần home1 rảnh; D-6 cần `bl5` |
 | `bk1` | **Xong** (`0fd5cc78`); thêm `δ`, `ε_q` đã đo (#384) và cảnh (f) ở `8d82b873` | |
 | `bk2` | **Xong** (`e43fd5b2`) | |
 | `bk3` | **Xong** (`dcc62f38`) | |
-| `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi; thêm D-1, D-4 của `bk0` |
+| `bk4` | Chưa làm | `L-b4`: sửa `gpu/plan.rs` và chỗ encode mà `L-b4` đang đổi. D-1, D-4 của `bk0` đã đạt (11.6) |
 | `bk5` | Phần thuần xong sớm: entry `fs_backdrop_solid` | `bk4`, `L-b5`, `L-b7`: `R`, hạng trong khung, móc lùi |
 | `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cổng khoảng: từng pass ở opacity 1, cộng dồn chỉ ở opacity 0,75 (6.1, 11.5). Merge sau tag Beta (5.1 (6)) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
@@ -1405,6 +1406,26 @@ opacity 1; ở opacity 0,75 cổng là khoảng cộng dồn (6.1, 11.5).
 - **Cổng của `bk6`:** kiểm **từng pass** (11.3) ở opacity 1 cho cả sáu cảnh (ADR 0019 mục 12.6): khoảng của mỗi pass tính từ đầu vào đọc lại từ GPU, không quá
   24 mã. Khoảng **cộng dồn** chỉ là cổng ở opacity 0,75. Đã chạy thử trên llvmpipe với texture dựng sẵn (h4, 2026-12-26): rộng nhất 2 mã.
 - Bảng số, phép đo còn thiếu và các bước triển khai: `changes/WP-BACKDROP-HALF-FLOAT-STEPS.md`.
+
+### 11.6 Kết quả dò của `bk0`: D-1, D-4, D-5 (2026-12-26, nhánh `feat/wp-backdrop-h2-h3`)
+
+Điều kiện: llvmpipe Mesa 25.2.8 (LLVM 20.1.2, 256 bit), Vulkan, bản test, trên cây lớp ở `aef04b39`. Mã thăm dò không commit. WARP và GPU
+thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy: test `offscreen::` của thư viện và `rt1_ab` (ở `Msaa::Off` và
+`Msaa::X4`), 38.429 lượt vẽ, băm byte ảnh và mọi bộ đếm của `FrameWork` trừ thời gian.
+
+- **D-1 đạt:** `copy_texture_to_texture` hộp con, chín cặp hộp (1 px, sát góc, một hàng, một cột, trọn đích, gốc lẻ), `Rgba8UnormSrgb` và `Bgra8UnormSrgb`, so cả phần đích ngoài hộp.
+  18 ca, 0 byte sai.
+- **D-4 đạt:** `TargetDesc::viewport` thêm `COPY_SRC`. Mọi ảnh cùng byte, mọi test trong lượt này qua. Bộ đếm chỉ khác `targets_created` ở
+  hai test.
+- **D-5 đạt:** mỗi lượt của pass 4 mẫu thành một đoạn riêng: `Store` attachment rồi `Load` ở đoạn sau, resolve ở mọi đoạn. 6.502
+  pass bị cắt thành 74.405 đoạn; mọi ảnh cùng byte, trừ hai ảnh không so được của test `TRANSIENT` ở dưới.
+- `targets_created` lệch 1 ở vài khung của hai test (D-4) và ba test (D-5) chạy bằng đồng hồ thật. Ảnh của các khung đó không đổi. Cách hiểu, chưa
+  kiểm riêng: ô rảnh hết hạn theo `T_IDLE` nên số này phụ thuộc máy chạy nhanh hay chậm.
+- D-5: test `x4_attachment_is_transient_only_when_it_saves_memory` đỏ khi cắt, vì nó ép cờ `TRANSIENT` và cờ đó cấm `Store`. Đúng với
+  Q-K8 (a): pass bị cắt phải dùng attachment không `TRANSIENT`.
+- `bk4` cần sửa hai test của sổ đang dựa vào mô tả viewport không có `COPY_SRC` (`acquire_matches_the_full_key`,
+  `target_bytes_follow_size_format_and_samples`; chạy bản vá D-4 thì chỉ hai test này đỏ trong 239 test của sổ, kế hoạch, lớp, hiệu ứng). Khi thêm cờ, mô tả viewport trùng mô tả của `R`
+  (`TargetDesc::scene`); sổ vẫn không trả ô bền cho `acquire`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 
