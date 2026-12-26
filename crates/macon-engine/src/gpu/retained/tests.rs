@@ -233,6 +233,10 @@ impl Harness {
     ) -> Decision {
         self.f.arm(grant);
         self.m.begin_frame(enabled, b, size, &mut self.f);
+        if b {
+            self.m.ensure_for_scene_reads(false, &mut self.f);
+            self.f.sync(self.m.bytes());
+        }
         let d = self.m.select(input, &mut self.f);
         self.f.sync(self.m.bytes());
         self.m.finish(d, outcome, input.samples);
@@ -878,7 +882,8 @@ fn a_degraded_root_pass_may_take_the_partial_path() {
             budget: ResourceBudget::new(max_gpu, u64::MAX),
             ..Accounting::default()
         };
-        choose_samples(&acct, &book, &FramePins::EMPTY, 0, 0, &[attachment]).samples(MSAA_SAMPLES)
+        choose_samples(&acct, &book, &FramePins::EMPTY, 0, 0, &[attachment], false)
+            .samples(MSAA_SAMPLES)
     };
     let mut h = Harness::new();
     // `R` đã Hợp lệ ở 4 mẫu, để khung đầu của ba khung đi F chỉ vì I-9.
@@ -1030,6 +1035,64 @@ fn reserve_first_hook_matches_standard_order() {
     );
 }
 
+/// Khung có tấm khi cờ tắt: cấp `R` trước khi chọn đường, kể cả ở khung đổi cỡ; không cấp được thì khung không còn pass đọc cảnh
+/// và đi D `NoBudget`, và khung sau hỏi lại.
+#[test]
+fn table_panels_get_the_scene_before_the_frame() {
+    let mut h = Harness::new();
+    let small = input(damage(SMALL));
+    for size in [SIZE, (4, 4)] {
+        let d = h.frame_full(false, true, size, small, Grant::YES, CLEAN);
+        assert_eq!(d, retained(RenderPath::RetainedFull), "{size:?}");
+        assert_eq!(h.f.held, bytes_of(size));
+        assert!(h.m.scene_reads());
+    }
+    let mut h = Harness::new();
+    for i in 1..3 {
+        let d = h.frame_full(false, true, SIZE, small, Grant::NO, CLEAN);
+        assert_eq!(d, direct(DirectReason::NoBudget));
+        assert!(!h.m.scene_reads(), "tấm lùi: không pass nào đọc cảnh");
+        assert_eq!(h.m.counters().direct_no_budget, i, "đếm một lần mỗi khung");
+        assert_eq!(h.f.log.len(), 3, "hỏi, đuổi, hỏi lại");
+        h.assert_absent();
+    }
+    // Đang chờ: không hỏi ngân sách.
+    h.f.arm(Grant::YES);
+    h.m.begin_frame(false, true, SIZE, &mut h.f);
+    assert!(!h.m.ensure_for_scene_reads(true, &mut h.f));
+    assert_eq!(h.f.log, []);
+    let d = h.m.select(small, &mut h.f);
+    assert_eq!(d, direct(DirectReason::NoBudget));
+}
+
+/// Khung ngay sau khung có tấm: damage nhỏ vẫn là toàn khung; khung sau nữa được đi P. Không đổi gì thì vẫn C.
+#[test]
+fn table_the_frame_after_a_panel_is_redrawn_in_full() {
+    for (px, first) in [
+        (SMALL, RenderPath::RetainedFull),
+        (0, RenderPath::RetainedCopyOnly),
+    ] {
+        let mut h = Harness::new();
+        let small = input(damage(SMALL));
+        h.frame_full(true, true, SIZE, small, Grant::YES, CLEAN);
+        assert_eq!(h.frame(true, input(damage(px)), CLEAN), retained(first));
+        let next = h.frame(true, small, CLEAN);
+        assert_eq!(next, retained(RenderPath::RetainedPartial));
+    }
+}
+
+/// Hết hạn của tấm: cờ tắt thì `R` bị thả ngoài khung; cờ bật thì giữ.
+#[test]
+fn table_forgetting_the_panel_drops_only_an_unwanted_scene() {
+    for enabled in [false, true] {
+        let mut h = Harness::new();
+        let small = input(damage(SMALL));
+        h.frame_full(enabled, true, SIZE, small, Grant::YES, CLEAN);
+        h.m.forget_scene_reads(&mut h.f);
+        assert_eq!(h.f.held, if enabled { BYTES } else { 0 });
+    }
+}
+
 // --- Mô hình tham chiếu ---------------------------------------------------------------------------
 
 /// Trạng thái của oracle (kiểu riêng, không dùng của `policy`).
@@ -1049,6 +1112,8 @@ struct Oracle {
     resizing: bool,
     enabled: bool,
     b: bool,
+    /// Khung có tấm mà `R` không cấp được.
+    denied: bool,
     since: Option<u32>,
     streak: u32,
     created: u64,
@@ -1085,6 +1150,7 @@ impl Oracle {
             resizing: false,
             enabled: false,
             b: false,
+            denied: false,
             since: None,
             streak: 0,
             created: 0,
@@ -1164,6 +1230,7 @@ impl Oracle {
     fn begin(&mut self, enabled: bool, b: bool, size: (u32, u32), log: &mut Vec<Call>) {
         self.enabled = enabled;
         self.b = b;
+        self.denied = false;
         self.since = if b {
             Some(0)
         } else {
@@ -1176,13 +1243,73 @@ impl Oracle {
         }
     }
 
+    /// Trần cứng rồi sổ; từ chối thì đuổi mục rảnh và hỏi lại một lần.
+    fn allocate(&mut self, grant: Grant, log: &mut Vec<Call>) -> bool {
+        let size = self.last.unwrap();
+        let bytes = bytes_of(size);
+        log.push(Call::Hard(bytes, grant.hard1));
+        if grant.hard1 {
+            log.push(Call::Reserve(bytes, grant.ledger1));
+        }
+        let mut ok = grant.hard1 && grant.ledger1;
+        if !ok {
+            log.push(Call::Evict);
+            log.push(Call::Hard(bytes, grant.hard2));
+            if grant.hard2 {
+                log.push(Call::Reserve(bytes, grant.ledger2));
+            }
+            ok = grant.hard2 && grant.ledger2;
+        }
+        if ok {
+            self.st = St::Stale;
+            self.r_size = size;
+            self.created += 1;
+            self.fresh = true;
+            self.held = bytes;
+            self.min = bytes;
+        }
+        ok
+    }
+
+    /// Khung có tấm: `R` có trước khi dựng, hoặc khung không có tấm nào đọc cảnh nữa (ADR 0015 QĐ-4 bước 3). `wait`: chưa tới
+    /// lượt thử.
+    fn ensure(&mut self, wait: bool, grant: Grant, log: &mut Vec<Call>) -> bool {
+        if !self.b || self.lost {
+            return false;
+        }
+        if self.st != St::Absent {
+            return true;
+        }
+        let ok = if wait {
+            false
+        } else if self.retry_in > 0 {
+            self.retry_in -= 1;
+            self.waits += 1;
+            false
+        } else {
+            self.allocate(grant, log)
+        };
+        if !ok {
+            self.b = false;
+            self.denied = true;
+            self.no_budget += 1;
+        }
+        ok
+    }
+
     fn select(&mut self, input: FrameInput, grant: Grant, log: &mut Vec<Call>) -> Decision {
         let dmg = input.damage;
-        if (!self.enabled && !self.b) || self.lost {
+        if self.lost {
+            return direct(DirectReason::Disabled);
+        }
+        if self.denied {
+            return direct(DirectReason::NoBudget);
+        }
+        if !self.enabled && !self.b {
             return direct(DirectReason::Disabled);
         }
         let empty = !dmg.full && dmg.px == 0;
-        let full = dmg.full || (self.b && !empty);
+        let full = dmg.full || ((self.b || self.since == Some(1)) && !empty);
         let large = full || dmg.px * 100 >= 25 * dmg.total;
         self.streak = if large { self.streak + 1 } else { 0 };
         if self.streak >= 4 && !self.b {
@@ -1199,31 +1326,10 @@ impl Oracle {
                     self.waits += 1;
                     return direct(DirectReason::NoBudget);
                 }
-                let size = self.last.unwrap();
-                let bytes = bytes_of(size);
-                log.push(Call::Hard(bytes, grant.hard1));
-                if grant.hard1 {
-                    log.push(Call::Reserve(bytes, grant.ledger1));
-                }
-                let mut ok = grant.hard1 && grant.ledger1;
-                if !ok {
-                    log.push(Call::Evict);
-                    log.push(Call::Hard(bytes, grant.hard2));
-                    if grant.hard2 {
-                        log.push(Call::Reserve(bytes, grant.ledger2));
-                    }
-                    ok = grant.hard2 && grant.ledger2;
-                }
-                if !ok {
+                if !self.allocate(grant, log) {
                     self.no_budget += 1;
                     return direct(DirectReason::NoBudget);
                 }
-                self.st = St::Stale;
-                self.r_size = size;
-                self.created += 1;
-                self.fresh = true;
-                self.held = bytes;
-                self.min = bytes;
                 retained(RenderPath::RetainedFull)
             }
             St::Stale => retained(RenderPath::RetainedFull),
@@ -1332,6 +1438,9 @@ struct Coverage {
     resampled: u64,
     /// Số lần thử trả sớm (chỉ sự kiện đầu lần thử, không khung).
     early: u64,
+    /// Số khung có tấm mà `R` không cấp được, và số khung đổi cỡ có tấm được cấp `R` ở cỡ mới.
+    panels_denied: u64,
+    panels_resized: u64,
 }
 
 impl Coverage {
@@ -1367,6 +1476,8 @@ impl Coverage {
         self.lost_frames += o.lost_frames;
         self.resampled += o.resampled;
         self.early += o.early;
+        self.panels_denied += o.panels_denied;
+        self.panels_resized += o.panels_resized;
     }
 }
 
@@ -1427,6 +1538,8 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     let mut created_at_loss = None;
     // Số mẫu đã encode khác số mẫu bộ chọn nhận (kế hoạch lùi): luồng ngẫu nhiên riêng.
     let mut fallback = Rng::new(seed ^ 0x4A4A);
+    // Hạn chờ của tấm nền: luồng ngẫu nhiên riêng.
+    let mut scene_wait = Rng::new(seed ^ 0xB2B2);
     for step in 0..steps {
         let ctx = |what: &str| format!("seed {seed} bước {step}: {what}");
         if lost_step == Some(step) || (o.lost && lose.pct(5)) {
@@ -1511,6 +1624,20 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             o.budget_key(key);
             m.begin_frame(enabled, b, size, &mut f);
             o.begin(enabled, b, size, &mut expected_log);
+            // `Gpu::draw_frame` gọi nó ở mọi khung có tấm, và chỉ ở đó.
+            if b {
+                let wait = scene_wait.pct(20);
+                let have = m.ensure_for_scene_reads(wait, &mut f);
+                f.sync(m.bytes());
+                if have != o.ensure(wait, grant, &mut expected_log) {
+                    return Err(ctx(&format!("`R` của tấm: {have}")));
+                }
+                cov.panels_denied += u64::from(o.denied);
+                cov.panels_resized += u64::from(have && o.resizing);
+                if m.scene_reads() != (have || o.lost) {
+                    return Err(ctx("pass đọc cảnh khi không có `R`"));
+                }
+            }
             let d = m.select(input, &mut f);
             f.sync(m.bytes());
             let want = o.select(input, grant, &mut expected_log);
@@ -1681,6 +1808,8 @@ fn reference_model_matches_on_random_sequences() {
         ("khung sau khi mất device", cov.lost_frames),
         ("lần thử trả sớm", cov.early),
         ("vẽ lại vì số mẫu đổi", cov.resampled),
+        ("tấm không có R", cov.panels_denied),
+        ("tấm ở khung đổi cỡ", cov.panels_resized),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }

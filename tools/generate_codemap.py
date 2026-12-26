@@ -164,7 +164,7 @@ FILE_GROUPS = {
             "targets", "samples", "format_tests", "window_msaa_tests", "msaa_probe_tests",
             "tests/common/scissor_probe.rs",
         )),
-        ("Render target bền vững `R`, vẽ một phần và phép nhận chỗ", ("retained", "partial", "scene_output", "window_scene_tests", "admit")),
+        ("Render target bền vững `R`, vẽ một phần và phép nhận chỗ", ("retained", "partial", "scene_output", "scene_reads", "window_scene_tests", "admit")),
         ("Lớp (WP-LAYER, thuần CPU, chưa nối vào bộ vẽ)", (
             "effect_budget", "layer_bounds", "layer_decide", "layer_plan_tests", "retry",
         )),

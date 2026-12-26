@@ -5,6 +5,8 @@ use super::*;
 use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota, TargetFormat};
 use crate::resource::ledger::EngineCache;
 
+mod cut_tests;
+
 /// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
 struct NoQuota;
 
@@ -127,7 +129,11 @@ fn copy(src: TargetRef, target: TargetRef, rect: PixelRect) -> PassDesc {
         depth: None,
         region: rect,
         reads: Vec::new(),
-        work: PassWork::Copy { src, rect },
+        work: PassWork::Copy {
+            src,
+            rect,
+            dst_origin: (0, 0),
+        },
         group: PassGroup::Scene,
     }
 }
@@ -1250,7 +1256,8 @@ fn partial_and_cached_plans_need_a_valid_scene() {
         plan.passes()[1].work,
         PassWork::Copy {
             src: scene,
-            rect: PixelRect::full(SURFACE)
+            rect: PixelRect::full(SURFACE),
+            dst_origin: (0, 0)
         }
     );
     // C: chỉ một pass chép.
@@ -1538,11 +1545,18 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
             TargetRef::Persistent(owner) => env.pool.persistent_desc(owner).is_some(),
         }
     };
-    // `rect` phủ cả target `r` (góc 0, cạnh bằng cỡ).
+    // `rect`, đặt ở góc 0, phủ cả target `r` (cạnh bằng cỡ).
     let covers = |rect: PixelRect, r: TargetRef| -> bool {
         let b = rect.pixel_box();
         desc(r).is_some_and(|d| {
-            (b.x0, b.y0, b.x1, b.y1) == (0, 0, i64::from(d.size.0), i64::from(d.size.1))
+            (b.x1 - b.x0, b.y1 - b.y0) == (i64::from(d.size.0), i64::from(d.size.1))
+        })
+    };
+    // Đoạn gần nhất trước pass `i`, và pass của nó.
+    let segment_before = |i: usize| {
+        passes[..i].iter().rev().find_map(|p| match p.work {
+            PassWork::Segment(s) => Some((p, s)),
+            _ => None,
         })
     };
     // Nội dung của `r` ngay trước pass `i`: pass gần nhất ghi `r` quyết định; `Copy` vùng con giữ nguyên nội
@@ -1554,9 +1568,14 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
             }
             if p.target == r {
                 match p.work {
-                    PassWork::Copy { rect, .. } if covers(rect, r) => return true,
+                    PassWork::Copy {
+                        rect, dst_origin, ..
+                    } if dst_origin == (0, 0) && covers(rect, r) => return true,
                     PassWork::Copy { .. } => {}
-                    PassWork::Draw(_) | PassWork::Effect(_) | PassWork::Scene3d(_) => {
+                    PassWork::Draw(_)
+                    | PassWork::Segment(_)
+                    | PassWork::Effect(_)
+                    | PassWork::Scene3d(_) => {
                         return p.store == Store::Store;
                     }
                 }
@@ -1647,12 +1666,42 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         if is_draw && (!t.usage.contains(ATT) || t.format != env.surface.format || !pipeline_fits) {
             return fail(PlanErrorKind::AttachmentMismatch);
         }
-        // K13 (thao tác): vẽ vào target nhiều mẫu thì xoá, bỏ, resolve.
+        // K13 (thao tác): vẽ vào target nhiều mẫu thì xoá, bỏ, resolve; đoạn tiếp nối nạp, đoạn chưa cuối lưu, và attachment
+        // bị cắt không `TRANSIENT`.
+        let (loads, stores) = match p.work {
+            PassWork::Segment(s) => (s.continues, !s.last),
+            _ => (false, false),
+        };
         if is_draw
             && t.samples != 1
-            && (p.load == Load::Load || p.store == Store::Store || p.resolve_to.is_none())
+            && ((p.load == Load::Load) != loads
+                || (p.store == Store::Store) != stores
+                || p.resolve_to.is_none()
+                || ((loads || stores) && t.usage.contains(TargetUsage::TRANSIENT)))
         {
             return fail(PlanErrorKind::MultisampleMisuse);
+        }
+        // K16.
+        let open = segment_before(i).filter(|(_, s)| !s.last);
+        let joined = match (p.work, open) {
+            (PassWork::Segment(s), Some((q, before))) => {
+                s.continues
+                    && p.load == Load::Load
+                    && (q.target, q.resolve_to) == (p.target, p.resolve_to)
+                    && before.layer == s.layer
+                    && before.end == s.first
+                    && s.first <= s.end
+            }
+            (PassWork::Segment(s), None) => !s.continues && s.first == 0,
+            (_, Some((q, _))) => {
+                let held = [Some(q.target), q.resolve_to];
+                !held.contains(&Some(p.target))
+                    && (p.resolve_to.is_none() || !held.contains(&p.resolve_to))
+            }
+            (_, None) => true,
+        };
+        if !joined {
+            return fail(PlanErrorKind::SegmentMismatch);
         }
         // K14: pass 3D và chỉ nó có depth, và mô tả của depth đúng từng trường.
         let is_3d = matches!(p.work, PassWork::Scene3d(_));
@@ -1670,7 +1719,12 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 return fail(PlanErrorKind::DepthMismatch);
             }
         }
-        if let PassWork::Copy { src, rect } = p.work {
+        if let PassWork::Copy {
+            src,
+            rect,
+            dst_origin,
+        } = p.work
+        {
             let good = match desc(src) {
                 Some(s) => {
                     let b = rect.pixel_box();
@@ -1688,7 +1742,8 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                         && s.samples == 1
                         && t.samples == 1
                         && within(s.size)
-                        && within(t.size)
+                        && i64::from(dst_origin.0) + b.x1 - b.x0 <= i64::from(t.size.0)
+                        && i64::from(dst_origin.1) + b.y1 - b.y0 <= i64::from(t.size.1)
                 }
                 None => false,
             };
@@ -1702,6 +1757,12 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         {
             return fail(PlanErrorKind::NotSampled);
         }
+    }
+    if segment_before(passes.len()).is_some_and(|(_, s)| !s.last) {
+        return Err(PlanError {
+            kind: PlanErrorKind::SegmentMismatch,
+            pass: None,
+        });
     }
     let mut spans = Vec::new();
     for (id, decl) in decls.iter().enumerate() {
@@ -1779,6 +1840,62 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
     let x0 = rng.below(70) as i64 - 4;
     let y0 = rng.below(40) as i64 - 4;
     PixelRect::new(x0, y0, x0 + rng.below(70) as i64, y0 + rng.below(40) as i64)
+}
+
+fn random_origin(rng: &mut Rng) -> (u32, u32) {
+    if rng.chance(70) {
+        return (0, 0);
+    }
+    (rng.below(12) as u32, rng.below(12) as u32)
+}
+
+/// Lớp chính ở đường F bị cắt 0–3 lần (WP-BACKDROP 3.4), 30 % qua attachment 4 mẫu (một phần năm có `TRANSIENT`: K13).
+fn push_random_cut(
+    rng: &mut Rng,
+    fx: &mut Fx,
+    plan: &mut FramePlan,
+    fmt: TargetFormat,
+    reads: Vec<TargetRef>,
+) {
+    let attachment = rng.chance(30).then(|| {
+        let mut d = TargetDesc::msaa(SURFACE, fmt);
+        if rng.chance(20) {
+            d.usage = d.usage.union(TargetUsage::TRANSIENT);
+        }
+        let slot = fx.lend(d);
+        plan.declare(d, TargetKind::MsaaAttachment, slot)
+            .expect("khai attachment")
+    });
+    let mut at = 0;
+    let mut cuts = Vec::new();
+    for _ in 0..rng.below(4) {
+        at += rng.below(4) as u32;
+        let (w, h) = (1 + rng.below(20) as u32, 1 + rng.below(12) as u32);
+        let (x, y) = (rng.below(44) as i64, rng.below(20) as i64);
+        let d = TargetDesc::backdrop_copy((w, h), fmt);
+        let slot = fx.lend(d);
+        let copy = plan
+            .declare(d, TargetKind::EffectTransient, slot)
+            .expect("khai bản chép");
+        let rect = PixelRect::new(x, y, x + i64::from(w), y + i64::from(h));
+        cuts.push(RootCut { at, rect, copy });
+    }
+    plan.root_cut(LayerIndex(0), BG, reads, SURFACE, attachment, &cuts);
+}
+
+/// Phá một trường của đoạn.
+fn break_segment(rng: &mut Rng, pass: &mut PassDesc) {
+    let PassWork::Segment(s) = &mut pass.work else {
+        return;
+    };
+    match rng.below(6) {
+        0 => s.continues = !s.continues,
+        1 => s.last = !s.last,
+        2 => s.first += 1,
+        3 => s.end += 1,
+        4 => s.layer = LayerIndex(1),
+        _ => pass.load = Load::Clear(BG),
+    }
 }
 
 /// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
@@ -1947,12 +2064,19 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             } else {
                 PlanPath::Direct
             };
-            plan.root(root, LayerIndex(0), BG, unread, SURFACE, None);
+            if root == PlanPath::Full && rng.chance(50) {
+                push_random_cut(rng, &mut fx, &mut plan, fmt, unread);
+            } else {
+                plan.root(root, LayerIndex(0), BG, unread, SURFACE, None);
+            }
         }
         if rng.chance(30) {
             let i = rng.below(plan.passes.len() as u64) as usize;
             let pass = &mut plan.passes[i];
             match rng.below(10) {
+                _ if matches!(pass.work, PassWork::Segment(_)) && rng.chance(50) => {
+                    break_segment(rng, pass);
+                }
                 9 => pass.resolve_to = None,
                 8 => pass.store = Store::Store,
                 0 => pass.load = Load::Load,
@@ -1991,6 +2115,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
                 PassWork::Copy {
                     src: random_ref(rng, n),
                     rect: random_rect(rng),
+                    dst_origin: random_origin(rng),
                 }
             };
             plan.push(PassDesc {
@@ -2068,7 +2193,7 @@ fn attach_random_depth(rng: &mut Rng, fx: &mut Fx, plan: &mut FramePlan) {
     }
 }
 
-const ALL_KINDS: [PlanErrorKind; 14] = [
+const ALL_KINDS: [PlanErrorKind; 15] = [
     PlanErrorKind::UnknownTarget,
     PlanErrorKind::ReadBeforeWrite,
     PlanErrorKind::ReadWriteSame,
@@ -2083,12 +2208,15 @@ const ALL_KINDS: [PlanErrorKind; 14] = [
     PlanErrorKind::MultisampleMisuse,
     PlanErrorKind::DepthMismatch,
     PlanErrorKind::AliasOverlap,
+    PlanErrorKind::SegmentMismatch,
 ];
 
 #[test]
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
-    let mut kinds = [0u32; 14];
+    let mut kinds = [0u32; 15];
+    // Kế hoạch hợp lệ có lớp chính bị cắt, ở 1 mẫu và 4 mẫu (WP-BACKDROP 3.4).
+    let mut cut_valid = [0u32; 2];
     // Kế hoạch hợp lệ có pass gắn depth 1 mẫu và 4 mẫu (WP-3D mục 6).
     let mut depth_valid = [0u32; 2];
     let (mut shared, mut partial) = (0u32, 0u32);
@@ -2190,6 +2318,13 @@ fn arbitrary_plans_match_the_reference_checker() {
                     depth_valid[usize::from(samples(p.target) > 1)] += 1;
                 }
                 msaa_valid += u32::from(multisampled);
+                if let Some(p) = plan
+                    .passes
+                    .iter()
+                    .find(|p| matches!(p.work, PassWork::Segment(s) if s.continues))
+                {
+                    cut_valid[usize::from(samples(p.target) > 1)] += 1;
+                }
                 wide_valid += u32::from(fx.surface.format == WIDE);
             }
             Err(e) => kinds[ALL_KINDS.iter().position(|k| *k == e.kind).unwrap_or(0)] += 1,
@@ -2200,7 +2335,11 @@ fn arbitrary_plans_match_the_reference_checker() {
          shared_valid={shared_valid} \
          partial_copy={partial} msaa_valid={msaa_valid} wide_valid={wide_valid} odd_samples={odd_samples} \
          unresolved={unresolved} scene_load={scene_load} scene_resolved={scene_resolved} \
-         transient_resolve={transient_resolve} depth_valid={depth_valid:?}"
+         transient_resolve={transient_resolve} depth_valid={depth_valid:?} cut_valid={cut_valid:?}"
+    );
+    assert!(
+        cut_valid.iter().all(|&count| count > 0),
+        "thiếu kế hoạch hợp lệ bị cắt ở 1 mẫu hay 4 mẫu"
     );
     assert!(
         depth_valid.iter().all(|&count| count > 0),
@@ -2580,6 +2719,7 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             plan.passes[0].work = PassWork::Copy {
                 src: TargetRef::Surface,
                 rect: PixelRect::full(SURFACE),
+                dst_origin: (0, 0),
             };
             Some((PlanErrorKind::SurfaceRead, Some(0)))
         }

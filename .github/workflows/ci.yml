@@ -14,23 +14,91 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Danh sách test tích hợp GPU: MỘT nguồn duy nhất. Thêm test = thêm đúng một dòng (tên tệp trong tests/, không có .rs).
+  # Job `gpu` chạy đúng danh sách này (bước "Không được xanh giả" kiểm mọi binary đã chạy xong, "test result: ok");
+  # job `check` trên Windows bỏ đúng danh sách này và test lib, vì job `gpu` trên Windows chạy y hệt với MACON_REQUIRE_GPU=1.
+  GPU_TESTS: |
+    resource_snapshot
+    offscreen
+    limits
+    texture_context
+    lifecycle
+    headless
+    headless_script
+    viewport_text
+    text_spans_render
+    budget
+    budget_total
+    budget_peak
+    budget_final
+    budget_slots
+    hardening_repro
+    hardening_repro2
+    qa_p5_budget
+    text_rtl_golden
+    clip
+    text_color
+    alpha_pixels
+    image
 
 jobs:
   check:
     name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
-      # rust-toolchain.toml chọn kênh stable kèm rustfmt, clippy.
-      - run: rustup show
+      # rust-toolchain.toml chọn kênh stable kèm rustfmt, clippy. Cập nhật trước ở mọi job build: stable có sẵn trên runner
+      # có thể cũ hơn 1.101, và cargo cũ từ chối `profile.release.trim-paths` trong .cargo/config.toml (issue #501).
+      - run: rustup update stable --no-self-update && rustup show
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
+        if: runner.os != 'Windows'
+      # Windows: như `cargo test --workspace`, trừ test lib của macon-engine và GPU_TESTS (job `gpu` chạy). Danh sách lấy từ
+      # `cargo metadata`, nên test tích hợp, ví dụ có test hay crate thêm sau này tự có mặt ở đây.
+      - name: cargo test (Windows, trừ phần job gpu chạy)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - > check-tests.txt <<'PY'
+          import json, os, subprocess, sys
+          sys.stdout.reconfigure(newline="\n")
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
+          gpu = set(os.environ["GPU_TESTS"].split())
+          for package in meta["packages"]:
+              if package["name"] != "macon-engine":
+                  print("-p", package["name"])
+                  continue
+              args, tests = [], set()
+              for target in package["targets"]:
+                  kind = target["kind"][0]
+                  if kind == "test":
+                      tests.add(target["name"])
+                  if not target["test"] or kind == "lib" or (kind == "test" and target["name"] in gpu):
+                      continue
+                  if kind not in ("test", "example", "bin"):
+                      sys.exit(f"loại target chưa xử lý: {kind} {target['name']}")
+                  args += [f"--{kind}", target["name"]]
+              if not gpu or gpu - tests or not args:
+                  sys.exit(f"GPU_TESTS sai: {sorted(gpu - tests)}")
+              print("-p macon-engine", *args)
+              print("-p macon-engine --doc")
+          PY
+          cat check-tests.txt
+          # `cargo test --workspace` còn link mọi ví dụ, kể cả ví dụ không có test.
+          cargo build --workspace --examples --locked
+          while read -r args; do
+            cargo test --locked $args < /dev/null
+          done < check-tests.txt
+      # Issue #501: tệp chạy bản release không mang đường dẫn máy build. Bản debug bỏ qua test này.
+      - run: cargo test -p macon-engine --release --locked --test release_paths
       # Điều kiện Desktop Beta (issue #289): rustdoc không cảnh báo. Chạy ở cả hai hệ điều hành vì có mã theo cfg.
       - run: cargo doc --workspace --no-deps --locked
         env:
@@ -47,7 +115,7 @@ jobs:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
       - run: cargo check -p macon-engine --tests --target wasm32-unknown-unknown --locked
@@ -66,7 +134,7 @@ jobs:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - run: rustup target add ${{ matrix.target }}
       - run: cargo check -p macon-engine --target ${{ matrix.target }} --locked
       - run: cargo check -p macon-engine --tests --target ${{ matrix.target }} --locked
@@ -108,42 +176,47 @@ jobs:
             label: lavapipe
             sw_adapter: llvmpipe
             timeout: 40
+            integration: true
+            lib_part: all
+          # Windows chia bốn phần chạy song song (mỗi phần một máy riêng, không tranh GPU): test tích hợp, và test lib chia ba.
           - os: windows-latest
             name: gpu offscreen tests (windows, WARP)
             label: WARP (D3D12)
             sw_adapter: Microsoft Basic Render Driver
-            timeout: 70
+            timeout: 30
+            integration: true
+            lib_part: none
+          - os: windows-latest
+            name: gpu lib tests (windows, WARP, offscreen-1)
+            label: WARP (D3D12)
+            sw_adapter: Microsoft Basic Render Driver
+            timeout: 35
+            integration: false
+            lib_part: offscreen-1
+          - os: windows-latest
+            name: gpu lib tests (windows, WARP, offscreen-2)
+            label: WARP (D3D12)
+            sw_adapter: Microsoft Basic Render Driver
+            timeout: 35
+            integration: false
+            lib_part: offscreen-2
+          - os: windows-latest
+            name: gpu lib tests (windows, WARP, rest)
+            label: WARP (D3D12)
+            sw_adapter: Microsoft Basic Render Driver
+            timeout: 35
+            integration: false
+            lib_part: rest
     env:
       # Test GPU bỏ qua -> FAIL thay vì xanh giả (xem tests/offscreen.rs).
       MACON_REQUIRE_GPU: "1"
-      # Danh sách test tích hợp GPU: MỘT nguồn duy nhất. Thêm test = thêm đúng một dòng (tên tệp trong tests/, không có .rs);
-      # bước "Không được xanh giả" kiểm mọi binary trong danh sách đều đã chạy xong ("test result: ok").
-      GPU_TESTS: |
-        resource_snapshot
-        offscreen
-        limits
-        texture_context
-        lifecycle
-        headless
-        headless_script
-        viewport_text
-        text_spans_render
-        budget
-        budget_total
-        budget_peak
-        budget_final
-        budget_slots
-        hardening_repro
-        hardening_repro2
-        qa_p5_budget
-        text_rtl_golden
-        clip
-        text_color
-        alpha_pixels
-        image
+      # Phần 1 của test lib GPU trên Windows (bộ lọc chuỗi con của libtest). Mỗi mục phải chứa `offscreen::`: phần
+      # `offscreen-2` là phần còn lại của `offscreen::`, phần `rest` là mọi thứ khác, nên module mới tự rơi vào một phần.
+      LIB_OFFSCREEN_1: offscreen::layer offscreen::path_ offscreen::msaa_budget
+      LIB_PART: ${{ matrix.lib_part }}
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show
+      - run: rustup update stable --no-self-update && rustup show
       - name: Cài lavapipe (Vulkan phần mềm) và font
         if: runner.os == 'Linux'
         timeout-minutes: 10
@@ -160,6 +233,7 @@ jobs:
           echo "::error::không cài được lavapipe/font sau 3 lần"
           exit 1
       - name: Test GPU tích hợp (${{ matrix.label }})
+        if: matrix.integration
         timeout-minutes: 30
         shell: bash
         run: |
@@ -171,6 +245,7 @@ jobs:
           for t in $GPU_TESTS; do args="$args --test $t"; done
           cargo test -p macon-engine --locked --no-fail-fast $args -- --nocapture 2>&1 | tee gpu-test.log
       - name: Ví dụ runtime_headless (thời gian ảo, so với ảnh dựng trực tiếp)
+        if: matrix.integration
         timeout-minutes: 15
         shell: bash
         run: |
@@ -180,19 +255,66 @@ jobs:
           grep -q 'CHECK OK: 62 khung' example-headless.log || { echo "::error::runtime_headless không báo CHECK OK"; exit 1; }
           if grep -q 'SKIPPED' example-headless.log; then echo "::error::runtime_headless bị SKIPPED"; exit 1; fi
       - name: Test đơn vị cần font (không được bỏ qua)
+        if: matrix.lib_part != 'none'
         timeout-minutes: 45
         shell: bash
-        run: cargo test -p macon-engine --lib --locked -- --nocapture 2>&1 | tee lib-test.log
+        run: |
+          part_args() {
+            case "$1" in
+              all) args=() ;;
+              offscreen-1) args=($LIB_OFFSCREEN_1) ;;
+              offscreen-2) args=(offscreen::); for f in $LIB_OFFSCREEN_1; do args+=(--skip "$f"); done ;;
+              rest) args=(--skip offscreen::) ;;
+              *) echo "::error::phần lạ: $1"; exit 1 ;;
+            esac
+          }
+          list() {
+            part_args "$1"
+            cargo test -q -p macon-engine --lib --locked -- "${args[@]}" --list > list.raw
+            sed -n 's/: test\r\{0,1\}$//p' list.raw | LC_ALL=C sort
+          }
+          # Các phần phải chia hết test lib: hợp bằng toàn bộ và không trùng (so cả tên, không chỉ số lượng).
+          list all > lib-all.txt
+          for p in offscreen-1 offscreen-2 rest; do list "$p" > "lib-$p.txt"; done
+          LC_ALL=C sort lib-offscreen-1.txt lib-offscreen-2.txt lib-rest.txt > lib-union.txt
+          wc -l lib-*.txt
+          cmp lib-all.txt lib-union.txt || { echo "::error::các phần test lib không chia đúng toàn bộ"; exit 1; }
+          part_args "$LIB_PART"
+          cargo test -p macon-engine --lib --locked -- --nocapture "${args[@]}" 2>&1 | tee lib-test.log
       - name: Không được xanh giả
         if: always()
         shell: bash
         env:
           SW_ADAPTER: ${{ matrix.sw_adapter }}
           GPU_LABEL: ${{ matrix.label }}
+          INTEGRATION: ${{ matrix.integration }}
         run: |
+          fail=0
+          err() { echo "::error::$1"; fail=1; }
+          # Test lib: số test qua + bỏ qua có `#[ignore]` phải bằng đúng số test `--list` của phần này.
+          if [ "$LIB_PART" != none ]; then
+            touch lib-test.log
+            want=$(cat "lib-$LIB_PART.txt" 2>/dev/null | wc -l || true)
+            read -r lib_ok lib_ign < <(sed -nE 's/^test result: ok\. ([0-9]+) passed; 0 failed; ([0-9]+) ignored;.*/\1 \2/p' lib-test.log) || true
+            lib_ok=${lib_ok:-0}; lib_ign=${lib_ign:-0}
+            lib_skipped=$(grep -c 'SKIPPED:' lib-test.log || true)
+            lib_hang=$(grep -c '^HANG:' lib-test.log || true)
+            {
+              echo "### Test lib trên $GPU_LABEL, phần $LIB_PART"
+              echo "- qua: $lib_ok; #[ignore]: $lib_ign; theo --list: $want; SKIPPED: $lib_skipped; HANG: $lib_hang"
+              echo '```'
+              { grep -aoE 'SKIPPED-CAPABILITY:.{0,300}|MEASURED: cửa sổ thật.{0,300}' lib-test.log || true; } | sort | uniq -c
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$lib_ok" -gt 0 ] || err "0 test lib chạy"
+            [ "$((lib_ok + lib_ign))" -eq "$want" ] || err "test lib chạy $((lib_ok + lib_ign)), --list có $want"
+            [ "$lib_skipped" -eq 0 ] || err "có test lib bị SKIPPED (thiếu adapter hoặc font)"
+            [ "$lib_hang" -eq 0 ] || err "có test lib treo (HANG)"
+          fi
+          if [ "$INTEGRATION" != true ]; then exit $fail; fi
           passed=$(grep -Eo '^test result: ok\. [0-9]+ passed' gpu-test.log | grep -Eo '[0-9]+' | awk '{ s += $1 } END { print s + 0 }')
           passed=${passed:-0}
-          skipped=$(cat gpu-test.log lib-test.log 2>/dev/null | grep -c 'SKIPPED:' || true)
+          skipped=$(grep -c 'SKIPPED:' gpu-test.log || true)
           cap=$(grep -c 'SKIPPED-CAPABILITY:' gpu-test.log || true)
           hang=$(grep -c '^HANG:' gpu-test.log || true)
           sw=$(grep -c "adapter (prefer_software=true): $SW_ADAPTER" gpu-test.log || true)
@@ -204,7 +326,7 @@ jobs:
             echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn adapter phần mềm ($SW_ADAPTER): $sw"
             echo "- binary test GPU: $bins/$expected đã chạy xong ($(echo $GPU_TESTS | tr '\n' ' '))"
             echo '```'
-            { cat gpu-test.log lib-test.log 2>/dev/null | grep -E 'SKIPPED-CAPABILITY:|MEASURED: cửa sổ thật' || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
+            { grep -E 'SKIPPED-CAPABILITY:|MEASURED: cửa sổ thật' gpu-test.log || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
             { grep -E '(^| )(adapter|MEASURED)' gpu-test.log || true; } | sed 's/^.*\.\.\. //' | sort | uniq -c
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -214,3 +336,4 @@ jobs:
           [ "$hang" -eq 0 ] || { echo "::error::có test treo (HANG)"; exit 1; }
           [ "$sw" -gt 0 ] || { echo "::error::không chọn được adapter phần mềm $SW_ADAPTER"; exit 1; }
           [ "$bins" -eq "$expected" ] || { echo "::error::chỉ $bins/$expected binary test GPU chạy xong"; exit 1; }
+          exit $fail

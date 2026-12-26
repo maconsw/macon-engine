@@ -454,6 +454,64 @@ fn acquire_matches_the_full_key() {
     assert_eq!(book.created(), 3);
 }
 
+/// ADR 0019 mục 12: target mờ nửa số thực là khoá riêng. Không lấy ô rảnh của target cùng cỡ ở định dạng đích, dù đích 4 hay
+/// 8 byte mỗi pixel, và ngược lại; lấy lại được ô của chính nó. Byte theo kế hoạch: `L1` của S-BD4 1080p (296 × 190 px).
+#[test]
+fn half_float_targets_have_their_own_key_and_bytes() {
+    let size = (296, 190);
+    let half = TargetDesc::viewport(size, TargetFormat::Rgba16Float);
+    assert_eq!(2 * half.bytes(), 899_840);
+    for output in [FMT, WIDE] {
+        let color = TargetDesc::viewport(size, output);
+        for (first, second) in [(color, half), (half, color)] {
+            let clock = Clock::new();
+            let mut book = new_book(IdlePolicy::ADR, None);
+            let old = frame(&mut book, clock.at(0), &[first])[0];
+            let got = frame(&mut book, clock.at(16), &[second, first]);
+            assert!(got[0].created, "{second:?} lấy ô của {first:?}");
+            assert_eq!((got[1].created, got[1].slot), (false, old.slot));
+            assert_eq!(book.bytes(), color.bytes() + half.bytes());
+        }
+    }
+}
+
+/// Pool tạo texture `Rgba16Float` thật cho target nửa số thực ở mọi định dạng đích, đếm 8 byte mỗi pixel.
+#[test]
+fn pool_creates_half_float_targets_at_any_output_format() {
+    use crate::gpu::scope::with_frame_scopes;
+    use crate::gpu::targets::{TargetPool, output_format};
+    use wgpu::TextureFormat as Format;
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, _queue)) = crate::gpu::format_tests::software_device() else {
+        return;
+    };
+    for format in [
+        Format::Rgba8UnormSrgb,
+        Format::Bgra8UnormSrgb,
+        Format::Rgba16Float,
+    ] {
+        let output = output_format(format).expect("đích màu");
+        let (made, errors) = with_frame_scopes(&device, || {
+            let mut pool = TargetPool::new(&device, format, output, Default::default());
+            let mut pins = FramePins::default();
+            pool.begin_frame();
+            let formats = [output, TargetFormat::Rgba16Float].map(|format| {
+                let desc = TargetDesc::viewport((20, 10), format);
+                let slot = pool
+                    .acquire(&device, desc, TargetKind::EffectTransient, &mut pins)
+                    .expect("ô");
+                pool.target(slot).texture.format()
+            });
+            let bytes = pool.bytes();
+            pool.end_frame(Instant::now, pins);
+            (formats, bytes)
+        });
+        assert_eq!(errors, Default::default(), "{format:?}");
+        let bytes = 200 * (8 + output.bytes_per_pixel());
+        assert_eq!(made, ([format, Format::Rgba16Float], bytes));
+    }
+}
+
 #[test]
 fn acquire_prefers_the_least_idle_then_the_lowest_slot() {
     let clock = Clock::new();

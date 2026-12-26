@@ -7,6 +7,7 @@
 use super::*;
 use crate::display_list::RectPrimitive;
 use crate::geometry::{Point, Rect, Size};
+use crate::gpu::TargetFormat;
 use crate::gpu::effect_draw::hooks::set_slots_per_chunk;
 use crate::gpu::effect_passes::push_effect_passes;
 use crate::gpu::effect_plan::{EffectTargets, StepPx, effect_targets};
@@ -15,7 +16,7 @@ use crate::gpu::plan::PassDesc;
 use crate::graphics::blur_ref::{self as br, Bounds, Plane};
 
 const WIDE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Cỡ `T`: hàng 96 × 8 = 768 byte, bội của 256 nên không cần đệm khi đọc ngược.
+/// Cỡ `T`.
 const SIZE: (u32, u32) = (96, 80);
 /// Một bước của `f16` ngay dưới 1: mỗi lần ghi target lệch nhiều nhất chừng này, kể cả adapter cắt thay vì làm tròn.
 const HALF_STEP: f64 = 1.0 / 2048.0;
@@ -23,10 +24,12 @@ const HALF_STEP: f64 = 1.0 / 2048.0;
 /// Ảnh đọc ngược, bit `f16` từng kênh.
 type Texels = Vec<[u16; 4]>;
 
-/// Một nút của khung: nội dung và chuỗi `(bước, bậc)`.
+/// Một nút của khung: nội dung và chuỗi `(bước, bậc)`. `half`: target trung gian là nửa số thực, như target mờ của backdrop
+/// (ảnh nội dung vẫn theo định dạng đích).
 struct Node {
     list: DisplayList,
     chain: Vec<(StepPx, u32)>,
+    half: bool,
 }
 
 fn blur(sigma: f32) -> StepPx {
@@ -59,8 +62,17 @@ fn content(shift: f32) -> DisplayList {
     list
 }
 
-/// Vẽ mọi nút trong MỘT khung và đọc ngược ảnh cuối của từng nút; trả thêm số render pass của khung.
+/// [`render_bytes`] trên đích `WIDE`, ảnh theo từng kênh `f16`.
 fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
+    assert_eq!(gpu.targets.format(), WIDE);
+    let texel = |t: &[u8; 8]| [0, 2, 4, 6].map(|i| u16::from_le_bytes([t[i], t[i + 1]]));
+    let (images, passes) = render_bytes(gpu, nodes);
+    let texels = |image: Vec<u8>| image.as_chunks::<8>().0.iter().map(texel).collect();
+    (images.into_iter().map(texels).collect(), passes)
+}
+
+/// Vẽ mọi nút trong MỘT khung và đọc ngược byte ảnh cuối của từng nút; trả thêm số render pass của khung.
+fn render_bytes(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Vec<u8>>, u32) {
     gpu.begin_plan();
     gpu.targets.begin_frame();
     gpu.paint.begin_frame();
@@ -86,7 +98,12 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
         let desc = TargetDesc::viewport(SIZE, format);
         let (into, into_slot) = declare(&mut plan, desc, TargetKind::Layer);
         let (steps, divisors): (Vec<_>, Vec<_>) = node.chain.iter().copied().unzip();
-        let descs = effect_targets(&steps, &divisors, SIZE, format);
+        let between = if node.half {
+            TargetFormat::Rgba16Float
+        } else {
+            format
+        };
+        let descs = effect_targets(&steps, &divisors, SIZE, between);
         let mut transient = |desc| declare(&mut plan, desc, TargetKind::EffectTransient).0;
         let targets = EffectTargets {
             x: descs.x.map(&mut transient),
@@ -152,6 +169,8 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
     );
     let passes = gpu.work.passes - before;
     let (width, height) = SIZE;
+    let row = width * format.bytes_per_pixel() as u32;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let mut buffers = Vec::new();
     for target in shown {
         let TargetRef::Transient(id) = target else {
@@ -160,7 +179,7 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
         let slot = plan.transients()[usize::from(id.0)].slot;
         let buffer = gpu.core.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("effect test readback"),
-            size: u64::from(8 * width * height),
+            size: u64::from(padded * height),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -171,7 +190,7 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
                     buffer: &buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(8 * width),
+                        bytes_per_row: Some(padded),
                         rows_per_image: None,
                     },
                 },
@@ -198,8 +217,10 @@ fn render(gpu: &mut Gpu, nodes: &[Node]) -> (Vec<Texels>, u32) {
         .iter()
         .map(|buffer| {
             let view = buffer.slice(..).get_mapped_range().expect("mapped");
-            let texel = |t: &[u8; 8]| [0, 2, 4, 6].map(|i| u16::from_le_bytes([t[i], t[i + 1]]));
-            view.as_chunks::<8>().0.iter().map(texel).collect()
+            let rows = view.chunks(padded as usize);
+            rows.flat_map(|line| &line[..row as usize])
+                .copied()
+                .collect()
         })
         .collect();
     (images, passes)
@@ -266,6 +287,7 @@ fn effect_passes_match_reference() {
     let plain = Node {
         list: content(0.0),
         chain: Vec::new(),
+        half: false,
     };
     let (images, passes) = render(&mut gpu, &[plain]);
     assert_eq!(passes, 1, "không bước nào: chỉ pass nội dung");
@@ -297,6 +319,7 @@ fn effect_passes_match_reference() {
         let node = Node {
             list: content(0.0),
             chain: chain.clone(),
+            half: false,
         };
         let (images, passes) = render(&mut gpu, &[node]);
         let steps: Vec<_> = chain.iter().map(|&(s, d)| (model(s), d)).collect();
@@ -353,6 +376,7 @@ fn effect_nodes_share_a_frame_without_mixing() {
         .map(|(chain, shift)| Node {
             list: content(shift),
             chain,
+            half: false,
         })
     };
     let (together, passes) = render(&mut gpu, &nodes().collect::<Vec<_>>());
@@ -365,4 +389,45 @@ fn effect_nodes_share_a_frame_without_mixing() {
     set_slots_per_chunk(Some(3));
     let (split, _) = render(&mut gpu, &nodes().collect::<Vec<_>>());
     assert!(split == together, "khối 3 ô khác khối mặc định");
+}
+
+/// ADR 0019 mục 12: trong một khung có cả bộ lọc trên target định dạng đích và chuỗi trên target nửa số thực, mỗi pass dùng
+/// pipeline của định dạng nó ghi (sai thì wgpu báo lỗi validation, test panic). Bộ nửa số thực chỉ tạo khi có target như
+/// vậy, và bộ lọc 8 bit cho từng byte như khi vẽ một mình.
+#[test]
+fn each_effect_pass_uses_the_pipelines_of_its_target_format() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let renderer = |format| Gpu::new(device.clone(), queue.clone(), format).expect("bộ vẽ");
+    let node = |chain: &[(StepPx, u32)], half| Node {
+        list: content(0.0),
+        chain: chain.to_vec(),
+        half,
+    };
+    let filters = [(blur(3.0), 1), (shadow([3.0, 1.5], 12.0, Color::BLACK), 2)];
+    // `Down`, `H`, `V` ghi nửa số thực rồi `Up` ghi đích; bước sau: `H` nửa số thực, `V` đích.
+    let chain = [(blur(12.0), 2), (blur(2.0), 1)];
+
+    let mut gpu = renderer(wgpu::TextureFormat::Rgba8UnormSrgb);
+    render_bytes(&mut gpu, &[node(&[], false)]);
+    assert_eq!(gpu.effects.built(), [false, false], "khung không hiệu ứng");
+    let (narrow, _) = render_bytes(&mut gpu, &[node(&filters, false), node(&chain, false)]);
+    assert_eq!(gpu.effects.built(), [true, false], "khung chỉ có bộ lọc");
+    let (mixed, passes) = render_bytes(&mut gpu, &[node(&chain, true), node(&filters, false)]);
+    assert_eq!(gpu.effects.built(), [true, true], "khung có cả hai");
+    assert_eq!(passes, 2 + (4 + 2) + (2 + 4));
+    assert!(mixed[1] == narrow[0], "bộ lọc 8 bit đổi ảnh");
+    assert!(mixed[0] != narrow[1], "chuỗi nửa số thực vẽ như 8 bit");
+
+    // Bộ vẽ khác, thứ tự ngược: cùng ảnh.
+    let mut gpu = renderer(wgpu::TextureFormat::Rgba8UnormSrgb);
+    let (swapped, _) = render_bytes(&mut gpu, &[node(&filters, false), node(&chain, true)]);
+    assert!(swapped[0] == mixed[1] && swapped[1] == mixed[0]);
+
+    // Đích vốn là `Rgba16Float`: một bộ là đủ.
+    let mut gpu = renderer(WIDE);
+    render_bytes(&mut gpu, &[node(&chain, true)]);
+    assert_eq!(gpu.effects.built(), [true, false], "đích nửa số thực");
 }
