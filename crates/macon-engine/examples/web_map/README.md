@@ -4,7 +4,7 @@ Trang HTML gửi danh sách lô đất (JSON) vào ứng dụng; ứng dụng v�
 phóng, bấm một lô thì trang nhận mã của lô. Trang gỡ rồi mở lại bản đồ được, và nạp font cho nhãn tiếng Việt. Phần còn lại của trang là HTML thường. Dữ liệu do trang tự bịa.
 
 Chạy trên web là **Experimental**. Ví dụ đã được biên dịch cho web và phần tính toán đã được kiểm bằng test trên native, nhưng
-**chưa mở trong trình duyệt nào**: danh sách kiểm tay ở dưới còn phải làm.
+phần gỡ và mở lại đã chạy trong Edge ẩn (RTX 5060). Chrome, cửa sổ Edge thường và phần font **chưa thử**: danh sách kiểm tay ở dưới còn phải làm.
 
 ## Các tệp
 

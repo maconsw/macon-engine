@@ -749,7 +749,8 @@ impl Object3d {
 /// [`Diagnostics::effects_degraded`](crate::Diagnostics::effects_degraded); without room for that either it is left out and
 /// counted in [`Diagnostics::scenes_skipped`](crate::Diagnostics::scenes_skipped).
 ///
-/// This has run on software adapters only; no real GPU has been tried yet, and on the web it only compiles.
+/// Frame times have been measured on one real GPU (RTX 5060, Vulkan). The image, memory use and a real window have been
+/// checked on software adapters at most, and on the web it only compiles.
 ///
 /// ```no_run
 /// use macon_engine::display_list::{DisplayList, Primitive};

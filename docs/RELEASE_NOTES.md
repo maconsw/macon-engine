@@ -1,10 +1,96 @@
-# Macon Engine `0.1.0-beta.1`: Desktop Beta
+# Macon Engine `0.1.0-beta.2`: Desktop Beta
 
-Bản beta cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn: lấy từ git tag, không có trên crates.io.
+Bản beta thứ hai cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn: lấy từ git tag, không có trên crates.io.
 
-- Nâng từ `0.1.0-alpha.1`: đọc "Thay đổi phá vỡ API" và "Thay đổi hành vi" trước.
-- Các câu "chưa thử", "chưa kiểm" trong tài liệu này tính tới 2026-12-25. Kết quả kiểm sau ngày đó: issue #116.
-- Cách dùng: `docs/SDK.md`. Ghi chú của alpha.1: xem tag `v0.1.0-alpha.1`.
+- **Nâng từ `0.1.0-beta.1`:** không mục công khai nào bị xoá hay đổi tên, không chữ ký nào đổi. Đọc "Thay đổi hành vi" trước.
+- **Nâng từ `0.1.0-alpha.1`:** đọc thêm phần "Thay đổi của `v0.1.0-beta.1` so với `v0.1.0-alpha.1`" ở cuối.
+- **Mọi API mới ở mục "Tính năng mới" đều là Experimental** và có thể đổi ở bản sau.
+- Các câu "chưa thử", "chưa kiểm" tính tới 2026-12-27. Kiểm tay trên Windows và lượt chạy cửa sổ 8 giờ **chưa làm** trên bản này. Kết quả kiểm sau ngày đó: issue #116.
+- Cách dùng: `docs/SDK.md`. Ghi chú đầy đủ của beta.1: xem tag `v0.1.0-beta.1`.
+
+## Thay đổi so với `v0.1.0-beta.1`
+
+### Thay đổi phá vỡ API
+
+Không tìm thấy thay đổi nào.
+
+Bản này thêm biến thể cho `Primitive`, `PlatformEvent`, `ClipboardError` và `Error`, thêm trường cho `WindowConfig`, `StrokeStyle` và `Diagnostics`. Các kiểu này đều đã `#[non_exhaustive]` từ beta.1, nên mã biên dịch được với beta.1 thì vẫn biên dịch được.
+
+### Thay đổi hành vi
+
+Không phải sửa mã để biên dịch, nhưng ứng dụng có thể thấy khác.
+
+- **Sự kiện kéo thả tệp tới mà không cần bật.** Trên Windows, X11 và macOS, cửa sổ nay nhận `FilesHovered`, `FilesDropped` và `FilesHoverCancelled`. Ứng dụng không dùng thì bỏ qua ở nhánh `_`.
+- **Emoji màu COLR v1 được vẽ** thay vì để trống. Ảnh có các emoji này sẽ khác, và chúng không còn bị đếm ở `Diagnostics::glyphs_unsupported`. Chúng dùng atlas glyph màu (4 MiB bộ nhớ GPU); khi atlas đầy thì dùng thêm tới 16 MiB cache CPU.
+- **Một số glyph CFF và CFF2 nay để trống** và được đếm ở `Diagnostics::glyphs_unsupported`: glyph đòi quá nhiều việc, và mọi glyph của font chỉ có nét CFF mà bảng CFF không đọc được. Font thường không đổi. Không có cách giữ hành vi cũ.
+- **Path tô gộp nhiều hình kề nhau** có thể khác trước ở cạnh chung, vì các lỗ ở đó được bịt. Lưới của path có thể nhiều đỉnh hơn, tới khoảng 4 lần, và số đỉnh đó tính vào `ResourceBudget`.
+- **Web: ứng dụng tự dừng** sau 5 tới 10 giây kể từ lúc canvas bị bỏ khỏi trang. Canvas chỉ bị ẩn thì ứng dụng chạy tiếp. `data-macon-state` có thêm giá trị `stopped`.
+- **Web: báo hết ngân sách theo cách khác.** Tạo hay cập nhật tài nguyên không bao giờ chờ GPU. Khi chỉ byte của tài nguyên đã huỷ mới bù đủ chỗ, lời gọi trả `Error::Budget`; beta.1 trả `Error::Device`. Vẽ một khung rồi thử lại ở sự kiện sau.
+- **Glyph lớn hơn atlas không còn làm hỏng cả ảnh.** `OffscreenRenderer::render` trả `Ok` và để trống glyph đó; beta.1 trả `Error::Device`. Giới hạn là 2.048 pixel mỗi cạnh, glyph màu là 1.024. Muốn phát hiện thì đọc `Diagnostics::glyphs_unsupported`.
+- **Hình chữ nhật và glyph nằm hoàn toàn ngoài vùng nhìn hoặc ngoài clip** không còn dùng ngân sách. Các tổng như `FrameStats::instance_bytes` và `Diagnostics::rects_dropped` có thể thấp hơn trước với cùng nội dung.
+- **Sau một lỗi GPU,** khung kế tiếp tạo lại pipeline nên có thể lâu hơn. Phần thêm này chưa đo.
+- **Phụ thuộc mới:** ứng dụng nay build thêm crate `glam`. Không kiểu nào của nó lộ ở API công khai.
+- **Build repo này cần Rust 1.101 trở lên,** vì `.cargo/config.toml` đặt `trim-paths`. Ứng dụng chỉ phụ thuộc engine thì không bị ảnh hưởng.
+
+### Tính năng mới
+
+**Bản đồ 2D: nhóm tứ giác và camera (Experimental)**
+
+- `graphics::quads` giữ một nhóm hình chữ nhật xoay, có màu, trên GPU: `create_quads`, `update_quads`, `set_quad_colors` và `destroy_quads` trên `Context` và `OffscreenRenderer`, vẽ bằng `DisplayList::push_quads`.
+- `Camera2d` dịch, phóng và xoay. Đổi camera chỉ tải 256 byte mỗi lệnh vẽ, dù nhóm lớn tới đâu; đổi màu tải 4 byte mỗi hình.
+- `with_seamless` che nền giữa các hình đục chung cạnh, `with_min_size` giữ hình nhỏ còn nhìn thấy khi thu nhỏ, `with_outline` vẽ viền bên trong mỗi hình. Cả ba mặc định tắt.
+- `set_quad_edges` với `QuadEdges` chọn cạnh nào của mỗi hình có viền, nên một nhà ghép từ nhiều hình không có vạch ở giữa. Tốn 4 byte GPU mỗi hình, chỉ ở nhóm có dùng.
+- Nhóm không vẽ được thì đếm ở `Diagnostics::quad_groups_skipped`. Ví dụ: `map_quads`.
+
+**Cảnh 3D trong một khung 2D (Experimental)**
+
+- `Primitive::Scene3d` vẽ lưới tam giác vào một ô của khung, với `MeshData`, `Camera3d`, `Light3d` và `Object3d` ở `macon_engine::graphics`; `create_mesh`, `destroy_mesh` và `mesh_status` ở `Context` và `OffscreenRenderer`.
+- Mỗi vật một màu, một đèn hướng. Cạnh chỉ mịn khi dùng `Msaa::X4` hoặc `Msaa::Auto`.
+- Không có texture trên lưới, bóng đổ, vật trong suốt hay hoạt ảnh xương. Engine không đọc tệp mô hình; ví dụ `model_viewer` tự có bộ đọc `.glb`.
+- Mới: `Error::InvalidScene`, `Diagnostics::scenes_skipped` và `Diagnostics::mesh_draws_skipped`. Ví dụ: `scene3d_headless`, `model_viewer`.
+
+**Path và chữ**
+
+- Nét đứt (Experimental): `graphics::path::Dash` với `StrokeStyle::with_dash`. Độ dài tính bằng dp dọc theo path. Mỗi giá trị offset mới dựng một lưới mới, và một path có tối đa 16.384 nét.
+- Emoji màu COLR v1, như ở bản COLRv1 của Noto Color Emoji. Không đổi API.
+
+**Nhập liệu và tích hợp desktop (Experimental)**
+
+- Chụm hai ngón: `WindowConfig::with_pinch(true)` bật `PlatformEvent::Pinch` trên Windows, Android, iOS và web. Trong trình duyệt, `Ctrl` + con lăn khi đó cũng tới dưới dạng chụm.
+- Kéo thả tệp: `FilesHovered`, `FilesDropped` và `FilesHoverCancelled`, mỗi giai đoạn một sự kiện dù có bao nhiêu tệp. Không báo vị trí thả.
+- Tệp đã chép trong trình quản lý tệp: `Context::request_clipboard_files()`, trả lời bằng `PlatformEvent::ClipboardFiles`.
+- `WindowConfig::with_app_id(id)` đặt `app_id` trên Wayland và `WM_CLASS` trên X11, để màn hình nền tìm đúng tệp `.desktop`.
+
+**Web (Experimental)**
+
+- `platform::stop_on_canvas(canvas_id)` dừng ứng dụng, gỡ các hàm nghe và huỷ thiết bị GPU. Đợi `data-macon-state="stopped"` rồi mới gọi lại `run_on_canvas`.
+- Ví dụ `web_map` gỡ và mở lại được bản đồ, và nạp font cho nhãn.
+
+### Sửa lỗi
+
+- Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn hiện nhầm glyph của nhau hay để trống glyph (#475).
+- Path tô gộp nhiều hình kề nhau không còn bị bỏ cả hình (#462). Lưới 5.000 tứ giác xoay trong một path vẽ được.
+- Hình gộp có đỉnh chung được tính riêng cho từng hình không còn để lỗ hay mất cả một hình (#474).
+- Font CFF cố ý làm việc vẽ rất chậm không còn làm treo ứng dụng ở các đường đã biết (#466). Vẫn chỉ nên nạp font từ nguồn tin cậy.
+- Web: mỗi lần cuộn giữ đúng vị trí con trỏ của nó khi nhiều lần tới cùng lúc (#471).
+- Tường gạch so le từ khoảng 2.000 viên trong một path được vẽ thay vì bị bỏ (#482). Đã thử tới 5.000 viên.
+- Trong cửa sổ, `Context::cancel_timer` nay chặn được cả hẹn đã đến hạn trong cùng lượt mà chưa phát (#502).
+- Glyph lớn hơn atlas không còn làm hỏng ảnh offscreen, cũng không còn làm cửa sổ dựng lại atlas ở mỗi khung (#503).
+- Hình chữ nhật và glyph ngoài vùng nhìn không còn đẩy phần nhìn thấy ra khỏi ngân sách, hay làm gradient nhìn thấy lùi về màu đặc (một phần của #504).
+- Lỗi GPU lúc đang tạo pipeline không còn làm các khung sau lỗi theo (#493). Mới kiểm bằng lỗi tiêm.
+- Web: tạo hay ghi texture không còn trả `Error::Device` khi engine cần chờ GPU (#490).
+- Web: huỷ texture trả bộ nhớ GPU ngay, không đợi trình duyệt dọn rác (#491). Nhóm tứ giác và lưới 3D, mới có ở bản này, cũng vậy.
+- Web: mở lại quá sớm thì lỗi nói rõ là phải đợi `stopped`.
+- Tệp chạy bản release build trong repo này không còn chứa đường dẫn tuyệt đối của máy build (#501). Ứng dụng phải tự đặt cho mình: `docs/SDK.md`, mục 7.2.
+
+**Nội bộ, chưa dùng được:** bộ vẽ đã vẽ được lớp có target riêng và có những bước đầu của blur nền. Ứng dụng chưa tạo được lớp hay blur nền, và chưa có gì được làm mờ: bên trong engine, blur nền vẫn vẽ thành hình đặc.
+
+**Issue đóng sau `v0.1.0-beta.1`**
+
+- Đã sửa: #462, #466, #474, #482, #490, #491, #493, #501, #502, #503.
+- Tính năng mới: #486 (chọn cạnh có viền).
+- Lỗi của tính năng mới có ở bản này, nên beta.1 không bị: #494 (bộ nhớ khi đổi màu một nhóm tứ giác lớn) và #506 (panic khi đo thời gian GPU cùng ô 3D).
+- Đóng mà không đổi gì: #452 (bộ nhớ mà bộ vẽ rảnh giữ).
 
 ## Giới hạn đã biết
 
@@ -12,50 +98,72 @@ Bản beta cho ứng dụng desktop, kiểm chủ yếu trên Windows 11. API ch
 
 - **GPU AMD và Intel chưa thử trên Windows.** Mọi lượt cửa sổ thật trên Windows chạy trên một máy, NVIDIA RTX 5060.
 - **Bộ nhớ tăng khoảng 4 MiB mỗi giờ** khi vẽ liên tục 60 khung/giây trên Windows với Vulkan và NVIDIA. Ứng dụng chỉ vẽ khi có thay đổi thì tăng ít hơn. Chương trình nhỏ gọi thẳng Vulkan, không có engine, cũng tăng; nhiều khả năng do driver. Mới đo trên một GPU và một driver. Cách tránh có thể thử: đặt `WGPU_BACKEND=dx12`; phép thử không có engine trên DirectX 12 không tăng (issue #283).
-- **Mất GPU có thể để rò bộ nhớ.** Khi driver khởi động lại, engine tự tạo lại GPU; ứng dụng phải tạo lại texture khi nhận `GpuRestored`. Nếu driver cũ không trả lời, engine bỏ lại GPU cũ mà không giải phóng, báo `GpuUnavailable`, và phải mở lại ứng dụng. Trong ca hiếm, thư viện đồ hoạ vẫn có thể làm tiến trình dừng đột ngột. Mới kiểm bằng giả lập, chưa gây được mất GPU hay mất surface thật (issue #311).
-- **Cửa sổ rảnh giữ nhiều bộ nhớ hơn mức dùng.** Đo ở 1080p trên RTX 5060 (issue #452):
+- **Mất GPU có thể để rò bộ nhớ.** Khi driver khởi động lại, engine tự tạo lại GPU; ứng dụng phải tạo lại texture, nhóm tứ giác và lưới 3D khi nhận `GpuRestored`. Nếu driver cũ không trả lời, engine bỏ lại GPU cũ mà không giải phóng, báo `GpuUnavailable`, và phải mở lại ứng dụng. Trong ca hiếm, thư viện đồ hoạ vẫn có thể làm tiến trình dừng đột ngột. Mới kiểm bằng giả lập, chưa gây được mất GPU hay mất surface thật (issue #311).
+- **Cửa sổ rảnh giữ nhiều bộ nhớ hơn mức dùng.** Đo ở 1080p trên RTX 5060, trước beta.1 (issue #452):
 
   | Lúc rảnh | Bộ nhớ đồ hoạ | Bộ nhớ tiến trình |
   |---|---|---|
   | Vulkan | 154 MiB | 228 MiB |
   | DirectX 12 | 243 MiB | 376 MiB |
 
-- **Chưa có 3D trong beta.1.** Bản sau có API thử nghiệm: mục "Chưa phát hành" (issue #298).
 - **Chưa có trợ năng.** Trình đọc màn hình không đọc được ứng dụng Macon (issue #293).
-- **Web và di động là thử nghiệm.** Web chỉ chạy qua `platform::run_on_canvas`, mới mở một lần trong Chrome. Android mới chạy trên một điện thoại. iOS và macOS chưa chạy lần nào (issue #296).
+- **Web và di động là thử nghiệm.** Web chỉ chạy qua `platform::run_on_canvas`; mới thử trong Edge và mở một lần trong Chrome, trên một máy Windows. Android mới chạy trên một điện thoại. iOS và macOS chưa chạy lần nào (issue #296).
 
 ### Đã thử ở đâu
 
-Các lượt dưới đây chạy trên bản phát triển trước phát hành.
+Các lượt cửa sổ và điện thoại dưới đây chạy trên bản phát triển **trước beta.1**, chưa làm lại trên bản này.
 
 | Máy | Đã thử |
 |---|---|
-| Windows 11, RTX 5060, Vulkan | Kiểm tay 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt 8 giờ: bộ nhớ +3 MiB, không lỗi GPU |
+| Windows 11, RTX 5060, Vulkan | Kiểm tay 2026-12-23 và 2026-12-24: đổi cỡ, thu nhỏ, tỷ lệ 100/125/150/200 %, khoá máy, ngủ rồi thức, rút màn hình phụ, khung tự vẽ, Telex của Windows, clipboard, phím, texture, ảnh. Một lượt 8 giờ (2026-12-24): bộ nhớ +3 MiB, không lỗi GPU |
 | Cùng máy, DirectX 12 | `texture_window` kiểm tay; 21 ví dụ chạy bằng script, không phím, không chuột |
 | Bộ vẽ phần mềm (WARP, lavapipe) | Test tự động trong CI |
+| Linux, GPU AMD Radeon RX 580 (Mesa, Vulkan) | Bộ test đạt tại `cbff781d` (sau beta.1), trừ hai test hết bộ nhớ thật không chạy. Không có cửa sổ, không đo thời gian |
 | Linux, GPU Intel tích hợp và GPU NVIDIA | Một lượt test ngắn, không có cửa sổ |
 | Linux, màn hình ảo (Xvfb) | Một lượt cửa sổ 90 giây, bộ vẽ phần mềm. Chưa mở cửa sổ trên màn hình thật |
 | Điện thoại arm64, Android 13 | Khởi động, chữ sans và đơn cách, dấu tiếng Việt; với bản vá phông cục bộ: chạm, xoay, về màn hình chính rồi quay lại |
 
+### Phần mới của bản này: chưa đo hoặc chưa thử
+
+| Phần | Tình trạng |
+|---|---|
+| Nhóm tứ giác | Thử trên một máy Windows (RTX 5060), bản desktop và trong Edge: 100.000 hình tốn 0,2 tới 0,4 ms CPU mỗi khung trên web và khoảng 0,1 ms GPU trên desktop. Chưa thử Chrome, GPU tích hợp và điện thoại. Cỡ nhỏ nhất, viền và chọn cạnh có viền mới chạy trên bộ vẽ phần mềm, chưa đo thời gian |
+| 3D | Đo thời gian trên RTX 5060 (Vulkan, 1920 × 1080, 4 mẫu): trung vị 0,74 ms với 1.000 vật và 5,13 ms với 10.000 vật. Ảnh, bộ nhớ và cửa sổ thật chưa kiểm trên GPU thật. Ảnh hưởng tới thời gian khung 2D chưa đo. Trên web mới biên dịch |
+| Nét đứt, path gộp | Chỉ trên bộ vẽ phần mềm; thời gian dựng lưới chưa đo đúng cách |
+| Chụm hai ngón | Test đơn vị, và chạm giả lập trong Edge. Chưa thử trên màn cảm ứng hay touchpad |
+| Kéo thả tệp, tệp từ clipboard, app id | Chỉ test đơn vị; chưa kéo tệp thật, chưa thử với trình quản lý tệp hay màn hình nền Linux |
+| Gỡ khỏi trang web | Thử trong Edge chạy ẩn trên RTX 5060: sau 20 vòng không còn gì sót lại. Ở các vòng không nghỉ, tiến trình GPU của trình duyệt tăng 22 tới 59 MB rồi về dưới mức ban đầu trong vòng một phút. Chưa thử Chrome hay cửa sổ Edge thường |
+| Bộ nhớ và việc chờ GPU trên web | Giả lập trên bộ vẽ phần mềm. Chưa mở trong trình duyệt; mức bộ nhớ thật chưa đo |
+| Bỏ nội dung ngoài vùng nhìn | Chi phí của phép kiểm thêm cho mỗi hình và glyph, và phần lợi ở danh sách dài, chưa đo |
+| Lớp và blur nền (nội bộ) | Khung không có lớp đạt trần thời gian CPU đã đăng ký trên một máy Linux với bộ vẽ phần mềm, đo trước khi có các bước blur nền. Chưa thử GPU thật |
+| Đường dẫn build trong tệp release | Một test tự động tìm trong tệp test bản release trên Linux và Windows. Chưa kiểm trên macOS |
+| Kiểm tay trên Windows và lượt cửa sổ 8 giờ | **Chưa làm trên bản này** (issue #116). Lượt 8 giờ gần nhất đạt ngày 2026-12-24, trước beta.1 |
+
 ### Cửa sổ và nhập liệu
 
-- Mỗi ứng dụng một cửa sổ. Không nhận tệp kéo thả (bản sau có API thử nghiệm: mục "Chưa phát hành").
-- Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên (hoặc đầu bút) có tác dụng, như chuột; bản sau có chụm hai ngón thử nghiệm (mục "Chưa phát hành"). Vuốt không cuộn, giữ lâu không thành nút phụ, không có lực bút; khung tự vẽ không kéo hay đổi cỡ được bằng ngón. Chưa thử trên máy có màn cảm ứng (issue #242).
+- Mỗi ứng dụng một cửa sổ.
+- Kéo thả tệp không có trên Wayland, web và di động. Trên X11, sự kiện kết thúc một lần kéo có thể bị thiếu.
+- Tệp từ clipboard: trên X11, lời gọi có thể chặn khoảng 4 giây khi ứng dụng kia không trả lời. Chưa đọc được ảnh từ clipboard.
+- Màn cảm ứng và bút trên Windows: chỉ ngón đầu tiên (hoặc đầu bút) có tác dụng, như chuột, trừ khi bật chụm hai ngón. Vuốt không cuộn, giữ lâu không thành nút phụ, không có lực bút; khung tự vẽ không kéo hay đổi cỡ được bằng ngón. Chưa thử trên máy có màn cảm ứng (issue #242).
 - Cỡ nhỏ nhất, cửa sổ không đổi cỡ, biểu tượng và theme hệ thống: chưa thử trên cửa sổ thật.
-- Chưa thử (tính tới 2026-12-25): tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
+- Chưa thử: tắt IME giữa lúc đang soạn; mở menu hệ thống trong lúc đang kéo; từng mục của menu do ứng dụng mở (issue #116).
 - Một lần, khi UniKey đang chạy, ứng dụng không nhận sự kiện nhả của phím Shift. Chưa tái hiện được (issue #116).
 - Con trỏ chuột chỉ có năm hình; chưa đặt được ảnh riêng.
 - Đóng ứng dụng khi driver treo: cửa sổ ẩn ngay, tiến trình chờ tối đa 5 giây. Chưa thử với driver treo thật.
 - `WGPU_BACKEND` sai tên, hoặc nêu backend mà máy không có, là lỗi; engine không tự chọn backend khác.
 - Android: chưa kiểm vùng an toàn, chữ serif và bộ nhớ khi nạp phông (issue #116). Hệ thống huỷ rồi tạo lại ứng dụng có thể gây treo (issue #296).
 
-### Vẽ 2D
+### Vẽ 2D và 3D
 
 - Chưa có: blur và hiệu ứng lớp; gradient cho chữ hay viền; bóng cho chữ hay path; clip theo path; render pass riêng; mipmap.
 - Cửa sổ vẽ lại toàn bộ ở mỗi khung, kể cả khi chỉ một phần nhỏ đổi (issue #444).
+- **Nội dung ngoài vùng nhìn:** chữ ở đó vẫn được dàn và vẫn chiếm chỗ trong atlas và cache glyph, và mỗi lệnh vẫn tốn thời gian CPU. Danh sách dài thì chỉ nên thêm các hàng nhìn thấy (issue #504).
 - Cạnh path có răng cưa ở mặc định `Msaa::Off`. Muốn mịn thì bật `Msaa::Auto`.
-- Path quá phức tạp bị bỏ cả hình, vd. tô biểu đồ 10.000 điểm (issue #175), hoặc tô một path gộp vài trăm hình chữ nhật xoay nằm sát nhau (issue #462). `Diagnostics::paths_dropped` đếm các path này.
+- Path quá phức tạp bị bỏ cả hình, vd. tô biểu đồ 10.000 điểm (issue #175). `Diagnostics::paths_dropped` đếm các path này.
+- **Path gộp:** tường 5.000 viên gạch đã gần trần công của một path. Path bị từ chối có thể tốn tới ba lần trần đó ở khung đầu tiên vẽ nó.
 - Path tô bán trong suốt hiếm khi có chấm đậm. Nét kiểu `Round` có thể rộng hơn thiết kế vài pixel khi nét rất dày.
+- **Nhóm tứ giác:** mỗi cạnh có viền trên cả chiều dài hoặc không có. Cạnh chỉ chung một phần thì tách hình ở chỗ đó.
+- **3D nhiều vật:** mỗi vật là một lượt vẽ riêng, nên 10.000 vật mất khoảng 5 ms mỗi khung (issue #488).
 - Clip chữ nhật có cạnh cứng. Clip bo góc lồng nhiều nhất 4 lớp, và có thể lộ màu bên dưới ở mép, dày khoảng 1 pixel; chưa thử trên cửa sổ thật.
 - Giải mã ảnh chỉ có PNG. Texture chỉ dùng được với bộ vẽ đã tạo ra nó.
 - Vài hệ thống Linux có bề mặt cửa sổ kiểu `PostMultiplied`: khi khung liên tiếp vượt ngân sách bộ nhớ, chế độ `Continuous` ngừng tự vẽ và ứng dụng phải tự xin khung. Chưa thử trên máy thật.
@@ -63,9 +171,15 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 ### Chữ
 
 - Hướng đoạn chỉ tự dò, chưa ép được. Không có đậm giả: phông không có mặt chữ đậm thì vẽ chữ thường.
-- Emoji chỉ có dữ liệu COLR v1 hoặc SVG thì để trống (issue #396).
+- Emoji SVG để trống. Glyph COLR v1 lớn hơn 1.024 pixel hoặc quá phức tạp cũng vậy; các emoji Noto nặng nhất để trống từ khoảng 400 pixel (issue #396).
+- Glyph rất lớn để trống, không được vẽ phóng từ cỡ nhỏ hơn.
 - Chữ Thái chưa ngắt dòng theo từ. Không có chữ dọc. Chưa kiểm Hangul và phông CJK đầy đủ.
-- Phông CFF (thường là tệp `.otf`) cố ý làm hỏng còn có thể làm việc vẽ chữ rất chậm; mới thấy khi đọc mã, chưa tái hiện (issue #466). Phông TrueType có glyph lồng nhau nhiều tầng thì đã chặn (issue #460). Chỉ nạp phông từ nguồn tin cậy.
+- Phông cố ý làm hỏng: các đường đã biết làm việc vẽ chữ rất chậm đã được chặn (issue #460, #466). Vẫn chỉ nên nạp phông từ nguồn tin cậy.
+
+### Web
+
+- **Lời gọi không báo việc tạo thất bại.** `create_quads` trả `Ok`, texture thành `Ready` và lưới 3D vẫn `Pending` dù GPU đã từ chối. Lỗi hiện ở một khung sau và không nêu tên tài nguyên (issue #492).
+- **Một phần bộ nhớ vẫn đợi trình duyệt dọn rác:** buffer tạo cho mỗi lượt vẽ 3D (issue #499) và các buffer nội bộ mà engine thay khi chúng lớn lên.
 
 ### Hiệu năng
 
@@ -78,41 +192,9 @@ Các lượt dưới đây chạy trên bản phát triển trước phát hành
 - Gói `.crate` không có test, giấy phép và README. Hãy dùng git tag.
 - `cargo deny` bỏ qua một cảnh báo: RUSTSEC-2026-0192, `ttf-parser` không còn được bảo trì. Đó không phải lỗ hổng đã biết. Engine nhận nó qua `cosmic-text`; bản mới nhất vẫn cần nó. Xem lại trước 2027-03-10.
 
-## Chưa phát hành (sau beta.1)
+## Thay đổi của `v0.1.0-beta.1` so với `v0.1.0-alpha.1`
 
-Không có trong `v0.1.0-beta.1`.
-
-**Tính năng mới**
-- Emoji màu chỉ có COLR v1 (cấu trúc của bản COLRv1 của Noto Color Emoji) nay được vẽ thay vì để trống (issue #396); glyph hỏng, lớn hơn 1024 pixel hoặc quá phức tạp vẫn để trống và được đếm. Không thêm phụ thuộc, không đổi API. Đã kiểm với mọi emoji của hai bản Noto COLRv1 (v2.051 và v2026-09-24), hình so với Chrome; emoji SVG vẫn để trống và được đếm.
-- **Experimental:** nhóm tứ giác và camera 2D (module `graphics::quads`, issue #459): `create_quads`, `update_quads`, `set_quad_colors`, `destroy_quads` trên `Context` và `OffscreenRenderer`; `Camera2d` (dịch, phóng, xoay), `Primitive::Quads`, `DisplayList::push_quads`, `Diagnostics::quad_groups_skipped`; tuỳ chọn `QuadGroupPrimitive::with_seamless` (Experimental, mặc định tắt) để hình đục chung cạnh không lộ nền, bề rộng phần nới còn có thể đổi. Nhóm nằm trên GPU, đổi camera tải 256 byte mỗi lệnh vẽ dù có 100.000 hình; đổi màu tải 4 byte mỗi hình. Chỉ cộng thêm. Mới thử trên một máy Windows (RTX 5060, Edge và bản desktop); chưa thử Chrome, card tích hợp và điện thoại (`docs/SDK.md` mục 4).
-- **Experimental:** cỡ nhỏ nhất và viền cho nhóm tứ giác (issue #481): `QuadGroupPrimitive::with_min_size` và `with_outline`, với các trường `min_size`, `outline_width`, `outline_color`. Cỡ nhỏ nhất tính bằng dp, giữ cho đường và điểm mốc không biến mất khi thu nhỏ. Viền nằm trong mép, một màu và một bề rộng cho mỗi lệnh vẽ, phủ lên màu của từng hình. Mặc định tắt, và khi tắt thì ảnh không đổi. Không thêm pass, bộ nhớ hay byte tải. Chỉ cộng thêm. Ứng dụng tự dò hình được bấm phải tính cỡ nhỏ nhất vào (`docs/SDK.md` mục 4). Mới kiểm trên bộ vẽ phần mềm, chưa đo thời gian.
-- **Experimental:** chọn cạnh có viền cho từng hình trong nhóm tứ giác (issue #486): `set_quad_edges(group, first, &[QuadEdges])` trên `Context` và `OffscreenRenderer`, kiểu `graphics::quads::QuadEdges`. Nhà ghép từ nhiều lô không còn vạch ở giữa khi bật `with_outline`. Mặc định đủ bốn cạnh, và không gọi thì ảnh, byte và số lượt vẽ như cũ. Tải 4 byte mỗi hình được nêu; lần đầu bỏ một cạnh, cả nhóm tốn thêm 4 byte GPU mỗi hình. Cạnh chỉ chung một phần (nhà hình L, bậc thang) thì ứng dụng phải tách hình (`docs/SDK.md` mục 4). Chỉ cộng thêm. Mới kiểm trên bộ vẽ phần mềm, chưa đo thời gian.
-- **Experimental:** cảnh 3D trong một ô của khung 2D (issue #298): `Primitive::Scene3d(Scene3dPrimitive)`, `MeshData`, `Camera3d`, `Light3d`, `Object3d` ở `macon_engine::graphics`; `create_mesh`, `destroy_mesh`, `mesh_status` ở `Context` và `OffscreenRenderer`; `Error::InvalidScene`; `Diagnostics::scenes_skipped` và `mesh_draws_skipped`. Lưới tam giác một màu, một đèn hướng, 4 mẫu mỗi pixel khi bật MSAA. Vẽ chung khung với nhóm tứ giác được. Không có texture trên lưới, bóng đổ hay vật trong suốt. Chỉ cộng thêm. Ứng dụng nay kéo thêm crate `glam`. Ví dụ `scene3d_headless`, `model_viewer`. Hướng dẫn: `docs/SDK.md`, mục 4.
-  - **Tốc độ trên một card thật** (RTX 5060, Vulkan, ô 1920 × 1080, 4 mẫu): 1.000 vật khoảng 0,7 ms mỗi khung, 10.000 vật khoảng 5,1 ms. **Chưa kiểm trên card thật:** ảnh, bộ nhớ và cửa sổ của phần 3D. Thời gian khung 2D trước và sau khi có 3D cũng chưa đo. Trên web mới biên dịch.
-- **Experimental:** `platform::stop_on_canvas(canvas_id) -> bool`, chỉ có trên `wasm32`: dừng ứng dụng mà `run_on_canvas` đã mở, gỡ hàm nghe và huỷ thiết bị GPU; `App` nhận `CloseRequested` là sự kiện cuối. `data-macon-state` có thêm giá trị `stopped`: từ đó trang gọi lại `run_on_canvas` được, trên canvas cũ hay mới. Canvas bị bỏ khỏi trang mà không gọi hàm này thì ứng dụng tự dừng sau 5 tới 10 giây. Ví dụ `web_map` có nút gỡ, mở lại, và nạp font cho nhãn tiếng Việt (issue #459, E6 và E4). Canvas chỉ bị ẩn thì ứng dụng chạy tiếp và thức dậy mỗi 5 giây để kiểm. Đã biên dịch cho `wasm32` và kiểm bằng test trên native, chưa mở trong trình duyệt.
-- **Experimental:** nét đứt cho path (issue #459): `graphics::path::Dash` (`new(length, gap)`, `with_offset`), trường `StrokeStyle::dash` và `StrokeStyle::with_dash`. Độ dài tính bằng dp dọc theo path, cả trên đường cong. Mỗi giá trị offset dựng một lưới mới. Tối đa 16.384 nét một path. Chỉ cộng thêm (`StrokeStyle` đã `#[non_exhaustive]`); nét liền vẽ như cũ. Mới kiểm bằng bộ vẽ phần mềm, chưa đo thời gian dựng lưới. Hướng dẫn: `docs/SDK.md`, mục "Path", "Nét đứt".
-- **Experimental:** chụm hai ngón (issue #459, E7). `WindowConfig::with_pinch(true)` bật `PlatformEvent::Pinch { phase, center, scale }`, với `input::PinchPhase`, trên Windows, Android, iOS và web; trên web gồm cả `Ctrl` + con lăn, cũng là cách Chrome, Edge và Firefox báo chụm touchpad. Biến thể `Pinch` là `#[non_exhaustive]`, dựng bằng `PlatformEvent::pinch(..)`. Khi bật, ngón thứ hai huỷ lần nhấn chuột giả của ngón đầu. Mặc định tắt, ứng dụng cũ không đổi gì. Ví dụ `web_map` và `map_quads` đã dùng. Mới kiểm bằng test, chưa thử trên màn cảm ứng hay touchpad thật (`docs/SDK.md` mục 2, "Cảm ứng và bút").
-- **Experimental:** kéo thả tệp vào cửa sổ (issue #467): `PlatformEvent::FilesHovered { paths }`, `FilesDropped { paths }`, `FilesHoverCancelled`. Mỗi lần rê vào hoặc thả là một sự kiện, dù có nhiều tệp. Có trên Windows, X11 và macOS; không có trên Wayland (winit 0.30 chưa hỗ trợ), web và di động. Không có vị trí thả. Chỉ cộng thêm. Mới kiểm bằng test, chưa kéo tệp thật (`docs/SDK.md` mục 2, "Kéo thả tệp").
-- **Experimental:** `WindowConfig::with_app_id(id)` (issue #467): mã ứng dụng cho Linux, là `app_id` trên Wayland và `WM_CLASS` trên X11, để màn hình nền tìm đúng tệp `.desktop`. Tên sai quy tắc làm `platform::run` trả `Error::Window`. Không đặt thì như cũ. Chưa kiểm trên màn hình nền thật.
-- **Experimental:** đọc danh sách tệp từ clipboard (issue #467): `Context::request_clipboard_files()`, `PlatformEvent::ClipboardFiles(..)`, `ClipboardError::NoFiles`, cùng cổng cử chỉ và focus với văn bản. Trên X11, lời gọi có thể chặn khoảng 4 giây khi ứng dụng giữ clipboard không trả lời. Đọc ảnh từ clipboard: hoãn. Chưa thử với trình quản lý tệp thật (`docs/SDK.md` mục 2, "Clipboard").
-
-**Sửa lỗi**
-- Web: tạo hay ghi texture, nhóm tứ giác và lưới 3D không còn trả `Error::Device` khi engine cần chờ GPU (issue #490). Dữ liệu ghi vượt 64 MiB trong một sự kiện nay được nhận; thiếu ngân sách mà chỉ byte của tài nguyên đã huỷ mới bù đủ thì trả `Error::Budget`, vẽ một khung rồi thử lại. Chưa kiểm trong trình duyệt.
-- Web: huỷ texture, nhóm tứ giác, lưới 3D và target nội bộ nay trả bộ nhớ GPU ngay khi GPU xong, không đợi trình duyệt dọn rác (issue #491). Mức bộ nhớ thật chưa đo trong trình duyệt.
-- Cửa sổ: `Context::cancel_timer` nay chặn được cả hẹn đã đến hạn cùng lúc với hẹn đang được phát, như ở headless. Trước đây lời gọi trả `false` và `PlatformEvent::Timer` của hẹn đó vẫn tới ứng dụng.
-- Một glyph lớn hơn atlas (quá 2048 px mỗi cạnh, glyph màu quá 1024 px) không còn làm hỏng cả khung: glyph đó để trống và được đếm ở `Diagnostics::glyphs_unsupported`, phần còn lại vẫn vẽ. Trước đây `OffscreenRenderer::render` trả `Error::Device("glyph atlas too small for this scene")`, còn cửa sổ xoá atlas và vẽ lại mọi thứ ở mỗi khung. Mã dựa vào lỗi đó để phát hiện glyph quá cỡ phải đọc bộ đếm.
-- Hình chữ nhật và glyph nằm hoàn toàn ngoài vùng nhìn hoặc ngoài clip không còn ghi dữ liệu vẽ, không còn dùng ngân sách hay trần stop gradient của khung. Trước đây chúng có thể làm phần nhìn thấy bị bỏ (`rects_dropped`, `glyphs_dropped`) hoặc làm gradient nhìn thấy đổi sang màu `fill`. Chữ ngoài vùng nhìn vẫn được dàn và nạp vào atlas.
-- Tệp chạy bản release build từ workspace này không còn mang đường dẫn tuyệt đối của máy build (issue #501). Build trong repo này nay cần Rust 1.101 trở lên; ứng dụng phụ thuộc engine thì không. Ứng dụng phải tự đặt trong `Cargo.toml` của mình: `docs/SDK.md` mục 7.2.
-- Nhiều `TextSystem` vẽ luân phiên qua một `OffscreenRenderer` không còn lấy nhầm glyph của nhau. Trước đây hai hệ chữ nạp font khác nhau có thể vẽ ra chữ của font kia, hoặc để trống glyph, khi trùng số glyph và cỡ chữ. Ứng dụng chỉ dùng một `TextSystem` không bị ảnh hưởng.
-- Path tô gộp nhiều hình nằm sát nhau không còn bị bỏ cả hình (issue #462). Trước đây trần 4.096 cặp đếm cả những cạnh chỉ chồng hộp bao, nên một path gộp khoảng 1.000 tới 2.500 tứ giác xoay đã bị từ chối. Nay path vượt trần được tách thành các phần không chồng nhau, tô riêng. Trong mỗi phần, hai cạnh thẳng chỉ bị đếm khi cắt, chạm hoặc chồng nhau; cặp có đường cong vẫn bị đếm khi hộp bao chồng nhau. Lưới 5.000 tứ giác xoay vẽ được. Trần công mỗi path giữ nguyên, và path trước đây vẽ được thì vẫn vẽ được; ảnh của path gộp nhiều hình kề nhau có thể khác trước ở cạnh chung (mục kế, issue #474). Path vẫn vượt trần thì bị bỏ như trước và đếm ở `Diagnostics::paths_dropped`. Chi tiết: `docs/SDK.md`, mục path, "Gộp nhiều hình".
-- Path tô gộp nhiều hình kề nhau không còn lỗ, hay mất cả một hình, khi đỉnh chung được tính riêng cho từng hình (issue #474). Trước đây các đỉnh đó lệch nhau ở bit cuối và lượt tô chung bỏ sót tam giác, với cả hai luật tô. Nay đỉnh chỉ lệch nhau vì làm tròn `f32` được coi là một, và path có từ hai đa giác lồi trở lên được tô theo từng phần, trừ khi có hình mà đỉnh nằm giữa cạnh của hình kế bên (vd. gạch so le): path đó vẫn tô chung như trước (khi không vượt trần). Cách này cũng bỏ phần lớn phép so khi chuẩn bị path nhiều ô (issue #476); thời gian thật chưa đo lại, và công tìm đỉnh trùng tính vào ngân sách công của khung theo một trọng số ước lượng. Không đổi API. Lưới của path gộp nhiều ô kề nhau có thể nhiều đỉnh hơn trước, tới khoảng 4 lần, và số đỉnh đó tính vào `ResourceBudget`.
-- Path tô gộp tường gạch so le (đỉnh của viên này nằm giữa cạnh viên kia) từ khoảng 2.000 viên không còn bị bỏ cả hình (issue #482). Path như vậy mà vượt trần khi tô chung thì đỉnh được chèn vào cạnh của viên kế bên rồi tô riêng từng viên: cạnh chung kín, không mẫu nào phủ hai lần. Trước đây path loại này hoặc bị từ chối, hoặc có vài mẫu hở dọc cạnh chung. Không trần nào đổi, không đổi API; path không vượt trần giữ nguyên ảnh và công. Điều kiện để chèn: `docs/SDK.md`, mục path, "Gộp nhiều hình".
-- Trên web, nhiều lần cuộn dồn lại khi vòng lặp bận nay giữ đúng vị trí con trỏ của từng lần (#471). Trước đây cả loạt dùng vị trí của lần cuối, nên khi con trỏ hoặc trang di chuyển giữa chừng thì phóng hay cuộn có thể nhắm sai chỗ. Kiểm bằng test trên native, chưa mở trong trình duyệt. Không đổi API.
-- Font CFF hoặc CFF2 (thường là tệp `.otf`) cố ý bắt việc vẽ chữ làm quá nhiều việc không còn làm treo ứng dụng ở các đường đã biết (issue #466): chương trình con gọi nhau nhiều tầng, `blend` qua rất nhiều vùng biến thiên, DICT rất dài. Glyph đó để trống và được đếm ở `Diagnostics::glyphs_unsupported`; emoji COLR v1 dùng nét CFF có thêm một trần chung cho mọi nét. Font chỉ có nét CFF mà bảng CFF không đọc được thì mọi glyph để trống và được đếm; font còn nét TrueType tốt vẫn vẽ như cũ. Font CFF có quá nhiều Font DICT vẫn vẽ, nhưng không hinting. Font thường không đổi. Vẫn chỉ nên nạp font từ nguồn tin cậy. Không có cách giữ hành vi cũ.
-- Lỗi GPU lúc tạo pipeline ở lần đầu dùng (cảnh 3D, gradient, path, bóng, ảnh, clip bo góc, hình mỏng, vẽ 4 mẫu) không còn làm mọi khung sau lỗi theo (issue #493). Nay khung lỗi bỏ các pipeline đó và khung sau tạo lại, nên khung ngay sau một lỗi GPU có thể tốn thêm thời gian tạo pipeline. Chưa gặp trên máy thật; kiểm bằng lỗi tiêm.
-- Đổi màu nhiều hình của một nhóm tứ giác không còn cấp một bộ đệm CPU cho cả đoạn (issue #494): 10 triệu hình từng cần 40 MB mà `max_cpu_bytes` không thấy. Nay màu được ghi từng khối 16.384 hình (64 KiB), như hình học. Ảnh và số byte tải lên không đổi.
-
-## Thay đổi so với `v0.1.0-alpha.1`
+Phần này giữ nguyên từ ghi chú của beta.1, cho người nâng từ `0.1.0-alpha.1`. Mức kiểm trong đó tính tới 2026-12-25; chỗ nào khác với các phần trên thì các phần trên đúng.
 
 **Tính năng mới**
 - **Experimental:** canh lề chữ (issue #396): `TextStyle::with_align(TextAlign)` và trường `TextStyle::align`, giá trị `Start` (mặc định), `Left`, `Center`, `Right`, `End`. Con trỏ, `hit_test`, vùng chọn và hình vẽ đi theo; số đo, ngắt dòng và hình của mã không gọi `with_align` không đổi. Chỉ cộng thêm (`TextStyle` đã `#[non_exhaustive]`). Chưa ép được hướng đoạn. Hướng dẫn: `docs/SDK.md`, mục 6, "Canh lề".
