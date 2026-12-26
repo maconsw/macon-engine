@@ -113,6 +113,9 @@ pub enum TextureStatus {
     /// Đã nhận, còn thao tác chưa có kết quả GPU. Vẽ được bình thường (theo thứ tự hàng đợi GPU).
     Pending,
     /// GPU đã xác nhận mọi thao tác đã nhận.
+    ///
+    /// On the web this only means that the engine sent the work: a GPU failure there is an error of a later frame and does
+    /// not change the status.
     Ready,
     /// GPU báo lỗi cho một thao tác (lỗi đầu tiên được giữ): nội dung không còn bảo đảm, texture bị
     /// bỏ khi vẽ và không cập nhật được nữa; ứng dụng nên huỷ để trả chỗ.

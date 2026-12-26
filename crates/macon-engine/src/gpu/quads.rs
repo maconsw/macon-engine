@@ -25,6 +25,7 @@ use super::pipeline::{BLEND, PerSamples, fragment_source, multisample, pipeline_
 use super::reclaim::Store;
 use super::scope::{ScopeErrors, with_frame_scopes};
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
+use super::web;
 
 /// Byte hình học mỗi tứ giác: tâm, nửa cỡ, cos và sin (sáu `f32`).
 pub(super) const GEOMETRY_BYTES: u64 = 24;
@@ -68,6 +69,12 @@ impl QuadGroup {
     /// Có hình nào từng được đặt cạnh không.
     pub(super) fn has_edges(&self) -> bool {
         self.edges.is_some()
+    }
+
+    /// Buffer hình học, buffer màu và buffer cạnh nếu có (chỉ test).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer, Option<&wgpu::Buffer>) {
+        (&self.geometry, &self.colors, self.edges.as_ref())
     }
 
     /// Vẽ cả nhóm; pipeline và nhóm bind đã đặt.
@@ -120,6 +127,16 @@ fn instance_buffer(device: &wgpu::Device, label: &str, count: u32, bytes: u64) -
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+impl Drop for QuadGroup {
+    fn drop(&mut self) {
+        web::free_buffer(&self.geometry);
+        web::free_buffer(&self.colors);
+        if let Some(edges) = &self.edges {
+            web::free_buffer(edges);
+        }
+    }
 }
 
 /// Instance hình học của `quad` so với `origin`.

@@ -3,7 +3,7 @@
 //!
 //! - Lưới bất biến: không có cập nhật, không có hàng báo cáo; chỉ huỷ mới sinh damage. Trạng thái chỉ để đọc.
 //! - Kết quả GPU của lần tạo biết ngay trong lời gọi (error scope đồng bộ), nên kho chưa bao giờ đặt
-//!   `MeshStatus::Pending` trên native. Web không đọc được scope đồng bộ nên lưới ở đó là `Pending` mãi (mới biên dịch, chưa chạy).
+//!   `MeshStatus::Pending` trên native. Web không đọc được scope đồng bộ nên lưới ở đó là `Pending` mãi (issue #492; mới biên dịch, chưa chạy).
 //! - Dữ liệu ghi theo khối [`UPLOAD_CHUNK`], nên byte CPU tạm không tăng theo cỡ lưới.
 //!
 //! Một kho nằm trong `Gpu` (`Gpu::create_mesh`), dùng chung ngân sách với texture và khung.
@@ -26,6 +26,7 @@ use super::context::Gpu;
 use super::reclaim::Store;
 use super::scope::with_frame_scopes;
 use super::textures::{SubmitMarks, lost, make_room_for_upload, poll_checked, wait_idle};
+use super::web;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,13 @@ impl GpuMesh {
 
     pub(super) fn index_count(&self) -> u32 {
         self.count
+    }
+}
+
+impl Drop for GpuMesh {
+    fn drop(&mut self) {
+        web::free_buffer(&self.vertices);
+        web::free_buffer(&self.indices);
     }
 }
 
