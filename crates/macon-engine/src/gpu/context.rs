@@ -782,9 +782,8 @@ impl Gpu {
 
     /// Kết cục của lần thử đối với attachment nhiều mẫu (`failed`: lần thử gặp lỗi GPU, từ error scope hoặc, ở offscreen,
     /// mất device). Lần thử vừa TẠO attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
-    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
-    /// gắn với texture attachment nào và được dùng lại ở lần thử lại (đã kiểm với cờ lỗi tiêm,
-    /// `OffscreenRenderer::force_scope_error`; với lỗi GPU thật thì chưa kiểm). `Off` không tạo attachment: không làm gì.
+    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó do
+    /// [`Gpu::distrust_frame_resources`] bỏ. `Off` không tạo attachment: không làm gì.
     pub(crate) fn finish_attachments(&mut self, failed: bool) {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(failed, budget) {
@@ -807,6 +806,23 @@ impl Gpu {
         self.partial.distrust();
         self.scene_output.distrust();
         self.quads.distrust();
+        self.scene3d.distrust();
+        self.paint.distrust();
+        self.shadow.distrust();
+        self.image.distrust();
+        self.clip.distrust();
+        self.effects.distrust();
+        self.core.thin_rect_pipelines = PerSamples::default();
+        // Bốn pipeline tạo cùng bộ vẽ: biến thể 1 mẫu không do lượt vẽ nào tạo nên giữ, biến thể 4 mẫu có thể vừa được tạo
+        // trong lượt (`Auto`); lượt sau cấp được attachment thì `msaa_attachments` tạo lại.
+        for table in [
+            &mut self.core.rect_pipelines,
+            &mut self.text.pipelines,
+            &mut self.text.color_pipelines,
+            &mut self.targets.pipelines,
+        ] {
+            table.drop_multisampled();
+        }
         self.text.distrust();
         if let Some(timer) = self.frame_timer.take() {
             self.work.gpu_samples_dropped += timer.in_flight();
@@ -1281,6 +1297,36 @@ impl Gpu {
         [1, super::targets::book::MSAA_SAMPLES]
             .into_iter()
             .any(|samples| self.paint.pipeline(samples).is_some())
+    }
+
+    /// Tên các bảng đang giữ pipeline mà một lượt vẽ có thể đã tạo (chỉ test, #493). Bốn pipeline tạo cùng bộ vẽ chỉ tính
+    /// biến thể 4 mẫu. Không gồm pipeline hiệu ứng, blit và màu xoá (có test riêng).
+    #[cfg(test)]
+    pub(crate) fn pipelines_made_in_frames(&self) -> Vec<&'static str> {
+        let many = super::targets::book::MSAA_SAMPLES;
+        let thin = &self.core.thin_rect_pipelines;
+        let any = |made: &dyn Fn(u32) -> bool| made(1) || made(many);
+        [
+            ("rect", self.core.rect_pipelines.get(many).is_some()),
+            ("text", self.text.pipelines.get(many).is_some()),
+            ("color text", self.text.color_pipelines.get(many).is_some()),
+            ("viewport", self.targets.pipelines.get(many).is_some()),
+            ("thin rect", any(&|n| thin.get(n).is_some())),
+            ("gradient", self.paint_pipeline_created()),
+            ("path", self.path_pipeline_created()),
+            ("shadow", self.shadow_pipeline_created()),
+            ("image", any(&|n| self.image.pipeline(n).is_some())),
+            ("quads", any(&|n| self.quads.pipeline(n).is_some())),
+            (
+                "quad edges",
+                any(&|n| self.quads.edge_pipeline(n).is_some()),
+            ),
+            ("clip", self.clip.created() > 0),
+            ("3d", self.scene3d_used()),
+        ]
+        .into_iter()
+        .filter_map(|(name, made)| made.then_some(name))
+        .collect()
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

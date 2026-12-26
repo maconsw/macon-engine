@@ -32,6 +32,8 @@ pub(crate) enum Stage {
     ClearColor,
     /// Pipeline đưa `R` lên đích không nhận bản chép.
     SceneBlit,
+    /// Pipeline của pass 3D.
+    Scene3dPipeline,
     /// Attachment nhiều mẫu.
     Attachment,
     /// Atlas glyph màu.

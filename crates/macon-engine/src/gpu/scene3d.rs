@@ -299,6 +299,11 @@ impl ScenePass {
             .ensure(samples, |samples| create_pipeline(device, format, samples));
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.pipelines = PerSamples::default();
+    }
+
     /// Ghi `pass` (pass 3D của `frame.plan`) vào `encoder`.
     pub(super) fn encode(
         &self,
@@ -406,6 +411,13 @@ fn create_pipeline(
     format: wgpu::TextureFormat,
     samples: u32,
 ) -> wgpu::RenderPipeline {
+    // Lỗi tiêm: 3 mẫu không hợp lệ.
+    #[cfg(test)]
+    let samples = if super::frame_fault::hit(super::frame_fault::Stage::Scene3dPipeline, device) {
+        3
+    } else {
+        samples
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scene3d"),
         source: wgpu::ShaderSource::Wgsl(include_str!("scene3d.wgsl").into()),

@@ -2894,6 +2894,8 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     BỘ (không pipeline nào), `auto_short_budget_*` khoá nhánh thiếu chỗ, test mới khoá nhánh lỗi BẤT ĐỒNG BỘ. Tài liệu: `SDK.md`
     nói "cấp được" là cấp đồng bộ, GPU chưa xác nhận, và pipeline đã tạo được giữ khi GPU báo lỗi sau đó; rustdoc
     `msaa_attachments`, `set_msaa`, `finish_attachments` và chú thích tại lời gọi nói cùng ý.
+    **Đổi ở #493:** khung lỗi nay BỎ pipeline 4 mẫu (chính lần tạo pipeline có thể là chỗ lỗi, và wgpu không cho hỏi); lần
+    thử lại tạo lại. Test đổi tên thành `async_attachment_error_drops_the_four_sample_pipelines`.
   - **Mục 3 (đúng): mỗi lượt clip theo phép dò của chính nó.** `path_clips_at_four_samples` lấy adapter, verdict và số dò của
     `runs[0]` rồi đòi mọi lượt cùng verdict. Sửa: hàm thuần `judge_clip_run`/`clip_outcomes` xét từng lượt theo verdict của
     chính device đã vẽ nó; mỗi lượt in một dòng `MEASURED path-msaa-clip` với adapter và số dò của chính nó; lượt `Clean` in

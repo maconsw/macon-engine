@@ -132,6 +132,20 @@ fn longest_kernel_fits_the_weights() {
     );
 }
 
+/// #493: pipeline hiệu ứng tạo trong một lượt vẽ lỗi không được giữ.
+#[test]
+fn a_failed_frame_drops_the_effect_pipelines() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut gpu = Gpu::new(device.clone(), queue, format).expect("bộ vẽ");
+    gpu.effects.ensure(&device);
+    gpu.distrust_frame_resources();
+    assert!(gpu.effects.pipelines.is_none());
+}
+
 /// Cỡ `EffectParams` của shader đúng bằng cửa sổ uniform: wgpu nhận 624 byte, từ chối 608.
 #[test]
 fn effect_uniform_size_matches_wgsl() {

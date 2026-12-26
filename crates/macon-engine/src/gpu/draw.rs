@@ -1060,8 +1060,8 @@ impl Gpu {
     /// attachment. Cấp được ĐỒNG BỘ cả nhóm (pool nhận, texture đã tạo; GPU chưa xác nhận): tạo biến thể nhiều mẫu của
     /// pipeline tạo sớm nếu chưa có (`Auto`, WP-PATH 3.10), SAU lần cấp cuối và TRƯỚC khi encode; thiếu chỗ hay một lần cấp
     /// lỗi thì không tạo. Lỗi GPU bất đồng bộ của attachment chỉ đọc được ở error scope cuối lần thử
-    /// (`Gpu::finish_attachments`), khi pipeline đã tạo: chúng được giữ và dùng lại ở lần thử lại (kiểm bằng cờ lỗi tiêm;
-    /// lỗi GPU thật chưa kiểm, WP-PATH mục 10, b5 fix4).
+    /// (`Gpu::finish_attachments`), khi pipeline đã tạo: chúng cũng bị bỏ (`Gpu::distrust_frame_resources`) và lần thử lại
+    /// tạo lại.
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
@@ -1126,8 +1126,7 @@ impl Gpu {
         }
         // Chỉ khi đã cấp ĐỒNG BỘ được CẢ nhóm: nhánh thiếu chỗ và nhánh cấp lỗi ở trên không tạo pipeline 4 mẫu nào. Lỗi
         // GPU bất đồng bộ của các texture vừa tạo chỉ đọc được ở error scope cuối lần thử (`Gpu::finish_attachments`), sau
-        // lời gọi này: pipeline đã tạo được giữ (test `async_attachment_error_keeps_the_four_sample_pipelines`, chỉ với cờ lỗi
-        // tiêm; pipeline tạo trong một scope lỗi GPU THẬT có dùng lại được không thì chưa kiểm).
+        // lời gọi này: pipeline đã tạo bị bỏ cùng khung lỗi (test `async_attachment_error_drops_the_four_sample_pipelines`).
         self.ensure_scene_pipelines(requested_samples(msaa, true));
         (attachments, pass_samples(msaa, choice, root_path))
     }

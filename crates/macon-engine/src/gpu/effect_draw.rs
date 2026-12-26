@@ -275,6 +275,11 @@ impl EffectState {
         }
     }
 
+    /// Lượt vẽ vừa gặp lỗi GPU: pipeline tạo trong lượt có thể hỏng, lần vẽ sau tạo lại.
+    pub(super) fn distrust(&mut self) {
+        self.pipelines = None;
+    }
+
     fn ensure(&mut self, device: &wgpu::Device) -> &EffectPipelines {
         let format = self.format;
         self.pipelines
