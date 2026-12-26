@@ -353,7 +353,7 @@ impl Short {
         image(first, "khung 1, Off");
         image(draw(&mut x4, list, SIZE, &mut texts[1]).0, "khung 1, 4 mẫu");
         assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES], "khung 1 rộng chỗ");
-        x4.gpu.release_idle_viewports();
+        x4.release_idle_targets();
         let scene = texture_bytes(SIZE);
         for r in [&off, &x4] {
             assert_eq!(r.gpu.pool_bytes(), (scene, 0, scene), "chỉ còn R");

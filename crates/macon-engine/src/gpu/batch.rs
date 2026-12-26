@@ -238,6 +238,8 @@ pub(super) fn split_range(
 thread_local! {
     /// Tổng byte luồng này đã ghi vào buffer map sẵn (chỉ test, #367).
     pub(crate) static MAPPED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Số lần dựng lớp chính mà `Vec` hình không phải là `Vec` nhận từ [`BuildSpare`], hay phải lớn thêm (chỉ test, N-1).
+    pub(crate) static ROOT_RECT_ALLOCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Buffer `usage` chứa các đoạn `parts` nối tiếp (tổng không rỗng), như `DeviceExt::create_buffer_init` của wgpu nhưng không

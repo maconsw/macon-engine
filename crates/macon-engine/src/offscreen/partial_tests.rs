@@ -929,7 +929,7 @@ fn layer_targets_are_in_the_pool_ledger() {
         assert!((least..=most).contains(&layer), "khung {i}: {layer}");
         assert_eq!(twin.r.gpu.pool_bytes().2, layer + view + scene, "khung {i}");
     }
-    twin.r.gpu.release_idle_viewports();
+    twin.r.release_idle_targets();
     assert_eq!(held(&twin), [0, 0, frame]);
 }
 

@@ -692,7 +692,7 @@ fn x4_drops_the_primitives_that_off_drops() {
                     (&mut x4, &mut text_x4, MSAA_SAMPLES),
                 ] {
                     r.set_budget(ResourceBudget::default());
-                    r.gpu.release_idle_viewports();
+                    r.release_idle_targets();
                     image(draw(r, &rects(1), small, text).0, "attachment");
                     if let Some(size) = idle_view {
                         // 1 mẫu: chỉ để lại texture viewport, không để lại attachment của khung đó.
@@ -755,7 +755,7 @@ fn a_failed_attachment_waits_before_it_is_retried() {
     assert_eq!(step(&mut x4, "lỗi khi dùng lại"), four);
     assert_eq!(step(&mut x4, "không chờ"), four);
     // Tạo mới (cỡ khác) lại lỗi, rồi ngân sách đổi.
-    x4.gpu.release_idle_viewports();
+    x4.release_idle_targets();
     OffscreenRenderer::force_scope_error();
     assert_eq!(step(&mut x4, "tạo lỗi lần hai"), four);
     assert_eq!(step(&mut x4, "chờ"), one);

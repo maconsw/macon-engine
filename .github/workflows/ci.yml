@@ -107,7 +107,7 @@ jobs:
             name: gpu offscreen tests (ubuntu, lavapipe)
             label: lavapipe
             sw_adapter: llvmpipe
-            timeout: 25
+            timeout: 40
           - os: windows-latest
             name: gpu offscreen tests (windows, WARP)
             label: WARP (D3D12)
