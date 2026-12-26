@@ -3855,7 +3855,11 @@ fn layer_long_text_small_budget_cut_before_layout() {
         "vẽ thẳng: {:?}",
         result.map(|_| ())
     );
-    assert!(direct_longest <= cap, "vẽ thẳng dàn {direct_longest} byte");
+    // Khác 0: móc đo thật sự thấy lượt dàn, nên hai giới hạn trên có nghĩa.
+    assert!(
+        (1..=cap).contains(&direct_longest),
+        "vẽ thẳng dàn {direct_longest} byte"
+    );
     // B: trong lớp.
     for (o, flattened) in [(1.0f32, true), (0.5, false)] {
         let what = format!("lớp o = {o}");
@@ -3872,8 +3876,8 @@ fn layer_long_text_small_budget_cut_before_layout() {
              {direct_longest}) over_budget+={dropped} (vẽ thẳng {direct_dropped})"
         );
         assert!(
-            longest <= cap,
-            "{what}: khung dàn chuỗi {longest} byte, quá {cap} ký tự vừa ngân sách CPU {cpu_mib} MiB"
+            (1..=cap).contains(&longest),
+            "{what}: khung dàn chuỗi {longest} byte, ngoài 1..={cap} ký tự vừa ngân sách CPU {cpu_mib} MiB"
         );
         assert!(
             matches!(result, Err(Error::Budget(_))),
