@@ -444,7 +444,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BackdropParams` (`src/gpu/backdrop_pass.rs:56`): `encode` L58
   - `BackdropPipelines` (`src/gpu/backdrop_pass.rs:119`): `new` L121
   - `ReadRule` (`src/gpu/backdrop_plan.rs:77`): `texel` L79
-  - `BackdropRank` (`src/gpu/backdrop_plan.rs:156`): `enter` L159
+  - `BackdropRank` (`src/gpu/backdrop_plan.rs:156`): `seen` L159 (test-only), `enter` L165
   - `BuildSpare` (`src/gpu/batch.rs:104`): `give_back` L107
   - `BatchPlan` (`src/gpu/batch.rs:122`): `reusing` L124, `has_path` L133, `push_image` L139, `image_source` L148, `push_rect` L155, `push` L165
   - `InstanceBuffers` (`src/gpu/batch.rs:326`): `create` L329, `shared` L361, `draw` L390
@@ -466,8 +466,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context/replay.rs:73`): `replay_mark` L76, `begin_replay` L181, `end_replay` L213, `refund_frame_stops` L231
   - `Gpu` (`src/gpu/draw.rs:509`) (test-only): `path_room_base` L512, `probe_path_room` L522, `probe_add_path` L554
   - `Gpu` (`src/gpu/draw.rs:827`): `draw` L834, `release_idle_over_budget` L848, `draw_with_scene` L856, `draw_frame` L897
-  - `LayerCounters` (`src/gpu/draw/layer.rs:121`): `begin_draw` L123, `begin_replay` L133, `denied` L155 (test-only)
-  - `Gpu` (`src/gpu/draw/layer.rs:174`): `skip_nested` L176, `add_layer` L188
+  - `LayerCounters` (`src/gpu/draw/layer.rs:134`): `begin_draw` L136, `begin_replay` L146, `denied` L172 (test-only)
+  - `Gpu` (`src/gpu/draw/layer.rs:191`): `skip_nested` L193, `add_layer` L205
   - `QuadDraws` (`src/gpu/draw/quads.rs:23`): `bytes` L25
   - `Gpu` (`src/gpu/draw/quads.rs:80`): `add_quads` L82, `prepare_quads` L137, `draw_quads` L172
   - `Gpu` (`src/gpu/draw/scene3d.rs:96`): `add_scene3d` L99, `release_cells` L173, `settle_scene3d` L288, `count_scene3d` L350, `count_lost_scene3d` L374, `count_viewport_scene3d` L379, `count_layer_scene3d` L396, `encode_scene3d` L410, `scene3d_used` L452 (test-only), `targets_created` L458 (test-only)
@@ -786,6 +786,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/scene_pool_tests.rs` (test-only): `R` là ô bền của pool target (WP-RT1 b4, 3.9): byte `R` nằm trong pool và được đếm đúng một lần (B-1), `R` bị pin suốt khung dùng nó (C-18), yêu cầu thả hay đổi cỡ `R` lúc đang bị pin được hoãn tới khi pin nhả (3.8, P-12, `scene_release_pending`). Mỗi ca in một dòng `MEASURED rt1 b4` cho `changes/WP-RT1.md` mục 11.
   - `src/offscreen/shadow_random_tests.rs` (test-only): Ngẫu nhiên GPU của bóng (WP-SHADOW kế hoạch 4.4, SHADOW-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp, bọc trong một `ClipGroup` đúng bằng ô (phần bóng ra ngoài ô bị cắt nên các ô không ảnh hưởng nhau). Mỗi scale vẽ HAI lần: nền đục `BG` và nền trong suốt (alpha 0).
   - `src/offscreen/shadow_tests.rs` (test-only): Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).
+  - `src/offscreen/solid_panel_tests.rs` (test-only): Nền đặc của tấm nền ở mọi ca lùi (WP-BACKDROP-BASIC 1.2, `bb3`). Ảnh đúng dựng từ hình thường: nền đặc là hình chữ nhật bo góc màu lùi đục nằm dưới nội dung, và opacity áp cho cả nhóm.
   - `src/offscreen/stats_tests.rs` (test-only): Ba trường `FrameStats` của WP-RT1 (3.10, QĐ-12, QĐ-14): `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes`; và D-1: nợ hạn mức của ô bị pin được trả cuối lần thử, trước khung sau. Mỗi ca in một dòng `MEASURED rt1 b6` cho `changes/WP-RT1.md` mục 11.
   - `src/offscreen/submit_tests.rs` (test-only): Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1–b3, bảng 3.6, bất biến S-1): bộ đếm nội bộ `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Từ b3 mọi việc của một lần thử (mọi pass, chép `R`, resolve timestamp của profiler và của timer cũ, chép ảnh về) nằm trong một encoder, một submit; lần vẽ bị bỏ vì atlas đầy không submit. Mỗi trường hợp in một dòng `MEASURED rt1 submits` để số đo vào được `changes/WP-RT1.md` mục 11.
   - `src/offscreen/texture_status_tests.rs`: Bốn phương thức của WP-T3 t3d (`texture_status`, `flush_resources`, `create_texture_blocking`, `update_texture_blocking`) và hợp đồng mất device qua `OffscreenRenderer`, trên adapter thật như `texture_tests`. Bảng: `changes/WP-T3.md` mục 3.3. Không có trên `wasm32`: hai bản blocking chỉ có trên native.
@@ -802,7 +803,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:115`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 464
+- Test đơn vị trong module (`#[test]`): 471
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)

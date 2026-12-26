@@ -1286,6 +1286,7 @@ riêng PM giao, không thuộc PR kế hoạch này. Các khuyến nghị của 
 | 2026-12-26 | backdrop-h23 | Kết quả dò D-1, D-4, D-5 của `bk0` (11.6); mã của h2, h3. Không đổi thiết kế |
 | 2026-12-26 | backdrop-bb1 | `bk4` rút gọn cho gốc `R` (bước `bb1` của bản mờ nền cơ bản): kế hoạch và encode cắt pass, thêm luật K16 (11.7) |
 | 2026-12-26 | backdrop-bb2 | Phần `R` của `bk5` và phần cửa sổ của WP-SCENE (bước `bb2`): `R` theo khung có tấm, thả theo giờ (11.8) |
+| 2026-12-26 | backdrop-bb3 | Hạng và nền đặc của `bk5` (bước `bb3`): mọi tấm có nền đặc, kể cả trong viewport (11.9) |
 
 ## 11. Kết quả thực thi
 
@@ -1301,7 +1302,7 @@ sửa 16, ADR 0017 cho Q-K13). Bảng của `gl*` và `rf*` ở WP-GLASS A.9; c�
 | `bk2` | **Xong** (`e43fd5b2`) | |
 | `bk3` | **Xong** (`dcc62f38`) | |
 | `bk4` | **Xong phần gốc `R`** (`bb1`, 11.7): cắt đoạn, chép hộp con, K8 hai hộp, ngoại lệ K13, K16. Còn: `PassGroup::Backdrop`, chép từ target của viewport hay lớp (D-4), `backdrop_nested_reads_parent_not_r` | Phần còn lại chờ backdrop lồng (`bk8`) |
-| `bk5` | Phần `R` **xong** (`bb2`, 11.8), cả cửa sổ. Phần thuần xong sớm: entry `fs_backdrop_solid` | Hạng trong khung, móc lùi, nền đặc: `bb3` |
+| `bk5` | Phần `R` **xong** (`bb2`, 11.8), cả cửa sổ. Hạng và nền đặc **xong** (`bb3`, 11.9), không qua `fs_backdrop_solid` | Entry `fs_backdrop_solid` chưa có lệnh vẽ nào dùng; tấm đủ hạng mờ thật từ `bb5` |
 | `bk6` | Phần thuần xong sớm: entry `fs_backdrop`, uniform `BackdropParams`, test cỡ uniform | `bk5`, `bl5`; cờ đọc gốc trong `effect.wgsl` cần tệp đó của `bl5`. `backdrop_ref` đã có `δ`, `ε_q` đã đo và cảnh (f). Cổng khoảng: từng pass ở opacity 1, cộng dồn chỉ ở opacity 0,75 (6.1, 11.5). Merge sau tag Beta (5.1 (6)) |
 | `bk7` | Phần thuần xong sớm: `content_term` và công thức dải tràn trong shader | `bk6`, `bl6` |
 | `bk8`..`bk14` | Chưa làm | Bước liền trước; đều cần đường vẽ chạy thật |
@@ -1457,6 +1458,19 @@ thật chưa dò. So D-4, D-5 với bản không vá trong cùng lượt chạy:
 - **Khác bảng 2.1 của bản cơ bản:** `debug_assert` "không `output` thì không `R`" giữ nguyên, vì mọi đường còn giữ `R` đều đưa `output`.
 - **BB-4 chỉ kiểm gián tiếp:** test đếm mọi khung lên bề mặt bằng blit khi cờ tắt; không test nào thấy lần cấu hình lại của một bề mặt thật.
 - **Chưa đổi:** tấm vẽ như lớp thường. Nền đặc là `bb3`, mờ là `bb5`.
+
+### 11.9 Hạng và nền đặc (`bb3`, 2026-12-26)
+
+- **Nền đặc là lá đầu tiên của nội dung lớp:** một hình chữ nhật bo góc, màu `effective_fallback()` (alpha ép về 1), vẽ dưới nội dung. Đường
+  lớp thường nhân mặt nạ và opacity nên ra đúng `o·(C' + (1−a)·M·F)`, không thêm pass, không thêm pipeline.
+- **Khác kế hoạch:** không dùng `fs_backdrop_solid`. Entry đó cần lệnh ghép riêng chỉ để ra cùng công thức. Nếu `bb5` cần chung một lệnh ghép cho
+  mờ và đặc thì đổi ở đó.
+- **Tấm trơn** (không nội dung) vẽ thẳng nền vào cha với hệ số `o`, không tốn target; đếm như lớp phẳng.
+- **Bộ đếm.** Mọi tấm nhìn thấy cộng một `effects_skipped`, vì chưa tấm nào mờ; `backdrops` luôn 0 tới `bb5`. Tấm thứ chín trở đi cộng thêm
+  `backdrop_rank_skipped` và cũng ra nền đặc.
+- **Tấm trong viewport** không xếp hạng và có nền đặc. Nội dung vẽ thẳng vào viewport, opacity nhân ở
+  từng lá (chỗ lá chồng nhau khác ảnh của target); có nội dung thì cộng thêm một `effects_skipped`.
+- **`R` vẫn cấp dù chưa ai đọc:** `bb2` đã cấp theo khung có tấm, nền đặc không cần `R`. Phần thừa này hết ở `bb5`.
 
 ## Phụ lục A. Mô hình `changes/WP-BACKDROP-model/model.py` (nguồn duy nhất của số "tính"/"mô hình")
 

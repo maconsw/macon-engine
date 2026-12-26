@@ -3737,8 +3737,14 @@
           "line": 156,
           "methods": [
             {
-              "class": "production",
+              "class": "test-only",
               "line": 159,
+              "name": "seen",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 165,
               "name": "enter",
               "vis": "pub(crate)"
             }
@@ -4884,23 +4890,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 121,
+          "line": 134,
           "methods": [
             {
               "class": "production",
-              "line": 123,
+              "line": 136,
               "name": "begin_draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 133,
+              "line": 146,
               "name": "begin_replay",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 155,
+              "line": 172,
               "name": "denied",
               "vis": "pub(crate)"
             }
@@ -4912,17 +4918,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 174,
+          "line": 191,
           "methods": [
             {
               "class": "production",
-              "line": 176,
+              "line": 193,
               "name": "skip_nested",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 188,
+              "line": 205,
               "name": "add_layer",
               "vis": "pub(super)"
             }
@@ -12333,6 +12339,13 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Nền đặc của tấm nền ở mọi ca lùi (WP-BACKDROP-BASIC 1.2, `bb3`). Ảnh đúng dựng từ hình thường: nền đặc là hình chữ nhật bo góc màu lùi đục nằm dưới nội dung, và opacity áp cho cả nhóm.",
+          "doc_items": [],
+          "path": "src/offscreen/solid_panel_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Ba trường `FrameStats` của WP-RT1 (3.10, QĐ-12, QĐ-14): `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes`; và D-1: nợ hạn mức của ô bị pin được trả cuối lần thử, trước khung sau. Mỗi ca in một dòng `MEASURED rt1 b6` cho `changes/WP-RT1.md` mục 11.",
           "doc_items": [],
           "path": "src/offscreen/stats_tests.rs"
@@ -12723,7 +12736,7 @@
             "tests": 4
           }
         ],
-        "unit": 464
+        "unit": 471
       },
       "used_by": [
         "headless"
@@ -18759,7 +18772,7 @@
       ]
     }
   ],
-  "src_tests": 2558,
+  "src_tests": 2565,
   "unmatched_integration_tests": [
     {
       "file": "tests/model_viewer.rs",

@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::display_list::layer::LayerPrimitive;
 use crate::gpu::retained::policy::T_SCENE;
 use crate::gpu::scene_reads::tests::{panel, plain_layer};
 
@@ -284,16 +285,24 @@ fn the_flag_keeps_the_scene_after_the_panel() {
     let Some(gpu) = software_device() else {
         return;
     };
+    // Tấm nhỏ: cả phần rời của danh sách (dấu và lớp) nằm dưới ngưỡng vẽ một phần.
+    let at = rect(8.0, 10.0, 8.0, 8.0);
+    let small = |x: f32, layer: LayerPrimitive| {
+        let mut list = mark(x);
+        list.push_layer(layer);
+        list
+    };
     let mut side = Side::new(&gpu, true, Kind::Copy, FORMATS[0]);
     let mut plain = off(&gpu, Kind::Copy);
-    side.frame(Turn::Draw, shot(&panel_list(40.0, true)), None);
+    side.frame(Turn::Draw, shot(&small(8.0, panel(at, 1.0))), None);
     assert_eq!(side.gpu.retained.release_at(Instant::now()), None);
     side.gpu.maintain_idle(Instant::now() + 10 * T_SCENE);
     assert!(scene_bytes(&side) > 0);
     // Khung ngay sau tấm vẽ lại đủ; khung sau nữa được vẽ một phần.
-    for (x, path) in [(44.0, RetainedFull), (48.0, RetainedPartial)] {
-        let got = side.frame(Turn::Draw, shot(&panel_list(x, false)), None);
-        let want = plain.frame(Turn::Draw, shot(&panel_list(x, false)), None);
+    for (x, path) in [(12.0, RetainedFull), (16.0, RetainedPartial)] {
+        let list = small(x, plain_layer(at, 1.0));
+        let got = side.frame(Turn::Draw, shot(&list), None);
+        let want = plain.frame(Turn::Draw, shot(&list), None);
         assert_eq!(got.work.render_path, Some(path), "{x}");
         assert!(clean(&got, "sau tấm") == clean(&want, "sau tấm"), "{x}");
     }

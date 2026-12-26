@@ -209,7 +209,7 @@ Pipeline có biến thể theo số mẫu (1 hoặc 4) trong bảng `PerSamples`
   luôn vẽ đủ, và không phép nhận chỗ nào thả `R` giữa khung. Một bước chỉ vừa khi thả `R` thì `Gpu::draw_with_scene` bỏ lần
   dựng đó và dựng lại một lần không có `R`; lần thử cấp sau chờ 0,5 s tới 8 s, trừ khi ngân sách hay cỡ khung đổi. Đóng tấm thì khung kế vẽ thẳng ngay; `R` bị
   thả sau 60 khung hoặc 1 giây (`policy::K_SCENE`, `policy::T_SCENE`): cửa sổ đứng yên thức một lần để thả, không vẽ. Bề mặt không
-  được cấu hình lại vì tấm: `R` lên nó bằng blit. Tấm nền chưa có API công khai và chưa mờ: hôm nay nó vẽ như lớp thường.
+  được cấu hình lại vì tấm: `R` lên nó bằng blit. Tấm nền chưa có API công khai và chưa mờ: hôm nay nó vẽ nền đặc màu lùi.
 
 ## 5. Ranh giới
 

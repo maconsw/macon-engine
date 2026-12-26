@@ -13,8 +13,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 }
 
 /// Lớp hình chữ nhật `at` có một dấu trắng ở góc; không hiệu ứng.
-pub(crate) fn plain_layer(at: Rect, opacity: f32) -> LayerPrimitive {
-    let mut content = DisplayList::new();
+fn marked_layer(at: Rect, opacity: f32, mut content: DisplayList) -> LayerPrimitive {
     let mark = Rect::new(at.origin, Size::new(3.0, 3.0));
     content.push_rect(RectPrimitive::new(mark, Color::WHITE));
     LayerPrimitive::new(content)
@@ -23,9 +22,17 @@ pub(crate) fn plain_layer(at: Rect, opacity: f32) -> LayerPrimitive {
         .with_opacity(opacity)
 }
 
-/// [`plain_layer`] có bộ lọc nền: một tấm nền mờ.
+/// Lớp thường vẽ đúng ảnh của [`panel`]: nền đặc nằm dưới dấu.
+pub(crate) fn plain_layer(at: Rect, opacity: f32) -> LayerPrimitive {
+    let mut content = DisplayList::new();
+    let color = BackdropFilter::new(4.0).effective_fallback();
+    content.push_rect(RectPrimitive::new(at, color));
+    marked_layer(at, opacity, content)
+}
+
+/// Một tấm nền mờ có một dấu trắng ở góc.
 pub(crate) fn panel(at: Rect, opacity: f32) -> LayerPrimitive {
-    plain_layer(at, opacity)
+    marked_layer(at, opacity, DisplayList::new())
         .with_effect_entries([EffectEntry::Backdrop(BackdropFilter::new(4.0))])
         .expect("tấm")
 }
