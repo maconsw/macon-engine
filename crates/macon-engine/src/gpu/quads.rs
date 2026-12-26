@@ -91,8 +91,25 @@ impl QuadGroup {
         first: usize,
         colors: impl ExactSizeIterator<Item = Color>,
     ) {
-        let bytes: Vec<u8> = colors.flat_map(color_bytes).collect();
-        queue.write_buffer(&self.colors, first as u64 * COLOR_BYTES, &bytes);
+        write_color_bytes(first, colors, |at, bytes| {
+            queue.write_buffer(&self.colors, at, bytes);
+        });
+    }
+}
+
+/// Đưa byte màu cho `write` theo từng khối tối đa [`CHUNK`] tứ giác, kèm chỗ của khối trong buffer màu; màu đầu tiên là của
+/// tứ giác `first`.
+fn write_color_bytes(
+    first: usize,
+    mut colors: impl ExactSizeIterator<Item = Color>,
+    mut write: impl FnMut(u64, &[u8]),
+) {
+    let count = colors.len();
+    let mut bytes = Vec::with_capacity(count.min(CHUNK) * COLOR_BYTES as usize);
+    for start in (0..count).step_by(CHUNK) {
+        bytes.clear();
+        bytes.extend(colors.by_ref().take(CHUNK).flat_map(color_bytes));
+        write((first + start) as u64 * COLOR_BYTES, &bytes);
     }
 }
 
@@ -514,7 +531,8 @@ impl QuadState {
     }
 }
 
-/// Byte CPU tạm của một lần tạo: một khối [`CHUNK`], hoặc cả nhóm nếu nhỏ hơn.
+/// Byte CPU tạm của một lần tạo: một khối [`CHUNK`] hình học, hoặc cả nhóm nếu nhỏ hơn. Khối màu nhỏ hơn và chỉ có sau khi
+/// khối hình học đã thả, nên không cộng thêm.
 fn upload_scratch(count: usize) -> u64 {
     group_bytes(count).min(CHUNK as u64 * GEOMETRY_BYTES)
 }
@@ -694,6 +712,26 @@ mod tests {
             color_bytes(Color::new(-1.0, 0.5, 2.0, f32::NAN)),
             [0, 128, 255, 0]
         );
+    }
+
+    /// #494: màu đi từng khối như hình học, nên bộ đệm CPU không tăng theo cỡ nhóm; các khối nối tiếp nhau và đủ byte.
+    #[test]
+    fn colors_are_written_in_chunks() {
+        let first = 5;
+        let shade = |i: usize| (i % 256) as f32 / 255.0;
+        let colors: Vec<_> = (0..2 * CHUNK + 3)
+            .map(|i| Color::new(shade(i), shade(i / 256), 0.0, 1.0))
+            .collect();
+        let (mut sizes, mut written) = (Vec::new(), Vec::new());
+        write_color_bytes(first, colors.iter().copied(), |at, bytes| {
+            assert_eq!(at, first as u64 * COLOR_BYTES + written.len() as u64);
+            sizes.push(bytes.len() as u64);
+            written.extend_from_slice(bytes);
+        });
+        let full = CHUNK as u64 * COLOR_BYTES;
+        assert_eq!(sizes, [full, full, 3 * COLOR_BYTES]);
+        let expected: Vec<u8> = colors.iter().copied().flat_map(color_bytes).collect();
+        assert!(written == expected, "byte màu sai");
     }
 
     /// Toạ độ bản đồ lớn giữ được cỡ milimét nhờ gốc của nhóm.

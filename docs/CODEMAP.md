@@ -506,8 +506,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FramePlan` (`src/gpu/plan.rs:395`): `new` L397, `limited` L403 (test-only), `declare` L412, `push` L430, `passes` L435, `passes_mut` L441 (test-only), `transients` L446, `viewport` L454 (test-only), `node` L474, `tree` L548, `draw_last_through` L619, `root_samples` L627, `root` L644, `spans` L697, `validate` L732
   - `PlanPhase` (`src/gpu/plan.rs:1069`): `step` L1071
   - `QuadGroup` (`src/gpu/quads.rs:46`): `origin` L65, `draw` L70
-  - `QuadState` (`src/gpu/quads.rs:186`): `new` L188, `bytes` L209, `pending_release` L214, `drawable` L415, `note_submit` L423, `submit_release` L435, `poll_progress` L445, `drain_progress` L454, `gpu_idle` L463, `ensure_pipeline` L487, `distrust` L501, `pipeline` L507, `layout` L512
-  - `Gpu` (`src/gpu/quads.rs:620`): `create_quads` L622, `update_quads` L642, `set_quad_colors` L654, `destroy_quads` L666, `quad_bytes_uploaded` L673 (test-only), `quad_pipeline_created` L679 (test-only)
+  - `QuadState` (`src/gpu/quads.rs:203`): `new` L205, `bytes` L226, `pending_release` L231, `drawable` L432, `note_submit` L440, `submit_release` L452, `poll_progress` L462, `drain_progress` L471, `gpu_idle` L480, `ensure_pipeline` L504, `distrust` L518, `pipeline` L524, `layout` L529
+  - `Gpu` (`src/gpu/quads.rs:638`): `create_quads` L640, `update_quads` L660, `set_quad_colors` L672, `destroy_quads` L684, `quad_bytes_uploaded` L691 (test-only), `quad_pipeline_created` L697 (test-only)
   - `Gpu` (`src/gpu/reclaim.rs:24`): `pending_in_stores` L35, `wait_for_stores` L48, `pending_elsewhere` L57, `reclaim_for` L67, `reclaim_for_texture` L86
   - `FrameFailures` (`src/gpu/recovery.rs:84`): `before` L86, `note` L94, `exhausted` L102
   - `Running` (`src/gpu/release.rs:101`): `start` L102
@@ -568,7 +568,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1259`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 753
+- Test đơn vị trong module (`#[test]`): 754
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -1196,7 +1196,7 @@ Mọi tệp `.wgsl` dưới `src/`. Mô tả: đoạn đầu chú thích `//` đ
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:280` `PATH_WGSL`
 - [`src/gpu/quads.wgsl`](../crates/macon-engine/src/gpu/quads.wgsl): Nhóm tứ giác giữ trên GPU, vẽ qua camera 2D (ADR 0023, `gpu/quads.rs`). Kết quả ở pixel vật lý.
   - Điểm vào: `vs_quads` (vertex, L68), `fs_quads` (fragment, L139)
-  - Dùng bởi (`include_str!`): `src/gpu/quads.rs:557` `create_quad_group_pipeline`; `src/gpu/quads/margin_tests.rs:115` `pipeline`; `src/gpu/quads/margin_tests.rs:249` `the_single_sample_margin_draws_fewer_fragments`; `src/gpu/clip/pipelines/tests.rs:34` `clipped_sources_replace_exactly_one_entry` (test-only)
+  - Dùng bởi (`include_str!`): `src/gpu/quads.rs:575` `create_quad_group_pipeline`; `src/gpu/quads/margin_tests.rs:115` `pipeline`; `src/gpu/quads/margin_tests.rs:249` `the_single_sample_margin_draws_fewer_fragments`; `src/gpu/clip/pipelines/tests.rs:34` `clipped_sources_replace_exactly_one_entry` (test-only)
 - [`src/gpu/rect.wgsl`](../crates/macon-engine/src/gpu/rect.wgsl): Hình chữ nhật bo góc + viền bằng khoảng cách có dấu (SDF). Mọi giá trị ở pixel vật lý.
   - Điểm vào: `vs_main` (vertex, L25), `fs_main` (fragment, L68)
   - Dùng bởi (`include_str!`): `src/gpu/pipeline.rs:154` `create_rect_pipeline`; `src/gpu/pipeline.rs:221` `PAINT_RECT_WGSL`; `src/gpu/pipeline.rs:278` `PATH_WGSL`; `src/gpu/pipeline.rs:340` `SHADOW_WGSL`; `src/damage/tests.rs:57` `rect_raster_quad_matches_the_shader_expansion` (test-only); `src/gpu/backdrop_pass/tests.rs:161` `backdrop_shape_distance_matches_rect` (test-only); `src/gpu/clip/pipelines/tests.rs:6` `RECT` (test-only); `src/gpu/pipeline.rs:622` `rect_fragment_reads_no_interpolated_varying` (test-only)

@@ -700,7 +700,7 @@ list.push_text(TextPrimitive::new(camera.to_screen(map_rect, lots[0].center), "A
 - `to_screen(rect, point)` và `to_map(rect, point)` đổi qua lại giữa bản đồ và màn hình: đặt chữ, dò lô dưới con trỏ, phóng quanh con trỏ.
 - Nhóm nằm trong thứ tự vẽ như mọi primitive: thêm trước thì ở dưới, thêm sau thì ở trên. Trong nhóm, hình sau đè hình trước. Bị cắt theo `rect` và mọi clip cha.
 - Số hình của nhóm cố định lúc tạo. Ẩn một hình: đặt alpha 0 hoặc cỡ 0. Thêm bớt: tạo nhóm mới.
-- Tốn 28 byte GPU mỗi hình (2,8 MB cho 100.000), tính vào `ResourceBudget` và `gpu_bytes_held`. `update_quads` tải 28 byte mỗi hình, `set_quad_colors` tải 4 byte.
+- Tốn 28 byte GPU mỗi hình (2,8 MB cho 100.000), tính vào `ResourceBudget` và `gpu_bytes_held`. `update_quads` tải 28 byte mỗi hình, `set_quad_colors` tải 4 byte. Bộ đệm CPU của engine cho mỗi lần tải tối đa 384 KiB, không tăng theo cỡ nhóm.
 - Nhóm rỗng, số không hữu hạn, cỡ âm, đoạn vượt nhóm ⇒ `Error::InvalidSize`; thiếu ngân sách ⇒ `Error::Budget`; tay cầm đã huỷ hay của bộ vẽ khác ⇒ `Error::InvalidHandle`; mất device ⇒ `Error::DeviceLost`. Lệnh vẽ nhóm không vẽ được thì bị bỏ và đếm ở `Diagnostics::quad_groups_skipped`.
 - Mất GPU: tạo lại nhóm khi nhận `PlatformEvent::GpuRestored`, như texture.
 - Chưa có: nét đứt, bo góc, bỏ phần ngoài khung nhìn trên CPU. Hai hình chung cạnh lộ nền ở mép khi cạnh không trùng biên pixel: tới 25 % màu nền (hai hình đen sát nhau trên nền trắng có thể hiện một vạch xám khoảng 137/255). Muốn kín thì bật `.with_seamless(true)` (dưới đây) hoặc cho hai hình chồng lên nhau khoảng 1 px. Mới đo trên một máy (RTX 5060, Windows, Edge và bản desktop): 100.000 hình tốn 0,2–0,4 ms CPU mỗi khung trên web, pass GPU khoảng 0,1 ms trên desktop. Chưa thử Chrome, card tích hợp và điện thoại.
