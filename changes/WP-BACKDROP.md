@@ -179,7 +179,8 @@ impl LayerPrimitive {
 ```
 
 - `noise`, `highlight` là trường của ADR; ở WP này chúng được **lưu và kẹp** (`[0, 1]`, NaN ⇒ 0) nhưng **không vẽ**
-  (shader bỏ qua). Vì vậy không gì ở đây được công khai trước WP-GLASS `gl6` (Q-K1, C-K6). `with_noise`, `with_highlight`,
+  (shader bỏ qua). Vì vậy không gì ở đây được công khai trước WP-GLASS `gl6` (Q-K1, C-K6), trừ bản cơ bản theo Q-K1 đổi 2026-12-26
+  (`changes/WP-BACKDROP-BASIC.md`; `noise`, `highlight` vẫn `pub(crate)`). `with_noise`, `with_highlight`,
   `glass` thuộc WP-GLASS.
 - **Kẹp (X1, ADR 4.4, Q-K3):** σ như `Blur` (NaN, âm ⇒ 0; `> 64` hoặc `+∞` ⇒ 64 dp). `saturation`, `brightness`: NaN
   ⇒ 1; `< 0` ⇒ 0; `> MAX_BACKDROP_GAIN` (gồm `+∞`) ⇒ 4 (trần **tạm**, chốt sau M-V3; Q-K3, chủ dự án 2026-12-21). `noise`, `highlight`: NaN ⇒ 0, kẹp `[0, 1]`. Hàm dựng kẹp;

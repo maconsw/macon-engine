@@ -168,7 +168,7 @@ pub const MAX_BACKDROPS: usize = 8;
 - Lời giao việc nêu khoảng 0,3 ms cho đường qua `R`. Không có số đo nào cho nó; nó chỉ được dùng làm trần của R-4.
 - Bảng chưa gồm target nội dung của tấm (tối đa 4 byte mỗi pixel của tấm) và attachment MSAA.
 - **Khung không có tấm không tốn gì:** cùng byte ảnh, cùng số pass, cùng bộ đếm, 0 byte `R`, 0 pipeline mới. Ngoại lệ có hạn: sau khi
-  đóng menu, `R` còn giữ tới 60 khung **hoặc 1 giây**, tuỳ mốc nào đến trước. Khi cửa sổ đứng yên, engine thức một lần để thả, không vẽ
+  đóng menu, `R` còn giữ tới 60 khung **hoặc 1 giây** (cả hai là đề xuất, chưa đo), tuỳ mốc nào đến trước. Khi cửa sổ đứng yên, engine thức một lần để thả, không vẽ
   lại. Offscreen không có vòng lặp nên thả ở lần `render` kế tiếp.
 - Khi menu mở, mọi khung vẽ đủ. Con trỏ nhấp nháy hay terminal đang chạy phía sau đều trả giá F cộng chuỗi mờ mỗi khung.
 
@@ -181,7 +181,9 @@ Quyết định và lý do ở 5.2. Luật (câu 3 ở mục 4):
    `T_RETRY_MAX`, `N_RETRY_MAX` của `gpu/effect_budget.rs`, không thêm số mới.
 3. Lần thử là khung kế tiếp được xin sau hạn. Engine **không** tự xin khung để thử.
 4. Sau 6 lần hỏng liên tiếp, chỉ thử lại khi ngân sách, cỡ cửa sổ hoặc GPU đổi.
-5. `n` về 0 khi đã chạy sạch ít nhất 8 giây kể từ lần OOM cuối. Về 0 ngay sau một khung sạch thì máy thiếu bộ nhớ sẽ nháy mỗi 0,5 giây.
+5. `n` về 0 khi tấm đã **mờ thật** ít nhất 8 giây không OOM, tính từ khung thử sạch đầu tiên. Về 0 ngay sau một khung sạch thì máy thiếu bộ
+   nhớ sẽ nháy mỗi 0,5 giây. Thời gian chờ ở nền đặc không tính: từ `n = 5` hạn chờ đã là 8 giây, nên tính cả nó thì `n` về 0 trước mỗi
+   lần thử và trần 6 lần của luật 4 không bao giờ tới.
 6. Khung thử bỏ qua số khung chờ của `R` (`RETRY_AFTER_FRAMES = 8`). Số đó chỉ giảm ở khung muốn `R`, nên không bỏ qua thì tám khung
    đầu sau hạn vẫn lùi.
 
@@ -220,7 +222,7 @@ Mười bước, `bb0`–`bb9`, mỗi bước một PR, cộng bước độc l�
 - **BB-1** `draw_to_surface` chỉ nhìn cờ. **BB-2** khung không tấm vẫn đi F khi `R` còn giữ. **BB-3** bỏ hạn 1 giây.
 - **BB-4** cấu hình lại bề mặt khi mở tấm. **BB-5** tấm trong viewport bị bỏ. **BB-6** nội dung có viewport được nhận rồi mất.
 - **BB-7** sau OOM thật vẫn thử mờ ở khung kế tiếp. **BB-8** `settle_window_scene` chỉ nhìn cờ. **BB-9** đếm cả tấm ẩn khi hỏi có cần `R`.
-- **BB-10** nhân độ phủ clip vào kết quả ghi thay. **BB-11** một khung sạch đưa `n` về 0. **BB-12** giữ chờ 8 khung của `R` sau hạn.
+- **BB-10** nhân độ phủ clip vào kết quả ghi thay. **BB-11** một khung sạch, hoặc thời gian chờ ở nền đặc, đưa `n` về 0. **BB-12** giữ chờ 8 khung của `R` sau hạn.
 
 ### 3.3 Tấm trong clip bo góc
 
@@ -287,7 +289,7 @@ R-2 dùng p95 vì ADR 0019 mục 6 đặt ngân sách theo p95. Bản trước c
 
 ## 4. Câu ADR phải sửa
 
-`bb0` là PR gồm tệp này và ADR đã sửa đúng tám câu dưới, cho chủ dự án duyệt. Mỗi ADR thêm một dòng lịch sử. Mã của một bước chỉ merge khi câu nó dựa vào đã
+`bb0` là PR gồm tệp này và ADR đã sửa đúng tám câu dưới cùng các câu trỏ đi kèm (cuối mục), cho chủ dự án duyệt. Mỗi ADR thêm một dòng lịch sử. Mã của một bước chỉ merge khi câu nó dựa vào đã
 duyệt (cột "Cần" ở 3.2).
 
 **Câu 1. ADR 0019 mục 9, "Phụ thuộc kỹ thuật không đổi", điểm (5).**
@@ -310,7 +312,8 @@ duyệt (cột "Cần" ở 3.2).
 - Mới: "Không cài lại; target mới (bản chép/mờ backdrop, vùng thu nới) đi qua cùng `B_eff`. Riêng bản cơ bản công khai trước `B_eff`: sau OOM
   thật ở khung có backdrop chạy, mọi backdrop lùi màu đặc; lần thử `n` cách lần OOM trước `T_RETRY(n) = min(0,5 s × 2^(n−1), 8 s)` theo
   đồng hồ, ở khung kế tiếp được xin sau hạn (không hẹn đánh thức, khác ADR 0015 QĐ-15); sau `N_RETRY_MAX = 6` lần hỏng liên tiếp chỉ thử
-  khi ngân sách, cỡ cửa sổ hoặc device đổi; `n` về 0 sau ít nhất 8 s không OOM. `B_eff` thay luật này trước khi `LayerPrimitive` công khai"
+  khi ngân sách, cỡ cửa sổ hoặc device đổi; `n` về 0 khi backdrop đã chạy thật ít nhất 8 s không OOM, tính từ khung thử sạch đầu tiên (thời
+  gian chờ ở màu lùi không tính). `B_eff` thay luật này trước khi `LayerPrimitive` công khai"
 
 **Câu 4. ADR 0015 QĐ-9 (quy tắc tồn tại của `R`).**
 
@@ -321,8 +324,8 @@ duyệt (cột "Cần" ở 3.2).
 **Câu 5. ADR 0017 QĐ-9.1.**
 
 - Cũ: "`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo."
-- Mới: "`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo; khi cờ tắt còn hạn `T_SCENE = 1 s` của ADR 0015 QĐ-9, mốc
-  nào đến trước thì áp dụng."
+- Mới: "`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo; khi cờ tắt còn hạn `T_SCENE = 1 s` của ADR 0015 QĐ-9
+  (cũng đề xuất, chưa đo), mốc nào đến trước thì áp dụng."
 - Cũ (hàng của bảng "bỏ `R`"): "Tắt cờ damage rendering, **và** không còn pass đọc cảnh trong `K_SCENE` khung gần nhất (sửa bởi ADR 0015
   mục 9.2, điểm 2b)"
 - Mới: "Tắt cờ damage rendering, **và** đã hết `K_SCENE` khung hoặc hết `T_SCENE` kể từ pass đọc cảnh cuối, mốc nào đến trước (sửa bởi ADR 0015
@@ -346,6 +349,15 @@ duyệt (cột "Cần" ở 3.2).
 
 - Cũ: "ghi; scissor = hộp hình ∩ clip tổ tiên."
 - Mới: "ghi; scissor = hộp hình ∩ clip tổ tiên. Clip tổ tiên bo góc có độ phủ `c`: ghi `c · out + (1 − c) · B`, không nhân `c` vào `out`."
+
+**Câu trỏ đi kèm (không thêm quyết định, chỉ để các chỗ khác không trái tám câu trên):**
+
+- Câu 3: ADR 0019 QĐ-9 bảng 2 (b) và ADR 0015 QĐ-15 nói engine tự hẹn khung `QualityRetry`; cả hai thêm ngoại lệ trỏ về 8.2.
+- Câu 4, 5: `T_SCENE` vào danh sách số chưa đo của ADR 0015 và ADR 0017. ADR 0017 QĐ-9.1, hàng "Lỗi scope" của bảng "→ Cũ", trừ ca OOM
+  thật đã có hàng riêng ở bảng "bỏ `R`".
+- Câu 1: ADR 0019 QĐ-3, gạch "Gốc 4 mẫu", ghi ảnh được xem ở `bk8` và M-V3 trước khi công khai. Bản cơ bản công khai trước hai mốc đó, nên
+  chủ dự án xem ảnh ở `bb7` (điều kiện 3 của 3.6).
+- Câu 2: 4.4 trỏ tới phác thảo chữ ký ở 1.1.
 
 **Không cần sửa:**
 
@@ -416,3 +428,6 @@ cargo.
 
 **Kiểm thêm ở `bb0`:** đã đọc ui#154 và đối chiếu ở 1.3; thiếu tín hiệu "tắt hiệu ứng trong suốt", thêm bước `bb-os`. Câu 5 viết lại hàng bỏ `R` để rõ là
 mốc nào đến trước (chữ cũ đọc được thành phải hết cả hai mốc). #379 trên máy chủ chưa merge.
+
+**Soát PR `bb0` (2026-12-26):** luật 5 của 2.4 và câu 3 cũ tính 8 giây từ lần OOM cuối, nên thời gian chờ tự xoá bộ đếm và trần 6 lần vô hiệu; đã
+sửa. Thêm các câu trỏ ở cuối mục 4.

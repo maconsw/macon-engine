@@ -499,7 +499,7 @@ Các đường D/F/P/C ở đây và quy tắc bên dưới có sửa đổi c�
 R được muốn  ⇔  damage_rendering bật  ∨  khung này (hoặc một trong K_SCENE khung gần nhất) có pass đọc cảnh
 R tồn tại    ⇔  R được muốn  ∧  qua trần cứng  ∧  MemoryLedger::try_reserve(GpuLayer, bytes(R)) = Granted
 ```
-`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo; khi cờ tắt còn hạn `T_SCENE = 1 s` của ADR 0015 QĐ-9, mốc nào đến trước thì áp dụng.
+`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo; khi cờ tắt còn hạn `T_SCENE = 1 s` của ADR 0015 QĐ-9 (cũng đề xuất, chưa đo), mốc nào đến trước thì áp dụng.
 
 **Thứ tự hai phép kiểm khi tạo `R`** (theo thang tầng của ADR 0015 QĐ-4: trần cứng trước, hạn mức mềm sau): (1) trần cứng `ResourceBudget` (như `viewport_fits`, `gpu/draw.rs:228`); (2) `MemoryLedger::try_reserve(GpuLayer, bytes(R))`. Trần cứng từ chối thì **không** gọi (2), nên sổ cái không có byte nào để trả. Nếu cài đặt đã đặt trước ở sổ cái rồi mới thấy trần cứng từ chối (ví dụ chủ cache đặt trước theo khối, QĐ-12.3 bước 1), thì phải `release(&handle, bytes(R))` **ngay** trong cùng lần xử lý, trước khi đuổi LRU và hỏi lại. Kết quả của nhánh này: `R` vẫn Vắng; `held` của cache `R`, `H_GpuLayer` và `gpu_bytes_held` sau lần thử bằng trước lần thử. Khung đi D như mọi trường hợp `Denied` (QĐ-9.2).
 
@@ -520,7 +520,7 @@ R tồn tại    ⇔  R được muốn  ∧  qua trần cứng  ∧  MemoryLedg
 | Sự kiện | Vì sao |
 |---|---|
 | Khung vừa đi đường D | `R` không nhận nội dung mới |
-| Lỗi scope (validation, hết bộ nhớ) trong khung có ghi `R` | Không biết `R` đã nhận gì |
+| Lỗi scope (validation, hết bộ nhớ) trong khung có ghi `R`, trừ ca OOM thật ở hàng cuối của bảng "bỏ `R`" | Không biết `R` đã nhận gì |
 | Khung có primitive bị bỏ (ngân sách, atlas) hoặc `NeedsRetry(AtlasReset)` | `R` thiếu nội dung |
 
 **Không vô hiệu `R`:**
@@ -1302,7 +1302,7 @@ Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM di�
 - Chi phí của `try_reserve`/`release` trên đường nóng của cache chữ (đặt trước theo khối, QĐ-12.3): **chưa đo**.
 - Canvas giữ cache lệnh riêng trước U-R3 (mục 7.2, U-CANVAS): chưa có mã U-CANVAS để đối chiếu.
 - Vẽ một phần với MSAA bật cho pixel trùng khít (QĐ-10): chưa kiểm, không khẳng định; P bị tắt khi MSAA bật tới khi oracle qua.
-- `K_SCENE = 60` (QĐ-9.1, theo ADR 0015 QĐ-9): số đề xuất, chưa đo.
+- `K_SCENE = 60` và `T_SCENE = 1 s` (QĐ-9.1, theo ADR 0015 QĐ-9): số đề xuất, chưa đo.
 - Thuật toán phụ thuộc chính xác cho backdrop khi vẽ một phần: chưa có (ADR 0015 QĐ-9), nên khung có backdrop và `a > 0` vẽ toàn khung.
 
 ## Lịch sử
@@ -1342,4 +1342,4 @@ Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM di�
   4. **QĐ-8 "Gộp vùng":** ngưỡng gộp 25 % vẫn tạm thời, chờ benchmark RTX 5060 của E-D4.
 - 2026-12-22: ghi quyết định của chủ dự án 2026-12-21 cho WP-BACKDROP Q-K13 (khung đổi cỡ có pass đọc cảnh thử cấp `R` cỡ mới: bảng bỏ `R` ở QĐ-9.1, QĐ-9.2, QĐ-12.3, E-D5) và ngoại lệ Q-K14 cho thứ tự thả `R` (QĐ-9.1, QĐ-9.2, QĐ-12.3; chữ ở ADR 0015 QĐ-4 bước 3, sửa 16). **Thêm so với Q-K14** (quyết định không nói tới; theo QC chéo ADR và review độc lập 2026-12-22; Opus duyệt theo ủy quyền của chủ dự án, 2026-12-22): ngoại lệ đó gồm cả việc thả `R` bằng một lần dựng lại khi không còn backdrop đọc nó, và sau đó chỉ hỏi lại theo `budget_generation`/`T_RETRY`. Khung không có pass đọc cảnh không đổi.
 - 2026-12-23 (**chấp nhận**): tự phục hồi khi mất GPU (ADR 0014 9.13). Chỗ sửa: bảng bỏ `R` ở QĐ-9.1 và gạch "Mất device" của E-D5. Không đổi máy trạng thái `R`. Chưa có mã.
-- 2026-12-26 (chủ dự án duyệt câu chữ bằng việc merge PR này; chưa có mã): QĐ-9.1 theo ADR 0015 QĐ-9 (sửa 22): khi cờ tắt, `R` còn hạn `T_SCENE = 1 s`; thêm hàng bỏ `R` khi khung có backdrop chạy gặp OOM thật (ADR 0019 mục 8.2, sửa 18). Truy vết: `changes/WP-BACKDROP-BASIC.md` mục 4, câu 5.
+- 2026-12-26 (**Chấp nhận 2026-12-26: chủ dự án giao Opus soát, chấp nhận**, PR #497; chưa có mã): QĐ-9.1 theo ADR 0015 QĐ-9 (sửa 22): khi cờ tắt, `R` còn hạn `T_SCENE = 1 s` (đề xuất, chưa đo); thêm hàng bỏ `R` khi khung có backdrop chạy gặp OOM thật (ADR 0019 mục 8.2, sửa 18). Truy vết: `changes/WP-BACKDROP-BASIC.md` mục 4, câu 5.
