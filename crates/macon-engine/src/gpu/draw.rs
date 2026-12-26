@@ -1680,6 +1680,11 @@ impl Gpu {
             scene_live,
         );
         build.image_area = image_area;
+        #[cfg(test)]
+        let kept = (
+            self.build_spare.rects.as_ptr(),
+            self.build_spare.rects.capacity(),
+        );
         if allow_viewports {
             let spare = std::mem::take(&mut self.build_spare);
             build.rect_bytes = spare.rects;
@@ -1691,6 +1696,10 @@ impl Gpu {
             list,
             ClipState::scissor_only(PixelRect::full(physical)),
         );
+        #[cfg(test)]
+        if allow_viewports && (build.rect_bytes.as_ptr(), build.rect_bytes.capacity()) != kept {
+            super::batch::ROOT_RECT_ALLOCS.with(|n| n.set(n.get() + 1));
+        }
         build.finish()
     }
 
