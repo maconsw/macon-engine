@@ -124,10 +124,15 @@ impl Kit {
                 ));
             }
         }
-        let mut list = list_of(&[solid(rect(6.0, 6.0, 14.0, 20.0), faded(color(lr::RED), k))]);
+        let mut list = beside(k);
         list.push_clip(clipped(rect(22.0, 6.0, 60.0, 46.0), inner));
         list
     }
+}
+
+/// Hình chữ nhật đứng cạnh lá trong [`Kit::content`], alpha nhân `k`: phần còn lại khi lá bị mất.
+fn beside(k: f32) -> DisplayList {
+    list_of(&[solid(rect(6.0, 6.0, 14.0, 20.0), faded(color(lr::RED), k))])
 }
 
 fn layered(content: DisplayList, opacity: f32) -> DisplayList {
@@ -169,7 +174,8 @@ fn assert_settled(rig: &Rig, kind: Kind, what: &str) {
     assert_eq!(gpu.layer_counts.nested_skipped, 0, "{what}");
 }
 
-/// Opacity 1: làm phẳng, đúng từng byte ảnh và số pass của nội dung đặt thẳng.
+/// Opacity 1: làm phẳng, đúng từng byte ảnh và số pass của nội dung đặt thẳng. Lá có mực riêng, ở cả hai bản alpha: các test
+/// so ảnh với nội dung đặt thẳng không thấy được lá mất ở cả hai phía.
 #[test]
 fn each_leaf_kind_in_an_opaque_layer_matches_direct() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -178,11 +184,16 @@ fn each_leaf_kind_in_an_opaque_layer_matches_direct() {
         return;
     };
     let kit = Kit::new(&mut rig.r);
-    let (empty, _) = rig.draw(&DisplayList::new(), SIZE, SCALE, Color::WHITE);
+    let [bare, bare_half] =
+        [1.0, 0.5].map(|k| rig.draw(&beside(k), SIZE, SCALE, Color::WHITE).0.rgba);
     for kind in KINDS {
         let what = format!("{kind:?}");
         let (direct, plain) = rig.draw(&kit.content(kind, false), SIZE, SCALE, Color::WHITE);
-        assert_ne!(direct.rgba, empty.rgba, "{what}: lá phải có mực");
+        assert_ne!(direct.rgba, bare, "{what}: lá phải có mực");
+        if kind != Kind::Scene3d {
+            let (half, _) = rig.draw(&kit.content(kind, true), SIZE, SCALE, Color::WHITE);
+            assert_ne!(half.rgba, bare_half, "{what}: lá nửa alpha phải có mực");
+        }
         let list = layered(kit.content(kind, false), 1.0);
         let (got, work) = rig.draw(&list, SIZE, SCALE, Color::WHITE);
         assert_eq!(only_record(&what).row, LayerRow::L4, "{what}");
@@ -678,11 +689,14 @@ fn cells_lost_with_nested_content_are_counted() {
     let mesh = rig.r.create_mesh(&cube(1.0)).expect("lưới");
     let seen = rect(30.0, 8.0, 60.0, 40.0);
     let outside = rect(200.0, 8.0, 230.0, 40.0);
+    let corner = rect(2.0, 2.0, 8.0, 8.0);
     let cell = |at: Rect| {
         let mut list = DisplayList::new();
         list.push(scene3d(small_scene(mesh, at, 0.3)));
         list
     };
+    let mut both = cell(seen);
+    both.push(scene3d(small_scene(mesh, outside, 0.3)));
     let viewport = |at: Rect| {
         let mut content = cell(rect(0.0, 0.0, 12.0, 12.0));
         let more = cell(rect(12.0, 0.0, 24.0, 12.0));
@@ -731,6 +745,28 @@ fn cells_lost_with_nested_content_are_counted() {
         ("lớp con opacity 0", layered(cell(seen), 0.0), 0),
         ("lớp con có hình", shaped(seen), 1),
         ("lớp con có hình ngoài đích", shaped(outside), 0),
+        // Phần bị bỏ nhìn thấy được, nhưng ô bên trong thì không.
+        ("lớp con, một ô ngoài đích", layered(both.clone(), 0.5), 1),
+        ("lớp con có hình, ô ngoài hình", shaped(corner), 0),
+        (
+            "lớp con, ô ngoài clip",
+            layered(in_clip(corner, cell(seen)), 0.5),
+            0,
+        ),
+        (
+            "viewport, một ô ngoài viewport",
+            {
+                let mut content = cell(rect(0.0, 0.0, 12.0, 12.0));
+                content.push_segment(SegmentPrimitive::new(
+                    SegmentKey(4),
+                    cell(rect(40.0, 0.0, 52.0, 12.0)),
+                ));
+                let mut list = DisplayList::new();
+                list.push_viewport(ViewportPrimitive::new(seen, Color::WHITE, content));
+                list
+            },
+            1,
+        ),
     ];
     let mut check = |list: &DisplayList, row: Option<LayerRow>, lost: u32, what: &str| {
         let before = rig.r.resource_stats().diagnostics;

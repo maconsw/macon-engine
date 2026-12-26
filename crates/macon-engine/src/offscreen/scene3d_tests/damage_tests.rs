@@ -972,7 +972,7 @@ fn random_cell_frames_match_a_full_redraw() {
                     // attachment và cùng chờ ở 1 mẫu.
                     specs[slot] = Spec::random(&mut rng);
                     for t in &mut twins {
-                        t.r.gpu.release_idle_viewports();
+                        t.r.release_idle_targets();
                         let health = t.r.gpu.textures.health();
                         arm(Stage::Submit, FrameFault::Validation, health);
                         let result = t.try_draw(&specs, scale);

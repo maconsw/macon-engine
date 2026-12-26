@@ -432,7 +432,7 @@ impl Gpu {
         content.tracks_ink = true;
         content.in_layer = true;
         content.layer_target = true;
-        content.spare_cells = cells;
+        content.spare_cells = cells.into();
         // Một lần cấp phát cho nội dung thường gặp (đa số lệnh là hình), thay vì lớn dần từ rỗng ở mỗi lớp (N-2).
         content.rect_bytes =
             Vec::with_capacity(layer.content().len().min(RESERVED_QUADS) * BYTES_PER_QUAD);
@@ -614,7 +614,7 @@ impl Gpu {
         {
             self.acct.pending_instance += squeeze;
         }
-        build.spare_cells = cells;
+        build.spare_cells = cells.into();
         let ink = inner.and_then(|inner| self.leaves_into_parent(build, layer, inner, factor));
         let unused = std::mem::take(&mut build.spare_cells);
         debug_assert!(unused.is_empty(), "lần phát lại bỏ sót ô 3D");

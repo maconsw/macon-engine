@@ -836,7 +836,7 @@ fn a_cell_lost_with_its_viewport_is_counted() {
     assert_eq!(r.gpu.scene_counts, lost, "kế hoạch bỏ viewport");
 
     // Đủ chỗ cho đích và buffer đọc về, không cho texture của viewport.
-    r.gpu.release_idle_viewports();
+    r.release_idle_targets();
     let base = r.resource_stats().gpu_bytes_held + 2 * frame_bytes();
     r.set_budget(ResourceBudget::new(base + 64, 1 << 30));
     let result = r.render(&list, FRAME, 1.0, Color::BLACK, None);

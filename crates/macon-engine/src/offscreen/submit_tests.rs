@@ -10,6 +10,7 @@
 use super::*;
 use crate::display_list::{RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
+use crate::gpu::ROOT_RECT_ALLOCS;
 use crate::gpu::damage_tests::FONT;
 use crate::profile::RenderPath;
 use crate::text::TextStyle;
@@ -388,7 +389,11 @@ fn reused_instance_buffers_do_not_change_the_image() {
         .iter()
         .enumerate()
     {
+        let before = ROOT_RECT_ALLOCS.get();
         let image = draw(&mut r, list);
+        let allocs = ROOT_RECT_ALLOCS.get() - before;
+        // Cùng dung lượng chưa đủ: `Vec` giữ lại mà không ai dùng cũng có dung lượng không đổi.
+        assert_eq!(allocs > 0, step == 0, "bước {step}: {allocs} lần cấp phát");
         let mut fresh = renderer(false).expect("adapter đã có");
         assert!(
             image == draw(&mut fresh, list),
