@@ -264,7 +264,8 @@ bản ghi camera 256 byte.
 
 ## 8. Chọn cạnh có viền
 
-- **Trạng thái: ĐỀ NGHỊ 2026-12-26 (issue #486), chưa soát độc lập; Experimental, mặc định như mục 7.**
+- **Trạng thái: Chấp nhận 2026-12-26 sau soát độc lập (Opus, việc kỹ thuật chủ dự án đã giao); Experimental** (issue #486), phương án (A);
+  mặc định như mục 7. Tên và cách vẽ còn đổi được.
 - **Vấn đề:** `with_outline` viền cả bốn cạnh của mọi hình, nên nhà ghép từ nhiều lô hiện vạch ở giữa. Game (`outline` và `lot_quad` ở
   `tools/web-view/src/shapes.rs`) đã biết cạnh nào của lô là cạnh ngoài; nó chỉ thiếu chỗ để nói điều đó với engine.
 
@@ -293,7 +294,7 @@ pub fn set_quad_edges(&mut self, group: QuadGroupHandle, first: usize, edges: &[
 
 | Phương án | Byte GPU mỗi hình | Kết luận |
 |---|---|---|
-| **(A) Buffer phụ, tạo ở lần `set_quad_edges` đầu tiên** | 0 nếu không dùng; 4 nếu dùng | **Đề nghị.** Đổi cạnh tải đúng `4n` byte, không cần biết hình |
+| **(A) Buffer phụ, tạo ở lần `set_quad_edges` đầu tiên** | 0 nếu không dùng; 4 nếu dùng | **Chọn.** Đổi cạnh tải đúng `4n` byte, không cần biết hình |
 | (B) Bit thừa của hình học: nhân (cos, sin) với 2^k, k từ 0 tới 15 | 0 | Không mất chính xác, nhưng cạnh phải là trường của `Quad` và đổi bằng `update_quads` (28 byte mỗi hình). `set_quad_edges` không làm được: 4 bit nằm chung từ 32 bit với góc xoay, mà engine không giữ bản CPU (QĐ-5) |
 | (C) Bit của màu | 0 | Loại: 32 bit đã dùng hết, lấy bớt là đổi màu; `set_quad_colors` cũng sẽ xoá cạnh |
 | (D) 1 byte hay nửa byte mỗi hình | 0,5–1 | Loại: bước của vertex buffer phải chia hết cho 4 trong WebGPU; đọc theo chỉ số thì cần storage buffer (bộ vẽ offscreen xin 0) hoặc texture |
@@ -301,7 +302,7 @@ pub fn set_quad_edges(&mut self, group: QuadGroupHandle, first: usize, edges: &[
 - Buffer phụ lưu cạnh **bị tắt**. WebGPU cho buffer mới toàn số 0, tức đủ bốn cạnh, nên lần đầu cũng chỉ tải đoạn được nêu.
 - Nhóm chưa có buffer phụ mà mọi cạnh nêu ra đều là `ALL` thì không tạo gì.
 - Buffer phụ là một mục riêng trong sổ của kho: 0,4 MB cho 100.000 hình, về sổ cùng nhóm khi huỷ. Nó sống tới khi huỷ nhóm.
-- (B) đáng chọn hơn nếu chủ dự án coi trọng 0 byte hơn lời gọi riêng: thêm trường `edges` vào `Quad` (đã `#[non_exhaustive]`).
+- (B) chỉ đáng chọn hơn nếu 0 byte quan trọng hơn lời gọi riêng: thêm trường `edges` vào `Quad` (đã `#[non_exhaustive]`).
 
 ### Cách vẽ
 
@@ -338,3 +339,4 @@ pub fn set_quad_edges(&mut self, group: QuadGroupHandle, first: usize, edges: &[
 - 2026-12-26: Thêm mục 7 (đề nghị, issue #481): `min_size` và viền trong nhóm, mặc định tắt; phân tích nét đứt.
 - 2026-12-26: Chấp nhận mục 7 sau soát độc lập; sửa số nhóm viền mà game cần, ghi rõ đơn vị dp. Mã không đổi.
 - 2026-12-26: Thêm mục 8 (đề nghị, issue #486): `set_quad_edges`, chọn cạnh có viền cho từng hình.
+- 2026-12-26: Chấp nhận mục 8 sau soát độc lập, phương án (A). Chữ ký và cách vẽ không đổi.
